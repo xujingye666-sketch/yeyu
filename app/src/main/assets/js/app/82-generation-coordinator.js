@@ -23,6 +23,33 @@ function generationTypeForTarget(target) {
 function generationEntryDrainOptions(options) {
   return { postCommitRun: (options && options.postCommitRun) || null };
 }
+// The shell of a generation an entry starts once nothing else is generating: it aims the generation at
+// `target`, shows it as preparing, runs `run` and finishes the generation exactly once however `run` ends.
+// The entries differ only in these options:
+// - bind: false leaves binding the target to its session to doAPICall (the /trigger command);
+// - failed(error): handles a failed run and gives the entry's result; without it the error propagates.
+// The status line reads 「正在生成」 from here on, which is also what doAPICall shows.
+async function runGenerationEntry(target, session, run, options) {
+  options = options || {};
+  generationTarget = options.bind === false ? target : bindGenerationTargetOwnership(target, session);
+  setGenerationState('preparing');
+  try {
+    return await run();
+  } catch (error) {
+    if (!options.failed) throw error;
+    return options.failed(error);
+  } finally {
+    finishGeneration(target);
+  }
+}
+// A failed interface generation tells the user why, unless the user stopped it.
+function reportGenerationEntryFailure(prefix, error) {
+  if (!isGenerationCancelled(error)) {
+    toast(prefix + error.message, 'err');
+    console.error(error);
+  }
+  return false;
+}
 async function generateMessageSwipe(messageIndex, options) {
   if (_generationState !== 'idle') {
     toast('当前回复仍在生成', 'info');
@@ -45,25 +72,23 @@ async function generateMessageSwipe(messageIndex, options) {
       messageSeq: msgs[index].seq,
     },
     history = msgs.slice(0, index);
-  generationTarget = bindGenerationTargetOwnership(target, sess);
-  setGenerationStatusLabel('正在生成新候选');
-  setGenerationState('preparing');
-  try {
-    await doAPICall(
-      Object.assign({ target: target, history: history, interactive: true }, generationEntryDrainOptions(options))
-    );
-    startStyleAuditForSession(target.charId, target.sessionId);
-    return true;
-  } catch (error) {
-    restoreTargetBubble(target);
-    if (!isGenerationCancelled(error)) {
-      toast('新候选生成失败：' + error.message, 'err');
-      console.error(error);
+  return runGenerationEntry(
+    target,
+    sess,
+    async function () {
+      await doAPICall(
+        Object.assign({ target: target, history: history, interactive: true }, generationEntryDrainOptions(options))
+      );
+      startStyleAuditForSession(target.charId, target.sessionId);
+      return true;
+    },
+    {
+      failed: function (error) {
+        restoreTargetBubble(target);
+        return reportGenerationEntryFailure('新候选生成失败：', error);
+      },
     }
-    return false;
-  } finally {
-    finishGeneration(target);
-  }
+  );
 }
 async function impersonateUser(additionalPrompt, options) {
   if (_generationState !== 'idle') {
@@ -86,26 +111,24 @@ async function impersonateUser(additionalPrompt, options) {
     mode: 'impersonate',
     impersonationPromptOverride: String(additionalPrompt || '').trim(),
   };
-  generationTarget = bindGenerationTargetOwnership(target, sess);
-  setGenerationStatusLabel('正在扮演用户');
-  setGenerationState('preparing');
-  try {
-    await doAPICall(Object.assign({ target: target, interactive: true }, generationEntryDrainOptions(options)));
-    return true;
-  } catch (error) {
-    if (!isGenerationCancelled(error)) {
-      toast('扮演用户失败：' + error.message, 'err');
-      console.error(error);
+  return runGenerationEntry(
+    target,
+    sess,
+    async function () {
+      await doAPICall(Object.assign({ target: target, interactive: true }, generationEntryDrainOptions(options)));
+      return true;
+    },
+    {
+      failed: function (error) {
+        return reportGenerationEntryFailure('扮演用户失败：', error);
+      },
     }
-    return false;
-  } finally {
-    finishGeneration(target);
-  }
+  );
 }
 // 重新生成与继续生成都落在当前末尾的回复上；末尾是用户消息、还没有回复时，两者都改为补一条新回复。
 const REPLY_TAIL_GENERATION = {
-  regenerate: { blocked: '当前末尾消息无法生成回复', status: '正在重新生成', failure: '重新生成失败：' },
-  continue: { blocked: '当前末尾消息无法继续', status: '正在继续生成', failure: '继续生成失败：' },
+  regenerate: { blocked: '当前末尾消息无法生成回复', failure: '重新生成失败：' },
+  continue: { blocked: '当前末尾消息无法继续', failure: '继续生成失败：' },
 };
 async function generateOnReplyTail(mode, options) {
   if (_generationState !== 'idle') {
@@ -133,23 +156,21 @@ async function generateOnReplyTail(mode, options) {
       : { charId: char.id, sessionId: sess.id, mode: mode, messageIndex: tail, messageSeq: last.seq },
     request = { target: target, interactive: true };
   if (mode === 'regenerate') request.history = replyMissing ? msgs : msgs.slice(0, tail);
-  generationTarget = bindGenerationTargetOwnership(target, sess);
-  setGenerationStatusLabel(replyMissing ? '正在生成回复' : words.status);
-  setGenerationState('preparing');
-  try {
-    await doAPICall(Object.assign(request, generationEntryDrainOptions(options)));
-    startStyleAuditForSession(target.charId, target.sessionId);
-    return true;
-  } catch (e) {
-    if (!replyMissing) restoreTargetBubble(target);
-    if (!isGenerationCancelled(e)) {
-      toast(words.failure + e.message, 'err');
-      console.error(e);
+  return runGenerationEntry(
+    target,
+    sess,
+    async function () {
+      await doAPICall(Object.assign(request, generationEntryDrainOptions(options)));
+      startStyleAuditForSession(target.charId, target.sessionId);
+      return true;
+    },
+    {
+      failed: function (error) {
+        if (!replyMissing) restoreTargetBubble(target);
+        return reportGenerationEntryFailure(words.failure, error);
+      },
     }
-    return false;
-  } finally {
-    finishGeneration(target);
-  }
+  );
 }
 function regenerateLast(options) {
   return generateOnReplyTail('regenerate', options);
@@ -249,19 +270,17 @@ async function doSendMessage(content, options) {
       StoryDirection.reconcile(sess, sess.msgs);
     await completionPresetAwaitRuntime();
     assertGenerationTargetOwnership(target, sess);
-    target.cardFrontendStartedEmitted = true;
-    await cardFrontendAwaitBroadcastEvent(
-      CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_STARTED,
-      [generationType, {}, false],
-      { signal: abortController?.signal }
-    );
-    assertGenerationTargetOwnership(target, sess);
-    await qrPerformAuto('executeBeforeGeneration');
-    assertGenerationTargetOwnership(target, sess);
-    target.qrBeforeGenerationEmitted = true;
-    var interceptResult = await cardScriptLibraryGenerationAfterCommands(target, null, content);
-    assertGenerationTargetOwnership(target, sess);
-    target.cardScriptSendInterceptEmitted = true;
+    var interceptResult = await cardFrontendRoundBeforePrompt(target, {
+      type: generationType,
+      interactive: true,
+      pendingContent: content,
+      signal: function () {
+        return abortController?.signal;
+      },
+      check: function () {
+        assertGenerationTargetOwnership(target, sess);
+      },
+    });
     if (interceptResult && typeof interceptResult === 'object') {
       content = String(interceptResult.content == null ? content : interceptResult.content);
       if (interceptResult.deleted === true) {
@@ -269,15 +288,6 @@ async function doSendMessage(content, options) {
         finishGeneration(target);
         return true;
       }
-    }
-    if (!target.cardFrontendAfterCommandsEmitted) {
-      await cardFrontendAwaitBroadcastEvent(
-        CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_AFTER_COMMANDS,
-        [generationType, {}, false],
-        { signal: abortController?.signal }
-      );
-      assertGenerationTargetOwnership(target, sess);
-      target.cardFrontendAfterCommandsEmitted = true;
     }
     assertGenerationTargetOwnership(target, sess);
     if (isRisuCharacter(char)) {
@@ -424,7 +434,7 @@ function finishGeneration(target) {
       target,
       finishSession,
       async function (waitOptions) {
-        if (hadPostCommitTask && !target.presetAfterAiQueued && target.cardScriptLibraryCommittedMessageIndex != null) {
+        if (hadPostCommitTask && !target.presetAfterAiQueued && cardFrontendRoundHasReply(target)) {
           target.presetAfterAiQueued = true;
           await generationTailBoundedWork(
             function () {
@@ -492,9 +502,8 @@ var GENERATION_RETRY_DELAYS_MS = [1500, 3000, 6000];
 function isInitialRetryableError(error) {
   var status = Math.floor(Number(error && error.status) || 0);
   if (status) return status === 429 || status === 408 || status >= 500;
-  return ['network_offline', 'network_interrupted', 'first_output_timeout', 'empty_tool_call'].includes(
-    String((error && error.interruptionReason) || '')
-  );
+  var interruption = generationInterruptionKind(error && error.interruptionReason);
+  return !!(interruption && interruption.retry);
 }
 function waitForGenerationRetry(delayMs, signal) {
   if (isGenerationCancelled() || (signal && signal.aborted)) {
@@ -610,22 +619,21 @@ function mergeContinuationContent(base, addition, char) {
     ? StoryDirection.mergeContinuation(base, addition, char)
     : joinContinuationText(base, addition);
 }
+// The continued segment's result carries every field forward; only the fields both segments
+// contribute to are combined.
 function mergeAutoContinuationResult(char, first, second) {
-  var firstContent = String((first && first.content) || ''),
-    secondContent = String((second && second.content) || ''),
-    mergedContent = mergeContinuationContent(firstContent, secondContent, char),
-    mergedReasoning = joinReasoningText(first && first.reasoning, second && second.reasoning);
-  return {
+  var mergedContent = mergeContinuationContent(String(first.content || ''), String(second.content || ''), char);
+  return Object.assign({}, first, second, {
     content: mergedContent,
     display: cleanDisplayText(mergedContent, 'assistant'),
-    reasoning: mergedReasoning,
-    reasoningMs: (Number(first && first.reasoningMs) || 0) + (Number(second && second.reasoningMs) || 0),
-    reasoningCollapsed: second && second.reasoningCollapsed !== undefined ? second.reasoningCollapsed : first.reasoningCollapsed,
-    usage: mergeUsageTotals((first && first.usage) || null, (second && second.usage) || null),
-    finishReason: (second && second.finishReason) || '',
+    reasoning: joinReasoningText(first.reasoning, second.reasoning),
+    reasoningMs: (Number(first.reasoningMs) || 0) + (Number(second.reasoningMs) || 0),
+    reasoningCollapsed: second.reasoningCollapsed !== undefined ? second.reasoningCollapsed : first.reasoningCollapsed,
+    usage: mergeUsageTotals(first.usage || null, second.usage || null),
+    finishReason: second.finishReason || '',
     streamed: !!(first.streamed || second.streamed),
-    streamDraftId: (second && second.streamDraftId) || (first && first.streamDraftId) || '',
-  };
+    streamDraftId: second.streamDraftId || first.streamDraftId || '',
+  });
 }
 
 async function doAPICall(options) {
@@ -684,38 +692,15 @@ async function doAPICall(options) {
     )
       throw new Error('只能为当前最后一条普通回复生成新候选');
     var generationType = generationTypeForTarget(target);
-    // ST announces a new swipe before Generate('swipe') starts; the candidate is written on commit.
-    if (options.interactive === true && target.mode === 'swipe' && !target.cardFrontendSwipedEmitted) {
-      target.cardFrontendSwipedEmitted = true;
-      await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED, [target.messageIndex], {
-        signal: currentGenerationController()?.signal,
-      });
-      checkExternalCancellation();
-    }
-    if (options.interactive === true && !target.cardFrontendStartedEmitted) {
-      target.cardFrontendStartedEmitted = true;
-      await cardFrontendAwaitBroadcastEvent(
-        CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_STARTED,
-        [generationType, {}, false],
-        { signal: currentGenerationController()?.signal }
-      );
-      checkExternalCancellation();
-    }
-    if (!target.qrBeforeGenerationEmitted) await qrPerformAuto('executeBeforeGeneration');
-    if (options.interactive === true && !target.cardScriptSendInterceptEmitted) {
-      target.cardScriptSendInterceptEmitted = true;
-      await cardScriptLibraryGenerationAfterCommands(target, options.submittedMessage || null);
-      checkExternalCancellation();
-    }
-    if (options.interactive === true && !target.cardFrontendAfterCommandsEmitted) {
-      target.cardFrontendAfterCommandsEmitted = true;
-      await cardFrontendAwaitBroadcastEvent(
-        CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_AFTER_COMMANDS,
-        [generationType, {}, false],
-        { signal: currentGenerationController()?.signal }
-      );
-      checkExternalCancellation();
-    }
+    await cardFrontendRoundBeforePrompt(target, {
+      type: generationType,
+      interactive: options.interactive === true,
+      submittedMessage: options.submittedMessage,
+      signal: function () {
+        return currentGenerationController()?.signal;
+      },
+      check: checkExternalCancellation,
+    });
     // The events and the Risu start trigger above may have moved the reply this generation is aimed at.
     if (targetsExistingReply) resolveGenerationTargetMessage(target, sess);
     var allMsgs =
@@ -758,7 +743,7 @@ async function doAPICall(options) {
         !isGenerationCancelled(error) &&
         canAutoContinueTruncation(target) &&
         error && !error.status &&
-        ['network_interrupted', 'network_offline', 'connection_timeout'].includes(error.interruptionReason) &&
+        (generationInterruptionKind(error.interruptionReason) || {}).autoContinue &&
         error.partialResult &&
         String(error.partialResult.content || '').trim()
       ) {
@@ -771,7 +756,6 @@ async function doAPICall(options) {
 
     if (
       result &&
-      !result.toolOnly &&
       !isGenerationCancelled() &&
       canAutoContinueTruncation(target) &&
       String(result.content || '').trim() &&
@@ -834,13 +818,9 @@ async function doAPICall(options) {
     }
 
     if (isGenerationCancelled() || currentGenerationController()?.signal.aborted) {
-      if (!result.toolOnly && target.mode !== 'impersonate' && result.content)
+      if (target.mode !== 'impersonate' && result.content)
         checkpointStreamDraft(target, sess, result.content, { state: 'cancelled', stopReason: 'user_cancelled', force: true });
       await saveInterruption(Object.assign(new Error('已取消'), { name: 'AbortError' }));
-    }
-    if (result.toolOnly) {
-      publishUsage(result.usage || null, target);
-      return '';
     }
     if (target.mode === 'impersonate') {
       finishTokens();
@@ -854,23 +834,18 @@ async function doAPICall(options) {
         signal: promptController.signal,
       });
       publishUsage(result.usage || null, target);
-      releaseViewportState(requestOptions.viewportState);
       scheduleTokensBar(char);
       return impersonated;
     }
     // 手动续写的回复接在原文后面，对外交回的是合并后的整段正文。
-    var committed = await commitGeneratedResponse(target, result.content, {
-      continuedBase: manualContinuation ? baseText : undefined,
-      reasoning: result.reasoning,
-      reasoningMs: result.reasoningMs,
-      reasoningCollapsed: result.reasoningCollapsed,
-      usage: result.usage,
-      finishReason: result.finishReason,
-      streamed: result.streamed,
-      viewportState: requestOptions.viewportState,
-      streamDraftId: result.streamDraftId,
-      streamTokensDelivered: finishTokens(),
-    });
+    var committed = await commitGeneratedResponse(
+      target,
+      result.content,
+      Object.assign({}, result, {
+        continuedBase: manualContinuation ? baseText : undefined,
+        streamTokensDelivered: finishTokens(),
+      })
+    );
     checkExternalCancellation();
     assertGenerationTargetOwnership(target, sess);
     if (!target.postCommitTask && !target.presetAfterAiQueued) await notifyPresetTaskAfterAi(target);
@@ -1384,22 +1359,17 @@ async function cardFrontendPresetGenerationMessages(char, session, target, confi
   if (controller.signal.aborted) throw cardFrontendGenerationAbortError();
   await prepareVectorRetrievalForPrompt(buildChar, session, history, { signal: controller.signal });
   if (controller.signal.aborted) throw cardFrontendGenerationAbortError();
-  beginRegexScriptSendScope();
-  await prepareRegexScriptsForPrompt(buildChar, history, buildOptions.generationTarget);
-  regexScriptDrainSendMisses();
-  await buildMessages(buildChar, history, session, Object.assign({}, buildOptions, { commit: false }));
-  var textMisses = regexScriptDrainSendMisses();
-  if (textMisses.length) await prepareRegexScriptTexts(buildChar, textMisses);
-  worldBookRegexKeyMisses();
-  while (true) {
-    await buildMessages(buildChar, history, session, buildOptions);
-    var misses = worldBookRegexKeyMisses();
-    if (!misses.length) break;
-    await prepareWorldBookRegexKeys(buildChar, misses, { signal: controller.signal });
-    if (controller.signal.aborted) throw cardFrontendGenerationAbortError();
+  // A helper generation draws its own round, like any other read-only build.
+  var previousRandom = _regexScriptRoundRandom,
+    built;
+  try {
+    built = await generationPromptPrepareBuild(buildChar, history, session, buildOptions, {
+      seed: Math.floor(Math.random() * 4294967295),
+    });
+  } finally {
+    _regexScriptRoundRandom = previousRandom;
   }
-  var built = await buildMessages(buildChar, history, session, buildOptions),
-    messages = cardFrontendGenerationInsertInjects(built.messages || [], injects.inChat);
+  var messages = cardFrontendGenerationInsertInjects(built.messages || [], injects.inChat);
   if (rawPlan && !rawPlan.hasUser && !rawPlan.hasHistory && (user || hasTopImage))
     messages.push({ role: 'user', content: user, _yeyuGenerationImageKey: hasTopImage ? 'input' : undefined });
   await cardFrontendGenerationAttachPromptImages(messages, historyImages, 'overrides.chat_history.prompts');

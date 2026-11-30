@@ -1,13 +1,13 @@
 'use strict';
 const assert = require('assert');
 const path = require('path');
-const { createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable } = require('./source');
+const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 let browser, server;
 (async () => {
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({ executablePath: resolveEdgeExecutable(), headless: true });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({ viewport: { width: 450, height: 974 } });
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
@@ -144,6 +144,51 @@ let browser, server;
   assert(randomRound.actual.some(row => row.content.includes('REQUEST 1')));
   assert(randomRound.actual.some(row => row.content.includes('START ')));
   assert(randomRound.actual.some(row => /^HISTORY \d+$/.test(row.content)), '历史 CBS 应在请求中渲染');
+  // The greeting picker evaluates every candidate as a preview: like upstream, only the greeting the chat then shows
+  // writes its display variables, into the conversation it opens.
+  await page.evaluate(() => {
+    const char = {id: 'risu-greeting-preview', name: '开场预览夹具', first_mes: 'GREETA', alternate_greetings: ['GREETB'],
+      extensions: {risuai: {customScripts: [{type: 'editdisplay', in: 'GREET', out: 'SHOWN'}], triggerscript: [
+        {type: 'manual', comment: 'display lua', conditions: [], effect: [{type: 'triggerlua', code:
+          "listenEdit('editDisplay', function(id, text, meta) setChatVar(id, 'shown', text) return text .. ' LUA' end)"}]},
+      ]}}};
+    const session = createBlankSession('原对话', 'risu-greeting-preview-old');
+    session.greetingChosen = true; session.creatorNotesSeen = true;
+    session.risu = {scriptstate: {$kept: 'OLD'}};
+    window.__greetingFixture = {source: getChar(), saves: 0, save: saveData};
+    D.characters.push(char); D.chats[char.id] = {sessions: [session], activeSid: session.id}; D.currentCharId = char.id;
+    updateChatUI(); renderChat();
+    appInput = async () => '新对话';
+    saveData = function () { window.__greetingFixture.saves++; return window.__greetingFixture.save.apply(this, arguments); };
+    window.__greetingFixture.before = JSON.stringify(D.chats[char.id]);
+    window.__greetingFixture.flow = addSession();
+  });
+  await page.waitForFunction(() => document.getElementById('greeting-list').textContent.includes('SHOWNB LUA'));
+  const pickerOpen = await page.evaluate(() => ({
+    unchanged: JSON.stringify(D.chats['risu-greeting-preview']) === window.__greetingFixture.before,
+    saves: window.__greetingFixture.saves,
+    preview: document.getElementById('greeting-list').textContent.includes('SHOWNA LUA'),
+  }));
+  assert.deepStrictEqual(pickerOpen, {unchanged: true, saves: 0, preview: true}, '开场白选择器预览不得写入或保存任何对话');
+  await page.evaluate(() => selectGreetingChoice(1));
+  await page.locator('#greeting-modal .modal-ft button.primary').click();
+  await page.evaluate(() => window.__greetingFixture.flow);
+  await page.waitForFunction(() => document.querySelector('#chat-messages').textContent.includes('SHOWNB LUA'));
+  await page.waitForFunction(() => getActiveSession('risu-greeting-preview').risu?.scriptstate?.$shown === 'GREETB');
+  const greetingShown = await page.evaluate(async () => {
+    const box = D.chats['risu-greeting-preview'], [old, opened] = box.sessions;
+    const stored = (await YeyuRepository.load()).data.chats['risu-greeting-preview'].sessions;
+    const result = {old: old.risu, opened: opened.risu.scriptstate, storedOld: stored[0].risu, storedOpened: stored[1].risu.scriptstate};
+    saveData = window.__greetingFixture.save;
+    releaseRisuExecutionSession(opened);
+    D.characters = D.characters.filter(row => row.id !== 'risu-greeting-preview'); delete D.chats['risu-greeting-preview'];
+    D.currentCharId = window.__greetingFixture.source.id;
+    await saveData(['sessions', 'characters', 'meta'], {urgent: true});
+    updateChatUI(); renderChat();
+    return result;
+  });
+  assert.deepStrictEqual(greetingShown, {old: {scriptstate: {$kept: 'OLD'}}, opened: {$shown: 'GREETB'},
+    storedOld: {scriptstate: {$kept: 'OLD'}}, storedOpened: {$shown: 'GREETB'}}, '选定的开场白正式显示时写入照常落盘，原对话不变');
   await page.locator('#user-input').fill('INPUT');
   await page.locator('#composer-action-btn').click();
   await page.waitForFunction(() => _generationState === 'idle' && getMsgs(getChar().id).some(message=>message.role==='assistant'));

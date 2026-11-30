@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const {listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable, createAssetServer} = require('./source');
+const {listenOnBrowserSafePort, loadPlaywright, createAssetServer} = require('./source');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -26,7 +26,7 @@ async function openCleanPage() {
 (async () => {
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
 
   {
     const {context, page, pageErrors} = await openCleanPage();

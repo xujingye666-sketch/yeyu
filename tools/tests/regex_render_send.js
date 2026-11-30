@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 
@@ -13,10 +13,7 @@ let server;
 (async () => {
   server = createAssetServer(assetsRoot);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({
-    executablePath: resolveEdgeExecutable(),
-    headless: true,
-  });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const {pageErrors} = capturePageDiagnostics(page, {captureConsole: false});
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, {waitUntil: 'load'});
@@ -349,6 +346,256 @@ let server;
   ];
   assert.deepStrictEqual(idlessReloaded.inUse, expectedIdless, '缺 id 的预设正则改动必须作用在原行并保持身份');
   assert.deepStrictEqual(idlessReloaded.named, expectedIdless);
+
+  // Switching opening greetings with trailing non-dialogue rows must pre-warm display regex using
+  // the same ST depth table as message rendering, and save failures must roll back the candidate.
+  const openingPrewarm = await page.evaluate(async () => {
+    D = defaults();
+    D.settings.useMemory = false;
+    D.settings.regexScripts = [];
+    const char = parseCard({
+      name: '开场白深度角色',
+      description: '合成角色',
+      first_mes: '开场零 OPEN_DEPTH0',
+      alternate_greetings: ['开场一 OPEN_DEPTH0'],
+    });
+    char.id = 'opening-depth-char';
+    char.regexScripts = [
+      normalizeRegexScriptRecord({
+        id: 'open-d0',
+        findRegex: '/OPEN_DEPTH0/g',
+        replaceString: '已按零深度替换',
+        targetAssistant: true,
+        applyDisplay: true,
+        enabled: true,
+        minDepth: 0,
+        maxDepth: 0,
+      }),
+    ];
+    const sess = createBlankSession('开场白深度会话', 'opening-depth-session');
+    sess.msgs = [
+      {
+        seq: 1,
+        role: 'assistant',
+        opening: true,
+        openingIndex: 0,
+        content: '开场零 OPEN_DEPTH0',
+        swipes: ['开场零 OPEN_DEPTH0', '开场一 OPEN_DEPTH0'],
+        swipeId: 0,
+        time: 1,
+      },
+      {seq: 2, role: 'system', kind: 'stscript-comment', content: '内部批注', time: 2},
+    ];
+    sess.nextMessageSeq = 3;
+    D.characters = [char];
+    D.currentCharId = char.id;
+    D.chats = {[char.id]: {sessions: [sess], activeSid: sess.id}};
+    invalidateRegexScriptRuntimeCache();
+    invalidateCardScriptDisplayCache(char);
+    await prepareRegexScriptDisplayTexts(char, sess.msgs);
+    renderChat();
+    while (_cardScriptTextPending.size || _cardScriptRerenderQueued) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+
+    const firstPaintTrace = [];
+    const broadcastEvents = [];
+    const realRenderChat = renderChat;
+    const realBroadcast = cardFrontendAwaitBroadcastEvent;
+    renderChat = function () {
+      const rendered = realRenderChat.apply(this, arguments);
+      const slotNode = document.querySelector('#chat-messages [data-msg-idx="0"] .stream-content-slot');
+      firstPaintTrace.push({
+        pendingAfterRender: _cardScriptTextPending.size,
+        slotTextAtFirstPaint: slotNode ? slotNode.textContent.trim() : '',
+      });
+      return rendered;
+    };
+    cardFrontendAwaitBroadcastEvent = async function (eventName, eventArgs) {
+      broadcastEvents.push({eventName, eventArgs: Array.isArray(eventArgs) ? eventArgs.slice() : eventArgs});
+      return await realBroadcast.apply(this, arguments);
+    };
+    let switched = false;
+    try {
+      switched = await switchOpeningGreeting(0, 1);
+    } finally {
+      renderChat = realRenderChat;
+    }
+
+    const eventsBeforeFail = broadcastEvents.length;
+    const realSave = saveData;
+    let rollbackResult = false;
+    saveData = async () => {
+      throw new Error('synthetic opening save failure');
+    };
+    try {
+      rollbackResult = await switchOpeningGreeting(0, -1);
+    } finally {
+      saveData = realSave;
+      cardFrontendAwaitBroadcastEvent = realBroadcast;
+    }
+    const toastTexts = [...document.querySelectorAll('#toasts .toast')].map(node => node.textContent);
+    return {
+      switched,
+      firstPaintTrace,
+      broadcastEvents,
+      eventsAddedOnRollback: broadcastEvents.length - eventsBeforeFail,
+      rollbackResult,
+      rolledBackContent: sess.msgs[0].content,
+      rolledBackSwipeId: sess.msgs[0].swipeId,
+      rolledBackOpeningIndex: sess.openingIndex,
+      rollbackToast: toastTexts.some(text => text.includes('开场白切换保存失败，原选择已恢复：')),
+    };
+  });
+  assert.strictEqual(openingPrewarm.switched, true);
+  assert.deepStrictEqual(
+    openingPrewarm.firstPaintTrace,
+    [{pendingAfterRender: 0, slotTextAtFirstPaint: '开场一 已按零深度替换'}],
+    '切换开场白首次重绘时必须直接命中同深度预热缓存，不应先落入空缓存并重排 Worker'
+  );
+  assert.deepStrictEqual(openingPrewarm.broadcastEvents, [
+    {eventName: 'message_swiped', eventArgs: [0]},
+  ]);
+  assert.strictEqual(openingPrewarm.eventsAddedOnRollback, 0, '保存失败回滚后不得派发 message_swiped');
+  assert.strictEqual(openingPrewarm.rollbackResult, false);
+  assert.strictEqual(openingPrewarm.rolledBackContent, '开场一 OPEN_DEPTH0');
+  assert.strictEqual(openingPrewarm.rolledBackSwipeId, 1);
+  assert.strictEqual(openingPrewarm.rolledBackOpeningIndex, 1);
+  assert.strictEqual(openingPrewarm.rollbackToast, true);
+
+  // Entering a character from the sidebar, and switching to another of its sessions, paints from the display
+  // prewarm: the first render must not drop it and send the texts back to the worker.
+  const entryPrewarm = await page.evaluate(async () => {
+    D = defaults();
+    D.settings.useMemory = false;
+    D.settings.regexScripts = [];
+    const plain = parseCard({name: '起点角色', description: '合成', first_mes: '你好'});
+    plain.id = 'entry-plain';
+    const char = parseCard({name: '进入预热角色', description: '合成', first_mes: '开场'});
+    char.id = 'entry-prewarm';
+    char.regexScripts = [normalizeRegexScriptRecord({id: 'entry-hide', findRegex: '/ENTRY_SECRET/g', replaceString: '已隐藏',
+      targetAssistant: true, targetUser: true, applyDisplay: true, enabled: true})];
+    const session = (id, word) => {
+      const row = createBlankSession('进入' + id, id);
+      row.greetingChosen = true; row.creatorNotesSeen = true;
+      row.msgs = [{seq: 1, role: 'assistant', content: word + ' ENTRY_SECRET', time: 1},
+        {seq: 2, role: 'user', content: '问 ENTRY_SECRET', time: 2}, {seq: 3, role: 'assistant', content: '答 ENTRY_SECRET ' + word, time: 3}];
+      row.nextMessageSeq = 4;
+      return row;
+    };
+    const first = session('entry-first', '甲'), second = session('entry-second', '乙');
+    D.characters = [plain, char];
+    D.currentCharId = plain.id;
+    D.chats = {[plain.id]: {sessions: [session('entry-plain-session', '无')], activeSid: 'entry-plain-session'},
+      [char.id]: {sessions: [first, second], activeSid: first.id}};
+    await saveData(['meta', 'characters', 'sessions'], {urgent: true});
+    renderChat();
+    const settle = async () => { while (_cardScriptTextPending.size || _cardScriptRerenderQueued) await new Promise(resolve => setTimeout(resolve, 10)); };
+    await settle();
+    const paints = [], realRenderChat = renderChat;
+    renderChat = function () {
+      const rendered = realRenderChat.apply(this, arguments);
+      paints.push({pending: _cardScriptTextPending.size,
+        text: [...document.querySelectorAll('#chat-messages .msg')].map(node => node.textContent.includes('ENTRY_SECRET')).filter(Boolean).length});
+      return rendered;
+    };
+    try {
+      await selectCharacter(char.id);
+      const entered = paints.shift();
+      await settle();
+      paints.length = 0;
+      await switchSession(second.id);
+      const switched = paints.shift();
+      const ownText = document.querySelector('#chat-messages').textContent.includes('乙');
+      // A late warm for a character no longer shown keeps the shown session's results.
+      await prepareRegexScriptDisplayTexts(plain, D.chats[plain.id].sessions[0].msgs);
+      paints.length = 0;
+      renderChat();
+      const afterLateWarm = paints.shift();
+      return {entered, switched, ownText, afterLateWarm};
+    } finally {
+      renderChat = realRenderChat;
+    }
+  });
+  assert.deepStrictEqual(entryPrewarm, {entered: {pending: 0, text: 0}, switched: {pending: 0, text: 0}, ownText: true,
+    afterLateWarm: {pending: 0, text: 0}},
+    '侧栏进入角色与同角色切换会话的首次渲染须直接用上预热的显示正则结果');
+
+  // Display regex sees the opening after its macros expand, so chat entry and greeting switches must
+  // pre-warm that expanded body; a raw-body key misses and leaves the bubble blank until the worker.
+  const macroOpening = await page.evaluate(async () => {
+    D = defaults();
+    D.settings.useMemory = false;
+    D.settings.regexScripts = [];
+    const first = '开场零 {{char}} OPEN_MACRO';
+    const second = '开场一 {{char}}{{setvar::open_mark::1}} OPEN_MACRO';
+    const char = parseCard({name: '宏开场角色', description: '合成角色', first_mes: first, alternate_greetings: [second]});
+    char.id = 'opening-macro-char';
+    char.regexScripts = [
+      normalizeRegexScriptRecord({
+        id: 'open-macro',
+        findRegex: '/OPEN_MACRO/g',
+        replaceString: '已替换',
+        targetAssistant: true,
+        applyDisplay: true,
+        enabled: true,
+      }),
+    ];
+    const sess = createBlankSession('宏开场会话', 'opening-macro-session');
+    sess.msgs = [{seq: 1, role: 'assistant', opening: true, openingIndex: 0, content: first, swipes: [first, second], swipeId: 0, time: 1}];
+    sess.nextMessageSeq = 2;
+    D.characters = [char];
+    D.currentCharId = char.id;
+    D.chats = {[char.id]: {sessions: [sess], activeSid: sess.id}};
+    invalidateRegexScriptRuntimeCache();
+    invalidateCardScriptDisplayCache(char);
+    const paint = () => {
+      const slotNode = document.querySelector('#chat-messages [data-msg-idx="0"] .stream-content-slot');
+      const body = messageDisplayParts(char, sess.msgs[0]).content;
+      return {
+        bodyPending: [..._cardScriptTextPending.keys()].some(key => key.includes(body)),
+        slotText: slotNode ? slotNode.textContent.trim() : '',
+      };
+    };
+    await prepareRegexScriptDisplayTexts(char, sess.msgs);
+    renderChat();
+    // Entering a chat switches the prompt-template owner, which clears the text cache mid-render;
+    // the bubble then stands on the display snapshot the prewarm left for the same expanded body.
+    const entryText = paint().slotText;
+    while (_cardScriptTextPending.size || _cardScriptRerenderQueued) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const switchPaints = [];
+    const realRenderChat = renderChat;
+    renderChat = function () {
+      const rendered = realRenderChat.apply(this, arguments);
+      switchPaints.push(paint());
+      return rendered;
+    };
+    let switched = false;
+    try {
+      switched = await switchOpeningGreeting(0, 1);
+    } finally {
+      renderChat = realRenderChat;
+    }
+    return {
+      entryText,
+      switched,
+      switchPaints,
+      wroteVar: Object.prototype.hasOwnProperty.call(sess.macroVars || {}, 'open_mark'),
+      pendingMacroEffects: sess.msgs[0].pendingMacroEffects,
+    };
+  });
+  assert.strictEqual(macroOpening.entryText, '开场零 宏开场角色 已替换', '进入会话时带宏开场白的首次渲染不得空白');
+  assert.strictEqual(macroOpening.switched, true);
+  assert.deepStrictEqual(
+    macroOpening.switchPaints,
+    [{bodyPending: false, slotText: '开场一 宏开场角色 已替换'}],
+    '切换到带宏开场白的首次重绘必须命中按展开正文预热的缓存'
+  );
+  assert.strictEqual(macroOpening.wroteVar, false, '预热不得落盘开场白里的写变量宏');
+  assert.strictEqual(macroOpening.pendingMacroEffects, undefined);
+
   assert.deepStrictEqual(pageErrors, []);
   console.log('regex render/send main path passed');
 })().catch(error => {

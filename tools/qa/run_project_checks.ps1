@@ -50,22 +50,6 @@ function Invoke-TestScheduler {
     if ($LASTEXITCODE -ne 0) { throw "Declared JavaScript regression scheduler failed" }
 }
 
-function Initialize-BrowserRuntime {
-    $runtimeJson = @(& node -e "process.stdout.write(JSON.stringify(require('./tools/tests/source').resolvePlaywrightRuntime()))")
-    if ($LASTEXITCODE -ne 0 -or -not $runtimeJson) { throw "Playwright runtime discovery failed" }
-    $runtime = ($runtimeJson -join "") | ConvertFrom-Json
-    if (-not $runtime.nodePath -or -not $runtime.edgePath) { throw "Playwright runtime discovery returned incomplete paths" }
-    $separator = [IO.Path]::PathSeparator
-    $current = @($env:NODE_PATH -split [regex]::Escape([string]$separator) | Where-Object { $_ })
-    if ($current -notcontains [string]$runtime.nodePath) {
-        $runtimePaths = @([string]$runtime.nodePath) + $current
-        $env:NODE_PATH = $runtimePaths -join $separator
-    }
-    $env:YEYU_EDGE_PATH = [string]$runtime.edgePath
-    & node -e "require('playwright'); console.log('Playwright ready')"
-    if ($LASTEXITCODE -ne 0) { throw "Playwright runtime could not be reused by child tests" }
-}
-
 Push-Location $root
 try {
     if ($BaseOnly -and $Gate -ne "Fast") { throw "-BaseOnly is supported only with -Gate Fast" }
@@ -90,7 +74,9 @@ try {
         }
         & npm run lint
     }
-    Invoke-Checked "Browser test runtime discovery" { Initialize-BrowserRuntime }
+    Invoke-Checked "Browser test runtime readiness" {
+        & node -e "require('./tools/tests/source').loadPlaywright().chromium.launch().then(browser => browser.close(), error => { console.error(error); process.exit(1); })"
+    }
     Invoke-Checked "Declared JavaScript regressions" { Invoke-TestScheduler }
     if ($Gate -eq "Release") {
         $env:JAVA_HOME = Resolve-AndroidJavaHome

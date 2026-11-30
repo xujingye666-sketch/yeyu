@@ -286,61 +286,47 @@ function getTopOpenModal() {
   });
   return rows.length ? rows[rows.length - 1] : null;
 }
-function closeModal(id, options) {
-  if (id === 'speech-settings-modal') {
-    stopSpeech();
-    _speechEditor = null;
-  }
-  if (id === 'wheel-scheme-spin-modal') return closeWheelSchemeSpin();
-  if (typeof _scriptDialogResolvers !== 'undefined' && _scriptDialogResolvers.has(id)) {
-    var scriptResolver = _scriptDialogResolvers.get(id);
-    _scriptDialogResolvers.delete(id);
-    hideModalSurface(id);
-    scriptResolver(null);
-    return true;
-  }
-  if (id === 'yeyu-script-library-panel') return closeCurrentCardScriptLibrary();
-  var closingPage = appPageForModal(id);
-  if (closingPage) {
-    // 底部操作栏的取消：丢弃本页草稿，下次进入按已保存设置重新载入；切换目的地不走这里，草稿保留。
-    if (closingPage === 'settings') discardProviderDraft();
+// ===== Dialog close hooks =====
+// Each dialog's owner registers how it leaves, so every way out (its buttons, Escape, the overlay and
+// the native back key) ends it the same way without this file knowing whose state it holds:
+// - close(): the owner closes the dialog itself and returns the result; nothing below runs.
+// - busy(): its task is running. The dialog stays open, and while it runs Escape and the back key are
+//   held for it whatever dialog is on top.
+// - canClose(): false keeps this dialog open; unlike busy, nothing else is held.
+// - onClose(): settles the owner's state before the dialog hides.
+// - afterHide(): runs once the dialog no longer counts as open.
+// - dismiss(): what Escape, the overlay and the back key do instead of closing; true when handled.
+// An owner loaded before this file registers when it first opens its dialog.
+var _modalCloseHooks = {};
+function registerModalClose(id, hooks) {
+  _modalCloseHooks[id] = hooks;
+}
+function unregisterModalClose(id) {
+  delete _modalCloseHooks[id];
+}
+function modalHooks(id) {
+  return _modalCloseHooks[id] || {};
+}
+function modalBusy(id) {
+  var hooks = modalHooks(id);
+  return !!(hooks.busy && hooks.busy());
+}
+function modalTaskRunning() {
+  return Object.keys(_modalCloseHooks).some(modalBusy);
+}
+function closeModal(id) {
+  var hooks = modalHooks(id);
+  if (hooks.close) return hooks.close();
+  if (modalBusy(id) || (hooks.canClose && !hooks.canClose())) return false;
+  if (hooks.onClose) hooks.onClose();
+  if (appPageForModal(id)) {
+    // 底部操作栏的取消：下次进入按已保存设置重新载入；切换目的地不走这里，草稿保留。
     delete $(id).dataset.loaded;
     switchAppPage('chat');
     return true;
   }
-  if (id === 'memory-progress-modal' && _memoryJobActive) return false;
-  if (id === 'memory-review-modal' && typeof memoryReviewConfirming === 'function' && memoryReviewConfirming())
-    return false;
-  if (id === 'creator-notes-modal' && creatorNotesResolver) return false;
-  if (id === 'import-progress-modal' && _importProgressActive) return false;
-  if (id === 'greeting-modal' && typeof cancelGreetingOverviewRequests === 'function') cancelGreetingOverviewRequests();
-  if (id === 'greeting-modal' && greetingResolver) {
-    var greetingCancel = greetingResolver;
-    greetingResolver = null;
-    greetingPreviewVars = null;
-    greetingPreviewSession = null;
-    greetingCancel(null);
-  }
-  // Every prompt leaves through here, so a danger tone or second action asked for by one confirmation
-  // never carries over to a later prompt that sets its mode directly.
-  if (id === 'app-prompt-modal') {
-    appPromptDanger = false;
-    appPromptAlternative = '';
-  }
-  if (id === 'app-prompt-modal' && appPromptResolver) {
-    var promptCancel = appPromptResolver;
-    appPromptResolver = null;
-    appPromptOwner = null;
-    promptCancel(appPromptMode === 'input' ? null : false);
-  }
-  if (id === 'import-modal' && typeof resetImport === 'function') resetImport();
-  // Esc 和点遮罩不经过取消按钮，这里兜底清掉暂存的新提示词：暂存条目不跨越模态框生命周期。
-  if (id === 'prompt-entry-modal' && typeof _completionPresetPromptPending !== 'undefined')
-    _completionPresetPromptPending = null;
-  // 同理，未确认的记忆批次不跨越预览弹窗生命周期，关闭一律按丢弃处理。
-  if (id === 'memory-review-modal' && typeof discardMemoryReviewState === 'function') discardMemoryReviewState();
   hideModalSurface(id);
-  if (id === 'wb-modal' && typeof resetWBModalView === 'function') resetWBModalView();
+  if (hooks.afterHide) hooks.afterHide();
   return true;
 }
 // ===== Unsaved editor guard =====
@@ -429,9 +415,9 @@ function requestCloseModal(id) {
 // editor that is saving stays open until the save settles.
 function dismissModalLayer(id) {
   if (modalSaveInFlight(id)) return;
-  if (id === 'wb-modal' && typeof handleWBBack === 'function' && handleWBBack()) return;
-  if (id === 'branch-merge-modal') cancelBranchMergePreview();
-  else requestCloseModal(id);
+  var hooks = modalHooks(id);
+  if (hooks.dismiss && hooks.dismiss()) return;
+  requestCloseModal(id);
 }
 document.querySelectorAll('.modal-overlay').forEach((o) => {
   var page = appPageForModal(o.id),
@@ -454,13 +440,7 @@ document.querySelectorAll('.modal-overlay').forEach((o) => {
     if (!button.getAttribute('aria-label')) button.setAttribute('aria-label', '关闭');
   });
   o.addEventListener('click', function (e) {
-    if (e.target !== this) return;
-    if (
-      (this.id === 'memory-progress-modal' && _memoryJobActive) ||
-      (this.id === 'creator-notes-modal' && creatorNotesResolver) ||
-      (this.id === 'import-progress-modal' && _importProgressActive)
-    )
-      return;
+    if (e.target !== this || modalBusy(this.id)) return;
     dismissModalLayer(this.id);
   });
 });
@@ -472,7 +452,7 @@ function dismissTopLayerOnEscape() {
     closeMessageMore();
     return true;
   }
-  if (_memoryJobActive || creatorNotesResolver || _importProgressActive) return true;
+  if (modalTaskRunning()) return true;
   var modal = getTopOpenModal();
   if (!modal) return typeof window.handleNativeBack === 'function' && window.handleNativeBack();
   dismissModalLayer(modal.id);
@@ -516,18 +496,29 @@ let appPromptChoice = false;
 let appPromptOwner = null;
 let appPromptDanger = false;
 let appPromptAlternative = '';
+function cancelPendingAppPrompt() {
+  if (!appPromptResolver) return;
+  var cancel = appPromptResolver;
+  appPromptResolver = null;
+  appPromptOwner = null;
+  cancel(appPromptMode === 'input' ? null : false);
+}
+registerModalClose('app-prompt-modal', {
+  // Every prompt leaves through here, so a danger tone or second action asked for by one confirmation
+  // never carries over to a later prompt that sets its mode directly.
+  onClose: function () {
+    appPromptDanger = false;
+    appPromptAlternative = '';
+    cancelPendingAppPrompt();
+  },
+});
 function cancelOwnedAppPrompt(owner) {
   if (!owner || appPromptOwner !== owner || !appPromptResolver) return false;
   closeModal('app-prompt-modal');
   return true;
 }
 function prepareAppPrompt(mode, resolve, message, title, options) {
-  if (appPromptResolver) {
-    var previous = appPromptResolver;
-    appPromptResolver = null;
-    appPromptOwner = null;
-    previous(appPromptMode === 'input' ? null : false);
-  }
+  cancelPendingAppPrompt();
   appPromptMode = mode;
   appPromptResolver = resolve;
   appPromptOwner = (options && options.owner) || null;

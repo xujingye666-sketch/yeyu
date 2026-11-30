@@ -6,7 +6,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const {createHash} = require('crypto');
-const {createAssetServer,listenOnBrowserSafePort,loadPlaywright,resolveEdgeExecutable}=require('../tests/source');
+const {createAssetServer,listenOnBrowserSafePort,loadPlaywright}=require('../tests/source');
 const {waitForAppReady}=require('../tests/helpers/app-ready');
 
 function parseArguments(argv) {
@@ -49,7 +49,7 @@ let server, browser;
   if(!route.apiKey)throw new Error('凭据文件里没有可用的 key');
   server=createAssetServer(path.resolve(__dirname,'../../app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser=await loadPlaywright().chromium.launch({executablePath:resolveEdgeExecutable(),headless:true});
+  browser=await loadPlaywright().chromium.launch({allowExternalNetwork:!options.offline});
   const page=await browser.newPage();
   // Live API requests keep their wire body, while Playwright forwards across the desktop browser's CORS boundary.
   await page.route('**/*',async intercepted=>{
@@ -205,5 +205,5 @@ function newestLine(after, before) {
   }
   assert(report.originalContentIsPreTranslation&&report.restoredToOriginal&&report.originalCopyCleared&&report.restoredPersisted,'original message did not survive translation/restoration');
   assert.strictEqual(createHash('sha256').update(fs.readFileSync(options.card)).digest('hex'),sourceHash,'original card file changed');
-  console.log(JSON.stringify({...report,sha256:sourceHash,sourceFileUnchanged:true,application:'real loaded app',provider:options.offline?'local fixed completion':'live configured model',device:'Edge mobile context; Android unverified'},null,1));
+  console.log(JSON.stringify({...report,sha256:sourceHash,sourceFileUnchanged:true,application:'real loaded app',provider:options.offline?'local fixed completion':'live configured model',device:'Chromium mobile context; Android unverified'},null,1));
 })().catch(error=>{console.error(error.message);process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server){server.closeAllConnections();server.close();}});

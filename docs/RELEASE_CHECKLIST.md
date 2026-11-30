@@ -14,13 +14,13 @@
 
 门禁只有 Fast 与 Release，只运行确定性测试；执行步骤以 [run_project_checks.ps1](../tools/qa/run_project_checks.ps1) 为准，测试及功能域以 [test_manifest.json](../tools/tests/test_manifest.json) 为准，不另维护步骤清单副本。
 
-环境要求：Windows、PowerShell 7、Git、Python、Node.js 和 Microsoft Edge；Node 版本及静态检查依赖以 [package.json](../package.json) 为准，首次准备或锁文件变化后运行 `npm ci`，门禁不自动安装依赖。浏览器测试使用 `package.json` 固定版本的 Playwright 驱动本机 Edge，不另下载浏览器；Edge 查找规则以 [source.js](../tools/tests/source.js) 为准，可用 `YEYU_EDGE_PATH` 指定。缺少运行时会直接失败，跑基础集也需要浏览器环境。
+环境要求：Windows、PowerShell 7、Git、Python 和 Node.js；Node 版本及静态检查依赖以 [package.json](../package.json) 为准，首次准备或锁文件变化后运行 `npm ci`，首次准备或 Playwright 版本变化后运行 `npx playwright install --only-shell chromium`，门禁不自动安装依赖或浏览器。测试与探针浏览器统一由 [source.js](../tools/tests/source.js) 启动，固定为该版本 Playwright 自带的 Chromium headless shell，调用方不选择浏览器。这些浏览器默认只到达本机回环地址或测试拦截/模拟的请求，也不使用任何系统账号；探针需要正常联网（例如下载卡片引用的图片）时，在启动参数里声明 `allowExternalNetwork: true`。联网是否可接受看行为是否像正常用户：避免短时间内成百上千次、像自动化脚本一样的对外请求。缺少运行时或浏览器会直接失败并提示安装命令，跑基础集也需要浏览器环境。
 
 Fast 与 Release 均运行 `npm run lint`，检查范围和全局符号来源见 [eslint.config.js](../eslint.config.js) 与 [classic_globals.js](../tools/qa/classic_globals.js)。按需 vendor 在消费文件用 `/* global */` 声明；测试挂到 window/globalThis 的夹具名在文件头用带来源的同类声明。经典脚本符号表现场生成，不提交；静态检查不区分 Node 外层与浏览器回调，跨环境误用由运行测试验证。[加载约束](ARCHITECTURE.md#31-加载与启动)另见架构说明。`npm run format:check` 只供人工检查，不属于门禁；配置见 [.prettierrc](../.prettierrc) 与 [.prettierignore](../.prettierignore)。
 
 ### Fast 与功能域选测
 
-实现完成后运行 Fast，默认按相对最新正式 annotated tag（见[版本身份](#版本身份)）的已跟踪差异及未跟踪文件选测（遵循 Git 忽略规则）；没有正式 tag 时明确报错，可用 `-BaselineRef` 显式指定比较基线（例如刚克隆的仓库用 `-BaselineRef HEAD`）。只计 `app/`、`tools/`（不含 `tools/probes/`）、`gradle/` 与根目录构建配置，文档和探针改动不触发选测（见 [quality_gate_contract.ps1](../tools/qa/quality_gate_contract.ps1)）；`-BaseOnly` 只在明确只核基础集时使用。
+实现完成后运行 Fast，默认按相对最新正式 annotated tag（见[版本身份](#版本身份)）的已跟踪差异及未跟踪文件选测（遵循 Git 忽略规则）；没有正式 tag 时明确报错，可用 `-BaselineRef` 显式指定比较基线（例如刚克隆的仓库用 `-BaselineRef HEAD`）。最新正式 tag 之后已有交付过的预览版时，用 `-BaselineRef <上一个预览版的提交>`，让选测和 `triggeredProbes` 只反映本次改动；累积改动的完整回归由每次出包的 Release 承担。只计 `app/`、`tools/`（不含 `tools/probes/`）、`gradle/` 与根目录构建配置，文档和探针改动不触发选测（见 [quality_gate_contract.ps1](../tools/qa/quality_gate_contract.ps1)）；`-BaseOnly` 只在明确只核基础集时使用。
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -Gate Fast
@@ -51,7 +51,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -G
 
 ### 测试写法
 
-按用户实际使用的场景启动真实应用并逐个验证，报告看到的结果；只读代码、跑单元测试或使用替身不算实际验证。开发中运行与改动相关的测试，完成时按 Fast 选测，候选前按 Release 完整回归；共享底层改动触发全体测试的规则见[上方选测说明](#fast-与功能域选测)。永久测试的新增与维护见[下方准入规则](#永久测试与一次性验证)，审查不因测试写法单独退回。
+按用户实际使用的场景启动真实应用并逐个验证，报告看到的结果。没有真机实测、但凭代码审查与自动验证有九成以上把握的行为按已验证处理；依赖真实第三方服务的验证（官方接口直连、付费语音等）能用本地模拟就用模拟，不为此专门安排实测。本次没改到的地方不算未验证。开发中运行与改动相关的测试，完成时按 Fast 选测，候选前按 Release 完整回归；共享底层改动触发全体测试的规则见[上方选测说明](#fast-与功能域选测)。永久测试的新增与维护见[下方准入规则](#永久测试与一次性验证)，审查不因测试写法单独退回。
 
 现有 [source.js](../tools/tests/source.js) 浏览器包装默认使用手机触控与移动视口，未捕获页面异常和未处理的 Promise 拒绝会使测试失败；显式环境参数和 `expectPageError` 可声明测试所需环境及预期异常。这是现有运行机制，不增加测试准入条件。[app-ready.js](../tools/tests/helpers/app-ready.js) 等待应用数据和草稿恢复完成；[stream-page.js](../tools/tests/helpers/stream-page.js) 提供整页场景与脚本化网络响应。
 
@@ -68,7 +68,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -G
 
 ### 真实卡选测
 
-涉及下列流程时，从可用原卡中选择具有相应能力的代表样本，沿实际使用入口验证；无关改动不全包重跑。不保留固定卡包，探针须由命令显式提供卡包目录或原卡路径，不读取环境变量中的样本目录；缺少样本时给出用法并失败，不静默跳过。需要真卡而没有样本时，报告该项未验证，不据此放宽验收。ST 与 Risu 样本按各自已支持的能力判断，导入保真不代表私有运行时已适配。
+涉及下列流程时，从可用原卡中选择具有相应能力的代表样本，沿实际使用入口验证；无关改动不全包重跑。不保留固定卡包，探针须由命令显式提供卡包目录或原卡路径，不读取环境变量中的样本目录；缺少样本时给出用法并失败，不静默跳过。需要真卡而没有具备相应能力的原卡时，可以使用按上游规范与源码自制的样本，结果里注明是自制样本。ST 与 Risu 样本按各自已支持的能力判断，导入保真不代表私有运行时已适配。
 
 | 改动影响 | 样本与验证终点 |
 | --- | --- |
@@ -77,7 +77,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -G
 | 脚本、变量、事件、卡片前端 | 选择实际使用该能力的原卡，验证启动、交互及角色/会话切换；涉及生成事件时覆盖一次发送 |
 | 立绘与媒体 | 选择含相关素材的原卡，验证显示、切换和重载；视觉边界按真机视觉验收执行 |
 
-卡包导入与重载入口为 `node tools/probes/card_package_browser_acceptance.js --package <目录>`（简写 `-p <目录>`），相对文件布局见脚本的 `samples`。也可同时提供 `--card <路径> --worldbook <路径> --preset <路径>` 选择组合；这些文件参数可覆盖卡包中的对应样本，显式选卡时只验证所选原卡。加 `--generation` 验证请求组装、固定本地响应的显示与重载。模型响应替代、关闭辅助请求或调整预算等测试条件须随结果报告，不推定为真实模型效果。脚本、模型和素材专项使用 `tools/probes/` 中对应能力的现有探针。`--generation --ejs-probe` 在导入的真实卡描述和本地模拟回复上附加最小 EJS，断言 Lodash 占位符在请求与显示求值中保持身份；不修改原卡文件，报告须区分这种组合探针与原卡自带 EJS。
+卡包导入与重载入口为 `node tools/probes/card_package_browser_acceptance.js --package <目录>`（简写 `-p <目录>`），相对文件布局见脚本的 `samples`。也可只提供 `--card <路径>`、`--worldbook <路径>`、`--preset <路径>` 中的任意几项，只验证给出的样本，重载比对与结果只含实际跑过的部分；这些文件参数可覆盖卡包中的对应样本，显式选卡时只验证所选原卡。加 `--generation` 验证请求组装、固定本地响应的显示与重载，此时原卡、世界书与预设须齐全。模型响应替代、关闭辅助请求或调整预算等测试条件须随结果报告，不推定为真实模型效果。脚本、模型和素材专项使用 `tools/probes/` 中对应能力的现有探针。`--generation --ejs-probe` 在导入的真实卡描述和本地模拟回复上附加最小 EJS，断言 Lodash 占位符在请求与显示求值中保持身份；不修改原卡文件，报告须区分这种组合探针与原卡自带 EJS。
 
 Risu 世界书聊天正则的真实卡预览/实发专项入口为 `risu_card_import.js --generation --lore-regex-probe`，样本、隔离副本、位置与顺序、未命中及固定上游语义边界见 [Risu 取证入口](RISU_REFERENCE.md#取证与复测入口)。
 
@@ -112,10 +112,11 @@ yeyu.signing.keyPassword=<密码>
 
 ## 版本身份
 
-- `versionName` 是正式版本号 `X.Y.Z`（不带预发布后缀），显示在应用侧栏与「关于」页，并用于和公开仓库的正式发布对比是否有更新。正式 tag 为 annotated `vX.Y.Z`；tag 不复用、不移动。`1.0.0` 之前的正式发布使用 `vcNNN` tag（编号即当时的 `versionCode`），保持原样，排序早于所有 `vX.Y.Z`。
-- `versionCode` 只增不减：每个交付的不同 APK 字节（包括同一版本号下的候选修订）都使用一个新的、高于全部正式 tag 的 `versionCode`。同一版本号的候选以修订号 `rN` 区分，`versionName` 保持不变。覆盖安装要求包名与签名一致，且 `versionCode` 不低于已安装版本。
-- Release 门禁会检查上述规则，并要求 `versionName` 新于最新正式 tag、对应的 `vX.Y.Z` 尚不存在。产物身份由 `versionName`、`versionCode`、SourceRef commit 和 APK SHA-256 共同确定。
-- 稳定基线是最新正式 annotated tag，该 tag 精确指向稳定 APK 的 SourceRef；无法从源码重新生成的交付身份（交付文件名、`versionName`、`versionCode`、APK 大小与 SHA-256）写入 tag 注释。
+- `versionName` 是正式版本号 `X.Y.Z`（不带预发布后缀），显示在应用侧栏与「关于」页，并用于和公开仓库的正式发布对比是否有更新；装着预览版的设备版本不低于公开正式版，不会出现更新提醒。正式 tag 为 annotated `vX.Y.Z`；tag 不复用、不移动。`1.0.0` 之前的正式发布使用 `vcNNN` tag（编号即当时的 `versionCode`），保持原样，排序早于所有 `vX.Y.Z`。
+- 候选是制作中的 APK；交付后即为预览版，只私下安装，不建 tag、不公开发布。预览版不另起身份：`versionName` 取下一个正式版本号，同一版本号下的修订号 `rN` 跨多次预览连续递增，直到转为正式版。正式发布须单独授权，只把一个预览版转为正式版（见 [§3](#3-真机与发布收口)）。
+- `versionCode` 只增不减：每个交付的不同 APK 字节（包括同一版本号下的各个修订）都使用一个新的 `versionCode`，高于全部正式 tag 和此前交付过的 APK；转正沿用该预览版的字节与 `versionCode`。覆盖安装要求包名与签名一致，且 `versionCode` 不低于已安装版本。
+- Release 门禁检查 `versionName` 为 `X.Y.Z` 且新于最新正式 tag、对应的 `vX.Y.Z` 尚不存在，以及 `versionCode` 高于全部正式 tag；它不识别未打 tag 的预览版，修订之间的递增须对照上一个已交付 APK 的源码核对。产物身份由 `versionName`、`versionCode`、SourceRef commit 和 APK SHA-256 共同确定。
+- 稳定基线是最新正式 annotated tag，该 tag 精确指向稳定 APK 的 SourceRef；无法从源码重新生成的交付身份（交付文件名、`versionName`、`versionCode`、APK 大小与 SHA-256）写入 tag 注释。应用数据的升级起点是稳定基线及其后全部交付过的预览版；预览版不论是否经过专门的真机验收，写下的数据都与正式版同等保证可升级。
 
 ## 1. 构建前保护
 
@@ -137,9 +138,10 @@ yeyu.signing.keyPassword=<密码>
 - [ ] 只提交候选源码，不提交 APK、build、日志、密钥或本地配置。
 - [ ] 候选身份记录：文件名、包名、`versionName`、`versionCode`、`SourceRef`、大小、SHA-256、Release 结果、签名方案和证书核验。
 - [ ] 覆盖安装不得要求卸载、清数据、降级或换签名。卸载会删除 WebView 本地数据。
-- [ ] 真机验收通过后，先确认 `main` 已包含候选源码与必要测试修正，再创建 annotated `vX.Y.Z` tag，精确指向候选源码 commit（即 APK `SourceRef`），注释写入交付身份。
+- [ ] 预览收口：候选交付后（需要专门真机确认的变化已确认）确认 `main` 已包含候选源码与必要测试修正；不建 tag、不同步公开仓库、不发布 Release。
+- [ ] 正式发布（单独授权）：在要转正的预览版的 SourceRef 上创建 annotated `vX.Y.Z` tag，注释写入交付身份；公开 Release 只上传该预览版交付的那份 APK 字节。该字节已不可得或版本号需要变更时，重新出一个修订候选，真机确认后再转正。
 - [ ] 公开发布的 `vX.Y.Z` 源码与 APK 字节对应：在该 tag 的源码上运行 `pwsh -NoProfile -File tools/qa/verify_apk.ps1 -Apk <APK> -SourceRef <tag 指向的完整 commit>`，核对版本、原证书与全部 assets 逐字节一致。
 
 ## 4. 发布文件命名
 
-交付文件名包含 `versionName` 与修订号，例如 `夜欲-1.0.0-r1-<主题>.apk`；不同字节的包必须使用唯一修订号。公开 Release 附件命名为 `yeyu-<versionName>.apk`，只上传真机验收通过的那份字节。稳定交付身份以 tag 注释为准，不靠文件名区分候选与稳定版本。
+交付文件名包含 `versionName` 与修订号，例如 `夜欲-1.0.0-r1-<主题>.apk`；不同字节的包必须使用唯一修订号。公开 Release 附件命名为 `yeyu-<versionName>.apk`，只上传转正的那份预览版字节。稳定交付身份以 tag 注释为准，不靠文件名区分候选、预览与正式版本。

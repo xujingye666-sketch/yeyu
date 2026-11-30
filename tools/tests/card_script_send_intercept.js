@@ -4,7 +4,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, loadPlaywright, listenOnBrowserSafePort, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, loadPlaywright, listenOnBrowserSafePort} = require('./source');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -44,7 +44,7 @@ async function waitLibrary(page) {
   const server = createAssetServer(assets);
   const port = await listenOnBrowserSafePort(server);
   const origin = `http://127.0.0.1:${port}`;
-  const browser = await loadPlaywright().chromium.launch({headless: true, executablePath: resolveEdgeExecutable()});
+  const browser = await loadPlaywright().chromium.launch();
   const context = await browser.newContext({viewport: {width: 390, height: 844}, deviceScaleFactor: 1, hasTouch: true, isMobile: true});
   await context.route('https://code.jquery.com/jquery-3.7.1.min.js', route => route.fulfill({status: 200, contentType: 'application/javascript', body: 'window.jQuery=window.$=function(){return {val:function(){return "";}}};'}));
   const page = await context.newPage();

@@ -1330,21 +1330,22 @@ stscriptAddCommand({
       mode: 'new',
       _promptTemplateStscriptRunToken: typeof _qrTop === 'object' ? _qrTop : null,
     };
-    if (typeof generationTarget !== 'undefined') generationTarget = target;
-    if (typeof setGenerationState === 'function') setGenerationState('preparing');
-    try {
-      await doAPICall({
-        target: target,
-        interactive: true,
-        submittedMessage: (args && args.__submittedMessage) || null,
-        // Set when this script itself runs inside a post-commit tail; the drain then skips
-        // waiting for the task it is running in instead of fencing itself.
-        postCommitRun: stscriptPostCommitRun(args),
-      });
-      return '';
-    } finally {
-      if (typeof finishGeneration === 'function') finishGeneration(target);
-    }
+    return runGenerationEntry(
+      target,
+      sess,
+      async function () {
+        await doAPICall({
+          target: target,
+          interactive: true,
+          submittedMessage: (args && args.__submittedMessage) || null,
+          // Set when this script itself runs inside a post-commit tail; the drain then skips
+          // waiting for the task it is running in instead of fencing itself.
+          postCommitRun: stscriptPostCommitRun(args),
+        });
+        return '';
+      },
+      { bind: false }
+    );
   },
 });
 stscriptAddCommand({
@@ -1581,8 +1582,7 @@ stscriptAddCommand({
         msg.openingIndex = want;
         stscriptSess().openingIndex = want;
       }
-      if (Number(msg.seq) > 0 && typeof rollbackMemoryDependencies === 'function')
-        rollbackMemoryDependencies(stscriptChar().id, stscriptSess(), Number(msg.seq));
+      if (typeof rollbackMemoryDependencies === 'function') rollbackMemoryDependencies(stscriptChar().id, stscriptSess(), msg);
       if (typeof invalidateCacheContexts === 'function')
         invalidateCacheContexts(stscriptChar().id, idx, true, stscriptSess().id);
       await refreshMessageMutation(char, session, mutation);

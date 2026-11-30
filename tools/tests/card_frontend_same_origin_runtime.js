@@ -2,13 +2,13 @@
 'use strict';
 
 const assert=require('assert'),path=require('path');
-const {createAssetServer, loadPlaywright,listenOnBrowserSafePort,resolveEdgeExecutable} = require('./source');
+const {createAssetServer, loadPlaywright,listenOnBrowserSafePort} = require('./source');
 const {waitForAppReady}=require('./helpers/app-ready');
 const root=path.resolve(__dirname,'../..'),assets=path.join(root,'app/src/main/assets');
 
 (async()=>{
   const server=createAssetServer(assets),port=await listenOnBrowserSafePort(server),origin=`http://127.0.0.1:${port}`;
-  const browser=await loadPlaywright().chromium.launch({headless:true,executablePath:resolveEdgeExecutable()}),context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:1}),routes=[];
+  const browser=await loadPlaywright().chromium.launch(),context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:1}),routes=[];
   // CARD_FRONTEND_PREDEFINE_RESOURCES now serves showdown from this same local asset server rather than
   // jsdelivr; delaying it here keeps exercising the wait-for-slow-predefined-dependency ordering this test
   // checks (globals must not appear until every predefine/message resource, including a deliberately slow

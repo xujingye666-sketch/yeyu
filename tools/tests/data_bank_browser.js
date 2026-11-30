@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('assert'), fs = require('fs'), path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const fixture = require('../fixtures/data_bank_fixture');
 const {archive} = require('../fixtures/charx_fixture');
 const oracle = require('../fixtures/data_bank_oracle.json');
@@ -26,7 +26,7 @@ let browser, server;
   const loads = [];
   server = createAssetServer(assets, {cacheable: true, onRequest: request => loads.push(request.url)});
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({ executablePath: resolveEdgeExecutable(), headless: true });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage(), errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   const url = `http://127.0.0.1:${server.address().port}/`;

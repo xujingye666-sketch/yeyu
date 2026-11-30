@@ -1,32 +1,64 @@
-// Native protocols translate only at fetchCompatibleCompletion; callers keep OpenAI bodies/responses.
+// The protocol facts every consumer derives from. Native protocols translate only at fetchCompatibleCompletion;
+// callers keep OpenAI bodies/responses. A `fixedApiUrl` protocol accepts no address but its default one;
+// `toolAntiFilter` protocols offer the tool-description and tool-output anti-filter fields.
 const PROVIDER_PROTOCOLS = [
-  { key: 'openai', label: 'OpenAI 兼容', defaultApiUrl: '' },
-  { key: 'grok-subscription', label: 'Grok 订阅', defaultApiUrl: 'https://api.x.ai/v1' },
+  { key: 'openai', label: 'OpenAI 兼容', defaultApiUrl: '', toolAntiFilter: true },
+  { key: 'grok-subscription', label: 'Grok 订阅', defaultApiUrl: 'https://api.x.ai/v1', fixedApiUrl: true },
   {
     key: 'anthropic',
     label: 'Anthropic Messages',
     defaultApiUrl: 'https://api.anthropic.com/v1',
     versionSegment: 'v1',
+    native: true,
   },
   {
     key: 'gemini',
     label: 'Google Gemini',
     defaultApiUrl: 'https://generativelanguage.googleapis.com/v1beta',
     versionSegment: 'v1beta',
+    native: true,
+    toolAntiFilter: true,
   },
 ];
+function providerProtocolRow(protocol) {
+  return (
+    PROVIDER_PROTOCOLS.find(function (row) {
+      return row.key === protocol;
+    }) || null
+  );
+}
+// A stored protocol the table does not know is read as OpenAI compatible.
+function normalizeProviderProtocol(protocol) {
+  return providerProtocolRow(protocol) ? protocol : 'openai';
+}
+function providerProtocolIsNative(protocol) {
+  var row = providerProtocolRow(protocol);
+  return !!(row && row.native);
+}
+function providerProtocolFixedApiUrl(protocol) {
+  var row = providerProtocolRow(protocol);
+  return row && row.fixedApiUrl ? row.defaultApiUrl : '';
+}
+function providerProtocolDefaultApiUrl(protocol) {
+  var row = providerProtocolRow(protocol);
+  return (row && row.defaultApiUrl) || '';
+}
+function providerProtocolVersionSegment(protocol) {
+  var row = providerProtocolRow(protocol);
+  return (row && row.versionSegment) || '';
+}
+function providerSupportsToolAntiFilter(protocol) {
+  var row = providerProtocolRow(protocol);
+  return !!(row && row.toolAntiFilter);
+}
 // The base every native request, model listing and connectivity test is built on. Relay consoles show only
 // the bare origin, so a native address whose last path segment is not an API version gets the official one
 // appended (RisuAI does the same for custom Anthropic URLs); an existing version segment is kept as typed.
 function providerApiBase(protocol, apiUrl) {
-  var base = String(apiUrl || '')
-      .trim()
-      .replace(/[/]+$/, ''),
-    row = PROVIDER_PROTOCOLS.find(function (item) {
-      return item.key === protocol;
-    });
-  if (!row || !row.versionSegment || /[/]v[0-9]+[a-z]*$/i.test(base)) return base;
-  return base + '/' + row.versionSegment;
+  var base = normalizeApiBase(apiUrl),
+    segment = providerProtocolVersionSegment(protocol);
+  if (!segment || /[/]v[0-9]+[a-z]*$/i.test(base)) return base;
+  return base + '/' + segment;
 }
 // Checked 2026-09-25: https://platform.claude.com/docs/en/api/messages/create
 // max_tokens is required and, while thinking, caps thinking plus answer together. Application defaults for an
@@ -962,7 +994,7 @@ async function testProviderConnectivity(route, options) {
   } catch (error) {
     if (timedOut) {
       var timeoutError = new Error('连通性测试超时（' + timeoutMs / 1000 + ' 秒）');
-      timeoutError.interruptionReason = 'connection_timeout';
+      markGenerationInterruption(timeoutError, 'connection_timeout');
       throw timeoutError;
     }
     if (resp && !error.status) error.status = resp.status;

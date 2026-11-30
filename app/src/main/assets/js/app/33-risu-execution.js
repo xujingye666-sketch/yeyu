@@ -300,7 +300,7 @@ async function risuExecuteTransaction(char, session, options, action) {
     dirtyPersona = false,
     dirtyAuthorNote = false,
     authorNote = String((sourceSession.risu && sourceSession.risu.authorNote) || ''),
-    refreshRequested = false,
+    refreshRequest = '',
     pendingInput = null,
     characterCopy = options.preview ? structuredClone(sourceCharacter) : Object.assign({}, sourceCharacter),
     persona = getActivePersona(char.id) || {},
@@ -445,8 +445,7 @@ async function risuExecuteTransaction(char, session, options, action) {
       });
     },
     requestRefresh: function (reloadDisplay) {
-      refreshRequested = true;
-      if (reloadDisplay && !options.preview) _risuDisplayCache = new WeakMap();
+      refreshRequest = reloadDisplay ? 'reload' : refreshRequest || 'render';
     },
     diagnostic: function (error) {
       state.diagnostics.push(error);
@@ -488,7 +487,7 @@ async function risuExecuteTransaction(char, session, options, action) {
     },
     updateChatAt: function () {
       assertLive();
-      refreshRequested = true;
+      context.requestRefresh(false);
     },
     setInput: function (value) {
       assertLive();
@@ -653,13 +652,8 @@ async function risuExecuteTransaction(char, session, options, action) {
         );
       });
       var mutation = changedIndex < 0 ? createMutationJournal() : beginMessageMutation(char, session, null, ['risu']);
-      if (changedIndex >= 0) {
-        var changedSeq = sourceMessages.slice(changedIndex).reduce(function (earliest, message) {
-          return Number(message.seq) > 0 ? Math.min(earliest, Number(message.seq)) : earliest;
-        }, Infinity);
-        if (Number.isFinite(changedSeq)) rollbackMemoryDependencies(char.id, session, changedSeq);
+      if (changedIndex >= 0)
         invalidateCacheContexts(char.id, session.msgs.indexOf(sourceMessages[changedIndex]), true, session.id);
-      }
       mutation.capture(session, ['risu'], true);
       function captureSessionRisu() {
         session.risu = session.risu || {};
@@ -676,15 +670,20 @@ async function risuExecuteTransaction(char, session, options, action) {
       var opening = (session.msgs || []).filter(function (message) {
         return message.opening;
       });
-      var nextMessages = opening.concat(risuTransactionMessages(context, sourceMessages, session, mutation));
-      for (var messageIndex = 0; messageIndex < nextMessages.length; messageIndex++) {
-        if (session.msgs[messageIndex] === nextMessages[messageIndex]) continue;
-        var oldIndex = session.msgs.indexOf(nextMessages[messageIndex], messageIndex);
-        if (oldIndex >= 0) mutation.splice(session.msgs, oldIndex, 1);
-        mutation.splice(session.msgs, messageIndex, 0, [nextMessages[messageIndex]]);
-      }
-      if (session.msgs.length > nextMessages.length)
-        mutation.splice(session.msgs, nextMessages.length, session.msgs.length - nextMessages.length);
+      var rewriteMessages = function () {
+        var nextMessages = opening.concat(risuTransactionMessages(context, sourceMessages, session, mutation));
+        for (var messageIndex = 0; messageIndex < nextMessages.length; messageIndex++) {
+          if (session.msgs[messageIndex] === nextMessages[messageIndex]) continue;
+          var oldIndex = session.msgs.indexOf(nextMessages[messageIndex], messageIndex);
+          if (oldIndex >= 0) mutation.splice(session.msgs, oldIndex, 1);
+          mutation.splice(session.msgs, messageIndex, 0, [nextMessages[messageIndex]]);
+        }
+        if (session.msgs.length > nextMessages.length)
+          mutation.splice(session.msgs, nextMessages.length, session.msgs.length - nextMessages.length);
+      };
+      if (changedIndex >= 0)
+        rollbackMemoryAroundRewrite(char.id, session, sourceMessages.slice(changedIndex), rewriteMessages);
+      else rewriteMessages();
       if (state.changedVars.size || state.changedGlobals.size) {
         var writableRisu = captureSessionRisu();
         writeVariables(writableRisu, 'scriptstate', state.changedVars, state.vars, mutation);
@@ -744,7 +743,13 @@ async function risuExecuteTransaction(char, session, options, action) {
       $('user-input').value = pendingInput;
       $('user-input').dispatchEvent(new Event('input'));
     }
-    if (refreshRequested && getChar() === char && getActiveSession(char.id) === session) renderChat();
+    // A reload asked for during the transaction drops cached displays and repaints only once its writes are
+    // saved; a transaction that failed, stopped or was only previewed leaves the chat as it is. A transaction
+    // with save:false leaves the reload, repaint included, pending for its caller to apply after saving.
+    var reloadPending = refreshRequest === 'reload' && options.save === false;
+    if (reloadPending) context.displayReloadPending = true;
+    else if (refreshRequest === 'reload') risuDropDisplayCache();
+    if (refreshRequest && !reloadPending && getChar() === char && getActiveSession(char.id) === session) renderChat();
     if (context.emotionEffects)
       context.appliedEmotion = await risuApplyEmotionEffects(char, session, context.emotionEffects);
     return result;
@@ -1003,8 +1008,9 @@ async function risuPreparePrompt(char, session, rows, target, signal, options) {
     });
   });
 }
+const RISU_INLAY_TOKEN_PATTERN = new RegExp(YeyuRisuCBS.inlayTokenSource, 'g');
 function risuStripPromptInlays(content) {
-  return String(content).replace(/\{\{(inlay|inlayed|inlayeddata)::(.+?)\}\}/g, '');
+  return String(content).replace(RISU_INLAY_TOKEN_PATTERN, '');
 }
 async function risuPrepareRequest(char, session, messages, target, signal, options) {
   if (!isRisuCharacter(char)) return messages;
@@ -1017,6 +1023,11 @@ async function risuPrepareRequest(char, session, messages, target, signal, optio
     return result.requestState || messages;
   });
 }
+function risuDropDisplayCache() {
+  _risuDisplayCache = new WeakMap();
+}
+// The output transaction is saved with the reply by the generation commit, which also applies a display
+// reload the output asked for (target.risuDisplayReloadPending) once that save succeeds.
 async function risuCommitOutput(char, session, message, target, options) {
   if (!isRisuCharacter(char)) return;
   var undo, outputContext;
@@ -1054,6 +1065,7 @@ async function risuCommitOutput(char, session, message, target, options) {
     throw error;
   });
   if (target && outputContext && outputContext.appliedEmotion) target.risuOutputEmotionHandled = true;
+  if (target && outputContext && outputContext.displayReloadPending) target.risuDisplayReloadPending = true;
   return undo;
 }
 function risuMessageDisplaySource(text, message) {
@@ -1669,7 +1681,9 @@ async function risuPrimeDisplay(char, session, message, text, signal) {
   _risuDisplayPreviews.set(message, { state: state, source: source, text: display });
 }
 // The greeting picker must show what the conversation will show: the same CBS evaluation under the
-// conversation's current options, followed by the card's display regexes.
+// conversation's current options, followed by the card's display regexes. Like upstream, only the greeting
+// actually shown in the chat writes its display variables, so the picker evaluates each candidate as a preview
+// and leaves every conversation as it was.
 async function risuGreetingDisplayText(char, session, text, openingIndex) {
   var raw = String(text == null ? '' : text);
   if (!isRisuCharacter(char) || !session) return Promise.resolve(raw);
@@ -1680,7 +1694,7 @@ async function risuGreetingDisplayText(char, session, text, openingIndex) {
     },
     sources = risuCardSources(char);
   if (!sources.regex.length && !sources.triggers.length) return risuRenderCBSInWorker(raw, char, session, options);
-  return risuWithExecution(char, session, { readOnly: true, displayVars: true }, function (context) {
+  return risuWithExecution(char, session, { readOnly: true, displayVars: true, preview: true }, function (context) {
     return risuProcessScriptContext(context, raw, 'editdisplay', options);
   })
     .then(function (result) {
@@ -1726,23 +1740,29 @@ async function runRisuCardAction(action, triggerId) {
   var char = getChar(),
     session = char && getActiveSession(char.id);
   if (!char || !session || !isRisuCharacter(char) || _generationState !== 'idle') return false;
-  var target = bindGenerationTargetOwnership({ charId: char.id, sessionId: session.id, mode: 'new' }, session);
-  generationTarget = target;
-  var triggerEntry = triggerId == null ? null : { value: triggerId };
+  var target = { charId: char.id, sessionId: session.id, mode: 'new' },
+    triggerEntry = triggerId == null ? null : { value: triggerId };
   if (triggerEntry) _risuTriggerIds.set(session, triggerEntry);
-  setGenerationState('preparing');
   try {
-    var result = await risuWithExecution(char, session, { target: target, signal: abortController.signal }, action);
-    renderChat();
-    if (result.sendAIprompt) {
-      await doAPICall({ target: target });
-    }
-    return true;
-  } catch (error) {
-    risuScriptError(error);
-    return false;
+    return await runGenerationEntry(
+      target,
+      session,
+      async function () {
+        var result = await risuWithExecution(char, session, { target: target, signal: abortController.signal }, action);
+        renderChat();
+        if (result.sendAIprompt) {
+          await doAPICall({ target: target });
+        }
+        return true;
+      },
+      {
+        failed: function (error) {
+          risuScriptError(error);
+          return false;
+        },
+      }
+    );
   } finally {
-    finishGeneration(target);
     if (triggerEntry)
       setTimeout(function () {
         if (_risuTriggerIds.get(session) === triggerEntry) _risuTriggerIds.delete(session);
@@ -1799,8 +1819,12 @@ async function risuSendWithinExecution(context) {
       });
     });
   session = risuExecutionSessionView(context);
+  // The other side effects of a top-level send stay off. The prompt's variable writes, such as the lorebook's
+  // keep/don't-activate flags, land in this transaction: the next nested send reads them, and they are saved or
+  // undone with it.
   var built = await buildMessages(context.characterSnapshot, rows, session, {
     commit: false,
+    risuTransactionState: context.state,
     risuSystemPrompts: start.additionalSystemPrompt,
     signal: context.controller.signal,
   });
@@ -2351,7 +2375,7 @@ async function risuLuaMultimodalRowsWithImages(context, rows, signal, imageAsset
   // 先找出要转成多模态 part 的 inlay，只读入这些图片。
   var plans = rows.map(function (row) {
       var ids = [],
-        text = row.content.replace(/\{\{(inlay|inlayed|inlayeddata)::(.+?)\}\}/g, function (_all, type, id) {
+        text = row.content.replace(RISU_INLAY_TOKEN_PATTERN, function (_all, type, id) {
           if (row.role !== 'assistant' || type === 'inlayeddata') ids.push(id);
           return '';
         });

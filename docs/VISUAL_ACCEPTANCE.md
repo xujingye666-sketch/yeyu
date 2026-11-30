@@ -36,6 +36,6 @@ node tools/probes/read_phone_visual_profile.js
 
 立绘展示验收：`node tools/probes/expression_stage_visual.js <含标准 emotion 的角色卡.png>`。只读解析图片，不运行卡片脚本或模型；按一加 13 参数采集普通/VN 舞台、换图与隐藏过渡、减少动态效果、键盘/iframe 避让及跨会话清图，结果在 `.tmp/expression-stage-visual/oneplus13-pjz110/`。
 
-浏览器动效演示：`node tools/probes/ui_workflows_visual.js - vivid --motion-preview`，输出 `.tmp/ui-motion-preview/oneplus13-pjz110/vivid/motion-preview.mp4` 与 `timeline.json`。使用本机已有 FFmpeg（通过 PATH 或 `FFMPEG_PATH` 定位）编码 Edge 采集帧，30 fps 是视频编码设置，不能用于判断实际手机帧率；输入焦点没有真实 Android 键盘。
+浏览器动效演示：`node tools/probes/ui_workflows_visual.js - vivid --motion-preview`，输出 `.tmp/ui-motion-preview/oneplus13-pjz110/vivid/motion-preview.mp4` 与 `timeline.json`。使用本机已有 FFmpeg（通过 PATH 或 `FFMPEG_PATH` 定位）编码浏览器采集帧，30 fps 是视频编码设置，不能用于判断实际手机帧率；输入焦点没有真实 Android 键盘。
 
 检查顶部/底部安全区、文字与按钮密度、可见内容量、入口和弹窗，最后在手机同一显示设置下核对。

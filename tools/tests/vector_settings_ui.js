@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -14,7 +14,7 @@ let server;
 (async () => {
   server = createAssetServer(assetsRoot);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page);
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, {waitUntil: 'load'});
@@ -118,6 +118,84 @@ let server;
       throw new Error('重新启用纯向量条目时必须保留条目身份并清空关键词');
     }
   });
+  // A blank embedding model is stored, shown and kept blank and marked unconfigured; saving other settings
+  // does not fill it in.
+  const blankModel = await page.evaluate(async () => {
+    openModal('settings-modal');
+    $('s-embedding-model').value = '';
+    await saveSettings();
+    closeModal('settings-modal');
+    openModal('settings-modal');
+    const shown = {value: $('s-embedding-model').value, placeholder: $('s-embedding-model').placeholder};
+    $('s-embedding-dimensions').value = '512';
+    await saveSettings();
+    return {stored: D.settings.embeddingModel, shown, afterOtherSave: D.settings.embeddingModel};
+  });
+  assert.strictEqual(blankModel.stored, '');
+  assert.strictEqual(blankModel.shown.value, '', '留空的嵌入模型须显示为空');
+  assert.ok(blankModel.shown.placeholder.includes('未配置'), '留空的嵌入模型须标明未配置');
+  assert.strictEqual(blankModel.afterOtherSave, '', '保存别的设置不得把留空的嵌入模型改写');
+
+  // Model detections that overlap, or run while a route's provider changes, each land on the open draft and are saved.
+  const detections = await page.evaluate(async () => {
+    closeModal('settings-modal');
+    D.settings.providers = [
+      {id: 'detect-a', name: '检测甲', protocol: 'openai', apiUrl: 'https://detect-a.example.test/v1', apiKey: 'synthetic-a', model: ''},
+      {id: 'detect-b', name: '检测乙', protocol: 'openai', apiUrl: 'https://detect-b.example.test/v1', apiKey: 'synthetic-b', model: ''},
+    ];
+    D.settings.activeProviderId = 'detect-a';
+    const [routeA, routeB] = MODEL_ROUTE_DEFINITIONS.filter(def => def.key !== 'chat').map(def => def.key);
+    D.settings.modelPresets = [{id: 'detect-routes', name: '检测路由', routes: {[routeA]: {providerId: 'detect-a'}, [routeB]: {providerId: 'detect-b'}}}];
+    D.settings.activeModelPresetId = 'detect-routes';
+    await saveData('meta', {urgent: true});
+    const gates = {}, realFetch = window.fetch;
+    window.fetch = (url, options) => {
+      const host = new URL(String(url)).hostname;
+      if (!host.endsWith('.example.test')) return realFetch(url, options);
+      return new Promise(resolve => { gates[host] = resolve; });
+    };
+    const answer = (host, ids) => gates[host](new Response(JSON.stringify({data: ids.map(id => ({id}))}), {status: 200}));
+    const until = check => new Promise(resolve => { const tick = () => check() ? resolve() : setTimeout(tick, 10); tick(); });
+    try {
+      openModal('settings-modal');
+      switchSettingsTab('routes', document.querySelector('#settings-modal .settings-tabs button[onclick="switchSettingsTab(\'routes\',this)"]'));
+      const first = detectRouteModels(routeA), second = detectRouteModels(routeB);
+      await until(() => gates['detect-a.example.test'] && gates['detect-b.example.test']);
+      answer('detect-b.example.test', ['model-b']);
+      await second;
+      answer('detect-a.example.test', ['model-a']);
+      await first;
+      const draftModels = id => providerFormSettings().providers.find(row => row.id === id).models;
+      const overlapping = {a: draftModels('detect-a'), b: draftModels('detect-b'),
+        routeOptions: Array.from($('s-route-' + routeA + '-model').options).map(option => option.value).filter(Boolean)};
+      delete gates['detect-a.example.test'];
+      const main = detectApiModels();
+      await until(() => gates['detect-a.example.test']);
+      $('s-route-' + routeB + '-provider').value = 'detect-a';
+      changeRouteProvider(routeB);
+      answer('detect-a.example.test', ['model-a', 'model-a2']);
+      await main;
+      const duringRouteChange = draftModels('detect-a');
+      await saveSettings();
+      const saved = D.settings.providers.map(row => [row.id, row.models]);
+      // A detection that asked the old address does not land once the provider points elsewhere.
+      delete gates['detect-a.example.test'];
+      const late = detectRouteModels(routeA);
+      await until(() => gates['detect-a.example.test']);
+      $('s-api-url').value = 'https://detect-a-moved.example.test/v1';
+      answer('detect-a.example.test', ['stale-model']);
+      await late;
+      const stale = {models: draftModels('detect-a'), status: $('s-route-' + routeA + '-status').className.includes('err')};
+      return {overlapping, duringRouteChange, saved, stale};
+    } finally {
+      window.fetch = realFetch;
+    }
+  });
+  assert.deepStrictEqual(detections.overlapping, {a: ['model-a'], b: ['model-b'], routeOptions: ['model-a']}, '先发起、后完成的检测结果须落在当前草稿');
+  assert.deepStrictEqual(detections.duringRouteChange, ['model-a', 'model-a2'], '检测期间改路由选择不得丢掉检测结果');
+  assert.deepStrictEqual(detections.saved, [['detect-a', ['model-a', 'model-a2']], ['detect-b', ['model-b']]], '检测到的模型须能保存');
+  assert.deepStrictEqual(detections.stale, {models: ['model-a', 'model-a2'], status: true}, '问旧地址的检测结果不得覆盖已改地址的供应商');
+
   assert.deepStrictEqual(pageErrors, []);
   assert.deepStrictEqual(consoleErrors, []);
   console.log('vector settings and worldbook edits preserve saved values');

@@ -57,7 +57,7 @@ IndexedDB schema v4 固定八个 Store：`app_meta`、`characters`、`personas`�
 
 raw 消费与编排见 [57-preset-manager.js](../app/src/main/assets/js/app/57-preset-manager.js)，格式判据采用 [ST 固定参考](SILLYTAVERN_REFERENCE.md#语义复现入口)。
 
-- 完整 ST raw JSON 原样保存，不做认识字段的白名单裁剪。活动 raw 由 `chatCompletionPresetInUse` 唯一持有，具名身份与 raw 是否存在是两个问题；名称为空仍可持有 raw。活动 raw 为空时每次从当前受保护默认生成，随版本更新；此时预设变量、正则和脚本树只写 `chatCompletionPresetDefaultExtensions`，不凭一次脚本写入冻结默认编排或创建具名预设。活动 raw 存在时写回它；具名副本和已开草稿同步，不能建立第二套模型。
+- 完整 ST raw JSON 原样保存，不做认识字段的白名单裁剪。活动 raw 由 `chatCompletionPresetInUse` 唯一持有，具名身份与 raw 是否存在是两个问题；名称为空仍可持有 raw。活动 raw 为空时每次从当前受保护默认生成，随版本更新；此时预设变量、正则和脚本树只写 `chatCompletionPresetDefaultExtensions`，不凭一次脚本写入冻结默认编排或创建具名预设。活动 raw 存在时写回它；具名副本和已开草稿同步，不能建立第二套模型。脚本写入同 TavernHelper 不发预设切换事件。切换运行期间的任何脚本写入（不限于切换自身事件及其启动的脚本）都立即作用于当时使用的预设；只有切换已排队、尚未开始运行时，写入才排在它之后，落到切换完成后使用的预设。
 - 出站顺序/启停以 `character_id=100001` 行为准，不合并或回落 `100000`。导入缺行时补 ST 默认顺序并披露，原行、孤儿引用、未知 marker/utility、顶层键和 `extensions` 保留；未消费项不出站并披露。
 - 条目按类型处理，中文显示不改 name。新建为空白 ST 骨架，复制整份 raw；已存默认副本不随版本迁移。采样/思考/供应商字段只保真，参数取设置；未操作开关不重写类型限制。
 - 管理器使用独立草稿，“完成”只改草稿，底部“保存”才切换运行态；取消丢弃。变化比较保留数组顺序、缺失/null 差异，忽略对象键顺序与仅 CRLF/LF 的差异。条目只写实际改动的字段。切换或保存失败只撤销本次设置/条目，不能用整包聊天快照覆盖并发消息。
@@ -75,13 +75,13 @@ raw 消费与编排见 [57-preset-manager.js](../app/src/main/assets/js/app/57-p
 
 `/sys` 是正式 Prompt 消息；内部注释/回退排除。`/imagine` system 图不进 Prompt、记忆、搜索或正则深度，无候选；摘要不能静默删它。
 
-ST 历史写宏只执行新写部分一次，pending 标记与变量同事务；续写只标新增，历史重读/重启/预算预估不重放，原文不改。读宏仍动态展开。global 宏与 STScript 共用全局变量；不新增固定 ST 未有的具名 tempvar 宏族。
+ST 历史写宏只执行新写部分一次，pending 标记与变量同事务；续写只标新增，历史重读/重启/预算预估不重放，原文不改。Prompt 自身各段（预设槽、角色卡系统提示与发送后指令、示例、注入）的写宏每次实发只生效一次，只为扫描或预算的求值在丢弃的变量副本上进行（读得到本段及之前同样参与扫描的注入的写入），预览不写。读宏仍动态展开。global 宏与 STScript 共用全局变量；不新增固定 ST 未有的具名 tempvar 宏族。
 
 转盘保存原 `document` 与一份当前 `progress`，计算使用规范化副本，不改导入的未知字段。配色只存本地记录、不回写 document；新方案得到颜色后才创建，重试/取消不留半记录，旧记录不触发模型重新配色。每次确认先本机结算并保存；人物志生成只驻内存，完整新稿成功才替换旧稿，重试不重复抽取。格式和状态机查 [wheel-scheme-engine.js](../app/src/main/assets/js/core/wheel-scheme-engine.js)，配色产品约定见 [DESIGN.md](../DESIGN.md)。
 
 ### 2.3 设置与任务路由
 
-设置规范化与字段查 [05-runtime.js](../app/src/main/assets/js/app/05-runtime.js)，请求参数查 [06-provider-protocols.js](../app/src/main/assets/js/app/06-provider-protocols.js)、[70-api.js](../app/src/main/assets/js/app/70-api.js)。凭据只属于本机设置，未知主字段保留；供应商拒绝参数不产生持久化修正。
+设置规范化与默认值查 [05-runtime.js](../app/src/main/assets/js/app/05-runtime.js) 的 `defaults()`，设置页字段的显示、保存与恢复默认查 [20-prompt-memory-settings.js](../app/src/main/assets/js/app/20-prompt-memory-settings.js) 的登记表（加载后数据规范化与部分设置写入另见 [10-ui-core.js](../app/src/main/assets/js/app/10-ui-core.js)、[20-prompt-memory-settings.js](../app/src/main/assets/js/app/20-prompt-memory-settings.js)、[66-stscript-prompts.js](../app/src/main/assets/js/app/66-stscript-prompts.js)），请求参数查 [06-provider-protocols.js](../app/src/main/assets/js/app/06-provider-protocols.js)、[70-api.js](../app/src/main/assets/js/app/70-api.js)。凭据只属于本机设置，未知主字段保留；供应商拒绝参数不产生持久化修正。
 
 供应商地址保存原值，版本段等规范化只改请求副本。Grok 同机共用账号、固定官方地址，不用自填 Key；登录/续期/退出立即保存，不受表单取消影响，退出删凭据并停止请求；脱敏见 [§2.1.4](#214-聊天补全预设)。
 
@@ -91,7 +91,7 @@ ST 历史写宏只执行新写部分一次，pending 标记与变量同事务；
 
 路由缺失/inherit 跟随普通设置；代拟全未配置时沿用主对话含连接档，配置后按一般路由回落；未知路由保留。预设内嵌任务默认关闭，定义留 raw，运行态不落库。已启用的角色载入任务在恢复当前角色或切换角色、会话身份稳定后执行；同次载入不重复执行，离开角色取消所属任务。包含生成操作的任务会使用已配置模型。
 
-设置页面供应商、密钥、路由、标签模板、命名系统提示词和图片来源共用草稿，保存才落盘，取消/回聊天丢弃；途经预设/记忆页回设置保留。请求及别页保存只读已保存配置；STScript 直接保存的实际差异合入草稿，不覆盖其他未保存字段。作者注由 settings 唯一持有，管理器随底部保存提交。
+设置页面供应商、密钥、路由、标签模板和图片来源共用草稿，保存才落盘，取消/回聊天丢弃；途经预设/记忆页回设置保留。请求及别页保存只读已保存配置；STScript 直接保存的实际差异合入草稿，不覆盖其他未保存字段。命名系统提示词与作者注由 settings 持有，在预设管理器草稿中编辑并随底部保存提交。
 
 **输出/进入量上限的 0 和留空均表示不限**，默认 0。OpenAI/Gemini 不发送输出限制；Anthropic 必填 max_tokens 的协议补值与思考预算下限属于传输实现，用户正数照用。普通回复、文风检查、人物志、记忆/回归结构化请求各有独立上限，人物志忽略普通上限；命令显式长度按命令自身语义。世界书固定正数上限与有效比例预算同时存在时取较小值，比例只有上下文上限与比例都正数才生效；Risu 卡 token budget 缺省/0 也不限，是避免整书静默失效的有意上游差异。辅助记忆预算 0 表示带入全部重排结果。
 
@@ -126,9 +126,9 @@ Quick Reply 导入只入库不绑定，角色绑定不写卡，会话绑定随�
 
 消息、候选与事务入口见 [81-message-transactions.js](../app/src/main/assets/js/app/81-message-transactions.js)、[68-generation-commit.js](../app/src/main/assets/js/app/68-generation-commit.js)、[74-host-write-contract.js](../app/src/main/assets/js/app/74-host-write-contract.js)。
 
-- `content` 保存完整收到的原文，思考独立保存。显示、翻译、Prompt、记忆各自派生，隐藏、清洗、乱码猜测不能回写。主聊天请求只剥离较早 user 消息中的【…】回合参数，最新 user 与辅助上下文保留；预算按剥离后的文本计，剥离后无文本且无图片的历史不占预算。续写直接拼接完整前半段和新原文，不裁边缘空白或整理控制标签；一级撤销只保留上次前半段。
+- `content` 保存完整收到的原文，思考独立保存。显示、翻译、Prompt、记忆各自派生，隐藏、清洗、乱码猜测不能回写。主聊天请求只剥离较早 user 消息中的【…】回合参数，最新 user 与辅助上下文保留；预算按剥离后的文本计，剥离后无文本且无图片的历史不占预算。手动续写原样拼接完整前半段和新原文，不裁边缘空白或整理控制标签，一级撤销只保留上次前半段。流式续写预览和截断后的自动补写根据前半段是否断在句中或留有未闭合块，决定正文直接相接还是另起一段。剧情目标块优先取新内容里的版本，缺失时沿用旧版本。
 - 翻译的 `original_content` 只存首次翻译前完整正文，失败/截断/取消不能覆盖；候选/开场切换、再生与续写先还原原文再丢翻译标记。Risu 只翻译当前可见分支，其他分支与条件标记逐字保留，再译取原文对应段，恢复仍回完整原文。成对宏整体保护，含自然语言的 random 宏及 code/func 体不送翻译，是既定取舍。
-- 译文新增内部占位符残留、或宏/隐藏触发串/自然语言围栏的占位符未归位必须拒绝写回并保留原文；原文字面同种同编号 token 按数量豁免。媒体/HTML/URL 占位缺失沿用补到段尾。占位处理查 [10-ui-core.js](../app/src/main/assets/js/app/10-ui-core.js)。
+- 译文新增内部占位符残留、或宏/隐藏触发串/自然语言围栏的占位符未归位必须拒绝写回并保留原文；原文字面同种同编号 token 按数量豁免。媒体/HTML/URL 占位缺失沿用补到段尾。占位格式、还原与残留检测查 [pure.js](../app/src/main/assets/js/core/pure.js)。
 - 会话创建时独占当时开场 swipes，后改角色卡只影响新会话；空白开场保留位置，已有 openingIndex 不重算。只有正文仍对应角色卡开场的候选才补媒体。ST/Risu greeting decorator 按各自卡内位置，不按过滤后数组猜下标。
 - `seq` 单调分配、不复用，记忆证据和分支边界引用它；显示/Prompt 顺序由数组位置决定，不要求 seq 排序。既有唯一正 seq 不改，同号保留首条，新消息及缺号/后续重复项分配高于既有上限的身份，重复规范化稳定。生成、异步编辑和删除以 seq/对象/候选身份定位，正文相同不能代替身份；目标移除或已非助手消息拒绝提交。
 - 思考、生成元数据和夜欲图片均归候选：活动候选在消息级，其余各自在 `swipeReasoning/swipeGenerationMeta/swipeImages`；切换/增删一起对账，隐藏追加不污染当前显示。新候选从空图开始。旧多候选消息缺分格时，思考/元数据只读归末尾候选；开场白或末尾为隐藏草稿、addswipe 时归当前候选。消息级图片始终归当前候选，不用旧思考规则推断；首次改动才落实分格，不批量迁移。
@@ -172,13 +172,13 @@ Data URL 可作为表单输入，写库转 Blob + 引用/签名，展示用按�
 草稿在 app_meta 的 stream_draft_v1 键存完整未提交原文，绑定角色/会话/目标模式/seq/hash；不占正式 seq，不进正式消息、记忆、世界书、用量、翻译或 API，不恢复连接。限额/节流/校验查 [64-stream-drafts.js](../app/src/main/assets/js/app/64-stream-drafts.js)。
 
 - 限额只阻止新建保护记录，提示后生成照常；读不出的记录原样保留，明确确认“清除”后才按键删除。后台落盘失败不能向原生报告可暂停，前台提示原因。删角色/会话与所属草稿同事务。
-- 一次生成只写自己 epoch 认领的草稿，基础被宿主改动不把在途草稿提前作废。正式提交冻结并排空 checkpoint，消息/候选与删除草稿同事务，以 sourceDraftId 或 seq/hash 防重复；失败可重试，后台写入不能复活已提交草稿。
+- 一次生成只写自己 epoch 认领的草稿，基础被宿主改动不把在途草稿提前作废。正式提交冻结并排空 checkpoint，消息/候选与删除草稿同事务，以 sourceDraftId 或 seq/hash 防重复；冻结紧挨保存，保存前任何失败都解冻草稿，可继续写入与重试，后台写入不能复活已提交草稿。
 - 启动先删已提交/确已无所属角色会话的草稿，再按各自目标自动保存；不依据旧失效原因判断归属。基础变化且对应回复仍在时，追加末尾未显示候选，保留当前内容、候选、翻译与派生，未完成仅属于该候选；续写接对应回复当前原文，无对应回复才新建。过期或数量清理在自动保存后进行，失败草稿不删除也不计上限，恢复卡提示自动保存失败的原因；基础未变的过期草稿不因期限删除。
 - 丢弃先作废排队写入、等待在途完成再删记录/索引，失败恢复并提示，不能留下继续写入的孤儿。中断正文正式保存后成为带未完成标记的普通助手消息，可手动续写。只读恢复期另受 [§3](#3-持久化三态与恢复) 约束。
 
 ## 8. 导入与未知字段
 
-只提供外界角色卡（JSON/PNG/CHARX）、世界书、预设、转盘方案、Quick Reply 和 Data Bank 附件导入；**不提供整库还原或聊天导入**。解析/校验后用户确认并一次提交，读取能力取决于设备实际资源，不设置人为业务大小门槛；失败报真实原因且不留半成品。格式优先级与容器算法查 [30-card-import.js](../app/src/main/assets/js/app/30-card-import.js)、[52-worldbook-import.js](../app/src/main/assets/js/app/52-worldbook-import.js)。
+只提供外界角色卡（JSON/PNG/CHARX）、世界书、预设、转盘方案、Quick Reply 和 Data Bank 附件导入；**不提供整库还原或聊天导入**。角色卡与世界书界面导入经解析/校验与预览确认后一次提交，其余入口与卡片脚本 `importRawCharacter` 直接校验并原子提交；读取能力取决于设备实际资源，不设置人为业务大小门槛，失败报真实原因且不留半成品。格式优先级与容器算法查 [30-card-import.js](../app/src/main/assets/js/app/30-card-import.js)、[52-worldbook-import.js](../app/src/main/assets/js/app/52-worldbook-import.js)。
 
 CHARX/EPUB 共用 [charx.js](../app/src/main/assets/js/core/charx.js) 容器边界：支持 Store/Deflate 与 ZIP64；拒绝加密、分卷、其他压缩方法、未标 UTF-8 的非 ASCII 文件名、非法 UTF-8，以及目录/长度/CRC 损坏。空路径或真正上溯出根的条目跳过，不影响其他合法条目；`..notes.txt` 这样的文件名保留。文件名须按 UTF-8 重新打包，不猜测其他编码；解压按实际输出积累，不按不可信声明预分配。
 
@@ -206,6 +206,6 @@ componentImportMode 仅 full/basic：两者都保留全部原始材料；basic �
 
 ## 10. 维护基线
 
-稳定基线身份见[版本身份](RELEASE_CHECKLIST.md#版本身份)；它也是唯一支持的应用数据升级起点，不登记更早数据迁移。新数据库只建 §1 八 Store，历史 Store 不读/不扫，也不因整理物理删除或升 schema。已知退役字段加载规范化移除，正常保存不再写，启动不为清理单独保存。
+支持的应用数据升级起点是稳定基线及其后交付过的预览版（身份见[版本身份](RELEASE_CHECKLIST.md#版本身份)），不论预览版是否经过专门验收；不登记更早数据迁移；已进入交付过的预览版的 schema、memory 外部格式与持久化字段视同已发布。新数据库只建 §1 八 Store，历史 Store 不读/不扫，也不因整理物理删除或升 schema。已知退役字段加载规范化移除，正常保存不再写，启动不为清理单独保存。
 
 新字段优先可选并有安全缺省，重复规范化稳定。派生数据可重建，原始主数据不可借此删除；改变 schema 或 memory 外部格式属于档 C 改动，须事先明确基线、目标与验收差异。

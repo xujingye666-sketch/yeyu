@@ -8,8 +8,7 @@ const STREAM_DRAFT_VERSION = 1,
   STREAM_DRAFT_RETENTION_MS = 14 * 24 * 60 * 60 * 1000,
   // swipe 与 regenerate 一样写回原助手消息，只是总是新增一个候选。
   STREAM_DRAFT_TARGET_MODES = ['new', 'continue', 'regenerate', 'swipe'],
-  // 草稿的停止原因按「该怎么告诉读者」分组：连接断了、应用离开前台、对话基础变了。
-  STREAM_DRAFT_NETWORK_REASONS = ['network_error', 'network_offline', 'network_interrupted', 'connection_timeout'],
+  // Draft-only stop reasons group background and conversation changes.
   STREAM_DRAFT_SUSPEND_REASONS = ['visibility_hidden', 'pagehide', 'native_pause', 'native_stop', 'native_destroy'],
   STREAM_DRAFT_BACKGROUND_REASONS = STREAM_DRAFT_SUSPEND_REASONS.concat(['lifecycle', 'suspended']),
   STREAM_DRAFT_CONTEXT_REASONS = ['base_changed', 'target_missing', 'target_changed', 'branch_switched', 'stale'];
@@ -442,8 +441,9 @@ function checkpointStreamDraft(target, session, text, options) {
 }
 // 生命周期与传输层给出的停止原因决定草稿落成什么状态。
 function streamDraftStateForReason(reason) {
-  if (reason === 'user_cancelled') return 'cancelled';
-  if (reason === 'provider_error' || STREAM_DRAFT_NETWORK_REASONS.includes(reason)) return 'network_error';
+  var interruption = generationInterruptionKind(reason);
+  if (interruption && interruption.draftState) return interruption.draftState;
+  if (reason === 'network_error') return 'network_error';
   return STREAM_DRAFT_SUSPEND_REASONS.includes(reason) ? 'suspended' : 'streaming';
 }
 async function flushActiveStreamDraft(reason) {
@@ -592,24 +592,47 @@ function holdStreamDraftsForRemoval(charId, sessionIds) {
     },
   };
 }
-async function prepareStreamDraftCommit(draftId, reply) {
-  var draft = findStreamDraft(draftId);
-  if (!draft || !reply) return;
-  draft._committing = true;
-  draft.committedMessageHash = streamDraftHash(String(reply.content || ''));
-  draft.committedTargetSeq = Math.max(0, Number(reply.seq) || 0);
-  draft.updatedAt = Date.now();
-  draft.lastSavedAt = draft.updatedAt;
-  draft.lastSavedChars = streamDraftVisibleCount(draft.text);
-  await queueStreamDraftWrite(draft);
+// Handing a streamed draft over to the reply it became. Both commit paths go through these, so the
+// draft's committing state never leaves this module:
+// - streamDraftSourceMeta records the source draft on the reply's generation metadata;
+// - saveStreamDraftHandoff marks the draft committing (live checkpoints stop writing it) and stores the
+//   committed hash, so recovery can tell the draft is already in the reply, then saves the partitions
+//   with the draft deleted in the same batch. Marking comes right before the save, so a failure in
+//   between cannot leave the draft marked; a failed save releases it, and it can be written and
+//   recovered again. A failed marking write is only logged: the reply is still worth saving;
+// - the caller removes the draft from memory (removeStreamDraftInMemory) once the reply is published.
+function streamDraftSourceMeta(generationMeta, draftId) {
+  return draftId ? Object.assign({}, generationMeta, { sourceDraftId: draftId }) : generationMeta;
+}
+async function saveStreamDraftHandoff(draftId, reply, partitions) {
+  var draft = draftId && reply ? findStreamDraft(draftId) : null;
+  try {
+    if (draft) {
+      draft._committing = true;
+      draft.committedMessageHash = streamDraftHash(String(reply.content || ''));
+      draft.committedTargetSeq = Math.max(0, Number(reply.seq) || 0);
+      draft.updatedAt = Date.now();
+      draft.lastSavedAt = draft.updatedAt;
+      draft.lastSavedChars = streamDraftVisibleCount(draft.text);
+      try {
+        await queueStreamDraftWrite(draft);
+      } catch (error) {
+        console.warn('流式草稿提交准备失败', error);
+      }
+    }
+    await saveData(partitions, { urgent: true, clearStreamDraftIds: draftId ? [draftId] : [] });
+  } catch (error) {
+    if (draft) delete draft._committing;
+    throw error;
+  }
 }
 function streamDraftConflictLabel(reason) {
   reason = String(reason || '');
   if (STREAM_DRAFT_CONTEXT_REASONS.includes(reason)) return '对话内容已变化';
   if (reason === 'character_missing' || reason === 'session_missing') return '角色或对话已不存在';
   if (reason === 'expired' || reason === 'corrupt') return '草稿已失效';
-  if (STREAM_DRAFT_NETWORK_REASONS.includes(reason)) return '网络连接中断';
   if (reason === 'provider_error') return '模型服务中断';
+  if (streamDraftStateForReason(reason) === 'network_error') return '网络连接中断';
   if (reason === 'user_cancelled' || reason === 'cancelled') return '已由你停止';
   if (STREAM_DRAFT_BACKGROUND_REASONS.includes(reason)) return '应用离开前台';
   if (reason === 'streaming') return '正在保存';
@@ -918,7 +941,7 @@ function generationInterruption(value, source) {
     status = Math.floor(Number(value.status) || 0);
     detail = String(value.detail || '');
   }
-  if (GENERATION_INTERRUPTION_KINDS.indexOf(kind) < 0) return null;
+  if (!generationInterruptionPersisted(kind)) return null;
   var result = { kind: kind };
   detail = detail
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')

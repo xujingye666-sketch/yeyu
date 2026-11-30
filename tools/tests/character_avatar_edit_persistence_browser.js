@@ -5,7 +5,7 @@
 // through media cleanup and a reload.
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 
 const PIXEL_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -14,7 +14,7 @@ let browser, server;
 (async () => {
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
   const port = await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await (await browser.newContext()).newPage();
   page.setDefaultTimeout(20000);
   const open = async () => {

@@ -1259,28 +1259,3 @@ function resolveCardPromptTemplate(original, override) {
     })
     .trim();
 }
-function buildPrompt(char, msgs, userMsg, macroState, disabledUiPrompts, renderMacros) {
-  const persona = (macroState && macroState.personaOverride) || getActivePersona(char && char.id);
-  const userName = persona?.name || '用户';
-  const userDesc = persona?.desc || '';
-
-  var disabled = disabledUiPrompts && typeof disabledUiPrompts.has === 'function' ? disabledUiPrompts : new Set();
-  var raw = typeof activeCompletionPresetRaw === 'function' ? activeCompletionPresetRaw() : null,
-    main =
-      raw && Array.isArray(raw.prompts)
-        ? raw.prompts.find(function (prompt) {
-            return String((prompt && prompt.identifier) || '') === 'main';
-          })
-        : null;
-  let sys = resolveCardPromptTemplate(
-    disabled.has('system_prompt') ? '' : String((main && main.content) || ''),
-    char.system_prompt
-  );
-  sys = sys.replace(/\{\{persona\}\}/g, userDesc);
-  sys = sys.replace(/\{\{scenario\}\}/g, char.scenario || '');
-  sys = sys.replace(/\{\{description\}\}/g, char.description || '');
-  sys = sys.replace(/\{\{personality\}\}/g, char.personality || '');
-  return typeof renderMacros === 'function'
-    ? renderMacros(sys)
-    : replaceCharacterMacros(sys, char, userName, macroState);
-}

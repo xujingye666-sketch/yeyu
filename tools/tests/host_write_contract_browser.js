@@ -4,7 +4,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -17,7 +17,7 @@ let server;
 (async () => {
   server = createAssetServer(assetsRoot);
   const port = await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const context = await browser.newContext({viewport: {width: 390, height: 844}, deviceScaleFactor: 1});
   await context.route('https://testingcf.jsdelivr.net/**', route => route.fulfill({
     status: 200,
@@ -466,6 +466,12 @@ let server;
       check(JSON.stringify(presetStoreForDefaultProbe) === pristineDefault, 'a failed first default-mode write must leave the settings as before');
       check(presetStoreForDefaultProbe.chatCompletionPresets.length === namedPresetCountBeforeProbe, 'default-mode writes must not create a named preset');
       check(JSON.stringify(activeNamedPreset.preset) === namedPresetBeforeDefaultProbe, 'default-mode writes must not mutate a named preset');
+      // A whole-preset write that changes only the default's variables, regex or script tree stays in that layer too.
+      await helper.updatePresetWith('in_use', preset => {
+        preset.extensions.tavern_helper = Object.assign({}, preset.extensions.tavern_helper, {variables: {whole_write: true}});
+        return preset;
+      });
+      check(presetStoreForDefaultProbe.chatCompletionPresetInUse === null && activeCompletionPresetRaw().extensions.tavern_helper.variables.whole_write === true && withoutExtensions(activeCompletionPresetRaw()) === withoutExtensions(presetRawDefault()), 'a whole-preset write of the default extensions must not freeze the default');
     } finally {
       presetRawDefault = originalPresetRawDefault;
       if (restoreDefaultStorage) { await restoreDefaultStorage(); restoreDefaultStorage = null; }
@@ -770,6 +776,21 @@ let server;
     equal(persisted.personas, D.personas, 'worldbook persona bindings must reach persisted personas');
     const saves = Array.from(new Set(__hostContractHostSaves));
     ['sessions', 'meta', 'characters', 'worldbook'].forEach(section => check(saves.includes(section), `missing save channel ${section}: ${saves.join(',')}`));
+    {
+      // With an active raw, a whole-preset write reaches its named copy and an open manager's draft, so saving the
+      // manager afterwards keeps it.
+      loadPromptManager();
+      await helper.updatePresetWith('in_use', preset => {
+        preset.prompts.find(row => row.id === 'main').content = 'WHOLE_WRITE_MAIN';
+        return preset;
+      });
+      const mainOf = raw => raw.prompts.find(row => row.identifier === 'main').content;
+      const activeName = presetSettingsStore().activeChatCompletionPresetName;
+      const named = () => presetSettingsStore().chatCompletionPresets.find(row => row.name === activeName).preset;
+      check(mainOf(presetSettingsStore().chatCompletionPresetInUse) === 'WHOLE_WRITE_MAIN' && mainOf(named()) === 'WHOLE_WRITE_MAIN' && mainOf(_completionPresetDraftRows.find(row => row.name === activeName).preset) === 'WHOLE_WRITE_MAIN', 'a whole-preset write must reach the in-use raw, its named copy and the open draft');
+      await savePromptManager();
+      check(mainOf(presetSettingsStore().chatCompletionPresetInUse) === 'WHOLE_WRITE_MAIN' && mainOf(named()) === 'WHOLE_WRITE_MAIN', 'saving the manager after a script write must keep the write');
+    }
     return {
       directBindings: oracleValue.exposure.directRequired.length,
       helperBindings: oracleValue.exposure.helperRequiredExceptDirectOnly.length,

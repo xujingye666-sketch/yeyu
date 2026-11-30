@@ -32,7 +32,7 @@
 | `risu_card_import.js` | 改导入、持久化、媒体或体系归属时：`node tools/probes/risu_card_import.js [--generation [--lore-regex-probe]] <原卡路径> [原卡路径...]`。真实文件选择/确认/导入及重载；generation 核对出站 CBS、回复修复、原文和重载 pick。 |
 | `risu_display_browser.js` | 改显示链、选项、情绪舞台或背景时：`node tools/probes/risu_display_browser.js <原卡路径> [原卡路径...]`。核对显示、原卡正则、隔离帧、选项分支、手动触发与重载；截图只在 `.tmp/risu-display/` 供人工查看。 |
 
-后两项用本机 Edge、450×974 无头视口，阻断非本地资源、固定 SSE 回复、自动接受导入，只证明桌面导入/显示，不能替代真实模型、Android 或门禁。
+后两项用 Playwright 自带 Chromium、450×974 无头视口，阻断非本地资源、固定 SSE 回复、自动接受导入，只证明桌面导入/显示，不能替代真实模型、Android 或门禁。
 
 `--generation --lore-regex-probe` 在真实卡隔离副本追加十条非常驻世界书，保留原卡内容，经预设预览与 regenerateLast 比较实际出站：before_desc/after_desc、同位置顺序、预设重组后 depth=0 三角色顺序、main/globalNote 各注入一次，以及预览前后主数据不变、恢复后的持久内容。含未命中和关闭正则对照、禁止递归来源匹配，尾部保留原卡 depth=0 条目。结果须区分原卡自带能力和合成组合，不能说原卡本就使用该能力。主请求以合成用户输入定位，情绪等辅助请求另计；有脚本的未变消息按显示缓存，无脚本 CBS 按当前消息数，重载独立核对上下文。
 
@@ -51,6 +51,7 @@
 | 固定参考的坑 | 维护约定 |
 | --- | --- |
 | 缺宿主/未知宏 | 保留原文并 onError，strict 抛带 code 错误；显示未命中资产宏省略，Prompt 延后。图片宏/图片标签不可用时用缺失媒体占位；裸 raw/path/source、bg/bgm/audio/video 仍省略。position 为 doc-only，`__` 返回空串。 |
+| inlay 标记 | inlay/inlayed/inlayeddata 只按上游 inlayTokenRegex 识别：名称小写、id 不跨行；显示、引用、删图、检索剥除、隔离帧判断、CBS 与发送一致，其他拼写原样作文本。其余资产宏名称不分大小写、可跨行。 |
 | 宏边界 | parser.svelte.ts 的栈只配对双花括号，单双引号不形成字符串状态，因此 JSON/字符串内连续 `}}` 也结束宏；不能改用 JS 字符串解析器。根层未配对 `{{` 留原文，之后宏仍求值；块内差异见后表。 |
 | user/char/bot 占位 | 每次解析含 call 重入和宿主文本都先不分大小写改成宏，pure 块也如此；仅改求值副本，偏移须映射原文。 |
 | 函数与 code | arg::0 是函数名，实际参数从 1；含入口在内累计调用超过 20 返回官方错误。只有精确 #code 开块，先 CBS 再去真实换行/制表并解转义，不执行代码。 |
@@ -79,18 +80,18 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 - 世界书 global 来源优先 module.lorebook，否则 character_book；global 改动写角色覆盖、local 写会话。激活顺序 global→local，Lua 查询 local→global。保存规则归数据模型，不另开写盘入口。
 - 世界书 regex 关键词按 `/pattern/flags` 解析，flags 可空；先编译全部关键词，任一无效则本次匹配为否，每条消息匹配前重置 lastIndex。keep/dont_activate_after_match 标志只作用所属条目，不跨条目串用。
 - depth=0 非 assistant 世界书在普通预设条目后保留激活顺序，再追加 assistant prefill；尾书不参与续写目标识别。inject_at main/globalNote 在角色卡覆盖后作用该槽，禁用槽不发送；预算用同一变换，不重跑脚本/写变量。
-- convertCharbook 保留主次键空白/空项，secondkey 不取决于 selective，name 空值合并；不把 CCv3 id/uid 注入 Risu 条目。原生 id 保留类型、child 严格相等，标志键为 id 或内容哈希；keep/dont_activate 同轮可读，最终随事务提交。matchLog 保留官方控制字符前缀。
+- convertCharbook 保留主次键空白/空项，secondkey 不取决于 selective，name 空值合并；不把 CCv3 id/uid 注入 Risu 条目。原生 id 保留类型、child 严格相等，标志键为 id 或内容哈希；keep/dont_activate 同轮可读，最终随事务提交；卡片触发的嵌套发送写入所属事务，后续嵌套发送可读，随外层提交或撤销。matchLog 保留官方控制字符前缀。
 - 装饰器按锁定 `@risuai/ccardlib 0.4.2` 重写，名称不限制字符/大小写，逗号参数去空项、空行终止、end/fallback 沿官方；未引入依赖，npm 原包 SHA-256 `07045b202af1cbb9b49f2fd4f99ca02b9c9697bd340da8330969c6dc92582562`。
 
 显示边界与已知坑：
 
 - 情绪 CharEmotion 等价状态只驻所属会话显示内存，分类/Regex/Trigger 都不持久化；初次/重载仅找名称精确 neutral，没有就无舞台，转 ST 立即移除。非内嵌 emotion 分类只用真实资产名、官方提示/few-shot/30 token 上限，按精确→包含→neutral 选；不按正文关键词猜。成功应用 emo 才跳过分类，连续生成只分类最终回复，停止/切换/目标变化作废结果。
 - 素材先建引用索引再按需读，不能等整张大卡水合；未读 URL 保持 undefined，不能空串吞掉首次显示宏。CBS 显示与显示脚本始终不拿素材 URL，输出不因水合时机改变，才能保留展开/输入状态；搜索正文去素材宏。
-- backgroundHTML 先用当前角色/会话 CBS，不带 role（得到 null）、runVar=false，只在选中分支解析素材；背景显示不能写变量。
+- backgroundHTML 先用当前角色/会话 CBS，不带 role（得到 null）、runVar=false，只在选中分支解析素材；背景显示不能写变量。开场白选择器只预览候选、不写任何会话，选定后在聊天正式显示时才照常写入。
 - 含 HTML 的卡片正文在无脚本 iframe，背景正文独立帧；共享 CSS 按背景→当前可见消息 DOM 顺序，仅同角色/会话，提供者离开即撤销。样式变化原位更新，不重载正文帧；主题从气泡继承但卡片显式样式优先。details/表单按消息逻辑身份恢复，混合消息的夜欲面板/目标仍归原宿主。
 - DOMPurify 必需，失败显示转义文本、恢复可重挂。style 仅保留 CSS 重建边界，CSP 限获准 HTTPS/媒体且禁脚本；帧不能导航/操作父页，HTTP(S) 点击转系统浏览器，Risu 按钮/trigger 优先。不能因保留 CSS 而绕过 HTML 净化。高度计入根节点顶部与折叠 margin，收起必须同步缩短。
 - Risu 表单保留 form/risu-form，所有提交先阻止导航；带 risu-form 时按 FormData（含提交按钮，同名字段合为数组）调用 Lua onFormSubmit(accessKey, triggerKey, metaJson)，metaJson 为 `{data: 表单字段}`。角色 triggerscript 与内嵌模块 trigger 按序运行并沿现有事务保存；不建立卡外模块管理器，也不接 ST/TavernHelper 表单。
-- appendMessageDom/reloadChat/renderChat 复用缓存，v2UpdateGUI/reloadDisplay 提交后清缓存；真正重载重新求值，不把生成样式写入消息。一轮显示按序合并事务，失败单条撤销/保留画面/下次重算，其余继续；显示写变量只保存一次，不因此再算自身/先前结果。写会话事务先取消该会话待执行/执行中的显示事务。
+- appendMessageDom/reloadChat/renderChat 复用缓存，v2UpdateGUI/reloadDisplay 只在所属事务成功提交后清缓存并重绘，事务失败、取消或预览时缓存与画面不变；真正重载重新求值，不把生成样式写入消息。一轮显示按序合并事务，失败单条撤销/保留画面/下次重算，其余继续；显示写变量只保存一次，不因此再算自身/先前结果。写会话事务只让出该会话排队中的显示事务，执行中的照常跑完，写完后重排输入未被改写的消息。
 
 本地 risu-logo.png 来自固定 `public/logo_512.png` 原字节，SHA-256 `9d77e1651beb706940d97c5a1896e2a0d8e74d0049636d521a10c4cc857ac827`；不要用重绘近似图替换品牌宏资产。
 

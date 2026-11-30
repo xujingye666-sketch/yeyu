@@ -9,7 +9,7 @@ runStreamPage(async scenario => {
   await scenario('断网后草稿', `
     const {session, target} = await reset();
     setOnline(false);
-    const error = await failure(() => streamResponse(body([chunk('首段已收到正文'), chunk('末段<think>原文</think>'), new TypeError('socket closed')]), target, {deferCommit: true}));
+    const error = await failure(() => streamResponse(body([chunk('首段已收到正文'), chunk('末段<think>原文</think>'), new TypeError('socket closed')]), target, mainChatOptions()));
     assert.ok(error && /(流式响应中断|网络已断开)/.test(error.message), '断网首段必须结束请求而不是自动重发：' + (error && error.message));
     assert.strictEqual(session.msgs.length, 1, '草稿不得写入正式 session.msgs');
     const drafts = await storedDrafts();
@@ -25,7 +25,7 @@ runStreamPage(async scenario => {
   await scenario('停止保留最后收到的原文', `
     const {target} = await reset();
     abortController = new AbortController();
-    const error = await failure(() => streamResponse(body([chunk('FIRST'), chunk('LAST'), () => stopGeneration(), new DOMException('stopped', 'AbortError')]), target, {deferCommit: true}));
+    const error = await failure(() => streamResponse(body([chunk('FIRST'), chunk('LAST'), () => stopGeneration(), new DOMException('stopped', 'AbortError')]), target, mainChatOptions()));
     assert.ok(error && /已取消/.test(error.message));
     assert.strictEqual((await storedDrafts())[0].text, 'FIRSTLAST');
     assert.strictEqual((await storedDrafts())[0].state, 'cancelled');
@@ -34,7 +34,7 @@ runStreamPage(async scenario => {
   await scenario('草稿保存完整原文', `
     const {target} = await reset();
     const raw = '<think>完整思考</think>□ {{user}}<!--hidden--><UpdateVariable>raw</UpdateVariable>';
-    const result = await streamResponse(body([chunk(raw), encoder.encode('data: [DONE]\\n\\n')]), target, {deferCommit: true});
+    const result = await streamResponse(body([chunk(raw), done]), target, mainChatOptions());
     assert.strictEqual(result.content, raw);
     assert.notStrictEqual(result.display, raw, '显示结果与原文不同，才能证明草稿没有复用显示结果');
     await _activeStreamDraft._writePromise;
@@ -44,7 +44,7 @@ runStreamPage(async scenario => {
   await scenario('检查点节流与生命周期', `
     const {session, target} = await reset();
     setOnline(false);
-    await failure(() => streamResponse(body([chunk('首段已收到正文'), new TypeError('socket closed')]), target, {deferCommit: true}));
+    await failure(() => streamResponse(body([chunk('首段已收到正文'), new TypeError('socket closed')]), target, mainChatOptions()));
     const active = _activeStreamDraft;
     const before = (await storedDrafts()).length;
     checkpointStreamDraft(target, session, '首段已收到正文X', {draft: active, state: 'streaming', now: Date.now()});
@@ -84,11 +84,11 @@ runStreamPage(async scenario => {
   await scenario('供应商拦截与中途报错', `
     // 兼容线路没有正文、直接以 content_filter 结束时说明是供应商拦截，而不是空响应（#207）。
     let {target} = await reset();
-    await assert.rejects(() => streamResponse(body([sse({choices: [{delta: {}, finish_reason: 'content_filter'}]}), encoder.encode('data: [DONE]\\n\\n')]), target, {deferCommit: true}),
+    await assert.rejects(() => streamResponse(body([sse({choices: [{delta: {}, finish_reason: 'content_filter'}]}), done]), target, mainChatOptions()),
       /供应商拦截了这次回复（content_filter），没有生成正文/);
 
     ({target} = await reset());
-    const error = await failure(() => streamResponse(body([chunk('供应商报错前的正文'), sse({status: 502, error: {message: '上游服务暂不可用'}})]), target, {deferCommit: true}));
+    const error = await failure(() => streamResponse(body([chunk('供应商报错前的正文'), sse({status: 502, error: {message: '上游服务暂不可用'}})]), target, mainChatOptions()));
     assert.strictEqual(error && error.interruptionReason, 'provider_error', '供应商中途报错必须保留独立原因');
     assert.strictEqual(error && error.status, 502, '供应商中途报错必须保留 HTTP 状态码');
     assert.ok(String(error && error.responseText).includes('上游服务暂不可用'), '供应商中途报错必须保留错误正文');
@@ -100,7 +100,7 @@ runStreamPage(async scenario => {
     setOnline(false);
     session.msgs.push({role: 'assistant', seq: 2, content: '正式已提交的前段'});
     const continuation = {charId: 'c1', sessionId: 's1', mode: 'continue', messageIndex: 1, messageSeq: 2};
-    const error = await failure(() => streamResponse(body([chunk('首段已收到正文'), new TypeError('socket closed')]), continuation, {deferCommit: true}));
+    const error = await failure(() => streamResponse(body([chunk('首段已收到正文'), new TypeError('socket closed')]), continuation, mainChatOptions()));
     assert.ok(error, '手动续写段断网必须返回中断状态');
     const draft = (await storedDrafts())[0];
     assert.strictEqual(draft.targetMessageSeq, 2, '手动续写草稿必须绑定正式助手消息');
@@ -111,7 +111,7 @@ runStreamPage(async scenario => {
     let {target} = await reset();
     setOnline(false);
     // 节流重绘要等定时器，超限检查点必须在断网之前真的跑过一次。
-    const oversized = await failure(() => streamResponse(body([chunk('首段已收到正文'), chunk('X'.repeat(1000001)), {delay: 150}, new TypeError('socket closed')]), target, {deferCommit: true}));
+    const oversized = await failure(() => streamResponse(body([chunk('首段已收到正文'), chunk('X'.repeat(1000001)), {delay: 150}, new TypeError('socket closed')]), target, mainChatOptions()));
     assert.ok(oversized, '超大后续片段之后断网必须返回中断状态');
     assert.strictEqual(_streamDraftProtectionWarning, '草稿保护暂不可用', '超限片段必须触发过草稿保护提示，否则这一轮根本没走到超限分支');
     const drafts = await storedDrafts();
@@ -146,6 +146,8 @@ runStreamPage(async scenario => {
     await _activeStreamDraft._writePromise;
     setGenerationState('idle');
     const settle = () => wait(30);
+    // The native callback follows real IndexedDB writes; wait for it rather than for a fixed time.
+    const reported = async () => { for (const deadline = Date.now() + 5000; !ready.length && Date.now() < deadline;) await wait(10); };
     // 落盘边界由测试握住：草稿写入与主数据写入各自等待放行。
     const held = {};
     const hold = (key, original) => function () {
@@ -164,7 +166,7 @@ runStreamPage(async scenario => {
       await settle();
       assert.deepStrictEqual(ready, [], '只完成草稿保存仍不得通知原生暂停');
       held.data();
-      await settle();
+      await reported();
       assert.deepStrictEqual(ready, [{epoch: '17', safe: true}], '两个保存成功且未生成时才允许原生暂停');
     } finally {
       Object.assign(YeyuRepository, {saveStreamDraft: originals.draft, save: originals.data});
@@ -173,14 +175,14 @@ runStreamPage(async scenario => {
     ready.length = 0;
     setGenerationState('streaming');
     prepareNativeWebViewStop(18);
-    await settle();
+    await reported();
     assert.deepStrictEqual(ready, [{epoch: '18', safe: false}], '开始时仍在生成时，即使保存完成也不得暂停 WebView');
 
     ready.length = 0;
     setGenerationState('idle');
     const releaseTransient = registerTransientRequestController(new AbortController());
     prepareNativeWebViewStop(20);
-    await settle();
+    await reported();
     assert.deepStrictEqual(ready, [{epoch: '20', safe: false}], '回复已显示但后台工作挂起时不得暂停');
     releaseTransient();
 
@@ -188,7 +190,7 @@ runStreamPage(async scenario => {
     _persistenceBlocked = true;
     try {
       prepareNativeWebViewStop(19);
-      await settle();
+      await reported();
     } finally {
       _persistenceBlocked = false;
     }
@@ -223,6 +225,56 @@ runStreamPage(async scenario => {
     assert.ok(rejectedWrites > 0, '必须实际到达 IndexedDB 草稿写入边界');
     assert.deepStrictEqual(ready, [{epoch: '21', safe: false}], '草稿落盘失败不得通知原生可以暂停');
     assert.strictEqual(_streamDraftStopFailure, '本地存储空间不足，请清理设备空间后重试', '落盘失败原因必须留到回前台时提示');
+  `);
+
+  await scenario('转正失败后草稿仍可写入', `
+    const failSaves = async work => {
+      const realSave = saveData;
+      saveData = async () => { throw new Error('磁盘已满'); };
+      try { return await failure(work); } finally { saveData = realSave; }
+    };
+    const stillWritable = async (target, session, draftId, text) => {
+      const draft = findStreamDraft(draftId);
+      assert.ok(draft, '转正失败后草稿必须留在内存里');
+      assert.ok(!draft._committing, '转正失败后草稿必须释放');
+      checkpointStreamDraft(target, session, text + '追加', {draft, state: 'streaming', force: true});
+      await draft._writePromise;
+      const stored = (await storedDrafts()).find(row => row.draftId === draftId);
+      assert.strictEqual(stored && stored.text, text + '追加', '释放后的草稿必须继续落盘');
+    };
+
+    const {session, target} = await reset({visible: true});
+    const result = await streamResponse(body([chunk('流式正文'), done]), target, mainChatOptions());
+    const error = await failSaves(() => commitGeneratedResponse(target, result.content, {streamDraftId: result.streamDraftId, streamed: true, finishReason: 'stop'}));
+    assert.ok(error && /生成结果保存失败，原对话已恢复：磁盘已满/.test(error.message), String(error && error.message));
+    assert.strictEqual(session.msgs.length, 1, '保存失败必须回滚新回复');
+    await stillWritable(target, session, result.streamDraftId, '流式正文');
+
+    const hidden = await reset({visible: true});
+    hidden.session.msgs.push({role: 'assistant', seq: 2, content: '原回复', swipes: ['原回复'], swipeId: 0, time: 1700000000001});
+    hidden.session.nextMessageSeq = 3;
+    const draft = checkpointStreamDraft(hidden.target, hidden.session, '隐藏候选', {state: 'streaming', force: true});
+    await draft._writePromise;
+    const swipeTarget = {charId: 'c1', sessionId: 's1', mode: 'appendSwipe', messageIndex: 1, messageSeq: 2};
+    const hiddenError = await failSaves(() => commitGeneratedResponse(swipeTarget, '隐藏候选', {streamDraftId: draft.draftId}));
+    assert.ok(hiddenError && /生成结果保存失败，原对话已恢复：磁盘已满/.test(hiddenError.message), String(hiddenError && hiddenError.message));
+    assert.deepStrictEqual(hidden.session.msgs[1].swipes, ['原回复'], '保存失败必须撤回隐藏候选');
+    await stillWritable(hidden.target, hidden.session, draft.draftId, '隐藏候选');
+
+    // A failure after the reply is assembled but before the save releases the draft just the same.
+    const thrown = await reset({visible: true});
+    const thrownResult = await streamResponse(body([chunk('整理失败的正文'), done]), thrown.target, mainChatOptions());
+    const reconcile = StoryDirection.reconcile;
+    StoryDirection.reconcile = () => { throw new Error('整理失败'); };
+    let thrownError;
+    try {
+      thrownError = await failure(() => commitGeneratedResponse(thrown.target, thrownResult.content, {streamDraftId: thrownResult.streamDraftId, streamed: true, finishReason: 'stop'}));
+    } finally {
+      StoryDirection.reconcile = reconcile;
+    }
+    assert.ok(thrownError && /整理失败/.test(thrownError.message), String(thrownError && thrownError.message));
+    assert.strictEqual(thrown.session.msgs.length, 1);
+    await stillWritable(thrown.target, thrown.session, thrownResult.streamDraftId, '整理失败的正文');
   `);
 
   console.log(JSON.stringify({firstVisibleCheckpoint: true, networkRecovery: true, continuationNetworkRecovery: true, throttledOverwrite: true, hiddenFlush: true, cancelledDraft: true, targetIsolation: true, oversizedBounded: true, coldStartRecovery: true, nativeStopWaitsForBothSaves: true}));

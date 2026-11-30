@@ -428,14 +428,8 @@ async function generationPromptBuild(char, sess, sourceRows, requestTarget, opti
       previewNotes: options.previewNotes,
     });
     buildOptions.signal = options.signal;
-    _regexScriptRoundRandom = function (identity) {
-      return generationPromptRandom(options.round, 'regex|' + identity);
-    };
     requestTarget.regexScopeOpened = true;
-    beginRegexScriptSendScope();
-    await prepareRegexScriptsForPrompt(char, promptRows, buildOptions.generationTarget);
-    await generationPromptWarm(char, promptRows, sess, buildOptions, options);
-    var built = await buildMessages(char, promptRows, sess, generationPromptBuildOptions(buildOptions, options.round));
+    var built = await generationPromptPrepareBuild(char, promptRows, sess, buildOptions, options.round);
     return {
       built: built,
       // name carries names_behavior=1 speakers and example_user / example_assistant to the API, as in ST.
@@ -454,11 +448,24 @@ async function generationPromptBuild(char, sess, sourceRows, requestTarget, opti
   }
 }
 
+// The preparation preview, send and card helper generations share before the build: the round's regex randomness,
+// a fresh send regex scope, the history's send regex texts and the warming dry builds. Callers restore the previous
+// regex randomness once their round is done.
+async function generationPromptPrepareBuild(char, rows, sess, buildOptions, round) {
+  _regexScriptRoundRandom = function (identity) {
+    return generationPromptRandom(round, 'regex|' + identity);
+  };
+  beginRegexScriptSendScope();
+  await prepareRegexScriptsForPrompt(char, rows, buildOptions.generationTarget);
+  await generationPromptWarm(char, rows, sess, buildOptions, round);
+  return buildMessages(char, rows, sess, generationPromptBuildOptions(buildOptions, round));
+}
 // The final build reads send regex results and world book regex keys from caches only. A dry build reports what it
 // found missing: world book texts the send regex scripts have not transformed and regex keys the Worker has not
 // answered. Each answer can activate more entries, so dry builds repeat until one asks for nothing, and the final
 // build is that dry build committed.
-async function generationPromptWarm(char, rows, sess, buildOptions, options) {
+async function generationPromptWarm(char, rows, sess, buildOptions, round) {
+  var signal = buildOptions.signal;
   var none = function () {
       return [];
     },
@@ -471,14 +478,14 @@ async function generationPromptWarm(char, rows, sess, buildOptions, options) {
       char,
       rows,
       sess,
-      Object.assign(generationPromptBuildOptions(buildOptions, options.round), { commit: false })
+      Object.assign(generationPromptBuildOptions(buildOptions, round), { commit: false })
     );
     var texts = textMisses(),
       keys = keyMisses();
     if (!texts.length && !keys.length) return;
-    if (texts.length) await prepareRegexScriptTexts(char, texts, { signal: options.signal });
-    if (keys.length) await prepareWorldBookRegexKeys(char, keys, { signal: options.signal });
-    if (options.signal.aborted) throw cardFrontendGenerationAbortError();
+    if (texts.length) await prepareRegexScriptTexts(char, texts, { signal: signal });
+    if (keys.length) await prepareWorldBookRegexKeys(char, keys, { signal: signal });
+    if (signal.aborted) throw cardFrontendGenerationAbortError();
   }
 }
 function generationPromptBuildOptions(options, round) {

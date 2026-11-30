@@ -10,30 +10,20 @@ function promptLayerListRows(built) {
         label: ['spark', layer.name + (layer.count > 1 ? '（' + layer.count + ' 条）' : '')],
       };
     });
-  const labels = {
-    'fixed-system': ['spark', '当前预设的主提示词'],
-    'persona': ['user', '当前用户人格'],
-    'worldbook-before-char': ['book', '世界书（角色设定之前）'],
-    'character-card': ['user', '角色设定'],
-    'worldbook-after-char': ['book', '世界书（角色设定之后）'],
-    'examples': ['chat', '角色卡对话示例'],
-    'memory': ['brain', '长期记忆'],
-    'depth-prompt': ['spark', '角色卡指定位置提示'],
-    'post-history': ['spark', '角色卡结尾提示与发送后指令'],
-  };
-  if (!built || !Array.isArray(built.pipelineStages) || !Array.isArray(built.messages)) return [];
-  var rows = [],
-    stages = built.pipelineStages,
-    messages = built.messages;
-  stages.forEach(function (stage, index) {
-    var next = stages[index + 1],
-      label = labels[stage && stage.id];
-    if (!label || !next || Number(stage.messageIndex) >= Number(next.messageIndex)) return;
-    rows.push({ index: Number(stage.messageIndex) || 0, order: index, label: label });
+  if (!built || !Array.isArray(built.sections)) return [];
+  var labels = new Map(
+      PROMPT_SECTIONS.map(function (section) {
+        return [section.id, section.label];
+      })
+    ),
+    rows = [];
+  built.sections.forEach(function (section, index) {
+    var label = labels.get(section.id),
+      previous = rows[rows.length - 1];
+    if (!label || !section.count || (previous && previous.label[1] === label[1])) return;
+    rows.push({ index: index, order: index, label: label });
   });
-  return rows.sort(function (left, right) {
-    return left.index - right.index || left.order - right.order;
-  });
+  return rows;
 }
 async function renderPromptLayerList(built) {
   const box = $('prompt-layer-list');

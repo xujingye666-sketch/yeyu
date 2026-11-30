@@ -235,24 +235,24 @@ function translateEachPart(input) {
       ['未闭合 {{ 之后 {{user}} 仍要保护', '落单的左花括号'],
     ];
     samples.forEach(function (row) {
-      const guarded = protectTranslationMarkup(row[0], { patterns: [/&&/g] }),
-        restored = restoreTranslationMarkup(guarded.source, guarded.slots);
+      const guarded = YeyuPure.protectTranslationMarkup(row[0], { patterns: [/&&/g] }),
+        restored = YeyuPure.restoreTranslationMarkup(guarded.source, guarded.slots);
       assert.strictEqual(restored.text, row[0], '模型原样返回时必须逐字还原：' + row[1]);
       assert.strictEqual(restored.missing.length, 0, '原样返回时不得把嵌套占位符判为缺失：' + row[1]);
     });
-    const macroUrl = protectTranslationMarkup('{{audio::https://x.com/a.mp3}} 然后 {{user}}', {
+    const macroUrl = YeyuPure.protectTranslationMarkup('{{audio::https://x.com/a.mp3}} 然后 {{user}}', {
       patterns: [],
     });
     assert.ok(!macroUrl.source.includes('{{user}}'), 'URL 之后的宏必须照常受保护');
     assert.ok(!macroUrl.source.includes('https://'), '宏里的 URL 必须被保护');
     assert.ok(!macroUrl.source.includes('}}'), '宏的闭合符不得被 URL 规则吞掉');
-    const orphan = protectTranslationMarkup('未闭合 {{ 之后 {{user}} 仍要保护', { patterns: [] });
+    const orphan = YeyuPure.protectTranslationMarkup('未闭合 {{ 之后 {{user}} 仍要保护', { patterns: [] });
     assert.ok(orphan.source.includes('{{ 之后'), '落单的 {{ 只让它自己不受保护');
     assert.ok(!orphan.source.includes('{{user}}'), '落单的 {{ 之后的成对宏仍要受保护');
-    const trigger = protectTranslationMarkup('{{img::a&&b}} 之后 {{user}}', { patterns: [/&&/g] });
+    const trigger = YeyuPure.protectTranslationMarkup('{{img::a&&b}} 之后 {{user}}', { patterns: [/&&/g] });
     assert.ok(!trigger.source.includes('&&'), '宏内的隐藏触发串必须被保护');
     const once = [new RegExp('一次性标记', 'i')];
-    const spent = protectTranslationMarkup('甲 一次性标记 乙 一次性标记 丙', { patterns: once });
+    const spent = YeyuPure.protectTranslationMarkup('甲 一次性标记 乙 一次性标记 丙', { patterns: once });
     assert.strictEqual(
       spent.source.match(/一次性标记/g).length,
       1,

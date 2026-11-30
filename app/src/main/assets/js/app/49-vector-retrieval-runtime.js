@@ -50,16 +50,11 @@ function vectorRetrievalQueryFromMessages(messages, limit) {
 function vectorRetrievalQueryForMessages(messages) {
   return vectorRetrievalQueryFromMessages(
     messages,
-    typeof memoryV5Number === 'function'
-      ? memoryV5Number(D && D.settings && D.settings.memoryQueryMessageLimit, 4, 8, 6)
-      : 6
+    memoryV5Number(D && D.settings && D.settings.memoryQueryMessageLimit, 4, 8, 6)
   );
 }
 function worldBookVectorQueryForMessages(messages) {
-  return vectorRetrievalQueryFromMessages(
-    messages,
-    typeof worldBookSettings === 'function' ? worldBookSettings().vectorQueryMessages : 6
-  );
+  return vectorRetrievalQueryFromMessages(messages, worldBookSettings().vectorQueryMessages);
 }
 function vectorRetrievalEmpty(query, worldBookQuery, state, message, fingerprint) {
   return {
@@ -120,10 +115,7 @@ async function prepareVectorRetrievalForPrompt(char, sess, messages, options) {
   var childController = typeof AbortController === 'function' ? new AbortController() : null;
   if (!options.preview) _vectorRetrievalActiveController = childController;
   // A preview's lookups belong to the preview, not to the stop button.
-  var releaseController =
-    !options.preview && typeof registerTransientRequestController === 'function'
-      ? registerTransientRequestController(childController)
-      : null;
+  var releaseController = !options.preview ? registerTransientRequestController(childController) : null;
   var runFresh = function () {
       return (
         (options.preview ||
@@ -141,18 +133,12 @@ async function prepareVectorRetrievalForPrompt(char, sess, messages, options) {
   if (parentSignal && typeof parentSignal.addEventListener === 'function')
     parentSignal.addEventListener('abort', onParentAbort, { once: true });
   // 查询必须来自与 Prompt 构建同一份滚动历史原文，否则本轮命中会被判为过期。
-  var rows =
-      typeof buildRollingConversationMessages === 'function'
-        ? buildRollingConversationMessages(sess, messages).raw
-        : messages,
+  var rows = buildRollingConversationMessages(sess, messages).raw,
     query = vectorRetrievalQueryForMessages(rows),
-    worldBookQuery = worldBookVectorQueryForMessages(rows),
+    wbSettings = worldBookSettings(),
+    worldBookQuery = vectorRetrievalQueryFromMessages(rows, wbSettings.vectorQueryMessages),
     config = normalizeEmbeddingSettings(D && D.settings),
-    chatsEnabled = !D || !D.settings || D.settings.vectorChatsEnabled !== false,
-    wbSettings =
-      typeof worldBookSettings === 'function'
-        ? worldBookSettings()
-        : { vectorMaxEntries: 5, vectorScoreThreshold: 0.25 };
+    chatsEnabled = !D || !D.settings || D.settings.vectorChatsEnabled !== false;
   // The status line is only touched for real sends, never for previews.
   var settleEmpty = function (state, message, statusText, fingerprint) {
     assertFresh();
@@ -164,25 +150,15 @@ async function prepareVectorRetrievalForPrompt(char, sess, messages, options) {
     if (!config.apiUrl || !config.apiKey || !config.model)
       return settleEmpty('unconfigured', '尚未配置', '尚未配齐地址、Key 和模型');
     if (!query && !worldBookQuery) return settleEmpty('empty', '当前没有可检索消息');
-    var worldBookEntries =
-        wbSettings.vectorEnabled && typeof getAllWBEntries === 'function' ? getAllWBEntries(char && char.id) : [],
-      store = options.preview
-        ? (sess && sess.memoryStore) || {}
-        : typeof ensureSessionMemoryStore === 'function'
-          ? ensureSessionMemoryStore(sess)
-          : (sess && sess.memoryStore) || {},
+    var worldBookEntries = wbSettings.vectorEnabled ? getAllWBEntries(char && char.id) : [],
+      store = options.preview ? (sess && sess.memoryStore) || {} : ensureSessionMemoryStore(sess),
       memoryEntries = (
         chatsEnabled && store && Array.isArray(store.longTermEntries) ? store.longTermEntries : []
-      ).filter(function (row) {
-        return typeof memoryV5EntryActive === 'function'
-          ? memoryV5EntryActive(row)
-          : row && row.active !== false && String(row.status || 'active') === 'active';
-      }),
+      ).filter(memoryV5EntryActive),
       candidates = [];
     worldBookEntries.forEach(function (entry) {
       if (!entry || entry.enabled === false || entry.vectorized !== true || !String(entry.content || '').trim()) return;
-      if (typeof wbEntryPassesCharacterFilter === 'function' && !wbEntryPassesCharacterFilter(entry, char && char.id))
-        return;
+      if (!wbEntryPassesCharacterFilter(entry, char && char.id)) return;
       candidates.push({ id: wbEntryRuntimeKey(entry), group: 'worldbook', text: String(entry.content || '') });
     });
     memoryEntries.forEach(function (entry) {

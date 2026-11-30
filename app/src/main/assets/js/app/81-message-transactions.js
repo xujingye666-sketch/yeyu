@@ -364,7 +364,6 @@ async function commitEditMessage() {
     setEditMessageSaveState('saving');
     var sess = target.session,
       mutation = beginMessageMutation(char, sess, message),
-      changedSeq = Number(message.seq) || 0,
       openingMedia = { assets: [], changed: false };
     try {
       if (role === 'user') message.content = edited;
@@ -386,7 +385,7 @@ async function commitEditMessage() {
         if (message.opening === true) openingMedia = registerEditedOpeningMediaAssets(char, message);
       }
       message.edited = true;
-      if (changedSeq) rollbackMemoryDependencies(charId, sess, changedSeq);
+      rollbackMemoryDependencies(charId, sess, message);
       invalidateCacheContexts(charId, idx, true, sess.id);
       await refreshMessageMutation(char, sess, mutation);
       await saveData(openingMedia.changed ? ['sessions', 'characters'] : 'sessions');
@@ -463,10 +462,9 @@ async function deleteMessage(idx) {
     sess = target.session,
     mutation = beginMessageMutation(target.char, sess, target.message),
     nextMessage = sess.msgs[idx + 1],
-    previousMessage = sess.msgs[idx - 1],
-    changedSeq = Number(target.message.seq) || 0;
+    previousMessage = sess.msgs[idx - 1];
   try {
-    if (changedSeq) rollbackMemoryDependencies(charId, sess, changedSeq);
+    rollbackMemoryDependencies(charId, sess, target.message);
     sess.msgs.splice(idx, 1);
     invalidateCacheContexts(charId, idx, true, sess.id);
     await refreshMessageMutation(target.char, sess, mutation);
@@ -532,8 +530,7 @@ async function switchOpeningGreeting(idx, step, options) {
   if (hydrateIndex >= 0) await queueOpeningMediaHydration(char, hydrateIndex);
   idx = messageTransactionTargetIndex(target);
   if (idx < 0 || blockDuringGenerationOrPostCommit('切换开场白', sess, options)) return false;
-  var before = beginMessageMutation(char, sess, msg),
-    changedSeq = Number(msg.seq) || 0;
+  var before = beginMessageMutation(char, sess, msg);
   try {
     if (activeId != null) msg.swipeId = activeId;
     messageRevertTranslation(msg);
@@ -542,33 +539,25 @@ async function switchOpeningGreeting(idx, step, options) {
       msg.openingIndex = next;
       sess.openingIndex = next;
     } else setOpeningMessageCandidate(char, sess, msg, next, model.candidates[next]);
-    if (changedSeq) rollbackMemoryDependencies(char.id, sess, changedSeq);
-    invalidateCacheContexts(char.id, idx, true, sess.id);
-    await refreshMessageMutation(char, sess, before);
-    try {
-      await prepareRegexScriptTexts(char, [
-        {
-          role: 'assistant',
-          phase: 'display',
-          depth: Math.max(0, sess.msgs.length - 1 - idx),
-          index: idx,
-          message: msg,
-          text: String(msg.content || ''),
-        },
-      ]);
-    } catch (_) {}
-    await saveData('sessions', { urgent: true });
   } catch (error) {
     before.rollback();
     clearMvuSessionRuntime(char.id, sess.id);
     toast('开场白切换保存失败，原选择已恢复：' + error.message, 'err');
     return false;
   }
-  await markStreamDraftsStaleForSession(char.id, sess.id, 'base_changed');
-  renderChat();
-  updateTokensBar(char);
-  await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED, [idx]);
-  return true;
+  return await messageSwipeCommitMutation(
+    char,
+    sess,
+    msg,
+    idx,
+    before,
+    CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED,
+    [idx],
+    function (error) {
+      toast('开场白切换保存失败，原选择已恢复：' + error.message, 'err');
+      return false;
+    }
+  );
 }
 
 // 「末尾回复」的下标：跳过末尾的 /imagine 系统图片消息，让重新生成、续写（含 /regen、/continue 与 TavernHelper
@@ -802,10 +791,9 @@ function messageSwipeSetActive(message, index) {
   delete message.continueBase;
   return active;
 }
-async function messageSwipeCommitMutation(char, sess, message, index, before, eventName, eventArgs) {
+async function messageSwipeCommitMutation(char, sess, message, index, before, eventName, eventArgs, onSaveError) {
   try {
-    var changedSeq = Number(message && message.seq) || 0;
-    if (changedSeq) rollbackMemoryDependencies(char.id, sess, changedSeq);
+    rollbackMemoryDependencies(char.id, sess, message);
     invalidateCacheContexts(char.id, index, true, sess.id);
     await refreshMessageMutation(char, sess, before);
     try {
@@ -816,7 +804,7 @@ async function messageSwipeCommitMutation(char, sess, message, index, before, ev
           depth: regexScriptMessageDepths(sess.msgs)[index],
           index: index,
           message: message,
-          text: String(message.content || ''),
+          text: messageDisplayParts(char, message).content,
         },
       ]);
     } catch (_) {}
@@ -824,6 +812,7 @@ async function messageSwipeCommitMutation(char, sess, message, index, before, ev
   } catch (error) {
     before.rollback();
     clearMvuSessionRuntime(char.id, sess.id);
+    if (typeof onSaveError === 'function') return onSaveError(error);
     throw error;
   }
   await markStreamDraftsStaleForSession(char.id, sess.id, 'base_changed');
@@ -964,40 +953,14 @@ function copyMessage(idx) {
 }
 function rollbackMemoryForMessage(idx) {
   var sess = getActiveSession(D.currentCharId),
-    msg = sess && sess.msgs && sess.msgs[idx],
-    seq = Number(msg && msg.seq) || 0;
-  return seq ? rollbackMemoryDependencies(D.currentCharId, sess, seq) : false;
+    msg = sess && sess.msgs && sess.msgs[idx];
+  return msg ? rollbackMemoryDependencies(D.currentCharId, sess, msg) : false;
 }
 
 function cleanTranslationResult(text) {
   return cleanAuxiliaryResponseText(text || '')
     .replace(/^\s*(?:翻译结果|译文)[:：]\s*/, '')
     .trim();
-}
-function translationPartToken(index) {
-  return '__YEYU_PART_' + index + '__';
-}
-// The reply must come back with exactly the separators it was given, in order: a missing or
-// reordered one would make every following span land in the wrong place in the message.
-function splitTranslationParts(text, count) {
-  var value = String(text == null ? '' : text);
-  if (count <= 1) return [value];
-  function attempt(source, flags) {
-    var pattern = new RegExp(source, flags),
-      parts = [],
-      cursor = 0,
-      seen = 0,
-      match;
-    while ((match = pattern.exec(value))) {
-      parts.push(value.slice(cursor, match.index));
-      cursor = match.index + match[0].length;
-      seen++;
-      if (Number(match[1]) !== seen) return null;
-    }
-    parts.push(value.slice(cursor));
-    return parts.length === count ? parts : null;
-  }
-  return attempt('__YEYU_PART_(\\d+)__', 'g') || attempt('__\\s*YEYU[ _-]*PART[ _-]*(\\d+)\\s*__', 'gi');
 }
 // Which spans of a message this translation may rewrite. A Risu message built from condition
 // blocks only ever shows one branch, so only that branch is sent and only that branch is written
@@ -1082,7 +1045,7 @@ async function translateMessage(idx) {
       var guarded = guardedRuns[runIndex];
       run.slots = guarded.slots;
       run.request = guarded.source;
-      run.send = window.YeyuPure.visibleCharacterCount(translationComparableText(guarded.source)) > 0;
+      run.send = window.YeyuPure.visibleCharacterCount(YeyuPure.translationComparableText(guarded.source)) > 0;
       if (run.send) sendable.push(run);
     });
     if (!sendable.length) {
@@ -1092,7 +1055,7 @@ async function translateMessage(idx) {
     var glossary = characterNameGlossary(char),
       protectedInput = sendable
         .map(function (run, index) {
-          return (index ? '\n' + translationPartToken(index) + '\n' : '') + run.request;
+          return (index ? '\n' + YeyuPure.translationPartToken(index) + '\n' : '') + run.request;
         })
         .join(''),
       translationSystem = settingsPromptText('translationPrompt', s),
@@ -1140,11 +1103,11 @@ async function translateMessage(idx) {
       raw = cleanTranslationResult(getChatCompletionContent(json));
     if (!raw) throw new Error('翻译结果为空');
     if (choice.finish_reason === 'length') throw new Error('翻译结果被输出上限截断，已保留原文');
-    var parts = splitTranslationParts(raw, sendable.length);
+    var parts = YeyuPure.splitTranslationParts(raw, sendable.length);
     if (!parts) throw new Error('译文缺少完整的分段标记，无法对回条件分支，已保留原文');
     var lostRequired = 0;
     sendable.forEach(function (run, index) {
-      var restored = restoreTranslationMarkup(String(parts[index]).trim(), run.slots),
+      var restored = YeyuPure.restoreTranslationMarkup(String(parts[index]).trim(), run.slots),
         clean = restored.text;
       lostRequired += restored.missing.filter(translationRequiredSlot).length;
       run.output = plan.conditional ? clean.trim() : clean;
@@ -1160,7 +1123,7 @@ async function translateMessage(idx) {
     // the reader sees just as surely as losing a card macro.
     if (lostRequired) throw new Error('译文丢失了 ' + lostRequired + ' 个格式占位符，已保留原文');
     var srcCount = window.YeyuPure.visibleCharacterCount(
-        translationComparableText(
+        YeyuPure.translationComparableText(
           sendable
             .map(function (run) {
               return run.source;
@@ -1169,7 +1132,7 @@ async function translateMessage(idx) {
         )
       ),
       outCount = window.YeyuPure.visibleCharacterCount(
-        translationComparableText(
+        YeyuPure.translationComparableText(
           sendable
             .map(function (run) {
               return run.output;
@@ -1187,7 +1150,7 @@ async function translateMessage(idx) {
       if (!target.send) continue;
       next = next.slice(0, target.start) + target.lead + target.output + target.tail + next.slice(target.end);
     }
-    if (translationPlaceholderResidue(next, plan.base))
+    if (YeyuPure.translationPlaceholderResidue(next, plan.base))
       throw new Error('译文里残留了格式占位符，无法安全写回，已保留原文');
     mutation = beginMessageMutation(char, sess, m);
     rollbackMemoryForMessage(idx);

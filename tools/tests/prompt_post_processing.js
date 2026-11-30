@@ -73,6 +73,23 @@ runStreamPage(async scenario => {
     assert.strictEqual(resolveApiRoute('translation').promptPostProcessing, 'single', '任务路由必须使用实际供应商自己的档位');
   `);
 
+  // The stored-protocol whitelist and every protocol fact are read off the protocol table.
+  await scenario('协议表派生的协议事实', `
+    assert.deepStrictEqual(PROVIDER_PROTOCOLS.map(row => row.key).sort(), ['anthropic', 'gemini', 'grok-subscription', 'openai']);
+    const stored = ['openai', 'anthropic', 'gemini', 'grok-subscription', 'claude', 'OpenAI', '', undefined, null]
+      .map(protocol => normalizeProviderRecord({id: 'p', protocol, apiUrl: ' https://relay.example/v1/ '}, 0));
+    assert.deepStrictEqual(stored.map(row => row.protocol),
+      ['openai', 'anthropic', 'gemini', 'grok-subscription', 'openai', 'openai', 'openai', 'openai', 'openai'], '已保存的协议只认协议表里的四种');
+    assert.deepStrictEqual(stored.map(row => row.apiUrl), ['https://relay.example/v1', 'https://relay.example/v1',
+      'https://relay.example/v1', 'https://api.x.ai/v1', 'https://relay.example/v1', 'https://relay.example/v1',
+      'https://relay.example/v1', 'https://relay.example/v1', 'https://relay.example/v1'], 'Grok 只用固定地址，其余去尾斜杠');
+    const keys = PROVIDER_PROTOCOLS.map(row => row.key);
+    assert.deepStrictEqual(keys.filter(providerProtocolIsNative).sort(), ['anthropic', 'gemini']);
+    assert.deepStrictEqual(keys.filter(providerSupportsToolAntiFilter).sort(), ['gemini', 'openai']);
+    assert.deepStrictEqual(keys.filter(providerProtocolFixedApiUrl), ['grok-subscription']);
+    assert.strictEqual(normalizeImageSourceRecord({type: 'grok-subscription', apiUrl: 'https://other.example'}, 0).apiUrl, 'https://api.x.ai/v1');
+  `);
+
   await scenario('实际发出的请求体', `
     const {char, session} = await reset();
     char.name = '炎帝';
@@ -87,7 +104,7 @@ runStreamPage(async scenario => {
       bodies.push(JSON.parse(options.body));
       return new Response(JSON.stringify(queue.length ? queue.shift() : {choices: [{message: {content: 'ok'}, finish_reason: 'stop'}]}), {headers: {'content-type': 'application/json'}});
     };
-    const send = (messages, mode, options, extra) => callDeepSeek(messages, {charId: 'c1', sessionId: 's1', mode, ...extra}, {route: 'chat', nonStream: true, deferCommit: true, controller: new AbortController(), ...options});
+    const send = (messages, mode, options, extra) => callDeepSeek(messages, {charId: 'c1', sessionId: 's1', mode, ...extra}, mainChatOptions({route: 'chat', nonStream: true, controller: new AbortController(), ...options}));
     const take = () => bodies.shift();
 
     const unchanged = [{role: 'system', content: '规则'}, {role: 'user', content: '原样'}];

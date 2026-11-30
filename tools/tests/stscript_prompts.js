@@ -3,7 +3,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 
@@ -16,7 +16,7 @@ let expectedStorageFailure = false;
 (async () => {
   server = createAssetServer(assets);
   const port = await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage();
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page, {
     ignoreFavicon: true,

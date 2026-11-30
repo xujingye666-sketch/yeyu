@@ -6,7 +6,7 @@ const assert = require("assert");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const {loadPlaywright, listenOnBrowserSafePort, resolveEdgeExecutable} = require("./source");
+const {loadPlaywright, listenOnBrowserSafePort} = require("./source");
 const {waitForAppReady} = require("./helpers/app-ready");
 
 const root = path.resolve(process.env.YEYU_TEST_ROOT || path.resolve(__dirname, "../.."));
@@ -48,7 +48,7 @@ function serve(req, res) {
   const server = http.createServer(serve);
   await listenOnBrowserSafePort(server);
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  const browser = await loadPlaywright().chromium.launch();
   const context = await browser.newContext({viewport: {width: 390, height: 844}, deviceScaleFactor: 1, hasTouch: true, isMobile: true});
   const page = await context.newPage();
   await page.route("https://testingcf.jsdelivr.net/**", route => route.fulfill({

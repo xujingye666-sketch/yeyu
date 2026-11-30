@@ -224,11 +224,10 @@ function adoptChatViewportIntent(event) {
   if (event) adoptChatViewportGesture('user-intent', isChatViewportScrollIntent(event));
   else adoptChatViewportReading('user-intent', captureChatReadingAnchor(true));
 }
-function ensureViewportState(target, ct, state) {
-  state = state || {};
-  if (!ct || state.initialized) return state;
+function ensureViewportState(target, ct) {
+  var state = {};
+  if (!ct) return state;
   var id = currentChatViewportIdentity();
-  state.initialized = true;
   state.ct = ct;
   state.followBottom = _chatViewportOwner.mode === 'follow';
   state.scrollTop = ct.scrollTop;
@@ -988,7 +987,7 @@ function queueGenerationPostCommit(target, char, sess, reply, options, afterEven
       // so the tail and the after-AI fallback are both retired instead of working on a stale
       // messageIndex.
       if (current() && indexNow() < 0) {
-        delete target.cardScriptLibraryCommittedMessageIndex;
+        cardFrontendRoundForgetReply(target);
         reportGenerationSkippedTail(target);
         return;
       }
@@ -1021,30 +1020,15 @@ async function commitHiddenSwipeCandidate(target, full, meta) {
     mutation = beginMessageMutation(char, sess, message),
     text = String(full == null ? '' : full);
   try {
-    var candidateMeta = meta.streamDraftId
-      ? Object.assign({}, meta.generationMeta, { sourceDraftId: meta.streamDraftId })
-      : meta.generationMeta;
     messageSwipeAppendHidden(
       message,
       text,
-      candidateMeta,
+      streamDraftSourceMeta(meta.generationMeta, meta.streamDraftId),
       joinReasoningText(meta.reasoning || '', splitAssistantResponseText(text).reasoning)
     );
     mutation.seal();
-    if (meta.streamDraftId) {
-      try {
-        await prepareStreamDraftCommit(meta.streamDraftId, { content: text, seq: message.seq });
-      } catch (error) {
-        console.warn('流式草稿提交准备失败', error);
-      }
-    }
-    await saveData('sessions', {
-      urgent: true,
-      clearStreamDraftIds: meta.streamDraftId ? [meta.streamDraftId] : [],
-    });
+    await saveStreamDraftHandoff(meta.streamDraftId, { content: text, seq: message.seq }, 'sessions');
   } catch (error) {
-    var failedDraft = meta.streamDraftId && findStreamDraft(meta.streamDraftId);
-    if (failedDraft) delete failedDraft._committing;
     mutation.rollback();
     throw new Error('生成结果保存失败，原对话已恢复：' + error.message);
   } finally {
@@ -1136,7 +1120,7 @@ async function commitGeneratedResponse(target, full, meta) {
       }
       reply = targetMessage;
     } else if (target.mode === 'regenerate' || target.mode === 'swipe') {
-      rollbackMemoryDependencies(target.charId, sess, Number(targetMessage.seq) || 1);
+      rollbackMemoryDependencies(target.charId, sess, targetMessage);
       messageRevertTranslation(targetMessage);
       var previous = String(targetMessage.content || '');
       if (!Array.isArray(targetMessage.swipes) || !targetMessage.swipes.length) targetMessage.swipes = [previous];
@@ -1274,13 +1258,8 @@ async function commitGeneratedResponse(target, full, meta) {
     }
     if (idx >= 0 && meta.streamDraftId) {
       mutation.capture(reply, ['generationMeta'], true);
-      reply.generationMeta = Object.assign({}, reply.generationMeta, { sourceDraftId: meta.streamDraftId });
+      reply.generationMeta = streamDraftSourceMeta(reply.generationMeta, meta.streamDraftId);
       mutation.seal();
-      try {
-        await prepareStreamDraftCommit(meta.streamDraftId, reply);
-      } catch (error) {
-        console.warn('流式草稿提交准备失败', error);
-      }
     }
     mutation.capture(sess, ['storyDirection']);
     if (idx >= 0 && directionBefore && typeof StoryDirection.recordReplyRound === 'function')
@@ -1294,22 +1273,25 @@ async function commitGeneratedResponse(target, full, meta) {
       StoryDirection.reconcile(sess, sess.msgs);
     mutation.seal();
     try {
-      await saveData(['characters', 'personas', 'sessions', 'worldbook'], {
-        urgent: true,
-        clearStreamDraftIds: meta.streamDraftId ? [meta.streamDraftId] : [],
-      });
+      await saveStreamDraftHandoff(meta.streamDraftId, idx >= 0 ? reply : null, [
+        'characters',
+        'personas',
+        'sessions',
+        'worldbook',
+      ]);
       committed = true;
       // From here on the target names the saved reply; later segments and tails find it by seq.
       target.messageSeq = Number(reply.seq) || 0;
       delete target.risuRollback;
+      var risuDisplayReload = !!target.risuDisplayReloadPending;
+      delete target.risuDisplayReloadPending;
+      if (risuDisplayReload) risuDropDisplayCache();
     } catch (error) {
-      var failedDraft = meta.streamDraftId && findStreamDraft(meta.streamDraftId);
-      if (failedDraft) delete failedDraft._committing;
       target.messageIndex = outputTargetIndex;
       clearMvuSessionRuntime(char.id, sess.id);
       throw new Error('生成结果保存失败，原对话已恢复：' + error.message);
     }
-    target.cardScriptLibraryCommittedMessageIndex = idx;
+    cardFrontendRoundReplyCommitted(target, idx);
     if (providerStopReason) toast('供应商中途拦截了这次回复（' + providerStopReason + '），已保存收到的部分', 'err');
     if (target.commitDisplayError) {
       // A stop reports once: the queued background task is already fenced and stays silent.
@@ -1342,7 +1324,9 @@ async function commitGeneratedResponse(target, full, meta) {
           (row.message !== reply && row.content !== row.message.content)
         );
       });
-    if (visible && ct && chatViewportTargetVisible(target) && outputMessageOrderChanged) renderChat();
+    // A display reload the reply's output asked for repaints the whole chat once the reply is saved.
+    if (visible && ct && chatViewportTargetVisible(target) && (outputMessageOrderChanged || risuDisplayReload))
+      renderChat();
     else if (idx >= 0 && visible && ct && chatViewportTargetVisible(target)) {
       var follow = _chatViewportOwner.mode === 'follow',
         readingAnchor = follow ? null : captureChatReadingAnchor(true),
@@ -1389,7 +1373,7 @@ async function commitGeneratedResponse(target, full, meta) {
           bubble.setAttribute('title', timeStr);
           bubble.setAttribute('onclick', 'toggleMessageActions(' + idx + ',event)');
           reconcileStreamHtml(slots.reasoning, reasoningBlockHtml(replyParts.reasoning, reply));
-          reconcileStreamHtml(slots.content, displayBody);
+          reconcileStreamHtml(slots.content, displayBody + assistantMessageMediaHtml(char, reply, idx));
           var generationHtml = generationMetaHtml(reply.generationMeta, reply),
             metaHtml = '<div class="msg-bubble-meta">' + messageTimeHtml(reply.time) + generationHtml + '</div>',
             metaNode = bubble.querySelector(':scope > .msg-bubble-meta');
@@ -1436,8 +1420,6 @@ async function commitGeneratedResponse(target, full, meta) {
         toast('无法准备朗读文本', 'err');
       });
     publishUsage(meta.usage || null, target);
-    releaseViewportState(meta.viewportState);
-    if (_activeViewportState === meta.viewportState) _activeViewportState = null;
     scheduleTokensBar(char);
     async function afterReceived(waitOptions) {
       waitOptions = waitOptions || {};
@@ -1510,6 +1492,7 @@ async function commitGeneratedResponse(target, full, meta) {
       target.risuRollback();
       delete target.risuRollback;
     }
+    delete target.risuDisplayReloadPending;
     if (!committed && mutation) mutation.rollback();
     throw error;
   } finally {

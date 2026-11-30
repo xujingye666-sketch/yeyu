@@ -77,11 +77,24 @@ function removeStreamCursor(root) {
     node.remove();
   });
 }
+function isStreamMediaNode(node) {
+  return !!(
+    node &&
+    node.nodeType === 1 &&
+    node.classList &&
+    (node.classList.contains('message-attachment') || node.classList.contains('message-image-slot'))
+  );
+}
 function placeStreamCursor(slot) {
   if (!slot) return;
+  var trailingMedia = null,
+    cursorTarget = slot.lastElementChild;
+  while (isStreamMediaNode(cursorTarget)) {
+    trailingMedia = cursorTarget;
+    cursorTarget = cursorTarget.previousElementSibling;
+  }
   var host = slot;
-  for (var depth = 0; depth < 32; depth++) {
-    var last = host.lastElementChild;
+  for (var depth = 0, last = cursorTarget; depth < 32; depth++, last = host.lastElementChild) {
     if (
       !last ||
       !STREAM_CURSOR_INLINE_HOSTS.test(last.tagName) ||
@@ -95,7 +108,8 @@ function placeStreamCursor(slot) {
   var cursor = document.createElement('span');
   cursor.className = 'stream-cursor';
   cursor.setAttribute('aria-hidden', 'true');
-  host.appendChild(cursor);
+  if (host === slot && trailingMedia) slot.insertBefore(cursor, trailingMedia);
+  else host.appendChild(cursor);
 }
 function completionReasoningSignature(message) {
   var details = Array.isArray(message.reasoning_details) ? message.reasoning_details : [],
@@ -230,6 +244,47 @@ function completionErrorStatus(json) {
 function completionErrorFinishReason(error) {
   return String(error.stop_reason || error.candidate?.finishReason || '').toLowerCase();
 }
+// What one streamed completion frame says, read the same way by the main-chat stream and the auxiliary
+// reader; each keeps its own termination rules, cleaning and result assembly.
+// - error: the provider error the frame carries, ready to throw (null otherwise); a status picks the
+//   wording, and a kind relayed by a translated native stream is kept when there is no status;
+// - usage: the usage it reports (null otherwise); finishReason: the finish reason as sent;
+// - refused: the delta or the message refuses (a 'refusal' finish reason is each reader's own check);
+// - content and reasoning: the common parts, with reasoning taken from the first nonempty field;
+// - delta: the source for reader-specific parts such as tool calls and reasoning signatures.
+// A frame without a delta is read from its message, the way some relays send whole messages per frame.
+function completionStreamFrame(json) {
+  if (json.error) {
+    var body = '';
+    try {
+      body = JSON.stringify(json.error);
+    } catch (_) {
+      body = String(json.error || '');
+    }
+    var status = completionErrorStatus(json),
+      text = providerErrorText(json),
+      error = new Error(status ? providerHttpErrorText(status, text) : text || '供应商在回复途中返回了错误');
+    markGenerationInterruption(error, status ? 'provider_error' : json.interruptionReason || 'provider_error');
+    if (status) error.status = status;
+    error.responseText = body;
+    return { error: error };
+  }
+  var choice = (json.choices && json.choices[0]) || {},
+    delta = choice.delta || choice.message || {};
+  return {
+    error: null,
+    usage: json.usage || null,
+    finishReason: choice.finish_reason,
+    refused: !!(delta.refusal || choice.message?.refusal),
+    content: completionContentPart(delta.content, false) || '',
+    reasoning:
+      completionContentPart(delta.reasoning_content, true) ||
+      completionContentPart(delta.reasoning, true) ||
+      completionContentPart(delta.thinking, true) ||
+      '',
+    delta: delta,
+  };
+}
 function completionFromJsonResponse(json, options) {
   options = options || {};
   // Relays often answer quota, group or rate-limit failures with HTTP 200 and an error document; its
@@ -241,7 +296,7 @@ function completionFromJsonResponse(json, options) {
       providerError = new Error(
         detail || (status ? providerHttpErrorText(status) : providerErrorText(json) || '供应商返回了错误，没有生成回复')
       );
-    providerError.interruptionReason = 'provider_error';
+    markGenerationInterruption(providerError, 'provider_error');
     providerError.finishReason = completionErrorFinishReason(error);
     if (status) providerError.status = status;
     providerError.responseText = JSON.stringify(json);
@@ -336,10 +391,19 @@ function reconcileStreamNode(current, next) {
     if (current.data !== next.data) current.data = next.data;
     return current;
   }
+  // An already-mounted image track owns its live scroll position; data-image-index is only for
+  // freshly inserted tracks whose scrollLeft starts at 0, so re-applying it would snap back swipes.
+  var keepTrackScroll =
+    current.nodeType === 1 &&
+    current.classList &&
+    current.classList.contains('message-image-track') &&
+    next.classList &&
+    next.classList.contains('message-image-track');
   Array.from(current.attributes || []).forEach(function (attribute) {
     if (!next.hasAttribute(attribute.name)) current.removeAttribute(attribute.name);
   });
   Array.from(next.attributes || []).forEach(function (attribute) {
+    if (keepTrackScroll && attribute.name === 'data-image-index') return;
     if (current.getAttribute(attribute.name) !== attribute.value) current.setAttribute(attribute.name, attribute.value);
   });
   reconcileStreamChildren(current, next.childNodes);
@@ -362,6 +426,11 @@ function streamNodesCompatible(current, next) {
   // while the embedded document stays identical; text similarity is not their identity.
   if (current.matches('.msg-body, .msg-bubble, .msg-live-text, .stream-reasoning-slot, .stream-content-slot'))
     return true;
+  if (current.classList.contains('message-image-slot'))
+    return current.getAttribute('data-message-image-seq') === next.getAttribute('data-message-image-seq');
+  if (current.classList.contains('message-images'))
+    return current.getAttribute('data-image-slide') === next.getAttribute('data-image-slide');
+  if (current.classList.contains('message-image-track')) return true;
   if (current.classList.contains('yeyu-card-frontend'))
     return current.getAttribute('data-frontend-key') === next.getAttribute('data-frontend-key');
   // A Risu display slot is identified by its message, role and part, not by its growing text.
@@ -420,7 +489,18 @@ function reconcileStreamChildren(parent, nextChildren) {
       }
     }
     if (match) {
-      if (match !== existing) parent.insertBefore(match, existing || null);
+      if (match !== existing) {
+        var tracks =
+          match.nodeType === 1 && match.querySelectorAll
+            ? Array.from(match.querySelectorAll('.message-image-track'), function (track) {
+                return [track, track.scrollLeft];
+              })
+            : [];
+        parent.insertBefore(match, existing || null);
+        tracks.forEach(function (pair) {
+          if (pair[1]) pair[0].scrollLeft = pair[1];
+        });
+      }
       reconcileStreamNode(match, desired[i]);
       continue;
     }
@@ -479,8 +559,13 @@ function ensureStreamContentSlots(bubble) {
   }
   return { live: live, reasoning: reasoningSlot, content: contentSlot };
 }
+// Reads one main-chat reply and hands back its result for the caller to commit (deferCommit); there is no
+// committing reader, so a call without deferCommit is a programming error, not a request to save. The
+// generation coordinator passes the token relay that forwards the growing text to card scripts; a caller
+// without one gets a relay of this read, finished into streamTokensDelivered.
 async function streamResponse(resp, target, options) {
   options = options || {};
+  if (options.deferCommit !== true) throw new Error('streamResponse 只交回结果：须传 deferCommit，由调用方提交');
   var outputToolName = String(options.outputToolName || ''),
     antiFilterToolNames = Array.isArray(options.antiFilterToolNames) ? options.antiFilterToolNames : [],
     antiFilterToolSet = buildAntiFilterToolNameSet(outputToolName, antiFilterToolNames),
@@ -506,7 +591,7 @@ async function streamResponse(resp, target, options) {
     }
     var timeoutErr = new Error('连接超时');
     timeoutErr.name = 'TimeoutAbortError';
-    timeoutErr.interruptionReason = 'first_output_timeout';
+    markGenerationInterruption(timeoutErr, 'first_output_timeout');
     return timeoutErr;
   }
   function awaitStreamSignal(promise, onAbortCleanup, preferSettled) {
@@ -520,29 +605,6 @@ async function streamResponse(resp, target, options) {
     if (response && typeof response.text === 'function') return await awaitStreamSignal(response.text());
     if (response && typeof response.json === 'function')
       return JSON.stringify(await awaitStreamSignal(response.json()));
-    if (response && response.body && typeof response.body.getReader === 'function') {
-      var directReader = response.body.getReader(),
-        decoder = new TextDecoder('utf-8'),
-        parts = [],
-        cancelDirect = function () {
-          try {
-            Promise.resolve(directReader.cancel()).catch(function () {});
-          } catch (_) {}
-        };
-      try {
-        while (true) {
-          var item = await awaitStreamSignal(directReader.read(), cancelDirect);
-          if (item.done) break;
-          parts.push(decoder.decode(item.value, { stream: true }));
-        }
-        parts.push(decoder.decode());
-        return parts.join('');
-      } finally {
-        try {
-          directReader.releaseLock();
-        } catch (_) {}
-      }
-    }
     throw new Error('API 响应无法读取');
   }
   var thinkingLimitMessage =
@@ -555,7 +617,7 @@ async function streamResponse(resp, target, options) {
     if (finishReason === 'length') message = thinkingLimitMessage;
     else if (intercepted) message = '供应商拦截了这次回复（' + intercepted + '），没有生成正文';
     var err = Object.assign(new Error(message), { finishReason: finishReason });
-    if (sawToolCall && !intercepted && finishReason !== 'length') err.interruptionReason = 'empty_tool_call';
+    if (sawToolCall && !intercepted && finishReason !== 'length') markGenerationInterruption(err, 'empty_tool_call');
     return err;
   }
   // 思考用时随消息一起保存，提交那一刻标题和折叠状态才不会跳变。流式模式按推理流计时；非流式
@@ -611,28 +673,16 @@ async function streamResponse(resp, target, options) {
     if (directRaw.trim() || directReasoning.trim()) signalFirstOutput();
     if (isGenerationCancelled()) throw new Error('已取消');
     if (!directRaw.trim()) throw emptyReplyError(direct.finishReason, direct.sawAntiFilterToolCall);
-    var directUsage = direct.usage ? mergeUsageTotals(null, direct.usage) : null,
-      directReasoningMs = directReasoning ? requestWaitMs() : 0;
-    if (options.deferCommit)
-      return {
-        content: directRaw,
-        providerContent: direct.content,
-        display: directVisible,
-        reasoning: directReasoning,
-        reasoningMs: directReasoningMs,
-        usage: directUsage,
-        finishReason: direct.finishReason,
-        streamed: false,
-      };
-    return await commitGeneratedResponse(target, directRaw, {
-      continuedBase: continuedBase,
+    return {
+      content: directRaw,
+      providerContent: direct.content,
+      display: directVisible,
       reasoning: directReasoning,
-      reasoningMs: directReasoningMs,
-      usage: directUsage,
+      reasoningMs: directReasoning ? requestWaitMs() : 0,
+      usage: direct.usage ? mergeUsageTotals(null, direct.usage) : null,
       finishReason: direct.finishReason,
       streamed: false,
-      viewportState: options.viewportState,
-    });
+    };
   }
   const reader = resp.body.getReader(),
     dec = new TextDecoder('utf-8');
@@ -676,11 +726,7 @@ async function streamResponse(resp, target, options) {
   let lastLiveText = '',
     streamFrontendSeen = false,
     firstContentHandled = false,
-    reasoningStartedAt = 0,
-    reasoningElapsedMs = 0,
     inlineReasoning = false,
-    reasoningTicker = 0,
-    streamThinkOpen = false,
     statusBarHandedOver = false,
     streamRecoveryAttempted = false,
     streamMediaHydrationRevision = 0,
@@ -745,35 +791,12 @@ async function streamResponse(resp, target, options) {
     return Math.max(minPaintIntervalMs, Math.min(240, Math.max(16, Math.round(paintCost * 3))));
   }
   // 「思考」块在推理流开始时就出现，正文到达的那一刻秒数定格，标题从「思考中」换成「已思考」。
-  function liveReasoningState() {
-    if (!reasoningStartedAt) return null;
-    return {
-      seconds: Math.round((reasoningElapsedMs || performance.now() - reasoningStartedAt) / 1000),
-      thinking: !reasoningElapsedMs,
-      open: streamThinkOpen,
-    };
-  }
-  function stopReasoningTicker() {
-    if (reasoningTicker && typeof clearInterval === 'function') clearInterval(reasoningTicker);
-    reasoningTicker = 0;
-  }
-  function startReasoningTicker() {
-    if (reasoningTicker || !reasoningStartedAt || reasoningElapsedMs || typeof setInterval !== 'function') return;
-    reasoningTicker = setInterval(function () {
-      if (paintEpoch !== _streamPaintEpoch || streamPaintDone || reasoningElapsedMs) {
-        stopReasoningTicker();
-        return;
-      }
-      var timer = document.querySelector(
-        '.stream-active-bubble .stream-reasoning-slot > details.think-block > summary .think-timer'
-      );
-      if (timer) timer.textContent = reasoningTimerText(liveReasoningState());
-    }, 1000);
-  }
-  function noteReasoningDelta() {
-    if (!reasoningStartedAt) reasoningStartedAt = performance.now();
-    startReasoningTicker();
-  }
+  const reasoningTimer = createLiveReasoningTimer(
+    '.stream-active-bubble .stream-reasoning-slot > details.think-block > summary .think-timer',
+    function () {
+      return paintEpoch === _streamPaintEpoch && !streamPaintDone;
+    }
+  );
   // 模型把思考写在正文里、靠思考标签模板拆出来的回复没有推理增量可计时：开始标记一到就算开始思考，
   // 结束标记之后正文首次出现就定格，和推理流路径用同一把尺子。
   function inlineReasoningPhase() {
@@ -785,15 +808,14 @@ async function streamResponse(resp, target, options) {
     return (full.slice(0, start) + full.slice(end + markers.suffix.length)).trim() ? 'answered' : 'thinking';
   }
   function noteContentDelta() {
-    if (reasoningElapsedMs || isImpersonate) return;
-    if (!reasoningStartedAt) {
+    if (reasoningTimer.frozen() || isImpersonate) return;
+    if (!reasoningTimer.started()) {
       if (inlineReasoningPhase() === 'none') return;
       inlineReasoning = true;
-      noteReasoningDelta();
+      reasoningTimer.start();
     }
     if (inlineReasoning && inlineReasoningPhase() !== 'answered') return;
-    reasoningElapsedMs = Math.max(1, performance.now() - reasoningStartedAt);
-    stopReasoningTicker();
+    reasoningTimer.freeze();
   }
   // 没有正文、也没有可显示的思考块时，这一轮什么都画不出来，底部的「生成中」指示继续留着。
   function streamHasVisibleOutput() {
@@ -877,6 +899,15 @@ async function streamResponse(resp, target, options) {
       console.warn('Risu 流式演出挂载失败', error);
     });
   }
+  // A stream over an existing reply keeps the media the chat shows for it: a continuation keeps the
+  // message's attachments and its candidate's images; a regeneration or new candidate replaces the
+  // candidate, so only the attachments on the whole message stay.
+  function streamMediaHtml() {
+    if (!targetMessage) return '';
+    var media = messageMediaHtml(targetMessage);
+    if (!isContinuation || !messageCanHaveImages(targetMessage)) return media;
+    return media + messageImagesHtml(char, targetMessage, sess.msgs.indexOf(targetMessage), true);
+  }
   function cancelPendingPaint() {
     if (paintTimer) clearTimeout(paintTimer);
     if (paintFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(paintFrame);
@@ -923,8 +954,7 @@ async function streamResponse(resp, target, options) {
         syncGenerationStatusBar();
       }
       // 用户手动折叠或展开思考块的选择由 DOM 持有，重绘按它回写，标题换词不会把块重新弹开。
-      var openedThink = el.querySelector('.stream-reasoning-slot > details.think-block');
-      if (openedThink) streamThinkOpen = openedThink.open === true;
+      reasoningTimer.readOpen(el.querySelector('.stream-reasoning-slot > details.think-block'));
       removeStreamCursor(el);
       var draft = cleanDisplayText(roundDraftText(), 'assistant'),
         combined = isContinuation ? mergeContinuationContent(continuedBase, draft, char) : draft,
@@ -977,8 +1007,8 @@ async function streamResponse(resp, target, options) {
         if (!preserveCommitted) {
           streamDisplayState.paintedContent = true;
           var paintSlots = ensureSlots();
-          reconcileStreamHtml(paintSlots.reasoning, reasoningBlockHtml(liveReasoning, null, liveReasoningState()));
-          reconcileStreamHtml(paintSlots.content, structured);
+          reconcileStreamHtml(paintSlots.reasoning, reasoningBlockHtml(liveReasoning, null, reasoningTimer.state()));
+          reconcileStreamHtml(paintSlots.content, structured + streamMediaHtml());
           syncRisuStreamFrames(paintSlots.content, combined);
           // A closed fence became a placeholder in this paint; mounting it here is what lets the
           // interface appear while the rest of the reply is still arriving. Only the slots: the
@@ -1005,11 +1035,11 @@ async function streamResponse(resp, target, options) {
           );
         }
         lastLiveText = paintKey;
-        settleViewportAfterMedia(slots ? slots.live : el, options.viewportState);
+        settleViewportAfterMedia(slots ? slots.live : el, viewportState);
       }
       // 光标只在正文开始吐字后出现；思考阶段和等待阶段气泡里没有它。
       if (!finalPaint && streamDisplayState.paintedContent && combined.trim()) placeStreamCursor(ensureSlots().content);
-      settleViewport(options.viewportState);
+      settleViewport(viewportState);
       notePaintCost(paintStartedAt);
     };
     // 只有整场还没画过第一笔时才立刻绘制，之后一律等最短间隔到点，正文的第一个字也不例外。
@@ -1018,7 +1048,7 @@ async function streamResponse(resp, target, options) {
       remaining = Math.max(0, interval - (now - lastPaint));
     if (force) {
       streamPaintDone = true;
-      stopReasoningTicker();
+      reasoningTimer.stop();
       cancelPendingPaint();
       run(true);
       return;
@@ -1042,6 +1072,25 @@ async function streamResponse(resp, target, options) {
     if (remaining <= 0) schedule();
     else paintTimer = setTimeout(schedule, remaining);
   }
+  // The result of what has been received so far, for the finished reply and for the partial reply an
+  // interruption carries alike.
+  function streamedResult() {
+    var content = assistantResponseWithPrefix(options.responsePrefix, full),
+      reasoning = joinReasoningText(reasoningFull, splitAssistantResponseText(full).reasoning);
+    return {
+      content: content,
+      providerContent: full,
+      display: cleanDisplayText(content, 'assistant'),
+      reasoning: reasoning,
+      // 正文到达时定格的用时；正文一直没到就算到流结束，整段返回的则是请求等待时长。
+      reasoningMs: reasoning ? (reasoningTimer.started() ? reasoningTimer.elapsedMs() : requestWaitMs()) : 0,
+      reasoningCollapsed: !reasoningTimer.open(),
+      usage: finalUsage ? mergeUsageTotals(null, finalUsage) : null,
+      finishReason: finishReason,
+      streamed: sawSSEEvents,
+      streamDraftId: (activeDraft && activeDraft.draftId) || '',
+    };
+  }
 
   _activeStreamTarget = {
     charId: target.charId,
@@ -1060,7 +1109,7 @@ async function streamResponse(resp, target, options) {
       getActiveSession(target.charId) &&
       getActiveSession(target.charId).id === target.sessionId,
     ct = visible ? $('chat-messages') : null;
-  options.viewportState = ensureViewportState(target, ct, options.viewportState);
+  const viewportState = ensureViewportState(target, ct);
   const bubble = document.createElement('div');
   bubble.className = 'msg char';
   bubble.id = 'stream-msg';
@@ -1150,46 +1199,25 @@ async function streamResponse(resp, target, options) {
         break;
       }
       if (!event.data) continue;
-      var j = event.data;
-      if (j.error) {
-        var providerBody = '';
-        try {
-          providerBody = JSON.stringify(j.error);
-        } catch (_) {
-          providerBody = String(j.error || '');
-        }
-        var providerStatus = completionErrorStatus(j),
-          providerText = providerErrorText(j),
-          providerMessage = providerStatus
-            ? providerHttpErrorText(providerStatus, providerText)
-            : providerText || '供应商在回复途中返回了错误',
-          providerError = new Error(providerMessage);
-        providerError.interruptionReason = providerStatus ? 'provider_error' : j.interruptionReason || 'provider_error';
-        providerError.finishReason = completionErrorFinishReason(j.error) || finishReason;
-        if (providerError.finishReason === 'refusal') markStreamRefused();
-        if (providerStatus) providerError.status = providerStatus;
-        providerError.responseText = providerBody;
-        throw providerError;
+      var frame = completionStreamFrame(event.data);
+      if (frame.error) {
+        frame.error.finishReason = completionErrorFinishReason(event.data.error) || finishReason;
+        if (frame.error.finishReason === 'refusal') markStreamRefused();
+        throw frame.error;
       }
-      if (j.usage) finalUsage = j.usage;
-      var choice = j.choices?.[0] || {},
-        delta = choice.delta || choice.message || {};
-      if (choice.finish_reason)
-        finishReason = normalizeOutputChannelFinishReason(choice.finish_reason, antiFilterToolSet.size > 0);
-      if (delta.refusal || choice.message?.refusal || String(finishReason).toLowerCase() === 'refusal') markStreamRefused();
+      if (frame.usage) finalUsage = frame.usage;
+      if (frame.finishReason)
+        finishReason = normalizeOutputChannelFinishReason(frame.finishReason, antiFilterToolSet.size > 0);
+      if (frame.refused || String(finishReason).toLowerCase() === 'refusal') markStreamRefused();
       if (streamRefused) finishReason = 'refusal';
-      var reasoning =
-        completionContentPart(delta.reasoning_content, true) ||
-        completionContentPart(delta.reasoning, true) ||
-        completionContentPart(delta.thinking, true) ||
-        '';
-      var plainCont = completionContentPart(delta.content, false) || '',
-        toolCont = consumeOutputChannelToolDeltas(delta.tool_calls),
+      var reasoning = frame.reasoning;
+      var plainCont = frame.content,
+        toolCont = consumeOutputChannelToolDeltas(frame.delta.tool_calls),
         cont = plainCont && toolCont ? plainCont + toolCont : toolCont || plainCont;
       if (reasoning) {
         signalFirstOutput();
         reasoningFull += sanitizeText(reasoning);
-        if (!isImpersonate) noteReasoningDelta();
+        if (!isImpersonate) reasoningTimer.start();
       }
       if (cont) {
         signalFirstOutput();
@@ -1309,12 +1337,12 @@ async function streamResponse(resp, target, options) {
       }
     }
     if (!parsedWholeJson && !streamEnded && !finishReason && looksLikeSSETransport(resp, rawResponse, sawSSEEvents))
-      throw Object.assign(new Error('流在协议结束前关闭'), { interruptionReason: 'network_interrupted' });
+      throw markGenerationInterruption(new Error('流在协议结束前关闭'), 'network_interrupted');
   } catch (e) {
     stopStallWatch();
     if (!options.tokenRelay) tokenRelay.close();
     streamPaintDone = true;
-    stopReasoningTicker();
+    reasoningTimer.stop();
     clearStreamPendingIndicator();
     cancelPendingPaint();
     dropStreamRegexPreviews();
@@ -1328,26 +1356,7 @@ async function streamResponse(resp, target, options) {
     checkpointReceivedText(true);
     if (activeDraft) await flushActiveStreamDraft(draftReason);
     if (userCancelled) throw new Error('已取消');
-    var partialResult = null;
-    if (full.trim()) {
-      var partialSeparated = splitAssistantResponseText(full),
-        partialContent = assistantResponseWithPrefix(options.responsePrefix, full),
-        partialReasoning = joinReasoningText(reasoningFull, partialSeparated.reasoning);
-      partialResult = {
-        content: partialContent,
-        providerContent: full,
-        display: cleanDisplayText(partialContent, 'assistant'),
-        reasoning: partialReasoning,
-        reasoningMs: partialReasoning
-          ? reasoningElapsedMs || (reasoningStartedAt ? performance.now() - reasoningStartedAt : requestWaitMs())
-          : 0,
-        reasoningCollapsed: !streamThinkOpen,
-        usage: finalUsage ? mergeUsageTotals(null, finalUsage) : null,
-        finishReason: finishReason,
-        streamed: sawSSEEvents,
-        streamDraftId: (activeDraft && activeDraft.draftId) || '',
-      };
-    }
+    var partialResult = full.trim() ? streamedResult() : null;
     if (e && e.interruptionReason === 'first_output_timeout') throw e;
     if (e && e.interruptionReason === 'provider_error') {
       e.noRetry = !!(full || reasoningFull);
@@ -1359,8 +1368,10 @@ async function streamResponse(resp, target, options) {
         (full || reasoningFull ? '（已收到部分内容，为避免重复回复不会自动重试）' : '')
     );
     streamError.noRetry = !!(full || reasoningFull);
-    streamError.interruptionReason =
-      (interruption && interruption.kind) || (navigator.onLine === false ? 'network_offline' : 'network_interrupted');
+    markGenerationInterruption(
+      streamError,
+      (interruption && interruption.kind) || (navigator.onLine === false ? 'network_offline' : 'network_interrupted')
+    );
     if (e && e.status) streamError.status = e.status;
     if (e && e.responseText) streamError.responseText = e.responseText;
     if (streamRefused) streamError.finishReason = 'refusal';
@@ -1379,41 +1390,8 @@ async function streamResponse(resp, target, options) {
   // reply's own final display transform, which the commit is about to ask for on the same worker.
   dropStreamRegexPreviews();
   if (risuStream) dropRisuStreamPreviews(streamDisplayState);
-  var separated = splitAssistantResponseText(full),
-    content = assistantResponseWithPrefix(options.responsePrefix, full),
-    reasoning = joinReasoningText(reasoningFull, separated.reasoning),
-    display = cleanDisplayText(content, 'assistant');
-  if (!content.trim()) throw emptyReplyError(finishReason, sawAntiFilterToolCall);
+  if (!full.trim() && !String(options.responsePrefix || '').trim())
+    throw emptyReplyError(finishReason, sawAntiFilterToolCall);
   if (activeDraft) await flushActiveStreamDraft('streaming');
-  var usageTotal = finalUsage ? mergeUsageTotals(null, finalUsage) : null,
-    // 正文到达时定格的用时；正文一直没到就算到流结束，整段返回的则是请求等待时长。
-    thinkingMs = reasoning
-      ? reasoningElapsedMs || (reasoningStartedAt ? performance.now() - reasoningStartedAt : requestWaitMs())
-      : 0,
-    result = {
-      content: content,
-      providerContent: full,
-      display: display,
-      reasoning: reasoning,
-      reasoningMs: thinkingMs,
-      reasoningCollapsed: !streamThinkOpen,
-      usage: usageTotal,
-      finishReason: finishReason,
-      streamed: sawSSEEvents,
-      streamDraftId: (activeDraft && activeDraft.draftId) || '',
-      streamTokensDelivered: streamTokensDelivered,
-    };
-  if (options.deferCommit) return result;
-  return await commitGeneratedResponse(target, content, {
-    continuedBase: continuedBase,
-    reasoning: reasoning,
-    reasoningMs: thinkingMs,
-    reasoningCollapsed: result.reasoningCollapsed,
-    usage: usageTotal,
-    finishReason: finishReason,
-    streamed: result.streamed,
-    viewportState: options.viewportState,
-    streamDraftId: result.streamDraftId,
-    streamTokensDelivered: streamTokensDelivered,
-  });
+  return Object.assign(streamedResult(), { streamTokensDelivered: streamTokensDelivered });
 }

@@ -1148,17 +1148,8 @@ function cardFrontendSillyTavernMessage(char, message) {
     var extra = hostWriteImageExtraView(message, row.swipe_id, objectRecord(row.extra) || {});
     if (Object.keys(extra).length) row.extra = extra;
   }
-  var record = objectRecord(message && message.yeyuMvu),
-    candidates = record && Array.isArray(record.candidates) ? record.candidates : [];
   row.variables = row.swipes.map(function (_, index) {
-    if (typeof cardFrontendHostMessageData === 'function') return cardFrontendHostMessageData(message, index, char);
-    var candidate = objectRecord(candidates[index]);
-    if (!candidate) return {};
-    var value = { stat_data: cardFrontendCopy(candidate.state) || {} };
-    if (objectRecord(candidate.schema)) value.schema = cardFrontendCopy(candidate.schema);
-    if (objectRecord(candidate.display)) value.display_data = cardFrontendCopy(candidate.display);
-    if (objectRecord(candidate.delta)) value.delta_data = cardFrontendCopy(candidate.delta);
-    return value;
+    return cardFrontendHostMessageData(message, index, char);
   });
   return row;
 }
@@ -1921,47 +1912,13 @@ async function cardFrontendWriteLorebook(name, args) {
   await cardFrontendPersistLorebook(category, journal);
   return { entries: cardFrontendWorldbookRows(category).map(cardFrontendLorebookEntry), delete_occurred: deleted };
 }
-function cardFrontendCharacterLorebooks(live, option) {
-  var wanted = String((option && option.name) || 'current'),
-    current = cardFrontendCharacter(live),
-    character = wanted === 'current' ? current : null;
-  if (!character && typeof D !== 'undefined' && D && Array.isArray(D.characters))
-    character =
-      D.characters.find(function (row) {
-        return (
-          row &&
-          (String(row.name || '') === wanted ||
-            (typeof canonicalCharacterName === 'function' && String(canonicalCharacterName(row)) === wanted))
-        );
-      }) || null;
-  if (!character) {
-    if (wanted === 'current') return { primary: null, additional: [] };
-    throw new Error("未找到名为 '" + wanted + "' 的角色卡");
-  }
-  var id = String(character.id || ''),
-    categories = cardFrontendWorldbookCategories().filter(function (category) {
-      return (Array.isArray(category.boundCharIds) ? category.boundCharIds : []).map(String).indexOf(id) >= 0;
-    }),
-    primary =
-      categories.find(function (category) {
-        return String(category.ownerCharId || '') === id;
-      }) ||
-      categories[0] ||
-      null,
-    primaryName = cardFrontendWorldbookName(primary),
-    additional = categories
-      .filter(function (category) {
-        return category !== primary;
-      })
-      .map(cardFrontendWorldbookName)
-      .filter(Boolean);
-  return { primary: primaryName || null, additional: additional };
-}
+// The books a script library may read with loadWorldInfo: the selected global books and the character's books by the
+// same rule as the public getCharLorebooks.
 function cardFrontendAllowedLorebookNames(live) {
-  var bound = cardFrontendCharacterLorebooks(live, { name: 'current' }),
-    settings =
-      typeof hostWriteLorebookSettings === 'function' ? hostWriteLorebookSettings() : { selected_global_lorebooks: [] },
-    names = (settings.selected_global_lorebooks || []).concat([bound.primary], bound.additional || []).filter(Boolean);
+  var bound = hostWriteCharLorebooks(cardFrontendCharacter(live)),
+    names = (hostWriteLorebookSettings().selected_global_lorebooks || [])
+      .concat([bound.primary], bound.additional)
+      .filter(Boolean);
   return Array.from(new Set(names.map(String)));
 }
 
@@ -3266,6 +3223,91 @@ async function cardScriptSendInterceptDelete(live) {
   if (typeof updateTokensBar === 'function') updateTokensBar(pair.char);
   return true;
 }
+// ===== One generation round's ST events =====
+// ST Generate announces GENERATION_STARTED, runs the before-generation commands, then GENERATION_AFTER_COMMANDS,
+// which a script library granted the send intercept hears first and may answer by rewriting the user's text. Each is
+// announced once per round, whichever entry reaches it; once the reply is committed and the round has ended, the
+// library's chat is refreshed. The round remembers what it already did, so the entries (82) and the commit (68) only
+// say which stage they reached.
+var _cardFrontendRounds = new WeakMap();
+function cardFrontendRound(target) {
+  var round = _cardFrontendRounds.get(target);
+  if (!round) {
+    round = {
+      swiped: false,
+      started: false,
+      beforeGeneration: false,
+      intercepted: false,
+      afterCommands: false,
+      committedIndex: null,
+    };
+    _cardFrontendRounds.set(target, round);
+  }
+  return round;
+}
+// The stages before the prompt is assembled. stage.signal reads the generation's current signal; stage.check runs
+// after each awaited stage. Card events reach scripts only for interactive generations. A send hands its text as
+// stage.pendingContent: the intercept may rewrite it before it is saved, and the quick replies' before-generation
+// scripts then run once for the whole send. A request without a send runs them for each request. Returns the
+// intercept's result, whose `deleted` means the send was withdrawn and nothing follows.
+async function cardFrontendRoundBeforePrompt(target, stage) {
+  var round = cardFrontendRound(target),
+    send = typeof stage.pendingContent === 'string',
+    eventOptions = function () {
+      return { signal: stage.signal() };
+    },
+    args = [stage.type, {}, false];
+  // ST announces a new swipe before Generate('swipe') starts; the candidate is written on commit.
+  if (stage.interactive && target.mode === 'swipe' && !round.swiped) {
+    round.swiped = true;
+    await cardFrontendAwaitBroadcastEvent(
+      CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED,
+      [target.messageIndex],
+      eventOptions()
+    );
+    stage.check();
+  }
+  if (stage.interactive && !round.started) {
+    round.started = true;
+    await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_STARTED, args, eventOptions());
+    stage.check();
+  }
+  if (!round.beforeGeneration) {
+    if (send) round.beforeGeneration = true;
+    await qrPerformAuto('executeBeforeGeneration');
+    stage.check();
+  }
+  var intercepted = null;
+  if (stage.interactive && !round.intercepted) {
+    round.intercepted = true;
+    intercepted = send
+      ? await cardScriptLibraryGenerationAfterCommands(target, null, stage.pendingContent)
+      : await cardScriptLibraryGenerationAfterCommands(target, stage.submittedMessage || null);
+    stage.check();
+    if (intercepted && intercepted.deleted === true) return intercepted;
+  }
+  if (stage.interactive && !round.afterCommands) {
+    round.afterCommands = true;
+    await cardFrontendAwaitBroadcastEvent(
+      CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_AFTER_COMMANDS,
+      args,
+      eventOptions()
+    );
+    stage.check();
+  }
+  return intercepted;
+}
+function cardFrontendRoundReplyCommitted(target, index) {
+  cardFrontendRound(target).committedIndex = index;
+}
+// A new epoch of the round, or a reply a script deleted while its events ran, leaves no committed reply.
+function cardFrontendRoundForgetReply(target) {
+  var round = _cardFrontendRounds.get(target);
+  if (round) round.committedIndex = null;
+}
+function cardFrontendRoundHasReply(target) {
+  return _cardFrontendRounds.get(target)?.committedIndex != null;
+}
 async function cardScriptLibraryGenerationAfterCommands(target, submittedMessage, pendingContent) {
   var targetChar =
     target && typeof D !== 'undefined' && D && Array.isArray(D.characters)
@@ -3362,7 +3404,7 @@ async function cardScriptLibraryGenerationAfterCommands(target, submittedMessage
     cardScriptSendInterceptClose(record);
     return false;
   }
-  target.cardFrontendAfterCommandsEmitted = true;
+  cardFrontendRound(target).afterCommands = true;
   try {
     return await cardFrontendAwaitEvent(
       live,
@@ -3484,9 +3526,10 @@ async function cardFrontendMessageReceived(target, options) {
   return true;
 }
 function cardScriptLibraryGenerationCommitted(target) {
-  var index = target && target.cardScriptLibraryCommittedMessageIndex;
+  var round = _cardFrontendRounds.get(target),
+    index = round?.committedIndex;
   if (!Number.isInteger(index) || index < 0) return false;
-  delete target.cardScriptLibraryCommittedMessageIndex;
+  round.committedIndex = null;
   var live = _cardScriptLibraryLive;
   if (
     !live ||
@@ -3541,6 +3584,11 @@ function openCurrentCardScriptLibrary() {
   live.frame.focus();
   return true;
 }
+registerModalClose('yeyu-script-library-panel', {
+  close: function () {
+    return closeCurrentCardScriptLibrary();
+  },
+});
 function closeCurrentCardScriptLibrary() {
   if (!_cardScriptLibraryLive) return false;
   hideModalSurface(_cardScriptLibraryLive.shell.id);
@@ -5036,90 +5084,6 @@ function cardFrontendCall(live, name, args) {
   }
   throw new Error('夜欲卡片前端桥本期没有实现 ' + String(name));
 }
-// Keys are copied one by one onto a fresh object so a frontend can never reach a prototype.
-function cardFrontendMergeVariables(base, patch) {
-  var out = objectRecord(base) ? cardFrontendCopy(base) : {};
-  Object.keys(objectRecord(patch) || {}).forEach(function (key) {
-    if (key === '__proto__' || key === 'prototype' || key === 'constructor') return;
-    var next = patch[key];
-    out[key] =
-      objectRecord(next) && objectRecord(out[key])
-        ? cardFrontendMergeVariables(out[key], next)
-        : cardFrontendCopy(next);
-  });
-  return out;
-}
-function cardFrontendSafeVariables(value) {
-  return cardFrontendMergeVariables({}, value);
-}
-function cardFrontendWriteVariables(live, payload) {
-  var type = String((payload && payload.type) || ''),
-    replace = String((payload && payload.op) || '') === 'replace',
-    value = objectRecord(payload && payload.value) || {},
-    context = cardFrontendRequireCurrent(live),
-    char = context.char,
-    session = context.session;
-  if (type === 'chat') {
-    if (!session) throw new Error('当前没有可写入的对话');
-    session.stscriptVars = replace
-      ? cardFrontendSafeVariables(value)
-      : cardFrontendMergeVariables(session.stscriptVars, value);
-    if (typeof saveData === 'function') saveData('sessions');
-    refreshCardScriptLibraryContext(char, session);
-    return;
-  }
-  if (type === 'global') {
-    if (typeof D === 'undefined' || !D || !D.settings) throw new Error('设置尚未加载');
-    if (!objectRecord(D.settings.stscript)) D.settings.stscript = {};
-    D.settings.stscript.globalVars = replace
-      ? cardFrontendSafeVariables(value)
-      : cardFrontendMergeVariables(D.settings.stscript.globalVars, value);
-    if (typeof saveData === 'function') saveData('meta');
-    refreshCardScriptLibraryContext(char, session);
-    return;
-  }
-  if (type === 'message') {
-    if (!session || !Array.isArray(session.msgs)) throw new Error('当前没有可写入的消息');
-    var index = Math.floor(Number(payload && payload.messageId));
-    if (index < 0) index = session.msgs.length + index;
-    var message = session.msgs[index],
-      choice =
-        message && typeof mvuCandidateTexts === 'function'
-          ? mvuCandidateTexts(message)
-          : { texts: [String((message && message.content) || '')], active: 0 },
-      envelope = message && objectRecord(message.yeyuMvu),
-      record = message && typeof mvuMessageRecord === 'function' ? mvuMessageRecord(message) : null;
-    var state = objectRecord(value.stat_data);
-    if (!state) throw new Error('Mvu.replaceMvuData 缺少 stat_data');
-    if (!record) {
-      var candidates = choice.texts.map(function (text) {
-        return { sourceHash: typeof mvuHash === 'function' ? mvuHash(text) : '', state: {}, error: '', updates: 0 };
-      });
-      envelope = {
-        version: typeof MVU_STATE_VERSION !== 'undefined' ? MVU_STATE_VERSION : 1,
-        schemaSignature: typeof mvuSchemaScriptSignature === 'function' ? mvuSchemaScriptSignature(char) : 'resident',
-        activeIndex: choice.active,
-        candidates: candidates,
-      };
-      if (typeof mvuDialect === 'function' && mvuDialect(char) === 'legacy') envelope.dialect = 'legacy';
-      message.yeyuMvu = envelope;
-      record = candidates[choice.active];
-    }
-    record.state = cardFrontendCopy(state);
-    if (objectRecord(value.schema)) record.schema = cardFrontendCopy(value.schema);
-    if (objectRecord(value.display_data)) record.display = cardFrontendCopy(value.display_data);
-    if (objectRecord(value.delta_data)) record.delta = cardFrontendCopy(value.delta_data);
-    if (typeof _mvuRuntime !== 'undefined' && char && session) {
-      var runtime = _mvuRuntime[String(char.id || '') + '|' + String(session.id || '')];
-      if (runtime && index === session.msgs.length - 1) runtime.state = cardFrontendCopy(state);
-    }
-    if (typeof saveData === 'function') saveData('sessions');
-    refreshCardScriptLibraryContext(char, session);
-    if (typeof renderMvuRuntimeStatus === 'function') renderMvuRuntimeStatus(char, session);
-    return;
-  }
-  throw new Error('夜欲卡片前端桥不能写入「' + type + '」作用域');
-}
 function cardFrontendToastKey(live, id) {
   return String((live && live.token) || '') + '|' + String(id || '');
 }
@@ -5579,16 +5543,8 @@ function cardFrontendDirectNotify(token, source, type, payload, eventSource) {
     CardFrontendGenerationCycle.resume();
     return;
   }
-  if ((type === 'variables' || type === 'settings') && cardFrontendInDryRun(live)) {
+  if (type === 'settings' && cardFrontendInDryRun(live)) {
     cardFrontendDryRunCall(live, type);
-    return;
-  }
-  if (type === 'variables') {
-    try {
-      cardFrontendWriteVariables(live, payload);
-    } catch (error) {
-      cardFrontendNote(live.node, '卡片前端写入变量失败：' + String((error && error.message) || error), 'err');
-    }
     return;
   }
   if (type === 'settings') {

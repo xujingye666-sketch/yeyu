@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const {createAssetServer,listenOnBrowserSafePort,loadPlaywright,resolveEdgeExecutable} = require('../tests/source');
+const {createAssetServer,listenOnBrowserSafePort,loadPlaywright} = require('../tests/source');
 const root = path.resolve(__dirname,'../..');
 const {resolveCardPaths} = require('./real_cards');
 const {waitForAppReady} = require('../tests/helpers/app-ready');
@@ -199,7 +199,7 @@ async function checkGeneration(page) {
 (async()=>{
   server=createAssetServer(path.join(root,'app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser=await loadPlaywright().chromium.launch({executablePath:resolveEdgeExecutable(),headless:true});
+  browser=await loadPlaywright().chromium.launch();
   for(const file of cards){
     const sourceHash=crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
     const context=await browser.newContext({viewport:{width:450,height:974}}),page=await context.newPage();
@@ -242,7 +242,7 @@ async function checkGeneration(page) {
       const loreRegex=loreRegexProbe?await checkLoreRegexParity(page):null;
       assert.equal(pageErrors,0,'page errors during actual import');
       assert.strictEqual(crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'),sourceHash,'source card file changed');
-      console.log(JSON.stringify({file:path.basename(file),sha256:sourceHash,...before,...saved,reload:true,generation:generated,loreRegex,sourceFileUnchanged:true,pageErrors,viewport:'450x974',boundary:'Edge desktop; direct import; confirmation auto-accepted; remote resources blocked; card scripts enabled; asset/HTML presentation deferred'}));
+      console.log(JSON.stringify({file:path.basename(file),sha256:sourceHash,...before,...saved,reload:true,generation:generated,loreRegex,sourceFileUnchanged:true,pageErrors,viewport:'450x974',boundary:'Chromium desktop; direct import; confirmation auto-accepted; remote resources blocked; card scripts enabled; asset/HTML presentation deferred'}));
     }finally{await context.close();}
   }
 })().catch(error=>{console.error(error.stack||error);process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server)await new Promise(resolve=>server.close(resolve));});

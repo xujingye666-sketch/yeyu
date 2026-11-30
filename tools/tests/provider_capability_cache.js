@@ -40,6 +40,54 @@ runStreamPage(async scenario => {
     }
   `);
 
+  await scenario('Gemini 补 user 的重试保留思考意图', `
+    await reset();
+    const modelTurn = () => new Response(JSON.stringify({error: {message: 'Requests ending with a model turn are not supported.'}}), {status: 400});
+    const dialect = sent => sent.thinking ? 'thinking' : sent.reasoning_effort ? 'reasoning_effort' : 'enable_thinking' in sent ? 'enable_thinking' : 'reasoning' in sent ? 'reasoning' : 'none';
+    const disabledBody = model => {
+      const body = {model, messages: [{role: 'user', content: 'start'}, {role: 'assistant', content: 'PREFILL'}]};
+      setProviderThinkingMode(body, 'disabled');
+      return applyDisabledThinkingDialect(body, {capabilities: {}});
+    };
+    const bodies = [];
+    window.fetch = async (_url, options) => {
+      const sent = JSON.parse(options.body);
+      bodies.push(sent);
+      if (sent.messages.at(-1).role === 'assistant') return modelTurn();
+      return new Response(JSON.stringify({error: {message: 'Unknown parameter: ' + dialect(sent)}}), {status: 400});
+    };
+    const route = {providerId: 'p', apiUrl: 'https://api.example/v1', apiKey: 'secret', protocol: 'openai', model: 'gemini-4-argon', capabilities: {}};
+    await assert.rejects(() => fetchCompatibleCompletion(route, disabledBody(route.model)), /不支持关闭思考/);
+    assert.deepStrictEqual(bodies.map(dialect), ['thinking', 'thinking', 'reasoning_effort', 'enable_thinking', 'reasoning'], '补 user 之后仍须逐种协商关闭写法，全被拒时显式失败');
+    assert.ok(bodies.slice(1).every(sent => sent.messages.at(-1).role === 'user'));
+
+    const accepted = [];
+    window.fetch = async (_url, options) => {
+      const sent = JSON.parse(options.body);
+      accepted.push(sent);
+      if (sent.messages.at(-1).role === 'assistant') return modelTurn();
+      return sent.thinking ? new Response('{"error":{"message":"Unknown parameter: thinking"}}', {status: 400}) : new Response('{}', {status: 200});
+    };
+    await fetchCompatibleCompletion({...route, capabilities: {}}, disabledBody(route.model));
+    assert.deepStrictEqual(accepted.map(dialect), ['thinking', 'thinking', 'reasoning_effort']);
+    assert.strictEqual(accepted.at(-1).reasoning_effort, 'none');
+
+    const native = [];
+    window.fetch = async (_url, options) => {
+      const sent = JSON.parse(options.body);
+      native.push(sent);
+      if (sent.contents.at(-1).role === 'model') return modelTurn();
+      return new Response(JSON.stringify({candidates: [{content: {parts: [{text: 'done'}]}, finishReason: 'STOP'}]}), {headers: {'content-type': 'application/json'}});
+    };
+    const nativeRoute = {...resolveApiRoute('chat'), protocol: 'gemini', model: 'gemini-3-flash-preview'};
+    const minimumBody = {model: nativeRoute.model, messages: [{role: 'user', content: 'start'}, {role: 'assistant', content: 'PREFILL'}], stream: false};
+    applyThinkingForRoute(minimumBody, nativeRoute, {disableThinking: true});
+    await fetchCompatibleCompletion(nativeRoute, minimumBody);
+    assert.strictEqual(native.length, 2);
+    assert.ok(native[0].generationConfig.thinkingConfig, '夹具必须产生原生最低档');
+    assert.deepStrictEqual(native[1].generationConfig.thinkingConfig, native[0].generationConfig.thinkingConfig, '原生最低档经过补 user 重试后仍是最低档');
+  `);
+
   await scenario('能力只属于当次请求', `
     await reset();
     const stored = {
@@ -142,7 +190,7 @@ runStreamPage(async scenario => {
       const name = sent.thinking ? 'thinking' : sent.reasoning_effort ? 'reasoning_effort' : 'enable_thinking' in sent ? 'enable_thinking' : 'reasoning';
       return new Response('{"error":{"message":"unsupported parameter ' + name + '"}}', {status: 400});
     };
-    await assert.rejects(() => callDeepSeek([{role: 'user', content: 'test'}], target, {route: 'chat'}), /不支持关闭思考/);
+    await assert.rejects(() => callDeepSeek([{role: 'user', content: 'test'}], target, mainChatOptions({route: 'chat'})), /不支持关闭思考/);
     assert.strictEqual(bodies.length, 4, '对话主循环必须轮完四种关闭写法并显式失败');
   `);
   console.log(JSON.stringify({requestScoped: true, noPersistentRecord: true, noProbeRequest: true, thinkingDisableDialects: true, chatDisableFailureVisible: true, jsonSchemaDowngrade: true}));

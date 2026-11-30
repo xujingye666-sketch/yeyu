@@ -7,7 +7,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -38,7 +38,7 @@ function writeImportFixtures() {
     content: `Reversible fixture content ${index + 1} `.repeat(18), order: 900 - index, probability: 60 + (index % 41), extensions: {unknown: {index}},
   }));
   for (let index = 440; index < 455; index += 1) entries.push({id: index + 1, name: '', keys: [], secondary_keys: [], content: '', comment: '', order: index, probability: 100, extensions: {emptyRule: index}});
-  const pngCard = {spec: 'chara_card_v2', spec_version: '2.0', data: {name: 'English Import PNG', description: 'English card for real Edge DOM', character_book: {name: 'English Import Lore', entries}}};
+  const pngCard = {spec: 'chara_card_v2', spec_version: '2.0', data: {name: 'English Import PNG', description: 'English card for real browser DOM', character_book: {name: 'English Import Lore', entries}}};
   const basePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
   const iend = basePng.lastIndexOf(Buffer.from('IEND')) - 4;
   const png = path.join(directory, 'english-large.png');
@@ -58,7 +58,7 @@ let fixture;
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
   const origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const context = await browser.newContext({viewport: {width: 390, height: 844}});
   await context.route(url => !String(url).startsWith(origin), route => route.abort());
   const page = await context.newPage();

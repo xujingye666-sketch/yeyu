@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('../tests/source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('../tests/source');
 const {visualDevice, installNativeSafeArea} = require('../qa/visual_device');
 const root = path.resolve(__dirname,'../..'), assets = path.join(root,'app/src/main/assets');
 const device = visualDevice(), label = process.argv[3] || 'generated';
@@ -140,7 +140,7 @@ async function recordMotionPreview() {
   const [code] = await completed;
   assert.strictEqual(code,0,encodingError);
   assert.deepStrictEqual(errors,[]);assert.deepStrictEqual(nativeDialogs,[]);
-  fs.writeFileSync(path.join(output,'timeline.json'),JSON.stringify({device:device.id,fixtureData:true,environment:'Local Edge screencast; encoded at 30 fps, not a device performance measurement',duration,capturedFrames:frames.length,timeline,errors,nativeDialogs},null,2));
+  fs.writeFileSync(path.join(output,'timeline.json'),JSON.stringify({device:device.id,fixtureData:true,environment:'Local Chromium screencast; encoded at 30 fps, not a device performance measurement',duration,capturedFrames:frames.length,timeline,errors,nativeDialogs},null,2));
   console.log(JSON.stringify({output,video:'motion-preview.mp4',duration,capturedFrames:frames.length,pageErrors:errors.length,nativeDialogs:nativeDialogs.length}));
 }
 
@@ -204,7 +204,7 @@ async function captureWheelGameStates() {
   fs.mkdirSync(output,{recursive:true});
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({headless:true,executablePath:resolveEdgeExecutable()});
+  browser = await loadPlaywright().chromium.launch();
   page = await browser.newPage(device.browserContext);
   await installNativeSafeArea(page,device);
   page.on('pageerror',error => errors.push(String(error)));

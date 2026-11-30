@@ -25,7 +25,7 @@ function activateGenerationEpoch(target, session) {
     delete target.presetAfterAiQueued;
     delete target.postCommitWarningShown;
     delete target.postCommitTask;
-    delete target.cardScriptLibraryCommittedMessageIndex;
+    cardFrontendRoundForgetReply(target);
   }
   _generationSessionEpochs.set(session, target.epoch);
   return target.epoch;

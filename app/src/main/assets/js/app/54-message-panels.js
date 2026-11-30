@@ -31,6 +31,12 @@ function messagePanelAssistantSource(value, char, message, displayOptions) {
   }
   return display;
 }
+// The display text a message's objectives are read from when it is not being rendered right now: the
+// same body the renderer and the display-regex prewarm start from (an opening's macros expanded), so a
+// back-scan hits the prewarmed transforms instead of queueing its own.
+function messagePanelMessageSource(char, message, depth) {
+  return messagePanelAssistantSource(messageDisplayParts(char, message).content, char, message, { depth: depth });
+}
 function storyObjectiveHeaderLine(value) {
   return /^\s*(?:\*\*\s*【剧情目标】\s*\*\*|【剧情目标】)\s*$/.test(String(value || ''));
 }
@@ -197,7 +203,7 @@ function latestStoryObjectiveMatch(messages, char, options) {
     var raw = String(message.content || '');
     chars += raw.length;
     if (chars > maxChars) return null;
-    var source = options.display === true ? messagePanelAssistantSource(raw, char, message, { depth: depths[i] }) : raw,
+    var source = options.display === true ? messagePanelMessageSource(char, message, depths[i]) : raw,
       matches = storyObjectiveMatches(source);
     if (matches.length) {
       var match = matches[matches.length - 1];
@@ -249,8 +255,7 @@ function createMessagePanelRenderContext(messages, char, startIndex) {
     var raw = String(message.content || ''),
       charsBefore = assistantChars;
     assistantChars += raw.length;
-    var display =
-        source === undefined ? messagePanelAssistantSource(raw, char, message, { depth: depths[index] }) : source,
+    var display = source === undefined ? messagePanelMessageSource(char, message, depths[index]) : source,
       objectives = Array.isArray(objectiveMatches) ? objectiveMatches : storyObjectiveMatches(display);
     if (objectives.length) {
       lastObjective = objectives[objectives.length - 1].parsed;

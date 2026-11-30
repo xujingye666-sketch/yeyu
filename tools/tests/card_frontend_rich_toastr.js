@@ -3,13 +3,13 @@
 // Script toast direct host surface: rich rendering, four levels, title/options, callbacks,
 // timeout/clear lifecycles, media release, and unchanged host-only toasts.
 const assert=require('assert'),path=require('path');
-const {createAssetServer,loadPlaywright,listenOnBrowserSafePort,resolveEdgeExecutable}=require('./source');
+const {createAssetServer,loadPlaywright,listenOnBrowserSafePort}=require('./source');
 const {waitForAppReady}=require('./helpers/app-ready');
 const root=path.resolve(__dirname,'../..'),assets=path.join(root,'app/src/main/assets');
 
 (async()=>{
   const server=createAssetServer(assets),port=await listenOnBrowserSafePort(server),origin=`http://127.0.0.1:${port}`;
-  const browser=await loadPlaywright().chromium.launch({headless:true,executablePath:resolveEdgeExecutable()});
+  const browser=await loadPlaywright().chromium.launch();
   const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:1});await context.route('https://testingcf.jsdelivr.net/**',route=>route.fulfill({status:200,contentType:route.request().resourceType()==='stylesheet'?'text/css; charset=utf-8':'application/javascript; charset=utf-8',body:''}));const page=await context.newPage();page.setDefaultTimeout(30000);
   const errors=[];page.on('pageerror',error=>errors.push(String(error&&error.stack||error)));
   try{

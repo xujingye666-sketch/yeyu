@@ -20,6 +20,12 @@ function globalSpeechSettingsDraft() {
     readFull: _speechGlobalEditor.readFull,
   });
 }
+registerModalClose('speech-settings-modal', {
+  onClose: function () {
+    stopSpeech();
+    _speechEditor = null;
+  },
+});
 function openSpeechSettings() {
   var char = getChar();
   if (!char) return;

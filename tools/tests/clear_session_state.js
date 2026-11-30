@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 const assets = path.resolve(__dirname, '../../app/src/main/assets');
 let browser, server;
@@ -10,7 +10,7 @@ let browser, server;
 (async () => {
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
   await waitForAppReady(page);

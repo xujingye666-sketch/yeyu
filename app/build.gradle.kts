@@ -30,8 +30,8 @@ android {
         applicationId = "com.yeyu.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 336
-        versionName = "1.1.0"
+        versionCode = 341
+        versionName = "1.1.2"
     }
 
     signingConfigs {

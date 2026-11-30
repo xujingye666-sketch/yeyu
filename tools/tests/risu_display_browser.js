@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -13,7 +13,7 @@ let server;
 (async () => {
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const {pageErrors} = capturePageDiagnostics(page, {captureConsole: false});
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, {waitUntil: 'load'});
@@ -148,7 +148,21 @@ let server;
 
   const display = page.frameLocator('.risu-display-frame');
   await display.locator('summary').click();
+  // Opening the section grows the frame on a later frame, so the driver may first scroll the frame's own document
+  // to reach the trigger. A frame measured while its document is scrolled still takes the whole content height and
+  // drops that offset.
   await display.locator('[risu-trigger="increase"]').click();
+  const scrolledMeasure = await page.evaluate(() => {
+    const frame = document.querySelector('.risu-display-frame'), view = frame.contentWindow;
+    risuResizeFrame(frame);
+    const full = frame.clientHeight;
+    frame.style.height = Math.max(40, full - 120) + 'px';
+    view.scrollTo(0, 80);
+    const scrolled = view.scrollY;
+    risuResizeFrame(frame);
+    return {scrolled: scrolled > 0, height: frame.clientHeight === full, offset: view.scrollY};
+  });
+  assert.deepStrictEqual(scrolledMeasure, {scrolled: true, height: true, offset: 0}, '帧内文档滚动时测量，帧高仍为完整内容高度且不残留滚动偏移');
   await page.waitForFunction(() => getActiveSession(getChar().id).risu?.scriptstate?.$clicked === 'normal-trigger');
   await display.locator('[risu-btn="button-value"]').click();
   await page.waitForFunction(() => getActiveSession(getChar().id).risu?.scriptstate?.$button === 'button-value');
@@ -443,7 +457,8 @@ let server;
     const screenImage = await createStoredImage('inlay', new Blob([bytes], {type: 'image/png'}));
     const oldSession = createBlankSession('带图', 'risu-inlay-with-image');
     oldSession.risu = {inlays: {'session-image': image}, viewScreenImage: screenImage};
-    oldSession.msgs = [{seq: 1, role: 'assistant', content: '<span>{{inlay::session-image}}</span>'}];
+    oldSession.msgs = [{seq: 1, role: 'assistant', content: '<span>{{inlay::session-image}}</span>' +
+      '<span id="upper">{{Inlay::session-image}}</span><span id="wrapped">{{inlayed::session-\nimage}}</span>'}];
     oldSession.nextMessageSeq = 2;
     const emptySession = createBlankSession('无图', 'risu-inlay-without-image');
     emptySession.greetingChosen = true;
@@ -463,6 +478,30 @@ let server;
       images = frame?.contentDocument?.querySelectorAll('img') || [];
     return !!frame && Array.from(images).some(image => image.naturalWidth > 0);
   });
+  // An inlay token is recognized as upstream writes it, a lowercase name and an id on one line, in every place the
+  // app reads one; other spellings stay text. Other asset macros keep matching their names in any case.
+  const inlaySpelling = await page.evaluate(() => {
+    const doc = document.querySelector('#chat-messages iframe.risu-display-frame').contentDocument;
+    const text = '{{inlay::a}}{{Inlay::b}}{{inlayed::c\nd}}{{Img::scene.png}}';
+    return {
+      images: doc.querySelectorAll('img').length,
+      upper: doc.getElementById('upper').textContent,
+      wrapped: doc.getElementById('wrapped').textContent,
+      referenced: risuReferencedInlayIds(text),
+      stripped: risuStripAssetMacros(text),
+      sent: risuStripPromptInlays(text),
+      cbs: YeyuRisuCBS.evaluate(text, {mode: 'display', assets: [{name: 'scene.png', url: 'SCENE_URL'}]}),
+      isolated: [risuNeedsIsolatedDisplay('{{Inlay::b}}'), risuNeedsIsolatedDisplay('{{inlay::b}}'), risuNeedsIsolatedDisplay('{{Img::b}}')],
+    };
+  });
+  assert.deepStrictEqual(inlaySpelling, {
+    // The line break inside the wrapped token is displayed as a break, so the text joins without it.
+    images: 1, upper: '{{Inlay::session-image}}', wrapped: '{{inlayed::session-image}}',
+    referenced: ['a'], stripped: '{{Inlay::b}}{{inlayed::c\nd}}', sent: '{{Inlay::b}}{{inlayed::c\nd}}{{Img::scene.png}}',
+    // In CBS a recognized token is an asset macro that names no card asset here; the other spellings stay text.
+    cbs: '{{Inlay::b}}{{inlayed::c\nd}}<img src="SCENE_URL" alt="SCENE_URL" style=" "/>',
+    isolated: [false, true, true],
+  }, '图片标记只认小写名称且 id 不跨行，其他资产宏大小写照旧');
   await page.evaluate(async () => {
     const ids = window.__risuLifecycleIds, session = getActiveSession(ids.charId);
     session.msgs = [];

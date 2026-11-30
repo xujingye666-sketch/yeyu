@@ -199,30 +199,24 @@ async function worldBookScenarios() {
     {commit: true}
   );
   assert.deepStrictEqual(preview.messages, committed.messages, '预览与实际 transport messages[] 不一致');
-  const expectedPipelineStages = [
-    'fixed-system',
-    'persona',
-    'worldbook-before-char',
-    'character-card',
-    'worldbook-after-char',
-    'examples',
-    'token-budget',
-    'memory',
-    'worldbook-in-chat',
-    'worldbook-before-user',
-    'chat-history',
-    'memory-tail',
-    'depth-prompt',
-    'story-direction',
-    'post-history',
-    'cache-commit',
+  const expectedPromptSections = [
+    'main',
+    'worldInfoBefore',
+    'characterCard',
+    'worldInfoAfter',
+    'dialogueExamples',
+    'chatHistory',
+    'historyTail',
+    'postHistory',
+    'postEverything',
+    'continuation',
   ];
   assert.deepStrictEqual(
-    preview.pipelineStages.map(stage => stage.id),
-    expectedPipelineStages,
-    '预览 Prompt 流水线阶段顺序失真'
+    preview.sections.map(section => section.id),
+    expectedPromptSections,
+    '预览 Prompt 分段顺序失真'
   );
-  assert.deepStrictEqual(committed.pipelineStages, preview.pipelineStages, '预览与实际发送必须经过同一 Prompt 流水线');
+  assert.deepStrictEqual(committed.sections, preview.sections, '预览与实际发送必须经过同一 Prompt 流水线');
 
   saveData = originalSaveData;
   assert.strictEqual(buildSaveCalls, 0, '构建阶段不得安排延迟保存');

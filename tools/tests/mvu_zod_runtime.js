@@ -1,7 +1,7 @@
 /* global __char, __session -- Browser fixtures assigned on window/globalThis in this file. */
 'use strict';
 const assert=require('assert'),fs=require('fs'),http=require('http'),path=require('path');
-const {loadPlaywright,listenOnBrowserSafePort,resolveEdgeExecutable}=require('./source');
+const {loadPlaywright,listenOnBrowserSafePort}=require('./source');
 const {waitForAppReady}=require('./helpers/app-ready');
 const root=path.resolve(__dirname,'../..'),assets=path.join(root,'app/src/main/assets');
 let probeHits=0;
@@ -15,7 +15,7 @@ function serve(req,res){
 }
 
 (async()=>{
-  const server=http.createServer(serve),port=await listenOnBrowserSafePort(server),browser=await loadPlaywright().chromium.launch({headless:true,executablePath:resolveEdgeExecutable()}),page=await browser.newPage({viewport:{width:390,height:844}}),errors=[];
+  const server=http.createServer(serve),port=await listenOnBrowserSafePort(server),browser=await loadPlaywright().chromium.launch(),page=await browser.newPage({viewport:{width:390,height:844}}),errors=[];
   page.on('pageerror',error=>errors.push(String(error&&error.stack||error)));
   try{
     await page.goto(`http://127.0.0.1:${port}/index.html`,{waitUntil:'load'});

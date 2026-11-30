@@ -5,7 +5,7 @@
 const assert = require('assert');
 const path = require('path');
 const zlib = require('zlib');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 const {waitForAppReady} = require('./helpers/app-ready');
 
@@ -98,7 +98,7 @@ function lastImage() {
 (async () => {
   server = createAssetServer(assetsRoot);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const context = await browser.newContext({viewport: {width: 390, height: 844}, deviceScaleFactor: 1});
   await context.route('https://testingcf.jsdelivr.net/**', route => route.fulfill({
     status: 200,
@@ -119,6 +119,10 @@ function lastImage() {
   await context.route('https://api.x.ai/**', route => {
     const body = route.request().postDataJSON();
     state.imageBodies.push(body);
+    if (state.image === 'hang') {
+      state.imageHung = route;
+      return undefined;
+    }
     if (state.image === 'moderated')
       return route.fulfill({status: 400, contentType: 'application/json', headers: {'Access-Control-Allow-Origin': '*'}, body: JSON.stringify({code: 'imagine:content-moderated', error: 'Generated image rejected by content moderation.'})});
     return route.fulfill(json({data: Array.from({length: body.n || 1}, () => ({b64_json: PNG, mime_type: 'image/png'}))}));
@@ -302,6 +306,25 @@ function lastImage() {
   url = await page.evaluate(() => _cardScriptLibraryLive.frame.contentWindow.TavernHelper.triggerSlash('/imagine quiet=true a paper boat'));
   assert.match(url, /^data:image\/png;base64,/);
   assert.strictEqual(lastImage().prompt, 'a paper boat');
+
+  // 9b. 卡片触发的命令出图在出图阶段也由输入区的停止键就地取消，自由文本与写提示词两种模式都一样。
+  for (const command of ['/imagine a paper crane', '/imagine last']) {
+    state.image = 'hang';
+    state.imageHung = null;
+    const before = (await msgs(page)).length;
+    const pending = page.evaluate(text => _cardScriptLibraryLive.frame.contentWindow.TavernHelper.triggerSlash(text)
+      .then(value => ({value}), error => ({error: String(error && error.message || error)})), command);
+    await page.waitForFunction(() => document.getElementById('composer-action-btn').classList.contains('stop-mode'));
+    await new Promise(resolve => { const wait = () => state.imageHung ? resolve() : setTimeout(wait, 20); wait(); });
+    assert.ok(await page.evaluate(() => document.getElementById('composer-action-btn').classList.contains('stop-mode')), command + ' 出图阶段应显示停止键');
+    await page.click('#composer-action-btn');
+    const settled = await pending;
+    assert.ok(settled.value === '' || /已由你停止/.test(settled.error || ''), command + ' 停止后命令结束：' + JSON.stringify(settled));
+    assert.strictEqual(await page.evaluate(() => document.getElementById('composer-action-btn').classList.contains('stop-mode')), false);
+    assert.strictEqual((await msgs(page)).length, before, command + ' 停止后不建图片消息');
+    await state.imageHung.abort().catch(() => {});
+    state.image = 'ok';
+  }
 
   // 10. 预览干跑：只给模型调用占位，不发请求、不写消息。
   const counts = {chat: state.chatBodies.length, image: state.imageBodies.length};

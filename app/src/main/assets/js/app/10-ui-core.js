@@ -41,15 +41,56 @@ function trimmedUniqueStrings(values) {
       return true;
     });
 }
-const GENERATION_INTERRUPTION_KINDS = [
-  'user_cancelled',
-  'connection_timeout',
-  'network_offline',
-  'network_interrupted',
-  'provider_error',
-  'app_suspended',
-  'context_changed',
-];
+// Every way a generation can end early, and what each one means downstream:
+// - retry: the first request is sent again (an error with an HTTP status is decided by its status instead);
+// - autoContinue: a partial reply may be finished by the one automatic continuation;
+// - draftState: the state the stream draft takes when it stops for this reason (none: the draft keeps
+//   its lifecycle state);
+// - persisted: the kind is written into the message and read back from saved messages; connection_timeout
+//   only comes from the connectivity test now, but old messages may carry it;
+// - label: what the message shows (provider_error words its own from the status and detail).
+// user_cancelled, app_suspended and context_changed are only ever derived from a draft's stop reason.
+const GENERATION_INTERRUPTIONS = {
+  user_cancelled: { persisted: true, draftState: 'cancelled', label: '已由你停止，回复可能没写完' },
+  connection_timeout: {
+    persisted: true,
+    autoContinue: true,
+    draftState: 'network_error',
+    label: '连接模型超时，回复可能没写完',
+  },
+  network_offline: {
+    persisted: true,
+    retry: true,
+    autoContinue: true,
+    draftState: 'network_error',
+    label: '网络连接中断，回复可能没写完',
+  },
+  network_interrupted: {
+    persisted: true,
+    retry: true,
+    autoContinue: true,
+    draftState: 'network_error',
+    label: '网络连接中断，回复可能没写完',
+  },
+  provider_error: { persisted: true, draftState: 'network_error', label: '供应商在回复途中报错，回复可能没写完' },
+  app_suspended: { persisted: true, label: '应用离开前台时生成中断，回复可能没写完' },
+  context_changed: { persisted: true, label: '对话内容变化后生成中断，回复可能没写完' },
+  first_output_timeout: { retry: true },
+  empty_tool_call: { retry: true },
+};
+function generationInterruptionKind(kind) {
+  kind = String(kind || '');
+  return Object.prototype.hasOwnProperty.call(GENERATION_INTERRUPTIONS, kind) ? GENERATION_INTERRUPTIONS[kind] : null;
+}
+function generationInterruptionPersisted(kind) {
+  var row = generationInterruptionKind(kind);
+  return !!(row && row.persisted);
+}
+// The one way an error is marked as an interruption; a kind relayed from a stream frame is kept as sent.
+function markGenerationInterruption(error, kind) {
+  error.interruptionReason = kind;
+  return error;
+}
 const $ = (id) => document.getElementById(id);
 // A tap on a message toggles its toolbar unless it lands on one of these controls, which keep their own
 // meaning; the message bubble (80-messages-generation.js) and the Risu message frame (35-risu-display.js)
@@ -199,8 +240,7 @@ function findCardMediaAsset(assets, wanted) {
       var name = String(asset.name || '').trim();
       return !!name && cardAssetNameKey(name).toLowerCase() === folded;
     });
-  if (exact) return exact;
-  return null;
+  return exact || null;
 }
 function safeCardMediaSource(value, kind, allowBlob) {
   var source = String(value || '').trim(),
@@ -436,10 +476,7 @@ function cardAssetDisplaySrc(asset, owner) {
       }
     }
   }
-  if (!source) {
-    if (asset.mediaKey) return '';
-    return '';
-  }
+  if (!source) return '';
   if (asset.objectUrl && asset.objectUrlSource !== source) retireCardAssetObjectUrl(asset);
   var ownerId = cardAssetOwnerId(asset, owner);
   if (!asset.objectUrl) {
@@ -502,9 +539,6 @@ function normalizeCardMediaAssets(char) {
       return a && (a.sourceUrl || a.data_url || a.mediaKey || a.bytes instanceof Uint8Array || a.blob instanceof Blob);
     });
 }
-function ensureSessionDirectiveMetadata(sess) {
-  return sess;
-}
 function sanitizeLoadedData(data) {
   if (!Array.isArray(data.wheelSchemes)) data.wheelSchemes = [];
   (Array.isArray(data.characters) ? data.characters : []).forEach(function (c) {
@@ -531,7 +565,6 @@ function sanitizeLoadedData(data) {
       ensureMessageSequences(sess);
       sanitizeLoadedAssistantMessages(sess);
       ensureSessionMemoryStore(sess);
-      ensureSessionDirectiveMetadata(sess);
       (sess.msgs || []).forEach(function (m) {
         if (m && m.role === 'user') {
           delete m.cacheContext;
@@ -690,76 +723,11 @@ function creatorNoteSource(char) {
     source = matched ? multilingual[matched] : multilingual.en != null ? multilingual.en : char.creator_notes;
   return decodeMarkupEntities(String(source || char.creator_notes_display || char.creator_notes_clean || ''));
 }
-function protectTranslationMarkup(source, options) {
-  return YeyuPure.protectTranslationMarkup(source, options);
-}
-// A function replacer is required: protected fragments are raw source, so $&, $$, $` and $' inside
-// them must be written back literally instead of being expanded.
-function translationSlotLiteral(slot) {
-  return function () {
-    return slot.value;
-  };
-}
-// Protected regions nest: a fragment that a later rule swallowed whole always took its number after
-// the fragments already protected inside it, so the containing slot is always the higher number.
-// Restoring from the highest number down therefore puts every container back before the tokens it
-// contains are looked for. Walking the other way reported those inner tokens as missing, appended
-// them to the end of the message and left them spelled out literally inside the container.
-// `missing` reports the slots whose token the reply dropped, in the order they were protected.
-function restoreTranslationMarkup(value, slots) {
-  var text = String(value || ''),
-    rows = Array.isArray(slots) ? slots : [],
-    missing = [];
-  for (var i = rows.length - 1; i >= 0; i--) {
-    var slot = rows[i],
-      token = slot.token,
-      index = Number((/(\d+)/.exec(token) || [])[1]),
-      escaped = escapeRegexText(token),
-      strict = new RegExp(escaped, 'g'),
-      loose = new RegExp('__\\s*YEYU[ _-]*KEEP[ _-]*' + index + '\\s*__', 'gi'),
-      literal = translationSlotLiteral(slot);
-    if (strict.test(text)) text = text.replace(strict, literal);
-    else if (loose.test(text)) text = text.replace(loose, literal);
-    else {
-      missing.push(slot);
-      text += (text && !/\n$/.test(text) ? '\n' : '') + slot.value;
-    }
-  }
-  missing.reverse();
-  return { text: text, missing: missing };
-}
 function translationMacroSlot(slot) {
   return /^\{\{[\s\S]*\}\}$/.test(String((slot && slot.value) || ''));
 }
 function translationRequiredSlot(slot) {
   return translationMacroSlot(slot) || (slot && (slot.kind === 'hidden-trigger' || slot.kind === 'natural-fence'));
-}
-// Whatever is written back must contain no placeholder of ours. A reply that moved a token into
-// another span, invented a separator or dropped one leaves exactly this residue behind, and the
-// loose spellings are covered because the restore accepts them too.
-function translationPlaceholderResidue(value, original) {
-  function counts(source) {
-    var result = Object.create(null),
-      pattern = /__\s*YEYU[ _-]*(KEEP|PART)[ _-]*(\d+)\s*__/gi,
-      match;
-    while ((match = pattern.exec(String(source || '')))) {
-      var key = String(match[1]).toUpperCase() + ':' + Number(match[2]);
-      result[key] = (result[key] || 0) + 1;
-    }
-    return result;
-  }
-  var actual = counts(value),
-    allowed = counts(original);
-  return Object.keys(actual).some(function (key) {
-    return actual[key] > (allowed[key] || 0);
-  });
-}
-function translationComparableText(value) {
-  return String(value || '')
-    .replace(/__YEYU_KEEP_\d+__/g, '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/https?:\/\/\S+/gi, '')
-    .replace(/\s+/g, '');
 }
 function splitAuxiliaryTranslationChunks(text, limit) {
   var source = String(text || ''),
@@ -782,7 +750,7 @@ async function translateCreatorNotesForUser(char, note) {
   creatorNotesTranslationController = controller;
   var releaseController = typeof registerTransientRequestController === 'function' ? registerTransientRequestController(controller) : null;
   try {
-    var protectedInput = protectTranslationMarkup(decodeMarkupEntities(note)),
+    var protectedInput = YeyuPure.protectTranslationMarkup(decodeMarkupEntities(note)),
       chunks = splitAuxiliaryTranslationChunks(protectedInput.source, 7000),
       system = settingsPromptText('creatorNotesTranslationPrompt', cfg),
       parts = [];
@@ -807,10 +775,10 @@ async function translateCreatorNotesForUser(char, note) {
       if (!raw.trim()) throw new Error('第 ' + (i + 1) + ' 个片段没有返回译文');
       parts.push(raw.trim());
     }
-    var restored = restoreTranslationMarkup(parts.join('\n\n'), protectedInput.slots),
+    var restored = YeyuPure.restoreTranslationMarkup(parts.join('\n\n'), protectedInput.slots),
       out = restored.text,
-      sourceComparable = translationComparableText(protectedInput.source),
-      outComparable = translationComparableText(out);
+      sourceComparable = YeyuPure.translationComparableText(protectedInput.source),
+      outComparable = YeyuPure.translationComparableText(out);
     if (
       !out ||
       (!/[\u3400-\u9fff]/.test(out) && sourceComparable.length > 20) ||
@@ -908,6 +876,12 @@ async function translateCreatorNotesForDisplay() {
     }
   }
 }
+// The notes must be acknowledged before the chat starts, so no dismissal closes them meanwhile.
+var CREATOR_NOTES_MODAL_CLOSE = {
+  busy: function () {
+    return !!creatorNotesResolver;
+  },
+};
 async function showCreatorNotesBeforeChat(char) {
   var note = creatorNoteSource(char).trim();
   if (!char || !note || char.creatorNotesShownAt) return true;
@@ -930,6 +904,7 @@ async function showCreatorNotesBeforeChat(char) {
   renderCreatorNotesText(note);
   setCreatorNotesStatus('只给你看，不会发送给角色；点「翻译为中文」后才会调用翻译接口。');
   updateCreatorNotesTranslationButton();
+  registerModalClose('creator-notes-modal', CREATOR_NOTES_MODAL_CLOSE);
   openModal('creator-notes-modal');
   return wait;
 }
@@ -1080,13 +1055,13 @@ function mediaAssetsNeededForText(char, texts) {
       text = String(row ? row.text : entry || ''),
       role = String((row && row.role) || 'assistant'),
       message = (row && row.message) || null,
-      options =
-        row && row.streamPreview
-          ? { depth: row.depth, streamPreview: true }
-          : row && typeof row.depth === 'number'
-            ? { depth: row.depth }
-            : undefined,
-      display = mediaAssetDisplayText(char, row, text, role, message, options),
+      options;
+    if (row && row.streamPreview) options = { depth: row.depth, streamPreview: true };
+    else if (row && (typeof row.depth === 'number' || Number.isInteger(row.index))) {
+      options = { depth: row.depth };
+      if (Number.isInteger(row.index)) options.index = row.index;
+    }
+    var display = mediaAssetDisplayText(char, row, text, role, message, options),
       refs = api && api.extractImageRefs ? api.extractImageRefs(display) : [];
     refs.forEach(function (ref) {
       var asset = findCardMediaAsset(assets, ref && ref.url);
@@ -1202,6 +1177,7 @@ function chooseGreeting(char, previewVars, previewSession) {
     greetingOverviewCache = {};
     greetingDisplayCache = {};
     renderGreetingChoices(all);
+    registerModalClose('greeting-modal', GREETING_MODAL_CLOSE);
     openModal('greeting-modal');
     prefetchGreetingMedia(char, all);
     prefetchGreetingDisplayTexts(char, all);
@@ -1449,16 +1425,28 @@ function greetingChoiceKey(event, i) {
   var row = $('greeting-list').children[i];
   if (row) row.focus();
 }
-function resolveGreetingChoice(value) {
+// The one way the greeting choice ends, whichever exit closes the dialog. The preview URLs are reclaimed
+// once the dialog is hidden, because an open dialog's images still count as in use.
+function settleGreetingChoice(value) {
   cancelGreetingOverviewRequests();
-  var r = greetingResolver;
+  var resolver = greetingResolver;
   greetingResolver = null;
   greetingPreviewVars = null;
   greetingPreviewSession = null;
   greetingDisplayCache = {};
+  if (resolver) resolver(value);
+}
+var GREETING_MODAL_CLOSE = {
+  onClose: function () {
+    settleGreetingChoice(null);
+  },
+  afterHide: function () {
+    syncCardAssetObjectUrlLifecycle(getChar());
+  },
+};
+function resolveGreetingChoice(value) {
+  settleGreetingChoice(value);
   closeModal('greeting-modal');
-  if (typeof syncCardAssetObjectUrlLifecycle === 'function') syncCardAssetObjectUrlLifecycle(getChar());
-  if (r) r(value);
 }
 function renderCardSettingsFields(char) {
   var dependencyReport = typeof analyzeCardDependencies === 'function' ? analyzeCardDependencies(char) : { items: [] };
@@ -2012,7 +2000,7 @@ function sanitizeLoadedGenerationMeta(meta) {
   if (providerStopReason) next.providerStopReason = providerStopReason;
   if (meta.sourceDraftId) next.sourceDraftId = String(meta.sourceDraftId);
   var interruptionReason = String(meta.interruptionReason || '');
-  if (next.incomplete && GENERATION_INTERRUPTION_KINDS.includes(interruptionReason)) {
+  if (next.incomplete && generationInterruptionPersisted(interruptionReason)) {
     next.interruptionReason = interruptionReason;
     var interruptionStatus = Math.floor(Number(meta.interruptionStatus) || 0),
       interruptionDetail = String(meta.interruptionDetail || '')
@@ -2174,6 +2162,63 @@ function reasoningBlockHtml(reasoning, message, live) {
     esc(reasoning).replace(/\r\n?|\n/g, '<br>') +
     '</div></details>'
   );
+}
+// The live timer of one thinking card while a reply streams. The stream says when the model starts
+// thinking (start) and when its first body text arrives (freeze); in between the timer rewrites only the
+// card's .think-timer once a second, so a title being pressed is never replaced, and it stops by itself
+// once alive() says the stream no longer paints. The reader's open-or-closed choice is read back from the
+// card before each repaint (readOpen), so a new title never flips the card. state() is the live argument
+// of reasoningBlockHtml; elapsedMs() is the time spent thinking: frozen at the first body text, or up to
+// now while the model is still thinking.
+function createLiveReasoningTimer(timerSelector, alive) {
+  var startedAt = 0,
+    frozenMs = 0,
+    ticker = 0,
+    open = false;
+  function stop() {
+    if (ticker && typeof clearInterval === 'function') clearInterval(ticker);
+    ticker = 0;
+  }
+  function state() {
+    if (!startedAt) return null;
+    return { seconds: Math.round((frozenMs || performance.now() - startedAt) / 1000), thinking: !frozenMs, open: open };
+  }
+  return {
+    start: function () {
+      if (!startedAt) startedAt = performance.now();
+      if (ticker || frozenMs || typeof setInterval !== 'function') return;
+      ticker = setInterval(function () {
+        if (frozenMs || (alive && !alive())) {
+          stop();
+          return;
+        }
+        var timer = document.querySelector(timerSelector);
+        if (timer) timer.textContent = reasoningTimerText(state());
+      }, 1000);
+    },
+    freeze: function () {
+      if (!startedAt || frozenMs) return;
+      frozenMs = Math.max(1, performance.now() - startedAt);
+      stop();
+    },
+    stop: stop,
+    started: function () {
+      return startedAt > 0;
+    },
+    frozen: function () {
+      return frozenMs > 0;
+    },
+    state: state,
+    readOpen: function (card) {
+      if (card) open = card.open === true;
+    },
+    open: function () {
+      return open;
+    },
+    elapsedMs: function () {
+      return frozenMs || (startedAt ? performance.now() - startedAt : 0);
+    },
+  };
 }
 // Remove hidden author/multimodal notes that should not appear in chat UI. A comment may contain
 // '>', so it has to go before anything that treats '<...>' as a tag. Message search reads the same
@@ -2500,12 +2545,6 @@ var MARKDOWN_LINE_BREAKING_TAGS =
   /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BR|DETAILS|DIALOG|DD|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|STYLE|SUMMARY|TABLE|UL)$/;
 function markdownSharesLine(node) {
   return !!node && !(node.nodeType === 1 && MARKDOWN_LINE_BREAKING_TAGS.test(node.nodeName));
-}
-function semanticStreamHtml(text, role, options) {
-  var actualRole = role || 'assistant',
-    source = actualRole === 'assistant' ? stripGeneratedBoundaryArtifacts(text) : String(text || '');
-  if (options) return md(source, Object.assign({ role: actualRole }, options));
-  return md(source, { role: actualRole });
 }
 function cardImageHtml(ref, options) {
   var assets = options && Array.isArray(options.mediaAssets) ? options.mediaAssets : [],

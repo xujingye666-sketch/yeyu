@@ -61,12 +61,10 @@ function cardFrontendFrameBody(token) {
       sillyTavernEnabled && config.extensionSettings && typeof config.extensionSettings === 'object'
         ? config.extensionSettings
         : {},
-    scriptRows = Object.create(null),
     scriptUrls = [],
     soleScriptOwner = null,
     activeScript = null,
     activeEventSources = new Map(),
-    scriptVariables = Object.create(null),
     globalInitializationWaiters = [],
     trackedAudioContexts = [],
     mediaStopped = false,
@@ -215,7 +213,6 @@ function cardFrontendFrameBody(token) {
   trackAudioContext('AudioContext');
   trackAudioContext('webkitAudioContext');
   window.addEventListener('pagehide', stopRuntimeMedia);
-  window.addEventListener('unload', stopRuntimeMedia);
   function reportUserAction(event) {
     if (event && event.isTrusted === false) return;
     post('userAction', {});
@@ -1037,8 +1034,8 @@ function cardFrontendFrameBody(token) {
     return type;
   }
   function hostVariableOption(option) {
-    var value = clone(option && typeof option === 'object' ? option : {}),
-      type = scopeOf(value);
+    var type = scopeOf(option),
+      value = clone(option && typeof option === 'object' ? option : {});
     value.type = type;
     if (type === 'script' && !value.script_id) {
       var row = scriptContext();
@@ -1069,45 +1066,37 @@ function cardFrontendFrameBody(token) {
     });
     return target;
   }
-  function writeVariables(type, operation, value, merged, option) {
+  function writeVariables(merged, option) {
     replaceVariables(merged, option);
     return clone(merged);
   }
   function insertOrAssignVariables(updates, option) {
-    var type = scopeOf(option),
-      patch = updates && typeof updates === 'object' ? updates : {},
+    var patch = updates && typeof updates === 'object' ? updates : {},
       current = getVariables(option);
-    var merged = assignDeep(current, patch);
-    return writeVariables(type, 'assign', patch, merged, option);
+    return writeVariables(assignDeep(current, patch), option);
   }
   function insertVariables(updates, option) {
-    var type = scopeOf(option),
-      incoming = clone(updates && typeof updates === 'object' ? updates : {}),
-      current = getVariables(option),
-      merged = assignDeep(incoming, current);
-    return writeVariables(type, 'insert', incoming, merged, option);
+    var incoming = clone(updates && typeof updates === 'object' ? updates : {}),
+      current = getVariables(option);
+    return writeVariables(assignDeep(incoming, current), option);
   }
   function updateVariablesWith(updater, option) {
     var resolved = hostVariableOption(option),
-      type = scopeOf(resolved),
       current = getVariables(resolved);
     if (typeof updater !== 'function') throw new Error('updateVariablesWith 需要一个函数参数');
     var next = updater(current);
     if (next && typeof next.then === 'function')
       return next.then(function (value) {
-        value = value === undefined ? current : value;
-        return writeVariables(type, 'replace', value, value, resolved);
+        return writeVariables(value === undefined ? current : value, resolved);
       });
-    var value = next === undefined ? current : next;
-    return writeVariables(type, 'replace', value, value, resolved);
+    return writeVariables(next === undefined ? current : next, resolved);
   }
   function replaceVariables(next, option) {
     var value = clone(next && typeof next === 'object' ? next : {});
     requestSync('replaceVariables', { value: value, option: hostVariableOption(option) });
   }
   function deleteVariable(path, option) {
-    var type = scopeOf(option),
-      current = getVariables(option),
+    var current = getVariables(option),
       removed = window._ && typeof window._.unset === 'function' ? window._.unset(current, String(path || '')) : false;
     replaceVariables(current, option);
     return { variables: current, delete_occurred: removed === true };
@@ -2840,7 +2829,6 @@ function cardFrontendFrameBody(token) {
       var row = clone(rows[i] || {});
       row.id = String(row.id || 'script-' + i);
       row.name = String(row.name || row.id);
-      scriptRows[row.id] = row;
       var marker = document.createElement('div');
       marker.hidden = true;
       marker.setAttribute('data-script-id', row.id);

@@ -9,13 +9,13 @@ runStreamPage(async scenario => {
   await scenario('流式拒绝与非流式一致', `
     let {target} = await reset();
     const refusal = {choices: [{message: {content: '', refusal: 'refused'}, finish_reason: 'stop'}]};
-    const nonStreamError = await failure(() => streamResponse(new Response(JSON.stringify(refusal), {headers: {'content-type': 'application/json'}}), target, {deferCommit: true}));
+    const nonStreamError = await failure(() => streamResponse(new Response(JSON.stringify(refusal), {headers: {'content-type': 'application/json'}}), target, mainChatOptions()));
     ({target} = await reset());
-    const streamError = await failure(() => streamResponse(body([sse({choices: [{delta: {refusal: 'refused'}}]}), sse({choices: [{delta: {}, finish_reason: 'stop'}]}), done]), target, {deferCommit: true}));
+    const streamError = await failure(() => streamResponse(body([sse({choices: [{delta: {refusal: 'refused'}}]}), sse({choices: [{delta: {}, finish_reason: 'stop'}]}), done]), target, mainChatOptions()));
     assert.strictEqual(streamError && streamError.message, nonStreamError && nonStreamError.message);
     assert.ok(/refusal/.test(streamError.message));
     ({target} = await reset());
-    const result = await streamResponse(body([chunk('拒绝前正文'), sse({choices: [{delta: {refusal: 'refused'}}]}), sse({choices: [{delta: {}, finish_reason: 'stop'}]}), done]), target, {deferCommit: true});
+    const result = await streamResponse(body([chunk('拒绝前正文'), sse({choices: [{delta: {refusal: 'refused'}}]}), sse({choices: [{delta: {}, finish_reason: 'stop'}]}), done]), target, mainChatOptions());
     assert.strictEqual(result.finishReason, 'refusal');
     assert.strictEqual(result.content, '拒绝前正文');
   `);

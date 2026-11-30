@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const { createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable } = require('./source');
+const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
 
 const {pageAssertSource} = require('./helpers/page-assert');
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -10,7 +10,7 @@ let browser, server;
 (async () => {
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({ executablePath: resolveEdgeExecutable(), headless: true });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({ viewport: { width: 450, height: 974 } });
   await page.addInitScript(pageAssertSource);
   const errors = [];
@@ -183,6 +183,16 @@ let browser, server;
               {
                 key: '',
                 secondkey: '',
+                insertorder: 75,
+                comment: 'main injection',
+                content: '@@inject_at main\n@@inject_prepend\nINJECTED_MAIN',
+                mode: 'normal',
+                alwaysActive: true,
+                selective: false,
+              },
+              {
+                key: '',
+                secondkey: '',
                 insertorder: 70,
                 comment: 'post everything lore',
                 content: '@@depth 0\nDEPTH_ZERO_POST_EVERYTHING',
@@ -279,6 +289,7 @@ let browser, server;
     assert(!outbound.includes(absent), `unexpected ${absent}`);
   assert(outbound.indexOf('RISU_GLOBAL_NOTE') < outbound.indexOf('DEPTH_ZERO_POST_EVERYTHING'));
   assert(built.messages.some((row) => row.role === 'user' && row.content.includes('USER_ROLE_LORE')));
+  assert.deepStrictEqual(built.messages[0], {role: 'system', content: 'INJECTED_MAIN '}, 'utility bot sends lore injected at main as its first system message');
   assert.equal(built.metrics.injected, 4);
 
   // Ordinary presets must retain postEverything lore, with the fixed upstream assistant-prefill grouping.

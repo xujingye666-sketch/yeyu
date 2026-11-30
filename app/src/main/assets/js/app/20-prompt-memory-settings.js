@@ -389,72 +389,8 @@ async function saveMemoryManager() {
   toast('记忆设置已保存', 'ok');
 }
 
-function memoryInternalControlTags() {
-  return typeof generatedArtifactControlTags === 'function'
-    ? generatedArtifactControlTags()
-    : [
-        'thinking_mode',
-        'think',
-        'analysis',
-        'reasoning',
-        'reasoning_content',
-        'reasoningcontent',
-        'assistant_analysis',
-        'provider_meta',
-        'provider_metadata',
-        'generation_meta',
-        'debug',
-        'cache',
-        'usage',
-        'internal',
-      ];
-}
-// Alternating plain/fenced slices, the odd ones being code blocks. Markdown fence rules apply: both
-// delimiters own a line and the closing run repeats the opening character, so a ``` inside the
-// block's own code neither ends it early nor shifts the parity the caller relies on.
-function memoryFencedParts(text) {
-  var fence = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*(?:[\s\S]*?\r?\n[ \t]{0,3}\1[`~]*[ \t]*(?=\r?\n|$)|[\s\S]*$)/gm,
-    parts = [],
-    cursor = 0,
-    match;
-  while ((match = fence.exec(text))) {
-    parts.push(text.slice(cursor, match.index), match[0]);
-    cursor = match.index + match[0].length;
-  }
-  parts.push(text.slice(cursor));
-  return parts;
-}
-function stripMemoryControlArtifacts(value) {
-  if (typeof sanitizeGeneratedVisibleContent === 'function')
-    return sanitizeGeneratedVisibleContent(value, { fromProvider: true });
-  var text = String(value == null ? '' : value),
-    tags = memoryInternalControlTags(),
-    parts = memoryFencedParts(text);
-  return parts
-    .map(function (part, index) {
-      if (index % 2) return part;
-      var clean = part;
-      tags.forEach(function (tag) {
-        var escaped = escapeRegexText(tag),
-          paired = new RegExp('<\\s*' + escaped + '\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*' + escaped + '\\s*>', 'gi'),
-          encoded = new RegExp(
-            '&lt;\\s*' + escaped + '\\b[^&]*?&gt;[\\s\\S]*?&lt;\\s*\\/\\s*' + escaped + '\\s*&gt;',
-            'gi'
-          ),
-          orphan = new RegExp('(?:<|&lt;)\\s*\\/?\\s*' + escaped + '\\b[^>]*?(?:>|&gt;)', 'gi');
-        clean = clean.replace(paired, ' ').replace(encoded, ' ').replace(orphan, ' ');
-      });
-      return clean
-        .replace(
-          /\[\s*(?:thinking|analysis|reasoning|tool(?:_call)?|function_call|provider_meta|debug|cache|usage)[^\]\r\n]*\][\s\S]*?\[\s*\/(?:thinking|analysis|reasoning|tool(?:_call)?|function_call|provider_meta|debug|cache|usage)\s*\]/gi,
-          ' '
-        )
-        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ');
-    })
-    .join('');
-}
 function memoryOutputText(value, limit) {
-  var text = stripMemoryControlArtifacts(value);
+  var text = sanitizeGeneratedVisibleContent(value, { fromProvider: true });
   if (typeof stripGeneratedBoundaryArtifacts === 'function') text = stripGeneratedBoundaryArtifacts(text);
   return String(text || '')
     .replace(/\s+/g, ' ')
@@ -509,6 +445,11 @@ function currentMemorySession() {
 var _memorySummaryLocks = {},
   _memoryJobController = null,
   _memoryJobActive = false;
+registerModalClose('memory-progress-modal', {
+  busy: function () {
+    return _memoryJobActive;
+  },
+});
 function showMemoryJob(title, textValue) {
   _memoryJobActive = true;
   var modal = $('memory-progress-modal'),
@@ -546,11 +487,6 @@ function cancelMemoryJob() {
   if (_memoryJobController) _memoryJobController.abort();
 }
 // ===== Settings =====
-function normalizeApiBase(url) {
-  return String(url || '')
-    .trim()
-    .replace(/\/+$/, '');
-}
 function isValidApiBase(url) {
   try {
     var parsed = new URL(normalizeApiBase(url));
@@ -636,6 +572,24 @@ function beginProviderModelDetection(slot) {
 function providerModelDetectionLive(request) {
   return _providerModelDetections.get(request.id) === request && providerFormSettings() === request.settings;
 }
+var PROVIDER_DETECTION_STALE = '检测期间供应商的地址或密钥已修改，请重新检测';
+// What a model detection asks: the provider's protocol, address and key.
+function providerModelSource(provider) {
+  return JSON.stringify([provider.protocol, normalizeApiBase(provider.apiUrl), providerActiveApiKey(provider)]);
+}
+// Re-rendering the form normalizes the draft into new provider objects, so a finished detection stores its
+// models on whichever draft record now carries the provider's id. A provider deleted meanwhile, or now set to
+// ask somewhere else, gets none, and the detection reports false.
+function storeDetectedProviderModels(providerId, source, ids) {
+  // Typing into the provider form changes what the provider asks before the form is captured.
+  captureProviderForm();
+  var provider = (providerFormSettings().providers || []).find(function (row) {
+    return row.id === providerId;
+  });
+  if (!provider || providerModelSource(provider) !== source) return false;
+  provider.models = ids;
+  return true;
+}
 function finishProviderModelDetection(request) {
   if (_providerModelDetections.get(request.id) !== request) return;
   _providerModelDetections.delete(request.id);
@@ -664,7 +618,7 @@ async function fetchProviderModelIds(provider, controller) {
     ).trim();
   if (!isValidApiBase(url)) throw new Error('API 地址无效');
   url = providerApiBase(provider.protocol, url);
-  var nativeProtocol = provider.protocol === 'anthropic' || provider.protocol === 'gemini';
+  var nativeProtocol = providerProtocolIsNative(provider.protocol);
   controller = controller || new AbortController();
   var release =
     typeof registerTransientRequestController === 'function'
@@ -755,12 +709,16 @@ async function detectApiModels() {
     setApiTestStatus('请填写 API 地址', 'err');
     return;
   }
-  var request = beginProviderModelDetection('provider');
+  var request = beginProviderModelDetection('provider'),
+    source = providerModelSource(provider);
   setApiTestStatus('正在检测模型…', 'busy');
   try {
     var ids = await fetchProviderModelIds(provider, request.controller);
     if (!providerModelDetectionLive(request)) return;
-    provider.models = ids;
+    if (!storeDetectedProviderModels(provider.id, source, ids)) {
+      setApiTestStatus(PROVIDER_DETECTION_STALE, 'err');
+      return;
+    }
     var box = $('api-model-results');
     box.innerHTML = ids
       .map(function (id) {
@@ -794,26 +752,14 @@ function chooseDetectedModel(btn) {
   });
   setApiTestStatus('已选择 ' + id + '；保存设置后生效', 'ok');
 }
-function optionalSettingsNumberInput(id, min, max) {
-  var input = $(id),
-    text = String((input && input.value) || '').trim();
-  if (!text) return null;
-  var value = Number(text);
-  return Number.isFinite(value) && value >= min && value <= max ? value : undefined;
-}
 function resetParameterSettings() {
-  var values = {
-    's-max-context': '0',
-    's-max-tokens': '0',
-    's-style-audit-max-tokens': '0',
-    's-temperature': '',
-    's-top-p': '',
-    's-frequency-penalty': '',
-    's-presence-penalty': '',
-  };
-  Object.keys(values).forEach(function (id) {
-    var input = $(id);
-    if (input) input.value = values[id];
+  var shipped = defaults().settings;
+  SETTINGS_PAGE_FIELDS.forEach(function (row) {
+    if (!row.parameter) return;
+    var input = $(row.id);
+    if (!input) return;
+    var fallback = settingsFieldDefault(row, shipped);
+    setSettingsFieldControl(input, SETTINGS_FIELD_KINDS[row.kind].show(fallback, fallback, row, shipped));
   });
   toast('已恢复参数页默认值，点击保存后生效', 'info');
 }
@@ -829,14 +775,18 @@ async function detectRouteModels(key) {
     toast('没有可检测的供应商', 'info');
     return;
   }
-  var request = beginProviderModelDetection(key);
+  var request = beginProviderModelDetection(key),
+    source = providerModelSource(provider);
   setProviderProbeStatus(key, '正在连接并读取模型列表…', 'busy');
   try {
     var ids = await fetchProviderModelIds(provider, request.controller);
     if (!providerModelDetectionLive(request)) return;
-    provider.models = ids;
+    if (!storeDetectedProviderModels(provider.id, source, ids)) {
+      setProviderProbeStatus(key, PROVIDER_DETECTION_STALE, 'err');
+      return;
+    }
     renderModelPresetForm();
-    setProviderProbeStatus(key, '已发现 ' + provider.models.length + ' 个模型，请在模型框中选择；保存后生效', 'ok');
+    setProviderProbeStatus(key, '已发现 ' + ids.length + ' 个模型，请在模型框中选择；保存后生效', 'ok');
     toast(
       '已更新“' +
         (
@@ -947,46 +897,238 @@ function syncImmersiveAppearanceFields() {
 }
 // 设置页中不属于连接草稿、由保存统一采集的字段。切换目的地时整页表单保留；回到本页时，
 // 用户没改过的字段换成离开期间别处保存的新值，改过的字段保留用户输入。
-var SETTINGS_PAGE_FIELD_IDS = [
-  's-embedding-enabled',
-  's-vector-chats-enabled',
-  's-vector-worldbook-enabled',
-  's-embedding-api-url',
-  's-embedding-api-key',
-  's-embedding-model',
-  's-embedding-dimensions',
-  's-max-context',
-  's-max-tokens',
-  's-style-audit-max-tokens',
-  's-temperature',
-  's-top-p',
-  's-frequency-penalty',
-  's-presence-penalty',
-  's-show-thinking',
-  's-stream-output',
-  's-auto-continue-truncation',
-  's-reasoning-effort',
-  's-inner-os',
-  's-theme-mode',
-  's-message-style',
-  's-immersive-blur',
-  's-translation-prompt',
-  's-greeting-overview-prompt',
-  's-card-localization-prompt',
-  's-worldbook-localization-prompt',
-  's-worldbook-localization-batch-size',
-  's-creator-notes-translation-prompt',
+// 行序即首次保存写入新键的顺序。每行的默认值只取 defaults().settings[key]（defaults() 没有的键用 fallback 写明），
+// 渲染、保存与恢复默认都经所属 kind：show 把存储值变成控件值，read 把控件变成存储值，返回 undefined 表示输入无效。
+var SETTINGS_PAGE_FIELDS = [
+  { id: 's-embedding-enabled', key: 'embeddingEnabled', kind: 'switch' },
+  { id: 's-vector-chats-enabled', key: 'vectorChatsEnabled', kind: 'switch' },
+  { id: 's-vector-worldbook-enabled', kind: 'worldBookVector' },
+  { id: 's-embedding-api-url', key: 'embeddingApiUrl', kind: 'url' },
+  { id: 's-embedding-api-key', key: 'embeddingApiKey', kind: 'text' },
+  // Shown as stored: a blank model leaves vector retrieval unconfigured, and the control says so.
+  { id: 's-embedding-model', key: 'embeddingModel', kind: 'text' },
+  { id: 's-embedding-dimensions', key: 'embeddingDimensions', kind: 'dimensions' },
+  { id: 's-max-context', key: 'maxContextTokens', kind: 'contextTokens', parameter: true },
+  { id: 's-max-tokens', key: 'maxTokens', kind: 'replyTokens', parameter: true },
+  { id: 's-style-audit-max-tokens', key: 'styleAuditMaxTokens', kind: 'taskTokens', parameter: true },
+  { id: 's-temperature', key: 'temperature', kind: 'sampling', parameter: true },
+  { id: 's-top-p', key: 'top_p', kind: 'sampling', parameter: true },
+  { id: 's-frequency-penalty', key: 'frequency_penalty', kind: 'sampling', parameter: true },
+  { id: 's-presence-penalty', key: 'presence_penalty', kind: 'sampling', parameter: true },
+  { id: 's-show-thinking', key: 'showThinking', kind: 'flag' },
+  { id: 's-stream-output', key: 'streamOutput', kind: 'switch' },
+  // Data that never saved this page has no key, and the runtime reads that as off.
+  { id: 's-auto-continue-truncation', key: 'autoContinueOnTruncation', kind: 'switch', fallback: false },
+  { id: 's-reasoning-effort', key: 'reasoningEffort', kind: 'choice' },
+  { id: 's-inner-os', key: 'innerOS', kind: 'flag' },
+  { id: 's-theme-mode', key: 'themeMode', kind: 'choice' },
+  { id: 's-message-style', key: 'messageStyle', kind: 'choice', choices: ['bubble', 'immersive'] },
+  { id: 's-immersive-blur', key: 'immersiveBackgroundBlur', kind: 'blur' },
+  { id: 's-worldbook-localization-batch-size', key: 'worldBookLocalizationBatchSize', kind: 'batchSize' },
+  { id: 's-translation-prompt', key: 'translationPrompt', kind: 'prompt' },
+  { id: 's-greeting-overview-prompt', key: 'greetingOverviewPrompt', kind: 'prompt' },
+  { id: 's-card-localization-prompt', key: 'cardLocalizationPrompt', kind: 'prompt' },
+  { id: 's-worldbook-localization-prompt', key: 'worldBookLocalizationPrompt', kind: 'prompt' },
+  { id: 's-creator-notes-translation-prompt', key: 'creatorNotesTranslationPrompt', kind: 'prompt' },
 ];
-var SETTINGS_PAGE_PROMPT_INPUTS = [
-  { id: 's-translation-prompt', key: 'translationPrompt' },
-  { id: 's-greeting-overview-prompt', key: 'greetingOverviewPrompt' },
-  { id: 's-card-localization-prompt', key: 'cardLocalizationPrompt' },
-  { id: 's-worldbook-localization-prompt', key: 'worldBookLocalizationPrompt' },
-  { id: 's-creator-notes-translation-prompt', key: 'creatorNotesTranslationPrompt' },
-];
+function settingsCheckedValue(input) {
+  return input.checked;
+}
+function settingsTextValue(value) {
+  return String(value || '');
+}
+function settingsTaskTokenRange() {
+  return [0, TASK_MAX_TOKENS_MAX];
+}
+// echo: the stored value is written back into the control once it is read ('read') or once the page passed
+// validation ('saved'). range: the control's min and max. invalid: the message for input read rejects.
+var SETTINGS_FIELD_KINDS = {
+  // A stored boolean shows as stored; anything else shows the default.
+  switch: {
+    show: function (value, fallback) {
+      return typeof value === 'boolean' ? value : fallback;
+    },
+    read: settingsCheckedValue,
+  },
+  // Shown the way the runtime reads it: any truthy value is on.
+  flag: {
+    show: function (value) {
+      return !!value;
+    },
+    read: settingsCheckedValue,
+  },
+  worldBookVector: {
+    show: function () {
+      return worldBookSettings().vectorEnabled;
+    },
+    read: settingsCheckedValue,
+  },
+  text: {
+    show: settingsTextValue,
+    read: function (input) {
+      return input.value.trim();
+    },
+  },
+  url: {
+    invalid: '嵌入 API 地址需以 http:// 或 https:// 开头',
+    show: settingsTextValue,
+    read: function (input) {
+      var url = normalizeApiBase(input.value);
+      return String(input.value || '').trim() && !isValidApiBase(url) ? undefined : url;
+    },
+  },
+  dimensions: {
+    invalid: '向量维度请填写正整数，或留空使用模型默认值',
+    show: function (value) {
+      return Number(value) > 0 ? String(value) : '';
+    },
+    read: function (input, fallback) {
+      var text = String(input.value || '').trim(),
+        value = Number(text);
+      if (!text) return fallback;
+      return Number.isInteger(value) && value > 0 ? value : undefined;
+    },
+  },
+  contextTokens: {
+    echo: 'saved',
+    show: function (value, fallback) {
+      return value || fallback;
+    },
+    read: function (input, fallback) {
+      return Math.max(0, Math.floor(Number(input.value)) || fallback);
+    },
+  },
+  // Number() keeps a typed 1e5 as 100000 (parseInt read it as 1).
+  replyTokens: {
+    echo: 'saved',
+    range: settingsTaskTokenRange,
+    show: function (value, fallback) {
+      return value || fallback;
+    },
+    read: function (input) {
+      return clampReplyMaxTokens(Number(input.value));
+    },
+  },
+  // 0 或留空为不限。
+  taskTokens: {
+    echo: 'read',
+    range: settingsTaskTokenRange,
+    show: normalizeTaskMaxTokens,
+    read: function (input, fallback) {
+      return normalizeTaskMaxTokens(input.value, fallback);
+    },
+  },
+  // Blank is not sent; top_p 0 is stored as typed but shows blank, since it is not sent either.
+  sampling: {
+    invalid: '采样参数超出允许范围，请检查后再保存',
+    range: function (row) {
+      return OPTIONAL_SAMPLING_PARAMETER_RANGES[row.key];
+    },
+    show: function (value, fallback, row) {
+      var settings = {};
+      settings[row.key] = value;
+      var number = optionalSamplingValue(settings, row.key);
+      return number === null ? '' : number;
+    },
+    read: function (input, fallback, row) {
+      var text = String(input.value || '').trim(),
+        value = Number(text),
+        range = OPTIONAL_SAMPLING_PARAMETER_RANGES[row.key];
+      if (!text) return fallback;
+      return Number.isFinite(value) && value >= range[0] && value <= range[1] ? value : undefined;
+    },
+  },
+  choice: {
+    show: function (value, fallback, row) {
+      if (row.choices) return row.choices.indexOf(value) >= 0 ? value : fallback;
+      return value || fallback;
+    },
+    read: function (input) {
+      return input.value;
+    },
+  },
+  blur: {
+    show: function (value) {
+      return String(normalizeImmersiveBackgroundBlur(value));
+    },
+    read: function (input) {
+      return normalizeImmersiveBackgroundBlur(input.value);
+    },
+  },
+  batchSize: {
+    range: function () {
+      return [WORLD_BOOK_LOCALIZATION_BATCH_SIZE.min, WORLD_BOOK_LOCALIZATION_BATCH_SIZE.max];
+    },
+    show: normalizeWorldBookLocalizationBatchSize,
+    read: function (input) {
+      return normalizeWorldBookLocalizationBatchSize(input.value);
+    },
+  },
+  // Prompt defaults come from their protected definitions; storing one drops a value equal to the default.
+  prompt: {
+    show: function (value, fallback, row, settings) {
+      return settingsPromptText(row.key, settings);
+    },
+  },
+};
+function settingsFieldDefault(row, shipped) {
+  return Object.prototype.hasOwnProperty.call(row, 'fallback') ? row.fallback : shipped[row.key];
+}
+function setSettingsFieldControl(input, value) {
+  if (input.type === 'checkbox') input.checked = !!value;
+  else input.value = value;
+}
+// Shows the stored settings in every registered control.
+function renderSettingsPageFields(settings) {
+  var shipped = defaults().settings;
+  SETTINGS_PAGE_FIELDS.forEach(function (row) {
+    var input = $(row.id),
+      kind = SETTINGS_FIELD_KINDS[row.kind];
+    if (!input) return;
+    if (kind.range) {
+      var range = kind.range(row);
+      input.min = String(range[0]);
+      input.max = String(range[1]);
+    }
+    setSettingsFieldControl(
+      input,
+      kind.show(row.key ? settings[row.key] : undefined, settingsFieldDefault(row, shipped), row, settings)
+    );
+  });
+}
+// The stored value of every registered settings field the page shows, prompts and the world book switch aside.
+// Rows whose input is invalid are listed in `invalid`; `echo()` shows the stored value in the rows that echo once saved.
+function readSettingsPageFields() {
+  var shipped = defaults().settings,
+    values = {},
+    invalid = [];
+  SETTINGS_PAGE_FIELDS.forEach(function (row) {
+    if (!row.key || row.kind === 'prompt') return;
+    var input = $(row.id);
+    if (!input) return;
+    var kind = SETTINGS_FIELD_KINDS[row.kind],
+      value = kind.read(input, settingsFieldDefault(row, shipped), row);
+    if (value === undefined) invalid.push(row);
+    else {
+      values[row.key] = value;
+      if (kind.echo === 'read') input.value = String(value);
+    }
+  });
+  return {
+    values: values,
+    invalid: invalid,
+    echo: function () {
+      SETTINGS_PAGE_FIELDS.forEach(function (row) {
+        if (SETTINGS_FIELD_KINDS[row.kind].echo === 'saved' && $(row.id)) $(row.id).value = String(values[row.key]);
+      });
+    },
+  };
+}
 // 生图分区的出图提示词输入框由分组定义渲染，按同一规则保留未保存的修改。
 function settingsPageFieldIds() {
-  var ids = SETTINGS_PAGE_FIELD_IDS.slice();
+  var ids = SETTINGS_PAGE_FIELDS.map(function (row) {
+    return row.id;
+  });
   assistantPromptSurfaceDefinitions('image-generation').forEach(function (assistant) {
     assistant.prompts.forEach(function (prompt) {
       ids.push(assistantPromptInputId('image-generation', assistant.key, prompt.key));
@@ -1003,6 +1145,12 @@ function settingsPageFieldValues() {
   });
   return values;
 }
+// The settings page's own cancel throws its draft away; leaving it any other way keeps the draft.
+registerModalClose('settings-modal', {
+  onClose: function () {
+    discardProviderDraft();
+  },
+});
 function loadSettingsForm() {
   ensureProviderSettings(D.settings);
   beginProviderDraft();
@@ -1033,47 +1181,9 @@ function renderSettingsForm() {
   renderModelPresetForm();
   if (typeof renderImageSourceEditor === 'function') renderImageSourceEditor();
   renderAssistantPromptSettings('image-assistant-prompts', 'image-generation', s);
-  if ($('s-embedding-enabled')) $('s-embedding-enabled').checked = s.embeddingEnabled === true;
-  if ($('s-vector-chats-enabled')) $('s-vector-chats-enabled').checked = s.vectorChatsEnabled !== false;
-  if ($('s-vector-worldbook-enabled'))
-    $('s-vector-worldbook-enabled').checked =
-      typeof worldBookSettings === 'function'
-        ? worldBookSettings().vectorEnabled
-        : D.worldBook.vector_enabled !== false;
-  if ($('s-embedding-api-url')) $('s-embedding-api-url').value = String(s.embeddingApiUrl || '');
-  if ($('s-embedding-api-key')) $('s-embedding-api-key').value = String(s.embeddingApiKey || '');
-  if ($('s-embedding-model')) $('s-embedding-model').value = String(s.embeddingModel || 'embedding-3');
-  if ($('s-embedding-dimensions'))
-    $('s-embedding-dimensions').value = Number(s.embeddingDimensions) > 0 ? String(s.embeddingDimensions) : '';
+  renderSettingsPageFields(s);
   if (typeof renderVectorRetrievalStatus === 'function') renderVectorRetrievalStatus();
-  $('s-max-context').value = s.maxContextTokens || 0;
-  $('s-max-tokens').value = s.maxTokens || 0;
-  $('s-style-audit-max-tokens').value = taskMaxTokens('styleAuditMaxTokens');
-  $('s-temperature').value =
-    optionalSamplingValue(s, 'temperature') === null ? '' : optionalSamplingValue(s, 'temperature');
-  $('s-top-p').value = optionalSamplingValue(s, 'top_p') === null ? '' : optionalSamplingValue(s, 'top_p');
-  $('s-frequency-penalty').value =
-    optionalSamplingValue(s, 'frequency_penalty') === null ? '' : optionalSamplingValue(s, 'frequency_penalty');
-  $('s-presence-penalty').value =
-    optionalSamplingValue(s, 'presence_penalty') === null ? '' : optionalSamplingValue(s, 'presence_penalty');
-  $('s-show-thinking').checked = s.showThinking;
-  if ($('s-stream-output')) $('s-stream-output').checked = s.streamOutput !== false;
-  if ($('s-auto-continue-truncation')) $('s-auto-continue-truncation').checked = s.autoContinueOnTruncation === true;
-  if ($('s-reasoning-effort')) $('s-reasoning-effort').value = s.reasoningEffort || 'auto';
-  $('s-inner-os').checked = s.innerOS;
-  if ($('s-theme-mode')) $('s-theme-mode').value = s.themeMode || 'auto';
-  if ($('s-message-style')) $('s-message-style').value = s.messageStyle === 'immersive' ? 'immersive' : 'bubble';
-  if ($('s-immersive-blur'))
-    $('s-immersive-blur').value = String(normalizeImmersiveBackgroundBlur(s.immersiveBackgroundBlur));
   syncImmersiveAppearanceFields();
-  SETTINGS_PAGE_PROMPT_INPUTS.forEach(function (row) {
-    if ($(row.id)) $(row.id).value = settingsPromptText(row.key, s);
-  });
-  if ($('s-worldbook-localization-batch-size'))
-    $('s-worldbook-localization-batch-size').value = Math.max(
-      10,
-      Math.min(120, parseInt(s.worldBookLocalizationBatchSize) || 80)
-    );
   if (typeof renderRegexScriptManager === 'function') renderRegexScriptManager();
   if (typeof renderRegexPresetManager === 'function') renderRegexPresetManager();
   if (typeof stscriptPromptFeatureRenderUi === 'function') stscriptPromptFeatureRenderUi();
@@ -1092,32 +1202,23 @@ async function saveSettings() {
   captureProviderForm();
   captureModelPresetForm();
   if (typeof captureImageSourceForm === 'function') captureImageSourceForm();
-  var active = activeProviderForSettings(providerFormSettings()),
-    apiUrl = active.apiUrl,
-    embeddingApiUrl = normalizeApiBase($('s-embedding-api-url') && $('s-embedding-api-url').value),
-    embeddingDimensionsText = String(($('s-embedding-dimensions') && $('s-embedding-dimensions').value) || '').trim(),
-    embeddingDimensions = embeddingDimensionsText ? Number(embeddingDimensionsText) : 0,
-    temperature = optionalSettingsNumberInput('s-temperature', 0, 2),
-    topP = optionalSettingsNumberInput('s-top-p', 0, 1),
-    frequencyPenalty = optionalSettingsNumberInput('s-frequency-penalty', -2, 2),
-    presencePenalty = optionalSettingsNumberInput('s-presence-penalty', -2, 2),
-    // 0 或留空为不限，与 TASK_MAX_TOKEN_DEFAULTS.styleAuditMaxTokens 一致。
-    styleAuditLimit = normalizeTaskMaxTokens($('s-style-audit-max-tokens').value, 0);
+  var apiUrl = activeProviderForSettings(providerFormSettings()).apiUrl,
+    replyLimitInput = Number($('s-max-tokens').value),
+    fields = readSettingsPageFields(),
+    invalidUrl = fields.invalid.find(function (row) {
+      return row.kind === 'url';
+    });
   var vectorWorldbookEnabled = $('s-vector-worldbook-enabled')
       ? $('s-vector-worldbook-enabled').checked
       : D.worldBook.vector_enabled !== false,
     vectorWorldbookChanged = D.worldBook.vector_enabled !== vectorWorldbookEnabled;
-  $('s-style-audit-max-tokens').value = String(styleAuditLimit);
   // 模型可留空保存，先填 Key 再检测选择；未选模型时由发送入口拦下并提示。
   if (!isValidApiBase(apiUrl)) {
     toast('API 地址必须是有效的 http:// 或 https:// 地址', 'err');
     return;
   }
-  if (
-    String(($('s-embedding-api-url') && $('s-embedding-api-url').value) || '').trim() &&
-    !isValidApiBase(embeddingApiUrl)
-  ) {
-    toast('嵌入 API 地址需以 http:// 或 https:// 开头', 'err');
+  if (invalidUrl) {
+    toast(SETTINGS_FIELD_KINDS[invalidUrl.kind].invalid, 'err');
     return;
   }
   var invalidImageSource = (providerFormSettings().imageSources || []).find(function (source) {
@@ -1127,51 +1228,17 @@ async function saveSettings() {
     toast('图片来源「' + invalidImageSource.name + '」的接口地址需以 http:// 或 https:// 开头', 'err');
     return;
   }
-  if (embeddingDimensionsText && (!Number.isInteger(embeddingDimensions) || embeddingDimensions <= 0)) {
-    toast('向量维度请填写正整数，或留空使用模型默认值', 'err');
+  var invalidField = fields.invalid[0];
+  if (invalidField) {
+    toast(SETTINGS_FIELD_KINDS[invalidField.kind].invalid, 'err');
     return;
   }
-  if ([temperature, topP, frequencyPenalty, presencePenalty].includes(undefined)) {
-    toast('采样参数超出允许范围，请检查后再保存', 'err');
-    return;
-  }
-  // Number() keeps a typed 1e5 as 100000 (parseInt read it as 1).
-  var replyLimitInput = Number($('s-max-tokens').value),
-    replyLimit = clampReplyMaxTokens(replyLimitInput),
-    contextLimit = Math.max(0, Math.floor(Number($('s-max-context').value)) || 0);
-  $('s-max-tokens').value = String(replyLimit);
-  $('s-max-context').value = String(contextLimit);
-  D.settings = Object.assign({}, D.settings, {
-    speech: speechDraft,
-    embeddingEnabled: $('s-embedding-enabled') ? $('s-embedding-enabled').checked : false,
-    vectorChatsEnabled: $('s-vector-chats-enabled') ? $('s-vector-chats-enabled').checked : true,
-    embeddingApiUrl: embeddingApiUrl,
-    embeddingApiKey: $('s-embedding-api-key') ? $('s-embedding-api-key').value.trim() : '',
-    embeddingModel: $('s-embedding-model') ? $('s-embedding-model').value.trim() : '',
-    embeddingDimensions: embeddingDimensions,
-    maxContextTokens: contextLimit,
-    maxTokens: replyLimit,
-    styleAuditMaxTokens: styleAuditLimit,
-    temperature: temperature,
-    top_p: topP,
-    frequency_penalty: frequencyPenalty,
-    presence_penalty: presencePenalty,
-    showThinking: $('s-show-thinking').checked,
-    streamOutput: $('s-stream-output') ? $('s-stream-output').checked : true,
-    autoContinueOnTruncation: $('s-auto-continue-truncation') ? $('s-auto-continue-truncation').checked : false,
-    reasoningEffort: $('s-reasoning-effort') ? $('s-reasoning-effort').value : 'auto',
-    innerOS: $('s-inner-os').checked,
-    themeMode: $('s-theme-mode') ? $('s-theme-mode').value : 'auto',
-    messageStyle: $('s-message-style') ? $('s-message-style').value : 'bubble',
-    immersiveBackgroundBlur: normalizeImmersiveBackgroundBlur(
-      $('s-immersive-blur') ? $('s-immersive-blur').value : D.settings.immersiveBackgroundBlur
-    ),
-    worldBookLocalizationBatchSize: $('s-worldbook-localization-batch-size')
-      ? Math.max(10, Math.min(120, parseInt($('s-worldbook-localization-batch-size').value) || 80))
-      : 80,
-  });
-  SETTINGS_PAGE_PROMPT_INPUTS.forEach(function (row) {
-    if ($(row.id)) storeSettingsPrompt(D.settings, row.key, $(row.id).value);
+  fields.echo();
+  D.settings = Object.assign({}, D.settings, { speech: speechDraft }, fields.values);
+  SETTINGS_PAGE_FIELDS.forEach(function (row) {
+    if (row.kind !== 'prompt') return;
+    var input = $(row.id);
+    if (input) storeSettingsPrompt(D.settings, row.key, input.value);
   });
   captureAssistantPromptSettings(D.settings, 'image-generation');
   if ($('s-vector-worldbook-enabled')) D.worldBook.vector_enabled = vectorWorldbookEnabled;
@@ -1200,11 +1267,13 @@ async function saveSettings() {
   updateTokensBar(getChar());
   toast('设置已保存', 'ok');
   if (replyLimitInput < 0 || replyLimitInput > TASK_MAX_TOKENS_MAX)
-    toast('回复长度上限只能填 0—' + TASK_MAX_TOKENS_MAX + '，已按 ' + replyLimit + ' 保存', 'info');
+    toast('回复长度上限只能填 0—' + TASK_MAX_TOKENS_MAX + '，已按 ' + D.settings.maxTokens + ' 保存', 'info');
 }
 function resetTranslationPrompts() {
-  SETTINGS_PAGE_PROMPT_INPUTS.forEach(function (row) {
-    if ($(row.id)) $(row.id).value = settingsPromptField(row.key).defaultText;
+  SETTINGS_PAGE_FIELDS.forEach(function (row) {
+    if (row.kind !== 'prompt') return;
+    var input = $(row.id);
+    if (input) input.value = settingsPromptField(row.key).defaultText;
   });
   promptConstraintWarningUi.render();
   toast('已恢复默认翻译提示词，点击保存后生效', 'info');

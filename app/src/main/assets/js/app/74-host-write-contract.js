@@ -410,11 +410,9 @@ async function hostWriteMessageTransaction(live, start, refresh, mutate, lifecyc
     affected = Math.max(0, Math.floor(Number(start) || 0)),
     oldRows = (session.msgs || []).slice(affected);
   try {
-    oldRows.forEach(function (message) {
-      var seq = Math.max(0, Math.floor(Number(message && message.seq) || 0));
-      if (seq && typeof rollbackMemoryDependencies === 'function') rollbackMemoryDependencies(char.id, session, seq);
+    rollbackMemoryAroundRewrite(char.id, session, oldRows, function () {
+      mutate(char, session, mutation);
     });
-    mutate(char, session, mutation);
     if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts(char.id, affected, true, session.id);
     await refreshMessageMutation(char, session, mutation);
     if (typeof saveData === 'function') await saveData('sessions', refresh === 'all' ? { urgent: true } : undefined);

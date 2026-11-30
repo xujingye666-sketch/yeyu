@@ -2,7 +2,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 const root = path.resolve(__dirname, '../..');
 const fixture = fs.readFileSync(path.join(root, 'tools/fixtures/wheel_scheme.json'));
@@ -17,7 +17,7 @@ async function spinAndConfirm(page) {
 (async () => {
   server = createAssetServer(path.join(root, 'app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}, hasTouch: true});
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
   await waitForAppReady(page);

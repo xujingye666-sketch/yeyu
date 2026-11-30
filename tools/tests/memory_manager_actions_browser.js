@@ -4,7 +4,7 @@
 // pre-write review, each with the save-failure rollback that keeps the stored memory untouched.
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 
@@ -16,7 +16,7 @@ let server;
 (async () => {
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page, {
     ignoreConsoleError: message => message.text().startsWith('IndexedDB 写入失败，使用恢复快照 QuotaExceededError:'),
@@ -219,6 +219,57 @@ let server;
   await toastShown('这段对话在确认前已改变，本次整理结果已丢弃');
   assert.strictEqual(await page.evaluate(() => document.getElementById('memory-review-modal').classList.contains('open')), false);
   assert.strictEqual((await state()).entries.length, 3, '预览失效后不写入任何变更');
+
+  // Direct-write path (/summarize style): stale source skips writing, save failure rolls back,
+  // while late cancellation during persistence preserves the already-applied store.
+  const directWrite = await page.evaluate(async () => {
+    const char = getChar(), sess = getActiveSession(char.id), plan = memoryV5CompressionPlan(sess, 10);
+    const storeBefore = sess.memoryStore;
+    const prevReq = requestStructuredJson;
+    let mutateOnRequest = false;
+    requestStructuredJson = async () => {
+      if (mutateOnRequest) sess.msgs[3].content = '直写途中被修改';
+      return {history_outline: '旧概览。', recent_history_summary: '直写后的近期摘要。', long_term_entries: []};
+    };
+    try {
+      mutateOnRequest = true;
+      const staleRes = await summarizeMessagesToMemory(char, plan.source, false, 0, sess.id, {review: false, sourceName: 'manual'});
+      const staleKept = sess.memoryStore === storeBefore && sess.memoryStore.historySummary === null;
+      sess.msgs[3].content = '已被改写的原文';
+
+      mutateOnRequest = false;
+      window.__saveFailure = '直写落盘失败';
+      const failedRes = await summarizeMessagesToMemory(char, plan.source, false, 0, sess.id, {review: false, sourceName: 'manual'});
+      const failedRolledBack = sess.memoryStore === storeBefore && sess.memoryStore.historySummary === null;
+      window.__saveFailure = null;
+
+      const controller = new AbortController();
+      const realSave = saveData;
+      saveData = async () => {
+        controller.abort();
+        throw new Error('保存阶段迟到取消');
+      };
+      let lateRes;
+      try {
+        lateRes = await summarizeMessagesToMemory(char, plan.source, false, 0, sess.id, {review: false, controller, sourceName: 'manual'});
+      } finally {
+        saveData = realSave;
+      }
+      const latePreserved = sess.memoryStore !== storeBefore && sess.memoryStore.historySummary.text === '久远剧情概览：旧概览。 近期较早剧情：直写后的近期摘要。';
+      sess.memoryStore = storeBefore;
+      await saveData('sessions', {urgent: true});
+      return {
+        staleRes: {processed: staleRes.processed, stale: staleRes.stale === true, staleKept},
+        failedRes: {processed: failedRes.processed, cancelled: failedRes.cancelled === true, failedRolledBack},
+        lateRes: {processed: lateRes.processed, cancelled: lateRes.cancelled === true, latePreserved},
+      };
+    } finally {
+      requestStructuredJson = prevReq;
+    }
+  });
+  assert.deepStrictEqual(directWrite.staleRes, {processed: false, stale: true, staleKept: true});
+  assert.deepStrictEqual(directWrite.failedRes, {processed: false, cancelled: false, failedRolledBack: true});
+  assert.deepStrictEqual(directWrite.lateRes, {processed: false, cancelled: true, latePreserved: true});
 
   // Data safety: legacy duplicate IDs retain every body/reference, and automatic capacity only
   // evicts proven unmaintained derivatives. Manual edits and disabled entries survive save/load.

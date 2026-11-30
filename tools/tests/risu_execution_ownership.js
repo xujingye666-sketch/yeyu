@@ -3,7 +3,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const { createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable } = require('./source');
+const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
 
 const {waitForAppReady} = require('./helpers/app-ready');
 const assetsRoot = path.resolve(__dirname, '../../app/src/main/assets');
@@ -13,10 +13,7 @@ let server;
 (async () => {
   server = createAssetServer(assetsRoot);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({
-    executablePath: resolveEdgeExecutable(),
-    headless: true,
-  });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({ viewport: { width: 450, height: 974 } });
   await page.addInitScript(() => {
     window.__risuFailStorageWrites = onAttempt => {
@@ -320,6 +317,40 @@ let server;
     else assert(row.invalidated,JSON.stringify(row));
     assert.strictEqual(row.rejected,row.mode==='failure');
   }
+
+  // Main line 1..4, two completed side story cards on anchor 4 (seq 10 and 11), then main line 5.
+  // Rewriting only a reverted card leaves memory covering the anchor, even when Risu re-expands the
+  // macros of a valid card beside it; rewriting a valid card or reordering the cards drops it.
+  const returnCardEdits=await page.evaluate(async()=>{
+    const char={id:'risu-return-cards',name:'Return',extensions:{risuai:{}}};
+    const session=createBlankSession('Return','return-cards');
+    D=defaults();D.characters=[char];D.currentCharId=char.id;D.chats={[char.id]:{sessions:[session],activeSid:session.id}};
+    const card={role:'user',kind:'branch-return',branchReturnSummary:true,returnMode:'completed_side_story',branchPointSeq:4,bridgeVersion:3};
+    const cases={
+      reverted:{cards:[{reverted:true,content:'已撤销的回归卡'},{content:'仍有效的回归卡'}],edit:rows=>{rows[4].data='改写';},written:4},
+      valid:{cards:[{reverted:true,content:'已撤销的回归卡'},{content:'仍有效的回归卡'}],edit:rows=>{rows[5].data='改写';},written:5},
+      macroBeside:{cards:[{content:'仍有效的回归卡 {{char}}'},{reverted:true,content:'已撤销的回归卡'}],edit:rows=>{rows[5].data='改写';},written:5},
+      swapped:{cards:[{content:'第一张回归卡'},{content:'第二张回归卡'}],edit:rows=>{rows.splice(4,2,rows[5],rows[4]);}},
+    };
+    const results={};
+    for(const [name,test] of Object.entries(cases)){
+      session.msgs=[1,2,3,4].map(seq=>({seq,role:seq%2?'user':'assistant',content:'主线 '+seq}))
+        .concat(test.cards.map((row,index)=>({...card,seq:10+index,...row})),[{seq:5,role:'user',content:'主线 5'}]);
+      session.nextMessageSeq=12;
+      session.memoryStore=makeEmptyMemoryStore();
+      memoryV5ApplyBatch(session.memoryStore,{historySummary:memoryV5NormalizeHistorySummary({sourceStartSeq:1,sourceEndSeq:4,sourceHash:'h',text:'覆盖到分支点'},session.id),entries:[memoryV5NormalizeLongTerm({id:'covering',type:'key_event',content:'分支点之前',sourceStartSeq:1,sourceEndSeq:4},session.id)]});
+      await risuWithExecution(char,session,{},context=>test.edit(context.messages));
+      results[name]={
+        written:test.written==null?session.msgs[4].seq===11:(session.msgs[test.written].risu||{}).text==='改写',
+        summary:!!session.memoryStore.historySummary,entry:session.memoryStore.longTermEntries[0].status,
+      };
+    }
+    return results;
+  });
+  assert.deepStrictEqual(returnCardEdits.reverted,{written:true,summary:true,entry:'active'},'Risu 只改写已撤销的回归卡时，覆盖分支点的记忆不应失效');
+  assert.deepStrictEqual(returnCardEdits.valid,{written:true,summary:false,entry:'stale'},'Risu 改写仍有效的回归卡后，覆盖分支点的记忆必须失效');
+  assert.deepStrictEqual(returnCardEdits.macroBeside,{written:true,summary:true,entry:'active'},'Risu 重新展开有效回归卡的宏不算改写它，只改已撤销卡时记忆不应失效');
+  assert.deepStrictEqual(returnCardEdits.swapped,{written:true,summary:false,entry:'stale'},'Risu 调换同一分支点的两张回归卡后，覆盖分支点的记忆必须失效');
   assert.deepStrictEqual(pageErrors, []);
   assert(result.rollbackAfter.persistedUnchanged, 'Risu output rollback must preserve real persisted owners');
   assert.match(result.rollbackAfter.commitError, /synthetic repository failure|生成结果保存失败/);

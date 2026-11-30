@@ -25,7 +25,12 @@ var WHEEL_SCHEME_SPIN_MS = 2400,
 // The biography stream as it is being drawn: the text so far, when the reasoning started and how long it
 // ran (frozen by the first body text, like the chat's reasoning card), and whether the reader opened it.
 function wheelSchemeBiographyLiveState() {
-  return { content: '', reasoning: '', startedAt: 0, elapsedMs: 0, open: false, frame: 0, ticker: 0 };
+  return {
+    content: '',
+    reasoning: '',
+    frame: 0,
+    reasoningTimer: createLiveReasoningTimer('#wheel-game-biography-live-reasoning .think-timer'),
+  };
 }
 function activeWheelSchemeId() {
   return _wheelSchemeGameId;
@@ -468,25 +473,11 @@ function bindWheelSchemeFeedFollow(feed) {
   // Opening or closing the reasoning card changes the height under a feed that is following its bottom.
   feed.addEventListener('toggle', pinWheelSchemeFeed, true);
 }
-function stopWheelSchemeBiographyTicker() {
-  var live = _wheelSchemeBiographyLive;
-  if (live.ticker) clearInterval(live.ticker);
-  live.ticker = 0;
-}
 function resetWheelSchemeBiographyDraft() {
   var live = _wheelSchemeBiographyLive;
   if (live.frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(live.frame);
-  stopWheelSchemeBiographyTicker();
+  live.reasoningTimer.stop();
   _wheelSchemeBiographyLive = wheelSchemeBiographyLiveState();
-}
-function wheelSchemeBiographyReasoningState() {
-  var live = _wheelSchemeBiographyLive;
-  if (!live.startedAt) return null;
-  return {
-    seconds: Math.round((live.elapsedMs || performance.now() - live.startedAt) / 1000),
-    thinking: !live.elapsedMs,
-    open: live.open,
-  };
 }
 function wheelSchemeBiographyStatusText() {
   var live = _wheelSchemeBiographyLive;
@@ -499,8 +490,8 @@ function wheelSchemeBiographyStatusText() {
 function paintWheelSchemeBiographyReasoning(slot) {
   var live = _wheelSchemeBiographyLive,
     card = slot.querySelector('details.think-block');
-  if (card) live.open = card.open === true;
-  var html = reasoningBlockHtml(live.reasoning, null, wheelSchemeBiographyReasoningState());
+  live.reasoningTimer.readOpen(card);
+  var html = reasoningBlockHtml(live.reasoning, null, live.reasoningTimer.state());
   // These nodes have fixed roles, independent of their text. Update them before reconciling the card,
   // so a new preview line or the completed timer cannot replace a title being pressed by the reader.
   if (card && html) {
@@ -528,17 +519,8 @@ function paintWheelSchemeBiographyProgress(state) {
   var live = _wheelSchemeBiographyLive;
   live.content = String((state && state.content) || '');
   live.reasoning = String((state && state.reasoning) || '');
-  if (live.reasoning.trim() && !live.startedAt) {
-    live.startedAt = performance.now();
-    live.ticker = setInterval(function () {
-      var timer = document.querySelector('#wheel-game-biography-live-reasoning .think-timer');
-      if (timer) timer.textContent = reasoningTimerText(wheelSchemeBiographyReasoningState());
-    }, 1000);
-  }
-  if (live.content.trim() && live.startedAt && !live.elapsedMs) {
-    live.elapsedMs = Math.max(1, performance.now() - live.startedAt);
-    stopWheelSchemeBiographyTicker();
-  }
+  if (live.reasoning.trim()) live.reasoningTimer.start();
+  if (live.content.trim()) live.reasoningTimer.freeze();
   if (live.frame) return;
   if (typeof requestAnimationFrame === 'function') live.frame = requestAnimationFrame(paintWheelSchemeBiographyLive);
   else paintWheelSchemeBiographyLive();
@@ -675,7 +657,7 @@ function renderWheelSchemeGame() {
     feed = $('wheel-game-feed'),
     readingTop = feed.scrollTop,
     reasoningCard = feed.querySelector('#wheel-game-biography-live-reasoning details.think-block');
-  if (reasoningCard) _wheelSchemeBiographyLive.open = reasoningCard.open === true;
+  _wheelSchemeBiographyLive.reasoningTimer.readOpen(reasoningCard);
   $('wheel-game-title').textContent = scheme.title;
   $('wheel-game-subtitle').textContent =
     progress.status === 'finished' || !progress.currentWheelId
@@ -692,7 +674,7 @@ function renderWheelSchemeGame() {
   if (liveBiography) {
     html +=
       '<article class="wheel-game-biography wheel-game-biography-live" aria-busy="true"><h3>人物志</h3><div class="wheel-game-biography-thinking" id="wheel-game-biography-live-reasoning">' +
-      reasoningBlockHtml(_wheelSchemeBiographyLive.reasoning, null, wheelSchemeBiographyReasoningState()) +
+      reasoningBlockHtml(_wheelSchemeBiographyLive.reasoning, null, _wheelSchemeBiographyLive.reasoningTimer.state()) +
       '</div><div class="wheel-game-biography-text"><span id="wheel-game-biography-live-text">' +
       esc(_wheelSchemeBiographyLive.content) +
       '</span><span class="stream-cursor" aria-hidden="true"></span></div></article>';
@@ -1014,6 +996,11 @@ function spinWheelScheme() {
   modal.setAttribute('aria-hidden', 'false');
   return true;
 }
+registerModalClose('wheel-scheme-spin-modal', {
+  close: function () {
+    return closeWheelSchemeSpin();
+  },
+});
 function closeWheelSchemeSpin() {
   var modal = $('wheel-scheme-spin-modal'),
     state = _wheelSchemeModalState;

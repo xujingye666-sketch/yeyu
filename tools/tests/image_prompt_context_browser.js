@@ -2,7 +2,7 @@
 // Public image prompt flow: the effective chat prompt rides along as context and a task message closes the request.
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 const root = path.resolve(__dirname, '../..');
 let browser, server;
@@ -11,7 +11,7 @@ let browser, server;
   let response = {choices: [{message: {content: 'A woman reading in a lighthouse'}, finish_reason: 'stop'}]}, imageRequests = 0;
   server = createAssetServer(path.join(root, 'app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage();
   await page.route('https://chat.context.test/**', route => {
     requests.push(JSON.parse(route.request().postData()));

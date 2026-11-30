@@ -777,6 +777,15 @@ function selectWBSection(section) {
     openWBSection(section);
   });
 }
+// Dismissing the dialog from the entry editor steps back to the list; closing it resets the view.
+registerModalClose('wb-modal', {
+  dismiss: function () {
+    return handleWBBack();
+  },
+  afterHide: function () {
+    resetWBModalView();
+  },
+});
 function resetWBModalView() {
   cancelWBPrewarmRender();
   clearWBForm();

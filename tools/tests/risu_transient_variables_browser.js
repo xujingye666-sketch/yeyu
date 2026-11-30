@@ -1,14 +1,14 @@
 'use strict';
 const assert = require('assert');
 const path = require('path');
-const { createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable } = require('./source');
+const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
 
 const {waitForAppReady} = require('./helpers/app-ready');
 let browser, server;
 (async () => {
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({ executablePath: resolveEdgeExecutable(), headless: true });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({ viewport: { width: 450, height: 974 } });
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
@@ -172,7 +172,7 @@ let browser, server;
   assert.deepStrictEqual(errors, []);
   console.log(JSON.stringify({ hostCases: matrix.rows.length, displayRequestRoundtrip: true, precedenceAndLiteralNull: true,
     conditionAndConversion: true, noPersistenceOrSessionLeak: true, sendButtonAndFinalRequest: true, displayAndReload: true,
-    provider: 'local synthetic SSE', browser: 'Edge', viewport: '450x974' }));
+    provider: 'local synthetic SSE', browser: 'Chromium headless shell', viewport: '450x974' }));
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; }).finally(async () => {
   if (browser) await browser.close();
   if (server) await new Promise(resolve => server.close(resolve));

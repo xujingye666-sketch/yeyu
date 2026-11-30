@@ -733,14 +733,18 @@ function messageImageActionHtml(char, session, message, index) {
     '</button>'
   );
 }
-// 消息里的图片条与生图状态，外层槽位总是输出，生图状态变化时只换槽位内容。
-function messageImagesHtml(char, message, index) {
-  var session = char && getActiveSession(char.id);
+// Image strip and generation status for a message. The outer slot is always emitted by default so a
+// status change only swaps the slot contents; streaming previews pass omitEmpty to skip an empty slot
+// when the message has neither images nor a running generation.
+function messageImagesHtml(char, message, index, omitEmpty) {
+  var session = char && getActiveSession(char.id),
+    inner = messageImagesInnerHtml(char, session, message, index);
+  if (!inner && omitEmpty) return '';
   return (
     '<div class="message-image-slot" data-message-image-seq="' +
     escAttr(String(message.seq || '')) +
     '">' +
-    messageImagesInnerHtml(char, session, message, index) +
+    inner +
     '</div>'
   );
 }
@@ -1197,45 +1201,52 @@ async function runStscriptImagine(args, trigger, char, session) {
     var material = stImagineMaterial(mode, trigger, char, session),
       dimensions = stImagineDimensions(source, args, mode);
     await stscriptWithRequestController(args, async function (controller) {
-      var result = await runImageGeneration({
-        source: source.id,
-        char: char,
-        session: session,
-        message: material.message,
-        input: material.input,
-        cardPrompt: material.cardPrompt,
-        n: 1,
-        model: String(args.model || '').trim(),
-        aspectRatio: dimensions.aspectRatio,
-        size: dimensions.size,
-        signal: controller.signal,
-        // ST 的 edit 只作用于触发词模式（自由文本不经 refinePrompt）。
-        beforeRequest:
-          stscriptIsTrue(args.edit) && mode !== 'free'
-            ? function (prompt) {
-                return appInput('检查并修改出图提示词，取消则不出图。', prompt, '出图提示词', '提示词', {
-                  multiline: true,
-                  okText: '出图',
-                });
-              }
-            : null,
-      });
-      var blob = result.images[0].blob;
-      url = await imageBlobToDataUrl(blob);
-      if (controller.signal.aborted) throw imageAbortError();
-      if (!quiet) {
-        var entry = await createStoredImage('message-image', blob, {
-          prompt: result.prompt,
-          sourceId: result.source.id,
-          model: String(args.model || '').trim() || result.source.model,
-        });
-        message = await createImageMessage(char, session, result.prompt, [entry], {
+      // The whole command answers the composer's stop key, the image request included; writing the prompt also
+      // registers its own model request.
+      var release = registerTransientRequestController(controller);
+      try {
+        var result = await runImageGeneration({
+          source: source.id,
+          char: char,
+          session: session,
+          message: material.message,
+          input: material.input,
+          cardPrompt: material.cardPrompt,
+          n: 1,
+          model: String(args.model || '').trim(),
+          aspectRatio: dimensions.aspectRatio,
+          size: dimensions.size,
           signal: controller.signal,
-          background: mode === 'background' ? prepareGeneratedChatBackground(char, blob, url) : null,
+          // ST 的 edit 只作用于触发词模式（自由文本不经 refinePrompt）。
+          beforeRequest:
+            stscriptIsTrue(args.edit) && mode !== 'free'
+              ? function (prompt) {
+                  return appInput('检查并修改出图提示词，取消则不出图。', prompt, '出图提示词', '提示词', {
+                    multiline: true,
+                    okText: '出图',
+                  });
+                }
+              : null,
         });
+        var blob = result.images[0].blob;
+        url = await imageBlobToDataUrl(blob);
+        if (controller.signal.aborted) throw imageAbortError();
+        if (!quiet) {
+          var entry = await createStoredImage('message-image', blob, {
+            prompt: result.prompt,
+            sourceId: result.source.id,
+            model: String(args.model || '').trim() || result.source.model,
+          });
+          message = await createImageMessage(char, session, result.prompt, [entry], {
+            signal: controller.signal,
+            background: mode === 'background' ? prepareGeneratedChatBackground(char, blob, url) : null,
+          });
+        }
+        // quiet 的结果已转换完成；普通/背景模式已保存并通过最后的取消检查。
+        completed = true;
+      } finally {
+        release();
       }
-      // quiet 的结果已转换完成；普通/背景模式已保存并通过最后的取消检查。
-      completed = true;
     });
   } catch (error) {
     if (!completed || !(error && error.name === 'AbortError')) {

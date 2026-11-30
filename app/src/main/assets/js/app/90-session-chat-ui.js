@@ -127,6 +127,12 @@ function branchReturnLastMessageText(last) {
     String(last.content || '')
   );
 }
+registerModalClose('branch-merge-modal', {
+  dismiss: function () {
+    cancelBranchMergePreview();
+    return true;
+  },
+});
 function cancelBranchMergePreview() {
   _pendingBranchMerge = null;
   _pendingBranchMergeChoice = null;

@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const {listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable, createAssetServer} = require('./source');
+const {listenOnBrowserSafePort, loadPlaywright, createAssetServer} = require('./source');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -49,7 +49,7 @@ async function setFixture() {
 (async () => {
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   context = await browser.newContext({viewport: {width: 390, height: 844}});
   page = await context.newPage();
   const {pageErrors} = capturePageDiagnostics(page, {captureConsole: false});

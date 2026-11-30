@@ -8,7 +8,6 @@ const {
   createAssetServer,
   listenOnBrowserSafePort,
   loadPlaywright,
-  resolveEdgeExecutable,
 } = require('./source');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 const {image: fixtureImage} = require('../fixtures/charx_fixture');
@@ -47,10 +46,7 @@ let remoteHits = 0;
     }).end(fixtureImage);
   });
   await listenOnBrowserSafePort(remoteServer);
-  browser = await loadPlaywright().chromium.launch({
-    executablePath: resolveEdgeExecutable(),
-    headless: true,
-  });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage();
   const {pageErrors} = capturePageDiagnostics(page, {captureConsole: false});
   page.setDefaultTimeout(30000);

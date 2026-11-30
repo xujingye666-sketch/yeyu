@@ -4,7 +4,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -18,8 +18,6 @@ let server;
   server = createAssetServer(assetsRoot);
   await listenOnBrowserSafePort(server);
   browser = await loadPlaywright().chromium.launch({
-    executablePath: resolveEdgeExecutable(),
-    headless: true,
     args: ['--autoplay-policy=no-user-gesture-required']
   });
   const page = await browser.newPage({viewport:{width:390, height:844}, hasTouch:true});
@@ -376,18 +374,33 @@ let server;
   assert.strictEqual(playback.objectUrls.retired, 0);
 
   const greetingCancelLifecycle = await page.evaluate(async () => {
-    const char = getChar(), before = ({ownerId:_cardAssetObjectUrlOwnerId,active:_cardAssetObjectUrls.size,retired:_retiredCardAssetObjectUrls.size,urls:Array.from(_cardAssetObjectUrls.values()).map(r=>r.url)}), cycles = [];
-    for (let index = 0; index < 2; index += 1) {
+    const snapshotObjectUrls = () => ({
+      ownerId: _cardAssetObjectUrlOwnerId,
+      active: _cardAssetObjectUrls.size,
+      retired: _retiredCardAssetObjectUrls.size,
+      urls: Array.from(_cardAssetObjectUrls.values()).map(row => row.url),
+    });
+    const char = getChar(), before = snapshotObjectUrls(), cycles = [];
+    // Every way out of the dialog (close button, Escape, the overlay, the native back key) reclaims the preview URL.
+    for (const how of ['button', 'button', 'esc', 'overlay', 'back']) {
       const pending = chooseGreeting(char);
       await new Promise(resolve => setTimeout(resolve, 30));
+      // With a display script the dialog keeps each evaluated candidate here; every exit must drop them.
+      greetingDisplayCache[1] = '已求值的候选';
+      const openCache = Object.keys(greetingDisplayCache).length;
       syncCardAssetObjectUrlLifecycle(char);
       const previewAsset = char.media_assets.find(asset => asset.name === 'preview.svg'), previewUrl = previewAsset && previewAsset.objectUrl || '';
-      const openState = ({ownerId:_cardAssetObjectUrlOwnerId,active:_cardAssetObjectUrls.size,retired:_retiredCardAssetObjectUrls.size,urls:Array.from(_cardAssetObjectUrls.values()).map(r=>r.url)}), overlayOpen = document.getElementById('greeting-modal').classList.contains('open'), inChat = !!(previewUrl && document.getElementById('chat-messages').innerHTML.includes(previewUrl));
+      const openState = snapshotObjectUrls(), overlayOpen = document.getElementById('greeting-modal').classList.contains('open'), inChat = !!(previewUrl && document.getElementById('chat-messages').innerHTML.includes(previewUrl));
       const revokedUrls = [], originalRevoke = URL.revokeObjectURL;
       URL.revokeObjectURL = function(url) { revokedUrls.push(url); return originalRevoke.call(URL, url); };
-      try { resolveGreetingChoice(null); } finally { URL.revokeObjectURL = originalRevoke; }
-      await pending;
-      cycles.push({previewUrl, overlayOpen, inChat, openState, closedState:({ownerId:_cardAssetObjectUrlOwnerId,active:_cardAssetObjectUrls.size,retired:_retiredCardAssetObjectUrls.size,urls:Array.from(_cardAssetObjectUrls.values()).map(r=>r.url)}), revoked:revokedUrls.includes(previewUrl)});
+      try {
+        if (how === 'esc') document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+        else if (how === 'overlay') document.getElementById('greeting-modal').dispatchEvent(new MouseEvent('click', {bubbles:true}));
+        else if (how === 'back') handleNativeBack();
+        else document.querySelector('#greeting-modal .modal-close').click();
+      } finally { URL.revokeObjectURL = originalRevoke; }
+      const settled = await pending;
+      cycles.push({how, settled, openCache, previewUrl, overlayOpen, inChat, openState, closedState:snapshotObjectUrls(), revoked:revokedUrls.includes(previewUrl), displayCache:Object.keys(greetingDisplayCache).length, closed:!document.getElementById('greeting-modal').classList.contains('open')});
     }
     const root = document.getElementById('chat-messages'), image = root.querySelector('img.yeyu-card-image');
     const media = Array.from(root.querySelectorAll('audio.yeyu-card-audio,video.yeyu-card-video'));
@@ -395,7 +408,11 @@ let server;
   });
   assert.ok(greetingCancelLifecycle.cycles.every(cycle => cycle.overlayOpen && !cycle.inChat && /^blob:/.test(cycle.previewUrl)), '备用开场白资产必须只存在于当前打开弹窗');
   assert.ok(greetingCancelLifecycle.cycles.every(cycle => cycle.openState.active === greetingCancelLifecycle.before.active + 1 && cycle.openState.urls.includes(cycle.previewUrl)), '弹窗打开期间清理不得过早撤销 modal-only URL');
-  assert.ok(greetingCancelLifecycle.cycles.every(cycle => cycle.revoked && cycle.closedState.active === greetingCancelLifecycle.before.active && cycle.closedState.retired === 0), '弹窗关闭后必须释放 modal-only URL 且不得累积');
+  greetingCancelLifecycle.cycles.forEach(cycle => assert.deepStrictEqual(
+    {how:cycle.how, settled:cycle.settled, cachedWhileOpen:cycle.openCache > 0, closed:cycle.closed, revoked:cycle.revoked, active:cycle.closedState.active, retired:cycle.closedState.retired, displayCache:cycle.displayCache},
+    {how:cycle.how, settled:null, cachedWhileOpen:true, closed:true, revoked:true, active:greetingCancelLifecycle.before.active, retired:0, displayCache:0},
+    '弹窗关闭后必须释放 modal-only URL、清掉预览缓存且不得累积：' + cycle.how
+  ));
   assert.ok(greetingCancelLifecycle.cycles.every(cycle => JSON.stringify(cycle.closedState.urls) === JSON.stringify(greetingCancelLifecycle.before.urls)), '取消开场白不得替换原聊天仍在使用的 URL');
   assert.strictEqual(greetingCancelLifecycle.imageReady, true);
   assert.strictEqual(greetingCancelLifecycle.mediaReady, true);

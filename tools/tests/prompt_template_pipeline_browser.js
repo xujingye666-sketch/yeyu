@@ -1,13 +1,13 @@
 'use strict';
 const assert=require('assert'),path=require('path');
-const {createAssetServer, listenOnBrowserSafePort,loadPlaywright,resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort,loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 const root=path.resolve(__dirname,'../..'),assets=path.join(root,'app/src/main/assets');
 let browser,server;
 (async()=>{
  let fakerLoads=0;
  server=createAssetServer(assets, {cacheable: true, onRequest: request => { if (request.url.includes('faker-9.7.0.js')) fakerLoads++; }});
- await listenOnBrowserSafePort(server);browser=await loadPlaywright().chromium.launch({executablePath:resolveEdgeExecutable(),headless:true});
+ await listenOnBrowserSafePort(server);browser=await loadPlaywright().chromium.launch();
  const page=await browser.newPage({viewport:{width:450,height:974}}),errors=[];page.on('pageerror',error=>errors.push(String(error)));
  await page.route('https://**/*',route=>route.fulfill({status:200,body:''}));
  await page.goto(`http://127.0.0.1:${server.address().port}/`);await waitForAppReady(page);

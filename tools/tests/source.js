@@ -141,19 +141,9 @@ function extractFunctionSource(source, name) {
   throw new Error(`函数未闭合 ${name}`);
 }
 
-function resolvePlaywrightRuntime() {
-  let moduleFile;
-  try {
-    moduleFile = require.resolve("playwright");
-  } catch (_) {
-    throw new Error("缺少 Playwright 测试运行时；请先在项目根目录运行 npm ci。");
-  }
-  return {modulePath: "playwright", nodePath: path.dirname(path.dirname(moduleFile)), edgePath: resolveEdgeExecutable()};
-}
 const PLAYWRIGHT_PROFILE_POOL_SIZE = 8;
 const PLAYWRIGHT_PROFILE_WAIT_MS = 100;
 const PLAYWRIGHT_PROFILE_WAIT_TIMEOUT_MS = 180000;
-const playwrightWrappers = new Map();
 
 function isProcessRunning(pid) {
   if (!Number.isInteger(pid) || pid < 1) return false;
@@ -166,7 +156,7 @@ function isProcessRunning(pid) {
 }
 
 function playwrightProfileRoot() {
-  return path.resolve(__dirname, "../../.tmp/playwright-edge-profiles");
+  return path.resolve(__dirname, "../../.tmp/playwright-profiles");
 }
 
 function resetPlaywrightProfile(profileDir) {
@@ -255,18 +245,56 @@ async function acquirePlaywrightProfile() {
   throw new Error(`Timed out waiting for one of ${PLAYWRIGHT_PROFILE_POOL_SIZE} Playwright profile slots.${detail}`);
 }
 
+// Every test and probe browser is the Chromium headless shell bundled with the Playwright version pinned in
+// package.json; callers never choose a binary, channel or headed mode. By default it stays local: non-loopback
+// hosts go through an unresolvable proxy, external DNS resolution is blocked as a backstop, and background
+// services stay off. Loopback servers and page.route() fixtures stay reachable. Live probes opt out with
+// { allowExternalNetwork: true }.
+const LOCAL_ONLY_BROWSER_ARGS = [
+  "--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE localhost,EXCLUDE 127.0.0.1,EXCLUDE ::1",
+  "--proxy-server=http://blocked.invalid:1",
+  "--proxy-bypass-list=localhost;127.0.0.1;[::1]",
+  "--disable-background-networking",
+  "--disable-component-update",
+  "--disable-sync",
+  "--no-first-run",
+];
+
+function browserLaunchOptions(options) {
+  const { allowExternalNetwork = false, ...rest } = options || {};
+  for (const key of ["executablePath", "channel"]) {
+    if (key in rest) throw new Error(`测试浏览器由 source.js 统一决定，启动参数不得包含 ${key}`);
+  }
+  if (rest.headless === false) throw new Error("测试浏览器只支持无头模式");
+  const callerArgs = Array.isArray(rest.args) ? rest.args : [];
+  const args = (allowExternalNetwork === true ? [] : LOCAL_ONLY_BROWSER_ARGS).concat(callerArgs);
+  return { ...rest, headless: true, args };
+}
+
 async function launchWithStablePlaywrightProfile(chromium, options) {
+  const launchOptions = browserLaunchOptions(options);
   const lease = await acquirePlaywrightProfile();
   try {
-    const context = await chromium.launchPersistentContext(lease.profileDir, options || {});
+    const context = await chromium.launchPersistentContext(lease.profileDir, launchOptions);
     const browser = context.browser();
     if (!browser) throw new Error("Persistent Chromium context did not expose its browser");
     browser.once("disconnected", lease.release);
     return gateTestProcess() ? withGateBrowserPolicy(browser) : browser;
   } catch (error) {
     lease.release();
+    if (/Executable doesn't exist/i.test(error?.message)) {
+      const version = require("playwright/package.json").version;
+      exitForMissingEnvironment(`缺少 Playwright ${version} 自带的 Chromium headless shell；请在项目根目录运行 npx playwright install --only-shell chromium`);
+    }
     throw error;
   }
+}
+
+// A missing runtime or browser is not a test result: report how to install it and end the process at once,
+// since callers usually hold listening servers that would otherwise keep a failed run alive.
+function exitForMissingEnvironment(message) {
+  fs.writeSync(2, message + "\n");
+  process.exit(1);
 }
 
 // Only processes started from a permanent test file get the gate policy; probes keep plain browsers.
@@ -320,36 +348,36 @@ process.once("exit", () => {
   process.exitCode = 1;
 });
 
+let playwrightWrapper;
+
 function loadPlaywright() {
-  const modulePath = resolvePlaywrightRuntime().modulePath;
-  if (playwrightWrappers.has(modulePath)) return playwrightWrappers.get(modulePath);
-  const playwright = require(modulePath);
+  if (playwrightWrapper) return playwrightWrapper;
+  let playwright;
+  try {
+    playwright = require("playwright");
+  } catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    exitForMissingEnvironment("缺少 Playwright 测试运行时；请先在项目根目录运行 npm ci。");
+  }
+  const pinned = require("../../package.json").devDependencies.playwright;
+  const installed = require("playwright/package.json").version;
+  if (installed !== pinned) exitForMissingEnvironment(`已安装的 Playwright 为 ${installed}，与 package.json 固定的 ${pinned} 不符；请在项目根目录运行 npm ci。`);
   const chromium = new Proxy(playwright.chromium, {
     get(target, property) {
       if (property === "launch") return (options) => launchWithStablePlaywrightProfile(target, options);
+      if (property === "launchPersistentContext" || property === "launchServer") {
+        return () => { throw new Error("测试浏览器只能通过 loadPlaywright().chromium.launch() 启动"); };
+      }
       const value = Reflect.get(target, property, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  const wrapper = new Proxy(playwright, {
+  playwrightWrapper = new Proxy(playwright, {
     get(target, property, receiver) {
       return property === "chromium" ? chromium : Reflect.get(target, property, receiver);
     },
   });
-  playwrightWrappers.set(modulePath, wrapper);
-  return wrapper;
-}
-
-function resolveEdgeExecutable() {
-  const candidates = [
-    process.env.YEYU_EDGE_PATH,
-    path.join(process.env["ProgramFiles(x86)"] || "", "Microsoft", "Edge", "Application", "msedge.exe"),
-    path.join(process.env.ProgramFiles || "", "Microsoft", "Edge", "Application", "msedge.exe"),
-    path.join(process.env.LOCALAPPDATA || "", "Microsoft", "Edge", "Application", "msedge.exe"),
-  ].filter(Boolean);
-  const executable = candidates.find((candidate) => fs.existsSync(candidate));
-  if (!executable) throw new Error("未找到 Microsoft Edge；请设置 YEYU_EDGE_PATH，或安装 Edge。已检查：" + candidates.join("；"));
-  return executable;
+  return playwrightWrapper;
 }
 
 const CHROMIUM_UNSAFE_PORTS = new Set([
@@ -388,7 +416,7 @@ async function listenOnBrowserSafePort(httpServer, host = '127.0.0.1') {
       if (!error || error.code !== 'EADDRINUSE') throw error;
     }
   }
-  throw lastError || new Error('无法分配 Edge 可访问的本机测试端口');
+  throw lastError || new Error('无法分配浏览器可访问的本机测试端口');
 }
 
 async function selectAppOption(page, selector, value) {
@@ -403,5 +431,5 @@ async function selectAppOption(page, selector, value) {
 
 module.exports = {
   createAssetServer, selectAppOption, expectPageError, extractFunctionSource, listenOnBrowserSafePort,
-  loadAppModulesContext, loadPlaywright, readAppSource, resolveEdgeExecutable, resolvePlaywrightRuntime,
+  loadAppModulesContext, loadPlaywright, readAppSource,
 };

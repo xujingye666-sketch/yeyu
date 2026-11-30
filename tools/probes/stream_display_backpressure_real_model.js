@@ -9,7 +9,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('../tests/source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('../tests/source');
 
 const root = path.resolve(__dirname, '../..');
 const argument = (name, fallback) => {
@@ -41,7 +41,9 @@ function credentials() {
   assert(fs.existsSync(cardPath), `找不到角色卡：${cardPath}`);
   const server = createAssetServer(path.join(root, 'app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  const browser = await loadPlaywright().chromium.launch({headless: true, executablePath: resolveEdgeExecutable()});
+  const browser = await loadPlaywright().chromium.launch({
+    allowExternalNetwork: !fake,
+  });
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   page.setDefaultTimeout(600000);
   const pageErrors = [];

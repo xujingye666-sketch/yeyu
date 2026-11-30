@@ -1,13 +1,13 @@
 'use strict';
 const assert = require('assert');
 const path = require('path');
-const { createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable } = require('./source');
+const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 let server, browser;
 (async () => {
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({ executablePath: resolveEdgeExecutable(), headless: true });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({ viewport: { width: 450, height: 974 } });
   page.setDefaultTimeout(30000);
   const errors = [];
@@ -175,6 +175,8 @@ let server, browser;
       return;
     }
     requests.push(route.request().postDataJSON());
+    if (JSON.stringify(requests.at(-1).messages).includes('NESTED_FAIL'))
+      return route.fulfill({ status: 400, contentType: 'application/json', headers, body: '{"error":{"message":"NESTED_DOWN"}}' });
     await route.fulfill({
       status: 200,
       contentType: 'text/event-stream',
@@ -351,6 +353,51 @@ let server, browser;
   assert.equal(await page.evaluate(() => risuOfficialMessages(getActiveSession(getChar().id)).at(-1).content), 'RAW_4');
   assert.equal(await page.evaluate(() => getActiveSession(getChar().id).risu.localLore.length), 1);
 
+  // A nested send keeps the lorebook flags its prompt sets, as a top-level send does: the next nested send of the
+  // same transaction reads them, they are saved with it, and a failed transaction undoes them. The other side
+  // effects of a top-level send stay off.
+  await page.evaluate(async () => {
+    const char = getChar(), session = getActiveSession(char.id), state = char.extensions.yeyu.risuLorebookState;
+    const lore = (comment, key, content) => ({ key, secondkey: '', insertorder: 100, comment, content, mode: 'normal',
+      alwaysActive: false, selective: false });
+    state.push(lore('nested once', 'NESTED_ONE', '@@dont_activate_after_match\nONCE_LORE'),
+      lore('nested keep', 'NESTED_KEEP', '@@keep_activate_after_match\nKEEP_LORE'));
+    risuCardSources(char).triggers.push(
+      { type: 'manual', comment: '嵌套标志', effect: [{ type: 'command', value: '/getvar key=nestedBatch|/multisend {{pipe}}' }] },
+      { type: 'manual', comment: '嵌套失败', effect: [{ type: 'command', value: '/getvar key=failBatch|/multisend {{pipe}}' }] }
+    );
+    Object.assign(session.risu.scriptstate, { $nestedBatch: 'NESTED_ONE|||NESTED_TWO', $failBatch: 'NESTED_KEEP|||NESTED_FAIL' });
+    await saveData(['sessions', 'characters'], { urgent: true });
+    window.__nestedSpy = { memory: 0, style: 0, wbHits: _lastWbHitsByChar[char.id] };
+    const memory = rememberMessageMemoryScores, style = takeStyleAuditHintForSession;
+    rememberMessageMemoryScores = function () { window.__nestedSpy.memory++; return memory.apply(this, arguments); };
+    takeStyleAuditHintForSession = function () { window.__nestedSpy.style++; return style.apply(this, arguments); };
+  });
+  const nestedFlags = async () => page.evaluate(async () => {
+    const char = getChar(), session = getActiveSession(char.id);
+    const stored = (await YeyuRepository.load()).data.chats[char.id].sessions.find((row) => row.id === session.id);
+    const flags = (vars) => Object.keys(vars || {}).filter((key) => key.startsWith('$__internal_')).sort();
+    return { live: flags(session.risu.scriptstate), stored: flags(stored.risu.scriptstate), messages: session.msgs.length };
+  });
+  const beforeNested = requests.length, flagsBefore = await nestedFlags();
+  assert.equal(await page.evaluate(() => runRisuManualTrigger('嵌套标志')), true);
+  const nestedRequests = requests.slice(beforeNested).map((row) => JSON.stringify(row.messages));
+  assert.deepStrictEqual(nestedRequests.map((text) => text.includes('ONCE_LORE')), [true, false],
+    '同一事务里第二次嵌套发送读得到第一次写下的不再激活标志');
+  const flagsAfter = await nestedFlags();
+  assert.equal(flagsAfter.live.length, flagsBefore.live.length + 1, '嵌套发送写下的世界书标志随事务保存');
+  assert.deepStrictEqual(flagsAfter.stored, flagsAfter.live);
+  assert.equal(await page.evaluate(() => runRisuManualTrigger('嵌套失败')), false);
+  assert.equal(requests.length, beforeNested + 4);
+  const flagsFailed = await nestedFlags();
+  assert.deepStrictEqual(flagsFailed, flagsAfter, '外层事务失败时嵌套发送的标志一并撤销');
+  assert.deepStrictEqual(
+    await page.evaluate(() => ({ memory: window.__nestedSpy.memory, style: window.__nestedSpy.style,
+      wbHits: _lastWbHitsByChar[getChar().id] === window.__nestedSpy.wbHits })),
+    { memory: 0, style: 0, wbHits: true },
+    '嵌套发送不触发记忆打分、文风提示和世界书命中统计'
+  );
+
   // Card options travel with the reader into the conversation they open from the current one. A
   // card whose whole opening sits inside {{#when::keep::…}} used to open blank after 新建对话 or
   // 清除对话, because the new conversation started with every option unset while the picker had
@@ -430,7 +477,7 @@ let server, browser;
 
   assert.deepEqual(errors, []);
   console.log(
-    'PASS Risu options: actual import, open/close, toggles, branch request, serial multisend/clear, lorebook, background, inlay multimodal, raw text, ST isolation, reload and card-option inheritance into new/cleared conversations (Edge; HTTP; local SSE).'
+    'PASS Risu options: actual import, open/close, toggles, branch request, serial multisend/clear, nested-send lorebook flags, lorebook, background, inlay multimodal, raw text, ST isolation, reload and card-option inheritance into new/cleared conversations (Chromium; HTTP; local SSE).'
   );
 })()
   .catch((e) => {

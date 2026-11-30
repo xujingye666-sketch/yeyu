@@ -12,7 +12,7 @@ runStreamPage(async scenario => {
     const {target} = await reset();
     const calls = [];
     window.fetch = async (url, options) => { calls.push({url, options}); return body([chunk('经 WebView 返回'), done]); };
-    const result = await callDeepSeek([{role: 'user', content: '测试'}], target, {route: 'chat', deferCommit: true});
+    const result = await callDeepSeek([{role: 'user', content: '测试'}], target, mainChatOptions({route: 'chat'}));
     assert.strictEqual(result.content, '经 WebView 返回', '普通聊天必须通过 WebView fetch 返回的响应流');
     assert.strictEqual(calls.length, 1, '普通聊天应只发出一次 WebView fetch');
     assert.strictEqual(calls[0].url, 'https://api.example.test/v1/chat/completions');
@@ -60,16 +60,16 @@ runStreamPage(async scenario => {
       abortController.abort();
       throw Object.assign(new Error('用户停止'), {name: 'AbortError'});
     };
-    await assert.rejects(() => requestGenerationWithRetry([{role: 'user', content: '手动停止'}], target, {route: 'chat'}), /已取消/);
+    await assert.rejects(() => requestGenerationWithRetry([{role: 'user', content: '手动停止'}], target, mainChatOptions({route: 'chat'})), /已取消/);
     assert.strictEqual(fetches, 1, '用户手动停止后不得自动重试');
   `);
 
   await scenario('按内容而非标签读取响应', `
     const {target} = await reset();
-    const streamed = await streamResponse(body([chunk('被误标'), chunk('的 SSE'), done], 'application/json'), {...target}, {deferCommit: true});
+    const streamed = await streamResponse(body([chunk('被误标'), chunk('的 SSE'), done], 'application/json'), {...target}, mainChatOptions());
     assert.strictEqual(streamed.content, '被误标的 SSE', '被中转站标成 application/json 的 SSE 必须照常流式读取');
     const whole = new Response(JSON.stringify({choices: [{message: {content: '整段 JSON'}, finish_reason: 'stop'}]}), {headers: {'content-type': 'application/json'}});
-    const single = await streamResponse(whole, {...target}, {deferCommit: true});
+    const single = await streamResponse(whole, {...target}, mainChatOptions());
     assert.strictEqual(single.content, '整段 JSON', '整段 JSON 响应仍须返回正文');
     assert.strictEqual(single.finishReason, 'stop', '整段 JSON 响应仍须带回结束原因');
   `);
@@ -86,7 +86,7 @@ runStreamPage(async scenario => {
       },
       cancel() { cancels += 1; },
     }), {headers: {'content-type': 'text/event-stream'}});
-    const result = await streamResponse(response, {...target}, {deferCommit: true});
+    const result = await streamResponse(response, {...target}, mainChatOptions());
     assert.strictEqual(result.content, '完成');
     assert.strictEqual(cancels, 1, '协议结束后必须释放仍打开的 reader');
     assert.ok(reads <= 2, '[DONE] 必须作为协议终点，而不是等待 TCP EOF：读取了 ' + reads + ' 次');
@@ -100,7 +100,7 @@ runStreamPage(async scenario => {
         ? {type: 'content_block_delta', delta: {type: 'text_delta', text: '已收到正文'}}
         : {candidates: [{content: {parts: [{text: '已收到正文'}]}}]};
       window.fetch = async () => body([sse(frame)]);
-      const error = await failure(() => callDeepSeek([{role: 'user', content: '测试'}], target, {route: 'chat', deferCommit: true}));
+      const error = await failure(() => callDeepSeek([{role: 'user', content: '测试'}], target, mainChatOptions({route: 'chat'})));
       assert.strictEqual(error && error.interruptionReason, 'network_interrupted', protocol + ' EOF 必须标记为中断');
       assert.strictEqual(error && error.noRetry, true, protocol + ' 已有正文不得自动重试');
       const drafts = await storedDrafts();
@@ -123,7 +123,7 @@ runStreamPage(async scenario => {
         : {candidates: [{content: {parts: [{text: '多余正文'}]}}]};
       const bytes = [encoder.encode('data: not-json\\n\\n'), sse(textFrame), terminal && sse(terminal), sse(lateFrame)].filter(Boolean);
       window.fetch = async () => body([encoder.encode(bytes.map(value => new TextDecoder().decode(value)).join(''))]);
-      const result = await callDeepSeek([{role: 'user', content: '测试'}], target, {route: 'chat', deferCommit: true});
+      const result = await callDeepSeek([{role: 'user', content: '测试'}], target, mainChatOptions({route: 'chat'}));
       assert.strictEqual(result.content, '有效正文', protocol + ' 坏帧须跳过，终止后的正文须忽略');
     }
     const {target} = await reset();
@@ -132,7 +132,7 @@ runStreamPage(async scenario => {
       sse({type: 'content_block_delta', delta: {type: 'text_delta', text: '有结束原因'}}),
       sse({type: 'message_delta', delta: {stop_reason: 'end_turn'}}),
     ]);
-    const result = await callDeepSeek([{role: 'user', content: '测试'}], target, {route: 'chat', deferCommit: true});
+    const result = await callDeepSeek([{role: 'user', content: '测试'}], target, mainChatOptions({route: 'chat'}));
     assert.strictEqual(result.content, '有结束原因');
     assert.strictEqual(result.finishReason, 'stop', 'Anthropic 结束原因本身也能合法完成');
   `);
@@ -141,13 +141,13 @@ runStreamPage(async scenario => {
     const {target} = await reset();
     Object.assign(D.settings.providers[0], {protocol: 'anthropic', model: 'claude-test'});
     window.fetch = async () => body([sse({type: 'content_block_delta', delta: {type: 'thinking_delta', thinking: '已有思考'}})]);
-    const error = await failure(() => callDeepSeek([{role: 'user', content: '测试'}], target, {route: 'chat', deferCommit: true}));
+    const error = await failure(() => callDeepSeek([{role: 'user', content: '测试'}], target, mainChatOptions({route: 'chat'})));
     assert.strictEqual(error && error.interruptionReason, 'network_interrupted');
     assert.strictEqual(error && error.noRetry, true, '收到思考后不能自动重试');
     const providerError = await failure(() => streamResponse(body([
       sse({choices: [{delta: {reasoning_content: '已有思考'}}]}),
       sse({error: {message: '供应商中途报错'}}),
-    ]), target, {deferCommit: true}));
+    ]), target, mainChatOptions()));
     assert.strictEqual(providerError && providerError.interruptionReason, 'provider_error');
     assert.strictEqual(providerError && providerError.noRetry, true, '思考后供应商报错也不能自动重试');
   `);

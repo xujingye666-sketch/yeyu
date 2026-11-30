@@ -14,23 +14,16 @@ function installYeyuRisuCBS(g) {
     '#func',
     '#code',
   ]);
-  var DEFERRED = Object.freeze([
-    'asset',
-    'emotion',
-    'audio',
-    'bg',
-    'bgm',
-    'video',
-    'video-img',
-    'image',
-    'img',
-    'path',
-    'raw',
-    'inlay',
-    'inlayed',
-    'inlayeddata',
-    'source',
-  ]);
+  // Upstream inlay tokens use lowercase names and a nonempty ID on one line.
+  var INLAY_NAMES = ['inlay', 'inlayed', 'inlayeddata'];
+  var INLAY_TOKEN_BODY = '(' + INLAY_NAMES.join('|') + ')::(.+?)';
+  var INLAY_TAG = new RegExp('^' + INLAY_TOKEN_BODY + '$');
+  var DEFERRED = Object.freeze(
+    ['asset', 'emotion', 'audio', 'bg', 'bgm', 'video', 'video-img', 'image', 'img', 'path', 'raw'].concat(
+      INLAY_NAMES,
+      'source'
+    )
+  );
   var HOST_CONTEXT = Object.freeze([
     'model',
     'axmodel',
@@ -1058,6 +1051,7 @@ function installYeyuRisuCBS(g) {
         );
       }
       var deferredName = named(DEFERRED, name);
+      if (INLAY_NAMES.includes(deferredName) && !INLAY_TAG.test(parsed.raw)) return '{{' + parsed.raw + '}}';
       if (deferredName) return deferred(node, deferredName, parsed);
       if (named(UNSUPPORTED, name) || named(UNSUPPORTED_PARSER, name) || node.tag.trim().indexOf('call::') === 0)
         return fail('UNSUPPORTED_MACRO', 'Unsupported Risu CBS macro: ' + node.tag.trim(), node);
@@ -2220,6 +2214,7 @@ function installYeyuRisuCBS(g) {
     return spans;
   }
   g.YeyuRisuCBS = Object.freeze({
+    inlayTokenSource: '\\{\\{' + INLAY_TOKEN_BODY + '\\}\\}',
     evaluate: evaluate,
     parse: parseSource,
     hasMacros: hasMacros,

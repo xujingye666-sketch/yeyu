@@ -1,6 +1,5 @@
 // ===== STScript interface commands =====
-var _scriptDialogResolvers = new Map(),
-  _scriptLoaders = new Map();
+var _scriptLoaders = new Map();
 function scriptDialog(title, content, buttons, options) {
   options = options || {};
   return new Promise(function (resolve) {
@@ -41,8 +40,8 @@ function scriptDialog(title, content, buttons, options) {
     var footer = document.createElement('div');
     footer.className = 'modal-ft';
     function done(value) {
-      _scriptDialogResolvers.delete(id);
-      closeModal(id);
+      unregisterModalClose(id);
+      hideModalSurface(id);
       overlay.remove();
       resolve(value);
     }
@@ -63,9 +62,12 @@ function scriptDialog(title, content, buttons, options) {
     modal.append(header, body, footer);
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
-    _scriptDialogResolvers.set(id, function () {
-      overlay.remove();
-      resolve(null);
+    // Dismissing the dialog answers null; the page under it is never switched.
+    registerModalClose(id, {
+      close: function () {
+        done(null);
+        return true;
+      },
     });
     overlay.onclick = function (event) {
       if (event.target === overlay) closeModal(id);

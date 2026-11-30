@@ -89,7 +89,7 @@
 <details>
 <summary>开发与测试</summary>
 
-测试与门禁脚本需在 Windows 下运行，依赖 PowerShell 7、Git、Python、Node.js 和 Microsoft Edge。首次运行前先在项目根目录执行 `npm ci`，然后运行：
+测试与门禁脚本需在 Windows 下运行，依赖 PowerShell 7、Git、Python 和 Node.js。首次运行前，先在项目根目录执行 `npm ci` 和 `npx playwright install --only-shell chromium`，再运行：
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -Gate Fast

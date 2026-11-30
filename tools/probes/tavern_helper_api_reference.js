@@ -2,9 +2,9 @@
 // Run against the pinned local reference. Only synthetic fixtures are created and removed.
 const fs = require('fs');
 const path = require('path');
-const {loadPlaywright, resolveEdgeExecutable} = require('../tests/source');
+const {loadPlaywright} = require('../tests/source');
 (async () => {
-  const browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  const browser = await loadPlaywright().chromium.launch();
   try {
     const page = await browser.newPage();
     await page.goto('http://127.0.0.1:8000/', {waitUntil: 'domcontentloaded'});

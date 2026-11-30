@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
@@ -14,7 +14,7 @@ let server;
 (async () => {
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page);
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, {waitUntil: 'load'});
@@ -60,6 +60,32 @@ let server;
     const updated = normalize({id: 'updated', content: '林岚把银钥匙交给沈川', story_time: ''});
     memoryV5ApplyBatch(applyStore, {historySummary: summary, entries: [updated], operations: [{candidateIndex: 0, action: 'update', targetId: 'target'}]});
 
+    const addTwinStore = makeEmptyMemoryStore();
+    const twinExisting = normalize({
+      id: 'twin-existing', content: '林岚在星港找到银钥匙', importance: 2, confidence: 0.6,
+      sourceStartSeq: 4, sourceEndSeq: 6
+    });
+    addTwinStore.longTermEntries = [twinExisting];
+    const addCandidate = normalize({
+      id: 'twin-candidate', content: '林岚在星港找到银钥匙', importance: 5, confidence: 0.95,
+      sourceStartSeq: 4, sourceEndSeq: 8, story_time: '星历1024年霜月12日 21:30'
+    });
+    memoryV5ApplyBatch(addTwinStore, {
+      historySummary: summary,
+      entries: [addCandidate],
+      operations: [{candidateIndex: 0, action: 'add', targetId: ''}]
+    });
+    const addTwinResult = {
+      count: addTwinStore.longTermEntries.length,
+      id: twinExisting.id,
+      importance: twinExisting.importance,
+      confidence: twinExisting.confidence,
+      storyTime: twinExisting.storyTime,
+      status: twinExisting.status,
+      active: twinExisting.active,
+      staleReason: twinExisting.staleReason,
+    };
+
     let capturedPrompt = '';
     let capturedInput = null;
     const originalRequestStructuredJson = requestStructuredJson;
@@ -96,6 +122,7 @@ let server;
       blankPayloadText: blankPayload.text,
       confirmedStoryTime,
       updatedHasStoryTime: Object.prototype.hasOwnProperty.call(target, 'storyTime'),
+      addTwinResult,
       capturedPrompt,
       capturedInputHasGlossary: typeof capturedInput.name_glossary === 'string' && capturedInput.name_glossary.length > 0,
       capturedInputLength: capturedInput.new_messages.length,
@@ -111,6 +138,20 @@ let server;
   assert.doesNotMatch(audit.blankPayloadText, /剧内时间|undefined|null/, '无值时注入文本不得产生空标签或占位符');
   assert.strictEqual(audit.confirmedStoryTime, '星历1024年霜月12日 21:30', '后续明确证据必须能补全旧条目的空时间');
   assert.strictEqual(audit.updatedHasStoryTime, false, '条目正文被更新且时间不明时不得沿用旧时间');
+  assert.deepStrictEqual(
+    audit.addTwinResult,
+    {
+      count: 1,
+      id: 'twin-existing',
+      importance: 5,
+      confidence: 0.95,
+      storyTime: '星历1024年霜月12日 21:30',
+      status: 'active',
+      active: true,
+      staleReason: '',
+    },
+    'add 遇到激活语义同卵条目时必须就地合并而不产生重复条目'
+  );
   assert.strictEqual(audit.capturedPrompt, '用户自定义的摘要要求', '自定义摘要提示词必须原样发送，不得在运行时追加约束');
   assert.strictEqual(audit.capturedInputHasGlossary, true, '名称表应作为可见输入数据发送，不得改写自定义提示词');
   assert.strictEqual(audit.capturedInputLength, 2);

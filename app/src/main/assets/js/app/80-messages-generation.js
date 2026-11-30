@@ -1,16 +1,9 @@
 // ===== Messages =====
 function generationInterruptionLabel(meta) {
   meta = meta || {};
-  var labels = {
-      user_cancelled: '已由你停止，回复可能没写完',
-      connection_timeout: '连接模型超时，回复可能没写完',
-      network_offline: '网络连接中断，回复可能没写完',
-      network_interrupted: '网络连接中断，回复可能没写完',
-      app_suspended: '应用离开前台时生成中断，回复可能没写完',
-      context_changed: '对话内容变化后生成中断，回复可能没写完',
-    },
-    reason = String(meta.interruptionReason || ''),
-    label = labels[reason] || '生成中断，回复可能没写完';
+  var reason = String(meta.interruptionReason || ''),
+    row = generationInterruptionKind(reason),
+    label = (row && row.label) || '生成中断，回复可能没写完';
   if (reason === 'provider_error') {
     var status = Math.floor(Number(meta.interruptionStatus) || 0),
       detail = String(meta.interruptionDetail || '').trim();
@@ -463,7 +456,14 @@ function messageMediaHtml(message) {
     })
     .join('');
 }
-// The source and synchronous preprocessing shared by chat, search and greeting previews.
+// What a reply shows below its text: the attachments the message carries and, when it can have them,
+// the images of its active candidate. The chat render, a stream over an existing reply and the in-place
+// commit all show this, so the media never drops out while the text is rewritten.
+function assistantMessageMediaHtml(char, message, index) {
+  return messageMediaHtml(message) + (messageCanHaveImages(message) ? messageImagesHtml(char, message, index) : '');
+}
+// The source and synchronous preprocessing shared by chat, search, greeting previews and the
+// display-regex prewarm, which must key the same text the chat renders.
 // Display scripts and Markdown remain downstream so search never starts those asynchronous jobs.
 function messageDisplayParts(char, message, options) {
   options = options || {};
@@ -543,8 +543,7 @@ function messageHtml(char, m, i, messagePanelContext, depth, templateRenderConte
     rich = !!m.opening,
     parts = messageDisplayParts(char, m, displayOptions);
   if (rich) displayOptions.preserveImages = true;
-  var assistantDisplay = regexScriptDisplayText(parts.content, 'assistant', char, m, { depth: depth, index: i }),
-    markdownOptions = Object.assign({
+  var markdownOptions = {
       role: 'assistant',
       preserveImages: true,
       mediaAssets: (char && char.media_assets) || [],
@@ -552,7 +551,7 @@ function messageHtml(char, m, i, messagePanelContext, depth, templateRenderConte
       frontendOwner: cardFrontendOwner(char, i, templateRenderContext),
       // Keep an interrupted frontend as collapsed source until continuation completes its fence.
       frontendIncomplete: messageIsIncomplete(m),
-    }),
+    },
     assistantBody = assistantMessageDisplayHtml(
       parts.content,
       char,
@@ -583,8 +582,7 @@ function messageHtml(char, m, i, messagePanelContext, depth, templateRenderConte
     reasoningBlockHtml(parts.reasoning, m) +
     '</div><div class="stream-content-slot">' +
     assistantBody +
-    messageMediaHtml(m) +
-    (messageCanHaveImages(m) ? messageImagesHtml(char, m, i) : '') +
+    assistantMessageMediaHtml(char, m, i) +
     '</div></div>' +
     '<div class="msg-bubble-meta">' +
     messageTimeHtml(m.time) +
@@ -1063,6 +1061,15 @@ function reconcileChatHost(host, html) {
   if (_chatRowObservedHost === host) _chatRowObserver.takeRecords();
   return inserted;
 }
+function assistantMediaScanRow(message, index, depths) {
+  return {
+    text: assistantMessageParts(message).content,
+    message: message,
+    role: 'assistant',
+    depth: depths[index],
+    index: index,
+  };
+}
 function patchRegexDisplayMessages(targets) {
   var char = getChar(),
     sess = char && getActiveSession(char.id),
@@ -1104,14 +1111,7 @@ function patchRegexDisplayMessages(targets) {
   var visibleTexts = [];
   rows.forEach(function (_, index) {
     var msg = sess.msgs[index];
-    if (msg && msg.role === 'assistant') {
-      visibleTexts.push({
-        text: assistantMessageParts(msg).content,
-        message: msg,
-        role: 'assistant',
-        depth: depths[index],
-      });
-    }
+    if (msg && msg.role === 'assistant') visibleTexts.push(assistantMediaScanRow(msg, index, depths));
   });
   if (visibleTexts.length)
     Promise.resolve(hydrateReferencedCardAssets(char, visibleTexts))
@@ -1276,13 +1276,7 @@ function renderChatContent() {
   var visibleTexts = [];
   msgs.slice(start).forEach(function (msg, offset) {
     if (msg && msg.role === 'assistant') {
-      var assetText = assistantMessageParts(msg).content;
-      visibleTexts.push({
-        text: assetText,
-        message: msg,
-        role: 'assistant',
-        depth: depths[start + offset],
-      });
+      visibleTexts.push(assistantMediaScanRow(msg, start + offset, depths));
       if (msg.opening) queueOpeningMediaHydration(char, msg.openingIndex == null ? 0 : msg.openingIndex);
     }
   });

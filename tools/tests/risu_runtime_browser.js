@@ -1,14 +1,14 @@
 'use strict';
 const assert = require('assert');
 const path = require('path');
-const { createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable } = require('./source');
+const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
 const { archive, risum, image } = require('../fixtures/charx_fixture');
 const {waitForAppReady} = require('./helpers/app-ready');
 let browser, server;
 (async () => {
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({ executablePath: resolveEdgeExecutable(), headless: true });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({ viewport: { width: 450, height: 974 } });
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
@@ -176,6 +176,30 @@ let browser, server;
     const panel=doc&&doc.querySelector('.lifecycle-panel[data-branch="active"]');
     return panel&&getComputedStyle(panel).borderTopWidth==='7px';
   });
+  // A GUI reload drops cached displays only once its transaction is saved: one that fails after asking, or whose
+  // save fails, leaves every cached display, and so the chat, as it was.
+  const unsavedReloads = await page.evaluate(async () => {
+    const char=getChar(),session=getActiveSession(char.id),message=session.msgs[6],triggers=risuCardSources(char).triggers;
+    const failing={type:'manual',comment:'reload-then-fail',conditions:[],effect:[{type:'v2UpdateGUI'},{type:'v2NoSuchEffect'}]};
+    // The card's triggers key every display, so the failing one is in place only while it runs.
+    const cache=_risuDisplayCache,cached=cache.get(message);
+    triggers.push(failing);
+    let failed;
+    try{failed=await runRisuManualTrigger('reload-then-fail');}finally{triggers.splice(triggers.indexOf(failing),1);}
+    const afterFailure=_risuDisplayCache===cache;
+    const save=saveData;
+    saveData=async()=>{throw new Error('SAVE_FAIL');};
+    let unsaved;
+    try{unsaved=await runRisuManualTrigger('reload-lifecycle');}finally{saveData=save;}
+    renderChat();
+    return {failed,afterFailure,unsaved,afterSaveFailure:_risuDisplayCache===cache&&_risuDisplayCache.get(message)===cached,cached:!!cached};
+  });
+  assert.deepStrictEqual(unsavedReloads,{failed:false,afterFailure:true,unsaved:false,afterSaveFailure:true,cached:true},'事务失败或保存失败时不清显示缓存');
+  await page.waitForFunction(() => {
+    const frame=document.querySelector('.msg[data-msg-idx="6"] .risu-display-frame'),doc=frame&&frame.contentDocument;
+    const panel=doc&&doc.querySelector('.lifecycle-panel[data-branch="active"]');
+    return panel&&getComputedStyle(panel).borderTopWidth==='7px';
+  });
   assert.equal(await page.evaluate(() => runRisuManualTrigger('reload-lifecycle')),true,'Risu GUI reload trigger did not run');
   await page.waitForFunction(() => {
     const frame=document.querySelector('.msg[data-msg-idx="6"] .risu-display-frame'),doc=frame&&frame.contentDocument;
@@ -210,6 +234,24 @@ let browser, server;
     const panel=doc&&doc.querySelector('.lifecycle-panel[data-branch="static"]');
     return panel&&getComputedStyle(panel).borderTopWidth!=='7px';
   });
+  // An output trigger's reload waits for the reply's own save: a failed reply save keeps every cached display.
+  const unsavedOutputReload = await page.evaluate(async () => {
+    const char=getChar(),session=getActiveSession(char.id),triggers=risuCardSources(char).triggers,before=session.msgs.length;
+    const output={type:'output',comment:'reload-on-output',conditions:[],effect:[{type:'v2UpdateGUI'}]};
+    const cache=_risuDisplayCache,save=saveData,render=renderChat;
+    let renders=0;
+    triggers.push(output);
+    saveData=async()=>{throw new Error('SAVE_FAIL');};
+    renderChat=function(){renders++;return render.apply(this,arguments);};
+    let error=null;
+    try{
+      setGenerationState('streaming');
+      await commitGeneratedResponse({charId:char.id,sessionId:session.id,mode:'new'},'输出触发器回复',{finishReason:'stop',deferMemorySummary:true});
+    }catch(caught){error=caught.message;}finally{saveData=save;renderChat=render;triggers.splice(triggers.indexOf(output),1);setGenerationState('idle');}
+    renderChat();
+    return {error:/SAVE_FAIL/.test(String(error)),rolledBack:session.msgs.length===before,kept:_risuDisplayCache===cache,renders};
+  });
+  assert.deepStrictEqual(unsavedOutputReload,{error:true,rolledBack:true,kept:true,renders:0},'回复保存失败时输出触发器的刷新不清显示缓存也不重绘');
   assert.deepStrictEqual(errors,[]);
   const filePage=await browser.newPage();
   await filePage.goto(require('url').pathToFileURL(path.resolve(__dirname,'../../app/src/main/assets/index.html')).href);

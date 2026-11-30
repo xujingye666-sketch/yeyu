@@ -322,6 +322,11 @@ function memoryV5NormalizeLongTerm(row, sessionId, range) {
   if (storyTime) normalized.storyTime = storyTime;
   return normalized;
 }
+function memoryV5SetEntryStatus(row, status, staleReason) {
+  row.active = status === 'active';
+  row.status = status;
+  row.staleReason = String(staleReason || '');
+}
 function memoryV5EntryActive(row) {
   return !!(row && row.active !== false && String(row.status || 'active') === 'active');
 }
@@ -810,10 +815,11 @@ function memoryV5AnchoredBranchReturn(sess, msg) {
     );
   });
 }
+function memoryV5BranchReturnAnchorSeq(sess, msg) {
+  return memoryV5AnchoredBranchReturn(sess, msg) ? Math.max(1, Number(msg.branchPointSeq) || 1) : 0;
+}
 function memoryV5MessageHistorySeq(sess, msg) {
-  return memoryV5AnchoredBranchReturn(sess, msg)
-    ? Math.max(1, Number(msg.branchPointSeq) || 1)
-    : Math.max(0, Number(msg && msg.seq) || 0);
+  return memoryV5BranchReturnAnchorSeq(sess, msg) || Math.max(0, Number(msg && msg.seq) || 0);
 }
 function memoryV5MessageCoveredByHistory(sess, msg, end) {
   return memoryV5IsOrdinaryMessage(msg) && memoryV5MessageHistorySeq(sess, msg) <= Math.max(0, Number(end) || 0);
@@ -1354,6 +1360,12 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
     truncatedLayers: truncatedLayers,
   };
 }
+function memoryV5MergeConfirmedEntry(target, row) {
+  memoryV5EvidenceMerge(target, row);
+  if (!target.storyTime && row.storyTime) target.storyTime = row.storyTime;
+  target.importance = Math.max(target.importance, row.importance);
+  target.confidence = Math.max(target.confidence, row.confidence);
+}
 function memoryV5ApplyBatch(store, batch) {
   if (!batch || !batch.historySummary) return false;
   store.historySummary = batch.historySummary;
@@ -1380,10 +1392,7 @@ function memoryV5ApplyBatch(store, batch) {
         return memoryV5EntryActive(item) && memoryV5SemanticKey(item) === memoryV5SemanticKey(row);
       });
       if (twin) {
-        memoryV5EvidenceMerge(twin, row);
-        if (!twin.storyTime && row.storyTime) twin.storyTime = row.storyTime;
-        twin.importance = Math.max(twin.importance, row.importance);
-        twin.confidence = Math.max(twin.confidence, row.confidence);
+        memoryV5MergeConfirmedEntry(twin, row);
         changed.push(twin.id);
         return;
       }
@@ -1394,13 +1403,8 @@ function memoryV5ApplyBatch(store, batch) {
     }
     if (!target) return;
     if (operation.action === 'confirm') {
-      memoryV5EvidenceMerge(target, row);
-      if (!target.storyTime && row.storyTime) target.storyTime = row.storyTime;
-      target.importance = Math.max(target.importance, row.importance);
-      target.confidence = Math.max(target.confidence, row.confidence);
-      target.status = 'active';
-      target.active = true;
-      target.staleReason = '';
+      memoryV5MergeConfirmedEntry(target, row);
+      memoryV5SetEntryStatus(target, 'active', '');
       changed.push(target.id);
       return;
     }
@@ -1412,18 +1416,14 @@ function memoryV5ApplyBatch(store, batch) {
       else delete target.storyTime;
       target.importance = Math.max(target.importance, row.importance);
       target.confidence = Math.max(target.confidence, row.confidence);
-      target.status = 'active';
-      target.active = true;
-      target.staleReason = '';
+      memoryV5SetEntryStatus(target, 'active', '');
       memoryV5EvidenceMerge(target, row);
       changed.push(target.id);
       return;
     }
     if (operation.action === 'supersede') {
       memoryV5EnsureUniqueEntryId(store, row);
-      target.status = 'superseded';
-      target.active = false;
-      target.staleReason = '';
+      memoryV5SetEntryStatus(target, 'superseded', '');
       target.supersededBy = row.id;
       memoryV5EvidenceMerge(target, row);
       store.longTermEntries.push(row);
@@ -1481,6 +1481,16 @@ function refreshMemoryViewsForSession(char, sess) {
 var _pendingMemoryReview = null;
 var _memoryReviewConfirming = false;
 var MEMORY_REVIEW_ACTION_LABELS = { add: '新增', confirm: '确认沿用', update: '更新', supersede: '替换并归档' };
+// An unconfirmed batch never outlives its preview: closing it discards the batch, except while the
+// batch is being confirmed.
+registerModalClose('memory-review-modal', {
+  canClose: function () {
+    return !memoryReviewConfirming();
+  },
+  onClose: function () {
+    discardMemoryReviewState();
+  },
+});
 function memoryReviewConfirming() {
   return _memoryReviewConfirming;
 }
@@ -1658,6 +1668,27 @@ function dropMemoryReview(message) {
   closeModal('memory-review-modal');
   toast(message, 'err');
 }
+async function commitMemoryBatchForSession(sess, review, resolveBatch, options) {
+  options = options || {};
+  if (memoryReviewSourceChanged(review, sess)) return { committed: false, stale: true };
+  var batch = typeof resolveBatch === 'function' ? resolveBatch() : resolveBatch;
+  if (!batch) return { committed: false, invalid: true };
+  if (options.setConfirming) options.setConfirming(true);
+  var before = sess.memoryStore,
+    applied = null;
+  try {
+    applied = memoryV5ApplyBatchToSession(sess, batch);
+    await saveData('sessions', { urgent: true });
+    await flushPendingSave();
+    return { committed: true };
+  } catch (error) {
+    var cancelled = typeof options.isCancelled === 'function' && options.isCancelled(error);
+    if (sess.memoryStore === applied && !cancelled) sess.memoryStore = before;
+    return { committed: false, cancelled: cancelled, error: error };
+  } finally {
+    if (options.setConfirming) options.setConfirming(false);
+  }
+}
 async function confirmMemoryReview() {
   if (_memoryReviewConfirming) return false;
   var review = _pendingMemoryReview;
@@ -1668,44 +1699,42 @@ async function confirmMemoryReview() {
     dropMemoryReview('这段对话已不存在，本次整理结果已丢弃');
     return false;
   }
-  if (memoryReviewSourceChanged(review, sess)) {
+  var outcome = await commitMemoryBatchForSession(
+    sess,
+    review,
+    function () {
+      var field = $('memory-review-text'),
+        summary = memoryV5EditedSummary(
+          review.batch.historySummary,
+          field ? field.value : review.batch.historySummary.text,
+          sess.id,
+          '历史摘要正文',
+          '确认'
+        );
+      if (!summary) return null;
+      var picked = Object.create(null);
+      document.querySelectorAll('#memory-review-body .memory-review-pick').forEach(function (node) {
+        if (node.checked) picked[Number(node.dataset.index)] = 1;
+      });
+      return {
+        historySummary: summary,
+        entries: review.batch.entries || [],
+        operations: (review.batch.operations || []).filter(function (_operation, index) {
+          return picked[index] === 1;
+        }),
+        source: review.batch.source,
+      };
+    },
+    { setConfirming: setMemoryReviewConfirming }
+  );
+  if (outcome.stale) {
     dropMemoryReview('这段对话在确认前已改变，本次整理结果已丢弃；之后会按阈值重新整理');
     return false;
   }
-  var field = $('memory-review-text'),
-    summary = memoryV5EditedSummary(
-      review.batch.historySummary,
-      field ? field.value : review.batch.historySummary.text,
-      sess.id,
-      '历史摘要正文',
-      '确认'
-    );
-  if (!summary) return false;
-  var picked = Object.create(null);
-  document.querySelectorAll('#memory-review-body .memory-review-pick').forEach(function (node) {
-    if (node.checked) picked[Number(node.dataset.index)] = 1;
-  });
-  var batch = {
-      historySummary: summary,
-      entries: review.batch.entries || [],
-      operations: (review.batch.operations || []).filter(function (_operation, index) {
-        return picked[index] === 1;
-      }),
-      source: review.batch.source,
-    },
-    before = sess.memoryStore,
-    applied;
-  setMemoryReviewConfirming(true);
-  try {
-    applied = memoryV5ApplyBatchToSession(sess, batch);
-    await saveData('sessions', { urgent: true });
-    await flushPendingSave();
-  } catch (error) {
-    if (sess.memoryStore === applied) sess.memoryStore = before;
-    toast('写入失败，摘要和辅助记忆未改变：' + String(error.message || error), 'err');
+  if (outcome.invalid) return false;
+  if (!outcome.committed) {
+    toast('写入失败，摘要和辅助记忆未改变：' + String((outcome.error && outcome.error.message) || outcome.error), 'err');
     return false;
-  } finally {
-    setMemoryReviewConfirming(false);
   }
   if (_pendingMemoryReview === review) _pendingMemoryReview = null;
   closeModal('memory-review-modal');
@@ -1728,9 +1757,10 @@ async function summarizeMessagesToMemory(char, source, forceToast, baseIndex, se
   _memorySummaryLocks[key] = true;
   // 编辑会原地改写消息对象，直写前按预览确认的同一规则核对时要用请求那一刻的正文。
   var requestedSource = copyJsonData(source),
-    before,
-    appliedStore,
     controller = options.controller || new AbortController();
+  var isCancelled = function (err) {
+    return controller.signal.aborted || !current() || String((err && err.message) || err) === '已取消';
+  };
   var cancel = function () {
     controller.abort();
   };
@@ -1747,25 +1777,44 @@ async function summarizeMessagesToMemory(char, source, forceToast, baseIndex, se
     // Every cancellation check happens before the write. Once the new store is in place the
     // summary counts as processed: saving it and then reporting "摘要和聊天未改变" would both
     // lie and skip the refresh.
-    if (controller.signal.aborted || !current()) throw new Error('已取消');
+    if (isCancelled()) throw new Error('已取消');
     // 等待期间源消息被删改、排除，或已有另一份摘要落库，这份批次就不能再写入。
     var review = memoryReviewFromBatch(char, sess, requestedSource, batch);
-    if (memoryReviewSourceChanged(review, sess)) {
+    // 走预览的路径先交回批次，由调用方在进度弹窗关闭后打开预览；确认前不动 store。
+    if (options.review) {
+      if (memoryReviewSourceChanged(review, sess)) {
+        if (forceToast) toast('总结期间这段对话已改变，本次摘要没有写入', 'info');
+        return { processed: false, stale: true };
+      }
+      return { processed: false, pending: true, review: review };
+    }
+    var outcome = await commitMemoryBatchForSession(sess, review, batch, {
+      // A late cancellation must not restore an old snapshot over a newer generation.
+      isCancelled: isCancelled,
+    });
+    if (outcome.stale) {
       if (forceToast) toast('总结期间这段对话已改变，本次摘要没有写入', 'info');
       return { processed: false, stale: true };
     }
-    // 走预览的路径先交回批次，由调用方在进度弹窗关闭后打开预览；确认前不动 store。
-    if (options.review) return { processed: false, pending: true, review: review };
-    before = sess.memoryStore;
-    appliedStore = memoryV5ApplyBatchToSession(sess, batch);
-    await saveData('sessions', { urgent: true });
-    await flushPendingSave();
+    if (!outcome.committed) {
+      var saveCancelled = outcome.cancelled === true;
+      if (forceToast)
+        toast(
+          saveCancelled
+            ? '已取消，原摘要和聊天未改变'
+            : '总结失败，原摘要和聊天未改变：' + String((outcome.error && outcome.error.message) || outcome.error),
+          saveCancelled ? 'info' : 'err'
+        );
+      return {
+        processed: false,
+        cancelled: saveCancelled,
+        error: String((outcome.error && outcome.error.message) || outcome.error),
+      };
+    }
     if (forceToast) toast('已更新较早对话摘要', 'ok');
     return { processed: true, added: batch.entries.length, batch: batch };
   } catch (error) {
-    var cancelled = controller.signal.aborted || !current() || String(error.message || error) === '已取消';
-    // A late cancellation must not restore an old snapshot over a newer generation.
-    if (!cancelled && appliedStore && sess.memoryStore === appliedStore) sess.memoryStore = before;
+    var cancelled = isCancelled(error);
     if (forceToast)
       toast(
         cancelled ? '已取消，原摘要和聊天未改变' : '总结失败，原摘要和聊天未改变：' + String(error.message || error),
@@ -1909,9 +1958,7 @@ function rollbackMemoryAfterSeq(sess, seq) {
         return Number(range.endSeq) >= cut;
       }) || Number(row.sourceEndSeq) >= cut;
     if (affected) {
-      row.status = 'stale';
-      row.active = false;
-      row.staleReason = 'source_changed';
+      memoryV5SetEntryStatus(row, 'stale', 'source_changed');
       row.updatedAt = Date.now();
       row.relatedIds = [];
     }
@@ -1922,12 +1969,93 @@ function rollbackMemoryAfterSeq(sess, seq) {
   store.lastSuccess = null;
   return before !== JSON.stringify(store);
 }
-function rollbackMemoryDependencies(charId, sess, seq) {
-  var changed = rollbackMemoryAfterSeq(sess, seq);
+// Drops what was derived from `messages` (one message or several) before they change or leave; call it
+// while they are still in `sess.msgs`. Memory is cut where the earliest of them sits in history, so a
+// completed side story's return card counts from its branch point rather than from its own later seq; a
+// message memory leaves out (a reverted card, say) keeps its own seq, as it covers nothing.
+// Merges this session made into its parent are tracked by this session's own seq and follow that.
+function rollbackMemoryDependencies(charId, sess, messages) {
+  var historySeq = Infinity,
+    ownSeq = Infinity;
+  (Array.isArray(messages) ? messages : [messages]).forEach(function (message) {
+    var seq = Number(message && message.seq);
+    if (!(seq > 0)) return;
+    ownSeq = Math.min(ownSeq, seq);
+    historySeq = Math.min(historySeq, memoryV5IsOrdinaryMessage(message) ? memoryV5MessageHistorySeq(sess, message) : seq);
+  });
+  return rollbackMemoryFromSeq(charId, sess, historySeq, ownSeq);
+}
+function rollbackMemoryFromSeq(charId, sess, historySeq, ownSeq) {
+  if (!Number.isFinite(ownSeq)) return false;
+  var changed = rollbackMemoryAfterSeq(sess, historySeq);
   return (
-    (typeof rollbackBranchMergesAfterSeq === 'function' ? rollbackBranchMergesAfterSeq(charId, sess, seq) : false) ||
+    (typeof rollbackBranchMergesAfterSeq === 'function' ? rollbackBranchMergesAfterSeq(charId, sess, ownSeq) : false) ||
     changed
   );
+}
+// Runs `rewrite`, which may change, remove or reorder any of `tail` (the rest of `sess.msgs` from the
+// first message a card script or Risu hands back) and add messages, then drops what memory derived from
+// that tail. Each tail message counts from its own seq, as a tail rewrite always has. Completed side
+// story return cards also count from their branch point, but only when the rewrite changes the cards
+// standing on that point: which ones, their order, or the text memory or Risu history reads from them.
+// Cards left exactly as they were cover what they covered before.
+function rollbackMemoryAroundRewrite(charId, sess, tail, rewrite) {
+  function anchoredCards() {
+    var groups = new Map();
+    (sess.msgs || []).forEach(function (message) {
+      if (!memoryV5IsOrdinaryMessage(message)) return;
+      var anchorSeq = memoryV5BranchReturnAnchorSeq(sess, message);
+      if (!anchorSeq) return;
+      if (!groups.has(anchorSeq)) groups.set(anchorSeq, []);
+      // Risu keeps a script's rewrite as a template beside the raw content. Its expanded text follows
+      // macros such as {{char}} and changes without the card being touched, so it is left out.
+      groups.get(anchorSeq).push({
+        message: message,
+        revision:
+          message.role +
+          '\u0000' +
+          memoryV5MessageContent(message) +
+          '\u0000' +
+          (typeof risuMessageTemplate === 'function' ? risuMessageTemplate(message) : ''),
+      });
+    });
+    return groups;
+  }
+  function sameCards(left, right) {
+    return (
+      !!left &&
+      !!right &&
+      left.length === right.length &&
+      left.every(function (card, index) {
+        return card.message === right[index].message && card.revision === right[index].revision;
+      })
+    );
+  }
+  var before = anchoredCards(),
+    known = new Set(),
+    ownSeq = Infinity;
+  before.forEach(function (cards) {
+    cards.forEach(function (card) {
+      known.add(card.message);
+    });
+  });
+  (tail || []).forEach(function (message) {
+    var seq = Number(message && message.seq);
+    if (seq > 0) ownSeq = Math.min(ownSeq, seq);
+  });
+  rewrite();
+  var after = anchoredCards(),
+    historySeq = ownSeq;
+  before.forEach(function (cards, anchorSeq) {
+    if (!sameCards(cards, after.get(anchorSeq))) historySeq = Math.min(historySeq, anchorSeq);
+  });
+  after.forEach(function (cards, anchorSeq) {
+    if (!before.has(anchorSeq)) historySeq = Math.min(historySeq, anchorSeq);
+    cards.forEach(function (card) {
+      if (!known.has(card.message)) ownSeq = Math.min(ownSeq, Number(card.message.seq) || Infinity);
+    });
+  });
+  rollbackMemoryFromSeq(charId, sess, historySeq, ownSeq);
 }
 function syncMemoryRecentLimit(commitValues) {
   var frequencyInput = $('mm-auto-summary-every'),
@@ -2317,9 +2445,7 @@ async function archiveMemoryV5Entry(id) {
     row = memoryV5FindEntry(store, id);
   if (!row) return;
   var before = copyJsonData(store);
-  row.status = 'archived';
-  row.active = false;
-  row.staleReason = '';
+  memoryV5SetEntryStatus(row, 'archived', '');
   row.updatedAt = Date.now();
   row.relatedIds = [];
   row.userMaintained = true;
@@ -2334,9 +2460,7 @@ async function restoreMemoryV5Entry(id) {
     row = memoryV5FindEntry(store, id);
   if (!row || !['archived', 'stale'].includes(row.status) || row.staleReason === 'volatile_snapshot') return;
   var before = copyJsonData(store);
-  row.status = 'active';
-  row.active = true;
-  row.staleReason = '';
+  memoryV5SetEntryStatus(row, 'active', '');
   row.updatedAt = Date.now();
   row.userMaintained = true;
   await memoryV5SaveEntryChange(sess, before, [row.id], function () {

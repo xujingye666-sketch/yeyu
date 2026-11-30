@@ -302,33 +302,7 @@ function regexScriptDropMacroCount(counts, name) {
   return counts;
 }
 function regexScriptUnrecognizedReplacementMacros(value) {
-  if (typeof characterMacroUnsupportedCounts === 'function')
-    return regexScriptDropMacroCount(characterMacroUnsupportedCounts(value), 'match');
-  var supported = {
-      match: 1,
-      char: 1,
-      user: 1,
-      random: 1,
-      pick: 1,
-      roll: 1,
-      reverse: 1,
-      comment: 1,
-      setvar: 1,
-      getvar: 1,
-      else: 1,
-      if: 1,
-    },
-    counts = {},
-    re = /\{\{\s*(?:[#/:]*([A-Za-z_][\w]*)((?:::?)[^{}]*)?|(\?))/g,
-    match;
-  while ((match = re.exec(String(value || '')))) {
-    var written = String(match[1] || match[3] || ''),
-      name = written.toLowerCase();
-    if (!name || supported[name]) continue;
-    written += String(match[2] || '').replace(/\s+$/, '');
-    counts[written] = (counts[written] || 0) + 1;
-  }
-  return counts;
+  return regexScriptDropMacroCount(characterMacroUnsupportedCounts(value), 'match');
 }
 function regexScriptPlan(source) {
   source = source && typeof source === 'object' ? source : {};
@@ -2243,26 +2217,37 @@ async function prepareRegexScriptsForPrompt(char, messages, generationTarget) {
   if (!char || isRisuCharacter(char)) return 0;
   return prepareRegexScriptTexts(char, regexScriptPromptEntries(char, messages, generationTarget));
 }
-// Warms the display phase before the chat paints, so the first frame already shows the
-// transformed text instead of blanking until the worker answers.
+// Every text key starts with its character and active session, so while one session is shown the results of
+// any other are unreachable; entering a session keeps only its own, which bounds the cache.
+function keepOnlySessionRegexTexts(char) {
+  var prefix = [String(char.id || ''), cardScriptSessionKey(char), ''].join('\u0000');
+  [_cardScriptTextCache, _cardScriptTextFailures].forEach(function (store) {
+    store.forEach(function (_, key) {
+      if (!key.startsWith(prefix)) store.delete(key);
+    });
+  });
+}
+// Warm the display texts before the first paint, using the same message body with opening macros expanded.
+// Select the prompt template's regex owner first so the paint can reuse the warmed results.
 async function prepareRegexScriptDisplayTexts(char, messages) {
-  if (!char) return 0;
+  // A late warm for a character no longer shown would only disturb the shown session, so it does nothing.
+  if (!char || char !== getChar()) return 0;
+  if (typeof promptTemplateSelectRegexOwner === 'function')
+    promptTemplateSelectRegexOwner(char, getActiveSession(char.id));
+  keepOnlySessionRegexTexts(char);
   if (isRisuCharacter(char)) return prepareRisuDisplayTexts(char, getActiveSession(char.id), messages || []);
   var rows = Array.isArray(messages) ? messages : [],
     depths = regexScriptMessageDepths(rows),
     entries = [];
   rows.forEach(function (message, index) {
     if (!regexScriptMessageEligible(message)) return;
-    var content = message.content || '';
-    if (message.role === 'assistant' && typeof assistantMessageParts === 'function')
-      content = assistantMessageParts(message).content;
     entries.push({
       role: message.role,
       phase: 'display',
       depth: depths[index],
       index: index,
       message: message,
-      text: String(content == null ? '' : content),
+      text: messageDisplayParts(char, message).content,
     });
   });
   return prepareRegexScriptTexts(char, entries);

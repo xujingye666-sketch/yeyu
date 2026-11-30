@@ -3,7 +3,7 @@
 // 设置页「生图」分区：图片来源与出图提示词只在底部保存时落盘，取消丢弃，重载后仍在。
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 const {waitForAppReady} = require('./helpers/app-ready');
 
@@ -28,7 +28,7 @@ async function saveAndReload(page) {
 (async () => {
   server = createAssetServer(assetsRoot);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page);
   page.setDefaultTimeout(15000);

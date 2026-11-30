@@ -1,6 +1,6 @@
 # 长聊天渲染测量
 
-入口：[chat_render_measure.js](../tools/probes/chat_render_measure.js)。复用 Edge、Playwright 与 Node CDP，不加入常规耗时门禁；命令参数、输出字段与派生字段清单以探针代码为准。本文只规定测量含义、数据边界与已知误差。
+入口：[chat_render_measure.js](../tools/probes/chat_render_measure.js)。复用 Playwright 自带 Chromium 与 Node CDP，不加入常规耗时门禁；命令参数、输出字段与派生字段清单以探针代码为准。本文只规定测量含义、数据边界与已知误差。
 
 ## 运行
 

@@ -301,8 +301,8 @@
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">回复</h3>
-          <div class="fg switch-field"><label class="switch-row" for="s-stream-output"><span class="switch-copy"><strong>流式输出</strong><small>主对话边生成边显示；关闭后整段返回再显示。</small></span><input type="checkbox" id="s-stream-output" checked><span class="switch-control" aria-hidden="true"></span></label></div>
-          <div class="fg switch-field"><label class="switch-row" for="s-show-thinking"><span class="switch-copy"><strong>显示思考过程</strong><small>在回复上方显示模型返回的思考内容。</small></span><input type="checkbox" id="s-show-thinking" checked><span class="switch-control" aria-hidden="true"></span></label></div>
+          <div class="fg switch-field"><label class="switch-row" for="s-stream-output"><span class="switch-copy"><strong>流式输出</strong><small>主对话边生成边显示；关闭后整段返回再显示。</small></span><input type="checkbox" id="s-stream-output"><span class="switch-control" aria-hidden="true"></span></label></div>
+          <div class="fg switch-field"><label class="switch-row" for="s-show-thinking"><span class="switch-copy"><strong>显示思考过程</strong><small>在回复上方显示模型返回的思考内容。</small></span><input type="checkbox" id="s-show-thinking"><span class="switch-control" aria-hidden="true"></span></label></div>
           <div class="fg switch-field"><label class="switch-row" for="s-auto-continue-truncation"><span class="switch-copy"><strong>截断后自动补写一次</strong><small>回复因过滤、长度上限或流中断截断时自动续写一次。</small></span><input type="checkbox" id="s-auto-continue-truncation"><span class="switch-control" aria-hidden="true"></span></label></div>
           <div class="fg" id="s-reasoning-template-panel"><div class="ui-field-hd"><label for="s-reasoning-template-select">思考标签模板</label><button type="button" class="btn text sm accent" id="s-reasoning-template-manage" onclick="stscriptOpenPromptProfileManager('reasoning')">管理</button></div><select id="s-reasoning-template-select" onchange="stscriptSelectReasoningTemplate()"></select><div class="hint">用来识别正文里的思考块，脚本格式化思考与正文时也用它。</div></div>
           <div class="fg"><label for="s-reasoning-effort">思考强度</label><select id="s-reasoning-effort"><option value="auto">自动</option><option value="off">关闭</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="max">最大</option></select><div class="hint">主对话和选「跟随全局」的任务使用这一档。「关闭」会尽力停用思考；模型名自带思考模式（如 <code>-thinking</code>）时关不掉，请换用不带思考的模型。</div></div>
@@ -325,7 +325,7 @@
           <div class="fg switch-field"><label class="switch-row" for="s-vector-worldbook-enabled"><span class="switch-copy"><strong>检索向量世界书</strong><small>只查找标记为「向量」的世界书条目。</small></span><input type="checkbox" id="s-vector-worldbook-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
           <div class="fg"><label for="s-embedding-api-url">嵌入 API 地址</label><input type="text" id="s-embedding-api-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1"><div class="hint">OpenAI 兼容接口，请求发往其下的 <code>/embeddings</code>。</div></div>
           <div class="fg"><label for="s-embedding-api-key">嵌入 API Key</label><input type="password" id="s-embedding-api-key" autocomplete="off" placeholder="只保存在本机"></div>
-          <div class="fg-row"><div class="fg"><label for="s-embedding-model">嵌入模型</label><input type="text" id="s-embedding-model" autocomplete="off" spellcheck="false" placeholder="例如：embedding-3"></div><div class="fg"><label for="s-embedding-dimensions">向量维度 <span class="ui-meta">可选</span></label><input type="number" id="s-embedding-dimensions" min="0" step="1" placeholder="模型默认"><div class="hint">服务支持自定义维度时再填。</div></div></div>
+          <div class="fg-row"><div class="fg"><label for="s-embedding-model">嵌入模型</label><input type="text" id="s-embedding-model" autocomplete="off" spellcheck="false" placeholder="未配置，例如 embedding-3"></div><div class="fg"><label for="s-embedding-dimensions">向量维度 <span class="ui-meta">可选</span></label><input type="number" id="s-embedding-dimensions" min="0" step="1" placeholder="模型默认"><div class="hint">服务支持自定义维度时再填。</div></div></div>
           <div class="fg"><div class="status-field"><span class="status-field-label">检索状态</span><span id="s-embedding-status" class="api-test-status" role="status" aria-live="polite">保存后在下一次发送时检查</span></div></div>
           <div class="ui-group"><button type="button" class="nav-row" onclick="openDataBank()"><span class="nav-row-copy"><strong>附件资料库</strong><small>管理语义检索可以查阅的附件资料</small></span></button></div>
         </section>
@@ -334,21 +334,21 @@
         <section class="ui-section">
           <h3 class="ui-group-title">长度</h3>
           <div class="fg-row">
-            <div class="fg"><label for="s-max-context">上下文上限 <span class="ui-meta">Token</span></label><input type="number" id="s-max-context" value="0" min="0" max="1048576" step="4096"><div class="hint">设定、世界书、记忆和聊天合计。0 为不限；超出时先整理较早对话，仍超出再裁剪。</div></div>
-            <div class="fg"><label for="s-max-tokens">回复长度上限 <span class="ui-meta">Token</span></label><input type="number" id="s-max-tokens" value="0" min="0" max="393216" step="1024"><div class="hint">0 由供应商决定。思考也计入，过小可能没有正文。</div></div>
+            <div class="fg"><label for="s-max-context">上下文上限 <span class="ui-meta">Token</span></label><input type="number" id="s-max-context" min="0" max="1048576" step="4096"><div class="hint">设定、世界书、记忆和聊天合计。0 为不限；超出时先整理较早对话，仍超出再裁剪。</div></div>
+            <div class="fg"><label for="s-max-tokens">回复长度上限 <span class="ui-meta">Token</span></label><input type="number" id="s-max-tokens" step="1024"><div class="hint">0 由供应商决定。思考也计入，过小可能没有正文。</div></div>
           </div>
-          <div class="fg"><label for="s-style-audit-max-tokens">文风检查输出上限 <span class="ui-meta">Token</span></label><input type="number" id="s-style-audit-max-tokens" value="0" min="0" max="393216" step="128" placeholder="0 或留空为不限"><div class="hint">后台文风检查使用。0 或留空由供应商决定；过小可能拿不到完整判断。</div></div>
+          <div class="fg"><label for="s-style-audit-max-tokens">文风检查输出上限 <span class="ui-meta">Token</span></label><input type="number" id="s-style-audit-max-tokens" step="128" placeholder="0 或留空为不限"><div class="hint">后台文风检查使用。0 或留空由供应商决定；过小可能拿不到完整判断。</div></div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">采样</h3>
           <p class="hint ui-group-hint">四项都只在关闭思考时发送，留空则不发送；供应商不接受的项会自动停发。</p>
           <div class="fg-row">
-            <div class="fg"><label for="s-temperature">随机程度 <span class="ui-meta">temperature</span></label><input type="number" id="s-temperature" min="0" max="2" step="0.05" placeholder="留空不发送"><div class="hint">0–2，常用 0.7–1.3。越高表达变化越多。</div></div>
-            <div class="fg"><label for="s-top-p">候选范围 <span class="ui-meta">top_p</span></label><input type="number" id="s-top-p" min="0" max="1" step="0.05" placeholder="留空不发送"><div class="hint">0–1，填 0 也不发送，常用 0.9–0.99。与随机程度通常只调其一。</div></div>
+            <div class="fg"><label for="s-temperature">随机程度 <span class="ui-meta">temperature</span></label><input type="number" id="s-temperature" step="0.05" placeholder="留空不发送"><div class="hint">0–2，常用 0.7–1.3。越高表达变化越多。</div></div>
+            <div class="fg"><label for="s-top-p">候选范围 <span class="ui-meta">top_p</span></label><input type="number" id="s-top-p" step="0.05" placeholder="留空不发送"><div class="hint">0–1，填 0 也不发送，常用 0.9–0.99。与随机程度通常只调其一。</div></div>
           </div>
           <div class="fg-row">
-            <div class="fg"><label for="s-frequency-penalty">减少重复用词 <span class="ui-meta">frequency</span></label><input type="number" id="s-frequency-penalty" min="-2" max="2" step="0.1" placeholder="留空不发送"><div class="hint">-2–2。正数减少重复用词，负数相反。</div></div>
-            <div class="fg"><label for="s-presence-penalty">鼓励新内容 <span class="ui-meta">presence</span></label><input type="number" id="s-presence-penalty" min="-2" max="2" step="0.1" placeholder="留空不发送"><div class="hint">-2–2。正数鼓励引入新内容，负数相反。</div></div>
+            <div class="fg"><label for="s-frequency-penalty">减少重复用词 <span class="ui-meta">frequency</span></label><input type="number" id="s-frequency-penalty" step="0.1" placeholder="留空不发送"><div class="hint">-2–2。正数减少重复用词，负数相反。</div></div>
+            <div class="fg"><label for="s-presence-penalty">鼓励新内容 <span class="ui-meta">presence</span></label><input type="number" id="s-presence-penalty" step="0.1" placeholder="留空不发送"><div class="hint">-2–2。正数鼓励引入新内容，负数相反。</div></div>
           </div>
         </section>
         <div class="page-tail"><button class="btn text sm accent" type="button" onclick="resetParameterSettings()">恢复本页默认值</button></div>
@@ -363,7 +363,7 @@
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">汉化</h3>
-          <div class="fg"><label for="s-worldbook-localization-batch-size">每批汉化条数</label><input type="number" id="s-worldbook-localization-batch-size" value="80" min="10" max="120" step="10"><div class="hint">名称与触发词按批请求，10–120，默认 80。小一些更稳，大一些请求更少。</div></div>
+          <div class="fg"><label for="s-worldbook-localization-batch-size">每批汉化条数</label><input type="number" id="s-worldbook-localization-batch-size" step="10"><div class="hint">名称与触发词按批请求，10–120，默认 80。小一些更稳，大一些请求更少。</div></div>
           <div class="fg"><label for="s-card-localization-prompt">角色卡与卡内世界书汉化提示词</label><textarea id="s-card-localization-prompt" rows="8"></textarea><div class="prompt-constraint-warning" data-prompt-constraint-warning="cardLocalization" hidden>缺少默认的返回格式要求，可能读不到汉化结果。仍可保存。</div><div class="hint">导入角色卡时汉化名称、短标签和卡内世界书触发词，不发送图片和完整正文。</div></div>
           <div class="fg"><label for="s-worldbook-localization-prompt">独立世界书汉化提示词</label><textarea id="s-worldbook-localization-prompt" rows="8"></textarea><div class="prompt-constraint-warning" data-prompt-constraint-warning="worldBookLocalization" hidden>缺少默认的返回格式要求，可能读不到汉化结果。仍可保存。</div><div class="hint">单独导入世界书时生成中文名称和触发别名，原文与规则不变。</div></div>
         </section>
@@ -403,7 +403,7 @@
           <h3 class="ui-group-title">界面</h3>
           <div class="fg"><label for="s-theme-mode">主题</label><select id="s-theme-mode"><option value="auto">自动：跟随背景明暗</option><option value="dark">深色</option><option value="light">浅色</option></select><div class="hint">自动模式按当前背景图明暗切换页面和系统栏；没有背景图时用深色。</div></div>
           <div class="fg"><label for="s-message-style">消息样式</label><select id="s-message-style" onchange="syncImmersiveAppearanceFields()"><option value="bubble">气泡（默认）</option><option value="immersive">全宽沉浸</option></select><div class="hint">全宽沉浸去掉消息气泡，让卡片前端铺满消息区。</div></div>
-          <div class="fg range-field" id="s-immersive-blur-field" hidden><label for="s-immersive-blur">背景模糊 <span class="range-value" id="s-immersive-blur-value">50</span></label><input type="range" id="s-immersive-blur" min="0" max="100" step="1" value="50" oninput="syncImmersiveAppearanceFields()" aria-label="背景模糊程度"><div class="hint">只用于全宽沉浸：0 为清晰，默认 50。</div></div>
+          <div class="fg range-field" id="s-immersive-blur-field" hidden><label for="s-immersive-blur">背景模糊 <span class="range-value" id="s-immersive-blur-value">50</span></label><input type="range" id="s-immersive-blur" min="0" max="100" step="1" oninput="syncImmersiveAppearanceFields()" aria-label="背景模糊程度"><div class="hint">只用于全宽沉浸：0 为清晰，默认 50。</div></div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">角色</h3>

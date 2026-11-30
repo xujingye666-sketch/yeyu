@@ -2,7 +2,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {visualDevice, installNativeSafeArea} = require('../qa/visual_device');
 const {waitForAppReady} = require('./helpers/app-ready');
 const batchOracle = require('../fixtures/host_write_contract_oracle.json').helperBatchOne;
@@ -11,7 +11,7 @@ let browser, server;
 (async () => {
   server = createAssetServer(assets);
   const port = await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const device = visualDevice();
   const page = await browser.newPage(device.browserContext);
   await installNativeSafeArea(page, device);

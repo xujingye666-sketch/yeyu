@@ -8,7 +8,7 @@
 const assert = require('assert');
 const path = require('path');
 const zlib = require('zlib');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 const {waitForAppReady} = require('./helpers/app-ready');
 
@@ -100,7 +100,7 @@ function between(text, from, to) {
 (async () => {
   server = createAssetServer(assetsRoot);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const context = await browser.newContext({viewport: {width: 390, height: 844}, deviceScaleFactor: 1});
   await context.route('**/imggen-chat/**', route => {
     const body = route.request().postDataJSON();

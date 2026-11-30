@@ -8,7 +8,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -93,7 +93,7 @@ let fixture;
   await listenOnBrowserSafePort(server);
   const origin = `http://127.0.0.1:${server.address().port}`;
 
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
   await context.route(url => !String(url).startsWith(origin), route => route.abort());
   const page = await context.newPage();

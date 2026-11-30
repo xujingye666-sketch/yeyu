@@ -76,7 +76,10 @@ function promptTemplateSelectRegexOwner(char, session) {
     _promptTemplateRenderCache = new WeakMap();
   }
 }
+// Removing a basic rule changes the regex scripts every phase reads, so their caches go with it; removing
+// none leaves those caches valid.
 function promptTemplateDeactivateRegex(selector, count) {
+  var basicRemoved = false;
   Object.keys(_promptTemplateRegexes).forEach(function (kind) {
     if (!selector[kind] && !selector.uuid) return;
     _promptTemplateRegexes[kind].forEach(function (row, id, map) {
@@ -84,11 +87,12 @@ function promptTemplateDeactivateRegex(selector, count) {
       row.sticky -= count == null ? 1 : count;
       if (kind === 'basic' || row.sticky <= 0) {
         map.delete(id);
+        if (kind === 'basic') basicRemoved = true;
         if (kind === 'message') _promptTemplateRegexRevision++;
       }
     });
   });
-  if (selector.basic && typeof invalidateRegexScriptRuntimeCache === 'function') invalidateRegexScriptRuntimeCache();
+  if (basicRemoved && typeof invalidateRegexScriptRuntimeCache === 'function') invalidateRegexScriptRuntimeCache();
 }
 // A preview transaction keeps its generate and message rules in private copies, so the chat display and the next
 // real send never see them. Basic rules stay in the shared table because the prompt build reads them through the

@@ -7,7 +7,6 @@ const {
   createAssetServer,
   listenOnBrowserSafePort,
   loadPlaywright,
-  resolveEdgeExecutable,
 } = require('../tests/source');
 const {visualDevice, installNativeSafeArea} = require('../qa/visual_device');
 const {capturePageDiagnostics} = require('../tests/helpers/page-diagnostics');
@@ -25,10 +24,7 @@ let server;
   fs.mkdirSync(evidence, {recursive: true});
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({
-    executablePath: resolveEdgeExecutable(),
-    headless: true,
-  });
+  browser = await loadPlaywright().chromium.launch();
   const device = visualDevice();
   const page = await browser.newPage(device.browserContext);
   await installNativeSafeArea(page, device);
@@ -188,7 +184,7 @@ let server;
   const report = {
     probe: 'expression-stage-visual',
     device: device.id,
-    evidence: 'Edge mobile emulation; not a physical-device result',
+    evidence: 'Chromium mobile emulation; not a physical-device result',
     standardEmotionCount: setup.standardEmotionCount,
     realEmbeddedImages: true,
     scriptsExecuted: false,

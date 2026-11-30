@@ -79,20 +79,29 @@ function ensureTaskMaxTokens(settings) {
   });
   return changed;
 }
+// 世界书汉化每批条数：10–120，缺省或无效为 80。
+const WORLD_BOOK_LOCALIZATION_BATCH_SIZE = { min: 10, max: 120, fallback: 80 };
+function normalizeWorldBookLocalizationBatchSize(value) {
+  var range = WORLD_BOOK_LOCALIZATION_BATCH_SIZE;
+  return Math.max(range.min, Math.min(range.max, parseInt(value) || range.fallback));
+}
 function taskMaxTokens(key) {
   var defaultValue = Object.prototype.hasOwnProperty.call(TASK_MAX_TOKEN_DEFAULTS, key)
     ? TASK_MAX_TOKEN_DEFAULTS[key]
     : 0;
   return normalizeTaskMaxTokens(D && D.settings && D.settings[key], defaultValue);
 }
+// Every stored API address: trimmed, without trailing slashes.
+function normalizeApiBase(url) {
+  return String(url || '')
+    .trim()
+    .replace(/[/]+$/, '');
+}
 function normalizePromptPostProcessing(value) {
   var mode = String(value || 'none')
     .trim()
     .toLowerCase();
   return ['none', 'merge', 'semi', 'strict', 'single'].includes(mode) ? mode : 'none';
-}
-function providerSupportsToolAntiFilter(protocol) {
-  return protocol === 'openai' || protocol === 'gemini';
 }
 function makeDefaultProvider() {
   return {
@@ -180,11 +189,9 @@ function normalizeProviderRecord(value, index) {
     id = String(p.id || 'provider_' + index + '_' + uid()).trim();
   p.id = id || 'provider_' + index + '_' + uid();
   p.name = String(p.name || '服务商 ' + (index + 1)).trim() || '服务商 ' + (index + 1);
-  p.apiUrl = String(p.apiUrl || '')
-    .trim()
-    .replace(/\/+$/, '');
-  p.protocol = ['openai', 'anthropic', 'gemini', 'grok-subscription'].includes(p.protocol) ? p.protocol : 'openai';
-  if (p.protocol === 'grok-subscription') p.apiUrl = 'https://api.x.ai/v1';
+  var protocol = normalizeProviderProtocol(p.protocol);
+  p.apiUrl = providerProtocolFixedApiUrl(protocol) || normalizeApiBase(p.apiUrl);
+  p.protocol = protocol;
   p.apiKey = String(p.apiKey || '');
   normalizeProviderApiKeys(p);
   p.model = String(p.model || '').trim();
@@ -221,12 +228,10 @@ function normalizeImageSourceRecord(source, index) {
   row.name =
     String(row.name || '').trim() || (row.type === 'grok-subscription' ? 'Grok 订阅' : '图片来源 ' + (index + 1));
   if (row.type === 'grok-subscription') {
-    row.apiUrl = 'https://api.x.ai/v1';
+    row.apiUrl = providerProtocolFixedApiUrl('grok-subscription');
     delete row.apiKey;
   } else {
-    row.apiUrl = String(row.apiUrl || '')
-      .trim()
-      .replace(/\/+$/, '');
+    row.apiUrl = normalizeApiBase(row.apiUrl);
     row.apiKey = String(row.apiKey || '').trim();
   }
   row.model = String(row.model || '').trim();
@@ -394,9 +399,7 @@ function ensureProviderSettings(settings) {
     settings.activeRegexPresetId = '';
     changed = true;
   }
-  var embeddingUrl = String(settings.embeddingApiUrl || '')
-      .trim()
-      .replace(/\/+$/, ''),
+  var embeddingUrl = normalizeApiBase(settings.embeddingApiUrl),
     embeddingKey = String(settings.embeddingApiKey || ''),
     embeddingModel = String(settings.embeddingModel || '').trim(),
     embeddingDimensions = Number(settings.embeddingDimensions);
@@ -419,7 +422,7 @@ function ensureProviderSettings(settings) {
   }
   if (typeof ensureTaskMaxTokens === 'function' && ensureTaskMaxTokens(settings)) changed = true;
   if (typeof ensureImageSourceSettings === 'function' && ensureImageSourceSettings(settings)) changed = true;
-  var localizationBatchSize = Math.max(10, Math.min(120, parseInt(settings.worldBookLocalizationBatchSize) || 80));
+  var localizationBatchSize = normalizeWorldBookLocalizationBatchSize(settings.worldBookLocalizationBatchSize);
   if (settings.worldBookLocalizationBatchSize !== localizationBatchSize) {
     settings.worldBookLocalizationBatchSize = localizationBatchSize;
     changed = true;
@@ -479,7 +482,7 @@ function resolveApiRoute(task, options) {
     return Object.assign(resolveApiRoute('chat', options), { task: requestedTask, routeTask: routeTask });
   var provider = routeProvider || current,
     model = String(route.model || '').trim() || String(provider.model || '').trim();
-  var apiUrl = String(provider.apiUrl || '').replace(/\/+$/, '');
+  var apiUrl = normalizeApiBase(provider.apiUrl);
   return {
     task: requestedTask,
     routeTask: routeTask,
@@ -501,9 +504,7 @@ function resolveApiRoute(task, options) {
   };
 }
 function overrideApiRouteUrl(route, value) {
-  var url = String(value || '')
-      .trim()
-      .replace(/\/+$/, ''),
+  var url = normalizeApiBase(value),
     sameOrigin = false;
   try {
     var current = new URL(route.apiUrl),
@@ -845,7 +846,7 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
       }
       throw error;
     }
-    var nativeProtocol = route.protocol === 'anthropic' || route.protocol === 'gemini',
+    var nativeProtocol = providerProtocolIsNative(route.protocol),
       nativeRequest = nativeProtocol ? nativeProviderRequest(route, body) : null;
     var resp,
       headers = Object.assign({ 'Content-Type': 'application/json' }, (route && route.headers) || {});
@@ -885,9 +886,14 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
       body.messages[body.messages.length - 1].role === 'assistant' &&
       attempt < 15
     ) {
-      body = Object.assign({}, body, {
-        messages: body.messages.concat([{ role: 'user', content: '请继续上一条回复。' }]),
-      });
+      // The thinking mode is a hidden property, so the copy carries it over explicitly; without it a
+      // later capability refusal would drop an explicit off instead of negotiating the next dialect.
+      body = setProviderThinkingMode(
+        Object.assign({}, body, {
+          messages: body.messages.concat([{ role: 'user', content: '请继续上一条回复。' }]),
+        }),
+        body.__yeyuThinkingMode
+      );
       continue;
     }
     var rejected =
@@ -1077,7 +1083,8 @@ function captureProviderForm(providerId) {
       }) || activeProviderForSettings(settings);
   if ($('s-provider-name')) provider.name = $('s-provider-name').value.trim() || provider.name;
   if ($('s-provider-protocol') && $('s-provider-protocol').value) provider.protocol = $('s-provider-protocol').value;
-  if (provider.protocol === 'grok-subscription') provider.apiUrl = 'https://api.x.ai/v1';
+  var fixedApiUrl = providerProtocolFixedApiUrl(provider.protocol);
+  if (fixedApiUrl) provider.apiUrl = fixedApiUrl;
   else {
     if ($('s-api-url')) provider.apiUrl = normalizeApiBase($('s-api-url').value);
     if ($('s-api-key')) setProviderActiveApiKeyValue(provider, $('s-api-key').value.trim());
@@ -1339,24 +1346,6 @@ function renderProviderAntiFilterFields(provider) {
   if ($('s-tool-output-channel'))
     $('s-tool-output-channel').checked = supported && provider.toolOutputChannel === true;
 }
-function providerProtocolDefaultApiUrl(protocol) {
-  return (
-    (
-      PROVIDER_PROTOCOLS.find(function (row) {
-        return row.key === protocol;
-      }) || {}
-    ).defaultApiUrl || ''
-  );
-}
-function providerProtocolVersionSegment(protocol) {
-  return (
-    (
-      PROVIDER_PROTOCOLS.find(function (row) {
-        return row.key === protocol;
-      }) || {}
-    ).versionSegment || ''
-  );
-}
 function renderProviderApiUrlHint(protocol) {
   var input = $('s-api-url'),
     hint = $('s-api-url-hint'),
@@ -1390,7 +1379,6 @@ function changeProviderProtocol() {
   renderProviderApiUrlHint(provider.protocol);
   renderProviderAntiFilterFields(provider);
   if (select.value === 'grok-subscription') {
-    provider.apiUrl = 'https://api.x.ai/v1';
     if (input) input.value = provider.apiUrl;
     provider.model = '';
     provider.models = [];
@@ -1544,8 +1532,8 @@ function defaults() {
       memoryQueryMessageLimit: 6,
       memoryRetrievalTokenBudget: 0,
       maxTokens: 0,
-      styleAuditMaxTokens: 0,
-      wheelSchemeMaxTokens: 0,
+      styleAuditMaxTokens: TASK_MAX_TOKEN_DEFAULTS.styleAuditMaxTokens,
+      wheelSchemeMaxTokens: TASK_MAX_TOKEN_DEFAULTS.wheelSchemeMaxTokens,
       temperature: null,
       top_p: null,
       frequency_penalty: null,
@@ -1556,9 +1544,9 @@ function defaults() {
       innerOS: false,
       themeMode: 'auto',
       messageStyle: 'bubble',
-      immersiveBackgroundBlur: 50,
+      immersiveBackgroundBlur: IMMERSIVE_BACKGROUND_BLUR_DEFAULT,
       styleAuditEnabled: false,
-      worldBookLocalizationBatchSize: 80,
+      worldBookLocalizationBatchSize: WORLD_BOOK_LOCALIZATION_BATCH_SIZE.fallback,
       lastRequestUsage: null,
     },
   };

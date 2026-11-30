@@ -289,7 +289,7 @@ window.handleNativeBack = function () {
     closeMessageMore();
     return true;
   }
-  if (_memoryJobActive || creatorNotesResolver || _importProgressActive) return true;
+  if (modalTaskRunning()) return true;
   const wheelSpin = $('wheel-scheme-spin-modal');
   if (wheelSpin && wheelSpin.classList.contains('open')) {
     closeWheelSchemeSpin();

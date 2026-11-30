@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
-const { createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable } = require('../tests/source');
+const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('../tests/source');
 const { visualDevice, installNativeSafeArea } = require('../qa/visual_device');
 const root = path.resolve(__dirname, '../..');
 const assets = path.join(root, 'app/src/main/assets');
@@ -100,10 +100,7 @@ async function capture(page, name) {
   fs.mkdirSync(output, { recursive: true });
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({
-    executablePath: resolveEdgeExecutable(),
-    headless: true,
-  });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage(device.browserContext);
   await installNativeSafeArea(page, device);
   const errors = [];

@@ -3,7 +3,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -31,7 +31,7 @@ const jqueryStub = `
 (async () => {
   server = createAssetServer(assetsRoot);
   const port = await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true, args: ['--autoplay-policy=no-user-gesture-required']});
+  browser = await loadPlaywright().chromium.launch({args: ['--autoplay-policy=no-user-gesture-required']});
   const context = await browser.newContext({viewport: {width: 390, height: 844}, deviceScaleFactor: 1});
   await context.route('https://testingcf.jsdelivr.net/**', route => route.fulfill({status: 200, contentType: route.request().resourceType() === 'stylesheet' ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8', body: route.request().url().includes('showdown') ? 'window.showdown={Converter:function(){}};' : ''}));
   await context.route('https://code.jquery.com/jquery-3.7.1.min.js', route => route.fulfill({status: 200, contentType: 'application/javascript; charset=utf-8', body: jqueryStub}));

@@ -29,17 +29,17 @@
 | `core/repository.js` | 提供主数据与流式草稿仓储门面；协调既有 Store。 |
 | `core/vector-retrieval.js` | 请求嵌入并检索候选；仅通过仓储写派生向量缓存。 |
 | `00-defaults.js` | 定义默认状态、常量与受保护 Prompt；无 DOM。 |
-| `05-runtime.js` | 管理供应商路由、仓储适配、保存与恢复及设置表单；会话规范化留在内存。 |
-| `06-provider-protocols.js` | 转换原生协议、思考参数及连通性测试；无 DOM 或持久化，输出统一响应形状。 |
+| `05-runtime.js` | 管理供应商、路由与生图来源草稿及表单、文风检查运行态、仓储适配与保存恢复；会话规范化留在内存。 |
+| `06-provider-protocols.js` | 拥有协议表（是否原生、固定地址、默认地址与版本段、抗过滤支持），转换原生端点、鉴权与协议级思考参数并执行连通性测试；无 DOM 或持久化，输出统一响应形状。 |
 | `07-grok-subscription.js` | 管理订阅授权、续期与白名单传输及登录块；账号只由 settings 所有。 |
-| `10-ui-core.js` | 拥有净化、显示解析、通用展示 DOM 与资产 URL 生命周期；派生显示不覆盖原文。 |
-| `12-motion.js` | 管理可打断的展示过渡；只持有动画及临时样式，不延迟业务状态。 |
-| `14-modal.js` | 拥有页面导航、模态栈、焦点及编辑器关闭/保存守卫；不自行持久化。 |
+| `10-ui-core.js` | 拥有加载后数据规范化、净化、显示与结构化解析辅助、生成中断种类表、思考卡片与其流式计时、用量保存、通用及开场/注释弹窗 DOM 与资产 URL 生命周期；派生显示不覆盖原文。 |
+| `12-motion.js` | 管理可打断的展示过渡与输入框高度同步；只持有动画及临时样式，不延迟业务状态。 |
+| `14-modal.js` | 拥有页面导航、模态栈、焦点及编辑器关闭/保存守卫；各弹窗关闭时的状态收尾由所属模块登记，本文件只按登记执行；不自行持久化。 |
 | `15-controls.js` | 把原 select 呈现为应用内选项面板并派发输入事件；只拥有选择器 DOM。 |
 | `16-list-reorder.js` | 管理长按拖动与临时位移；仅报告落点，由列表属主保存顺序。 |
-| `20-prompt-memory-settings.js` | 拥有设置页草稿、提示词分组、模型检测与连通性测试；保存 settings。 |
+| `20-prompt-memory-settings.js` | 拥有设置页字段登记表（控件、存储键、显示、保存与恢复默认，默认值只取 `defaults()`）、常规设置基线、提示词分组、模型检测与连通性测试入口；统筹提交设置保存。 |
 | `21-layered-memory.js` | 整理、检索与编辑记忆；待确认批次只驻内存，确认后保存 session memory。 |
-| `30-card-import.js` | 解析并预览单个角色卡，原子提交角色、会话和绑定世界书；拥有导入 DOM。 |
+| `30-card-import.js` | 解析并预览单张或多张角色卡（JSON/PNG/CHARX），提供共用 AI 汉化执行器、导入预览条目片段与直接导入风险确认，原子提交角色、会话和绑定世界书；拥有角色导入 DOM。 |
 | `31-card-dependencies.js` | 纯分析卡片生态依赖与实际运行能力；无 DOM、网络或持久化。 |
 | `32-risu-runtime.js` | 判定 Risu 来源并绑定 CBS 上下文与可见区间；显示求值不写主数据。 |
 | `33-risu-execution.js` | 按会话串行管理 Risu 执行事务、显示及出图生命周期；原文保留，不调用 ST/MVU 链。 |
@@ -60,19 +60,19 @@
 | `49-data-bank-import.js` | 提取文本、HTML、PDF 与 EPUB；按需加载解析器，无管理 DOM。 |
 | `50-worldbook.js` | 规范化绑定并执行世界书触发与注入位置解析；模板视图不改主世界书。 |
 | `51-worldbook-ui.js` | 拥有世界书分类、条目及编辑 DOM；保存 worldBook。 |
-| `52-worldbook-import.js` | 转换外来世界书并预览；确认后原子保存 worldBook。 |
+| `52-worldbook-import.js` | 转换外来世界书、预览并执行显示名汉化与补全重试；确认后原子保存 worldBook。 |
 | `52-mvu-body.js` | 在断网 Worker 校验 Schema 并回放 MVU 操作；仅供无 bundle 的单一 Zod Schema。 |
 | `52-mvu-runtime.js` | 裁决 bundle 与本地回放的唯一所有者，维护消息候选状态；不改卡片源文本。 |
-| `53-regex-scripts.js` | 拥有正则及顺序预设、执行副本与显示缓存；按归属保存 meta/characters。 |
+| `53-regex-scripts.js` | 拥有正则及顺序预设、执行副本与显示缓存；显示缓存按角色与会话分开，进入会话的首帧前预热并只保留该会话的结果；按归属保存 meta/characters。 |
 | `54-message-panels.js` | 从消息派生目标、通告与剧情进度 DOM；保存回合归属，显示快照只驻内存。 |
-| `55-prompt-core.js` | 构建系统/角色层并求值文本宏；提交构建才收口变量，只读构建用副本。 |
-| `57-preset-manager.js` | 唯一拥有 ST raw 预设、出站顺序、管理器草稿与切换事务；主保存才持久化 settings。 |
+| `55-prompt-core.js` | 构建角色层并求值文本宏；提交构建才收口变量，只读构建用副本。 |
+| `57-preset-manager.js` | 唯一拥有 ST raw 预设、预设槽位编排、管理器草稿与切换事务；主保存才持久化 settings。 |
 | `57-preset-round-preview.js` | 拥有本轮预览与过期结果取消；只读完整草稿，经共享生成链构建。 |
-| `58-prompt-pipeline.js` | 组装历史、世界书、角色、记忆与附加指令并按请求文本预算；helper 不写主数据，无 DOM。 |
+| `58-prompt-pipeline.js` | 组装历史、世界书、角色、记忆与附加指令并按请求文本预算，按占位命名交出分段（`PROMPT_SECTIONS`，预览标签同表）由 57 按名字编排；Risu utilityBot 不走预设，按分段顺序直出；helper 不写主数据，无 DOM。 |
 | `60-prompt-build-cache.js` | 构建 Prompt 并更新 Token、世界书及记忆状态 DOM；不写主数据。 |
-| `62-generation-state.js` | 维护交互生成身份、取消与聊天生成态 DOM；不拥有 helper generation id。 |
+| `62-generation-state.js` | 维护交互生成身份、暂态请求控制器表、停止入口与聊天生成态 DOM；主控制器与 70/82 协作，不拥有 helper generation id。 |
 | `63-card-script-ui.js` | 展示脚本依赖、运行状态与统一开关；只保存角色脚本开关。 |
-| `64-stream-drafts.js` | 管理流式 checkpoint、恢复与暂停 flush；通过草稿仓储写入。 |
+| `64-stream-drafts.js` | 管理流式 checkpoint、恢复与暂停 flush，独自拥有草稿转正交接（来源登记、冻结、带草稿删除的保存与失败解冻）；通过草稿仓储写入。 |
 | `66-stscript-commands.js` | 注册核心 STScript 宿主命令；副作用绑定启动角色/会话并委托既有所有者。 |
 | `66-stscript-tools.js` | 注册数组、闭包、Token、剪贴板及重抽工具；变量交给 STScript。 |
 | `66-stscript-ui.js` | 注册弹窗、遮罩、样式与背景命令；委托模态栈和主题所有者。 |
@@ -81,12 +81,12 @@
 | `66-stscript-prompts.js` | 注册提示词、路由、思考模板及生成命令；设置修改遵循所在页草稿保存。 |
 | `66-stscript-data-bank.js` | 拥有 Data Bank 命令与管理器；共用 49 的数据所有者。 |
 | `67-quick-reply.js` | 拥有 Quick Reply 集合、绑定、自动事件与串行事务队列；按作用域保存 meta/sessions。 |
-| `68-generation-commit.js` | 拥有视口任务与正式回复提交，串行安排提交后事件；只撤销未成功保存的本轮改动。 |
+| `68-generation-commit.js` | 拥有视口任务与正式回复提交（含流式气泡原位转正并保留同身份前端与消息媒体），草稿交接经 64，串行安排提交后事件；只撤销未成功保存的本轮改动。 |
 | `69-quick-reply-ui.js` | 拥有快捷栏、集合及条目管理 DOM；配置交给 67。 |
-| `70-api.js` | 统一预填、请求后处理、聊天传输与结构化校验；单请求覆盖不改供应商设置。 |
-| `72-stream-response.js` | 读取 JSON/SSE 并绘制流式消息与 checkpoint；提交时保留气泡和同身份前端。 |
-| `73-card-frontend-body.js` | 提供帧内公开 API、事件总线与运行时；宿主写入、音频及 EJS 委托唯一所有者。 |
-| `73-card-frontend.js` | 拥有消息/常驻脚本 iframe、挂载调度与 frame 生命周期；失效 owner 不再调用宿主。 |
+| `70-api.js` | 统筹路由思考意图、预填、请求后处理、聊天/辅助传输读取与结构化校验；单请求覆盖不改供应商设置。 |
+| `72-stream-response.js` | 读取主聊天 JSON/SSE 并绘制流式消息槽与 checkpoint，结果原样交 82 提交；拥有两个读取器共用的单帧解释；不负责正式落库与气泡转正。 |
+| `73-card-frontend-body.js` | 提供帧内公开 API、本地事件分发与请求转发；宿主写入、音频及 EJS 委托宿主模块。 |
+| `73-card-frontend.js` | 拥有消息/常驻脚本 iframe、挂载调度、宿主事件广播、一轮生成的 ST 事件序列（62/68/82 只报告阶段）、预览干跑、发送拦截与世界书形状映射，并自留扩展设置保存等少数写入；失效 owner 不再调用宿主。 |
 | `74-host-write-contract.js` | 统一分派公开宿主写入与字段级撤销；重验 owner，只走既有仓储。 |
 | `74-host-entities.js` | 分派角色、人格 CRUD 与历史读取；复用实体库和角色界面生命周期。 |
 | `74-host-imports.js` | 分派角色、预设、世界书及正则导入；复用现有导入器。 |
@@ -100,7 +100,7 @@
 | `80-messages-generation.js` | 拥有同步正文入口、消息列表、渲染窗口与搜索；显示与搜索副本不写 content。 |
 | `81-message-transactions.js` | 拥有消息编辑、翻译、候选操作及共享字段级撤销；按消息身份原子保存 session。 |
 | `81-generation-prompt.js` | 共用预览、实发及辅助上下文组装；干跑不提交主数据，辅助任务状态独立。 |
-| `82-generation-coordinator.js` | 协调交互/helper 生成、停止与提交；复用各阶段所有者，helper 不提交助手消息。 |
+| `82-generation-coordinator.js` | 协调交互/helper 生成、停止与提交，是主对话结果唯一的提交方；新候选、代拟、重新生成与续写、/trigger 及 Risu 卡片动作共用一个入口外壳，发送与重试保存草稿各自收尾；复用各阶段所有者，helper 不提交助手消息。 |
 | `83-card-bgm-player.js` | 唯一拥有 bgm/ambient 音源、播放状态与面板；设置和列表分别保存 meta/sessions。 |
 | `84-speech.js` | 拥有语音协议、当前显示文本提取、取消及内存音频缓存；不写角色卡或聊天。 |
 | `84-speech-settings.js` | 全局声音嵌入设置标签页，与其他设置同事务保存；角色声音弹窗独立保存覆盖，二者草稿隔离。 |
@@ -108,7 +108,7 @@
 | `86-image-generation.js` | 唯一拥有生图来源、传输、提示词、图片槽及取消提交；按消息候选身份原子保存。 |
 | `90-session-chat-ui.js` | 拥有会话 CRUD、切换与开场初始化；集合失败仅撤销所属改动。 |
 | `91-branch-return.js` | 拥有支线创建、回归预览/提交/撤销；核对幂等边界并原子保存 session。 |
-| `92-theme-ui.js` | 拥有背景、取色、阅读语义色与系统栏外观；生成背景由 86 统一提交。 |
+| `92-theme-ui.js` | 拥有聊天顶栏与状态同步、相册弹窗、背景、取色、阅读语义色、系统栏外观及 `/bg`、`/theme` 命令；生成背景由 86 统一提交。 |
 | `95-chat-io-mobile.js` | 拥有预设导出状态；调用受限原生保存或浏览器下载，不改聊天数据。 |
 | `96-mobile-interactions.js` | 拥有移动导航、侧栏、输入高度与 IME 协作；生图委托 86，无持久化。 |
 | `97-app-about.js` | 拥有版本显示、「关于」弹窗与正式版更新检查；只读公开发布元数据，提醒状态存 localStorage。 |

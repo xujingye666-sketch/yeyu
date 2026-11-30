@@ -1860,6 +1860,97 @@
     text = scanned + text.slice(cursor);
     return { source: text, slots: slots };
   }
+  // The translation placeholders form one format: `__YEYU_KEEP_N__` stands for a protected fragment and
+  // `__YEYU_PART_N__` separates the spans of one request. Models sometimes respace or rehyphenate them,
+  // so a reply is also read in that loose spelling. protectTranslationMarkup is serialized into the regex
+  // Worker by itself and therefore spells the strict form inline; the read-back below is main-thread only.
+  // `kind` and `index` are regex sources, so callers can pass a capture group in place of a number.
+  function translationTokenSource(kind, index, loose) {
+    return loose ? '__\\s*YEYU[ _-]*' + kind + '[ _-]*' + index + '\\s*__' : '__YEYU_' + kind + '_' + index + '__';
+  }
+  function translationPartToken(index) {
+    return translationTokenSource('PART', index);
+  }
+  // The reply must come back with exactly the separators it was given, in order: a missing or
+  // reordered one would make every following span land in the wrong place in the message.
+  function splitTranslationParts(text, count) {
+    var value = String(text == null ? '' : text);
+    if (count <= 1) return [value];
+    function attempt(loose) {
+      var pattern = new RegExp(translationTokenSource('PART', '(\\d+)', loose), loose ? 'gi' : 'g'),
+        parts = [],
+        cursor = 0,
+        match;
+      while ((match = pattern.exec(value))) {
+        parts.push(value.slice(cursor, match.index));
+        cursor = match.index + match[0].length;
+        if (Number(match[1]) !== parts.length) return null;
+      }
+      parts.push(value.slice(cursor));
+      return parts.length === count ? parts : null;
+    }
+    return attempt(false) || attempt(true);
+  }
+  // Protected regions nest: a fragment that a later rule swallowed whole always took its number after
+  // the fragments already protected inside it, so the containing slot is always the higher number.
+  // Restoring from the highest number down therefore puts every container back before the tokens it
+  // contains are looked for. Walking the other way reported those inner tokens as missing, appended
+  // them to the end of the message and left them spelled out literally inside the container.
+  // `missing` reports the slots whose token the reply dropped, in the order they were protected.
+  // The replacer is a function because protected fragments are raw source: $&, $$, $` and $' inside
+  // them must be written back literally instead of being expanded.
+  function translationSlotLiteral(slot) {
+    return function () {
+      return slot.value;
+    };
+  }
+  function restoreTranslationMarkup(value, slots) {
+    var text = String(value || ''),
+      rows = Array.isArray(slots) ? slots : [],
+      missing = [];
+    for (var i = rows.length - 1; i >= 0; i--) {
+      var slot = rows[i],
+        index = Number((/(\d+)/.exec(slot.token) || [])[1]),
+        strict = new RegExp(translationTokenSource('KEEP', index), 'g'),
+        loose = new RegExp(translationTokenSource('KEEP', index, true), 'gi'),
+        literal = translationSlotLiteral(slot);
+      if (strict.test(text)) text = text.replace(strict, literal);
+      else if (loose.test(text)) text = text.replace(loose, literal);
+      else {
+        missing.push(slot);
+        text += (text && !/\n$/.test(text) ? '\n' : '') + slot.value;
+      }
+    }
+    missing.reverse();
+    return { text: text, missing: missing };
+  }
+  // Whatever is written back must contain no placeholder of ours. A reply that moved a token into
+  // another span, invented a separator or dropped one leaves exactly this residue behind, and the
+  // loose spellings are covered because the restore accepts them too.
+  function translationPlaceholderResidue(value, original) {
+    function counts(source) {
+      var result = Object.create(null),
+        pattern = new RegExp(translationTokenSource('(KEEP|PART)', '(\\d+)', true), 'gi'),
+        match;
+      while ((match = pattern.exec(String(source || '')))) {
+        var key = String(match[1]).toUpperCase() + ':' + Number(match[2]);
+        result[key] = (result[key] || 0) + 1;
+      }
+      return result;
+    }
+    var actual = counts(value),
+      allowed = counts(original);
+    return Object.keys(actual).some(function (key) {
+      return actual[key] > (allowed[key] || 0);
+    });
+  }
+  function translationComparableText(value) {
+    return String(value || '')
+      .replace(new RegExp(translationTokenSource('KEEP', '\\d+'), 'g'), '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/https?:\/\/\S+/gi, '')
+      .replace(/\s+/g, '');
+  }
   // Incrementally decode one top-level string field (or first matching key in a list) from a complete or
   // truncated JSON object. Incomplete escapes and trailing high surrogates wait for the next chunk.
   function extractJsonStringField(raw, fieldName) {
@@ -1988,6 +2079,11 @@
   g.YeyuPure = {
     extractJsonStringField: extractJsonStringField,
     protectTranslationMarkup: protectTranslationMarkup,
+    translationPartToken: translationPartToken,
+    splitTranslationParts: splitTranslationParts,
+    restoreTranslationMarkup: restoreTranslationMarkup,
+    translationPlaceholderResidue: translationPlaceholderResidue,
+    translationComparableText: translationComparableText,
     deepMerge: deepMerge,
     estTokens: estTokens,
     trimToTokenBudget: trimToTokenBudget,

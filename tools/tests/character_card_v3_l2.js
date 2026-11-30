@@ -3,22 +3,24 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
 const root = path.resolve(__dirname, '../..');
 const assetsRoot = path.join(root, 'app/src/main/assets');
 const fixture = JSON.parse(fs.readFileSync(path.join(root, 'tools/fixtures/character_card_v3_full.json'), 'utf8'));
+const ONE_PIXEL_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
 let browser;
 let server;
 
 (async () => {
   server = createAssetServer(assetsRoot);
   await listenOnBrowserSafePort(server);
-  const chromium = loadPlaywright().chromium;
-  browser = await chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage();
+  // The app renders the fixture's example.com image; test browsers never reach outside hosts, so serve it locally.
+  await page.route('https://example.com/embedded.webp', route => route.fulfill({contentType: 'image/png', body: ONE_PIXEL_PNG}));
   await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'language', {configurable: true, get: () => 'zh-CN'}));
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page);
   const response = await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, {waitUntil: 'load'});

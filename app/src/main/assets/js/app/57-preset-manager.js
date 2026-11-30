@@ -1299,20 +1299,58 @@ async function createPreset(name, preset) {
   await createOrReplacePreset(name, preset === undefined ? default_preset : preset);
   return true;
 }
+// Like TavernHelper, a write announces no preset change. It waits for a switch queued but not yet running, so it lands
+// on the preset in use once that switch is done and the switch never overwrites it; any write made while a switch is
+// running (not only from its events or the preset scripts it starts) writes the preset in use at that moment, as in
+// SillyTavern. The named copy of the preset in use and an open manager's draft follow the write (DATA_MODEL §2.1.4).
 async function createOrReplacePreset(name, preset) {
   name = String(name);
   preset = preset === undefined ? default_preset : preset;
-  var row = name === 'in_use' ? null : presetNamedRow(name),
-    existing = getPresetNames().includes(name),
-    base = name === 'in_use' ? activeCompletionPresetRaw() : row && row.preset,
-    raw = presetHelperToRaw(preset, base);
-  if (name === 'in_use') {
-    var settings = presetSettingsStore();
-    settings.chatCompletionPresetInUse = raw;
-  } else if (row) row.preset = raw;
-  else presetRows().push({ name: name, preset: raw });
-  await saveData('meta');
-  return !existing;
+  var write = async function () {
+    var settings = presetSettingsStore(),
+      inUse = name === 'in_use',
+      row = inUse ? null : presetNamedRow(name),
+      activeRow = presetNamedRow(String(settings.activeChatCompletionPresetName || '')),
+      existing = getPresetNames().includes(name),
+      base = inUse ? activeCompletionPresetRaw() : row && row.preset,
+      raw = presetHelperToRaw(preset, base),
+      journal = createMutationJournal(),
+      rollbackDraft = null;
+    journal.capture(settings, ['chatCompletionPresetInUse', 'chatCompletionPresetDefaultExtensions'], true);
+    if (activeRow) journal.capture(activeRow, ['preset'], true);
+    if (row) journal.capture(row, ['preset'], true);
+    // The default keeps following version updates while a write changes only its variables, regex and script tree.
+    if (inUse && !completionPresetInUseRaw() && presetDiffersOnlyInExtensions(raw, base))
+      settings.chatCompletionPresetDefaultExtensions = cloneData(raw.extensions || {});
+    else if (inUse) settings.chatCompletionPresetInUse = raw;
+    else if (row) row.preset = raw;
+    else journal.splice(presetRows(), presetRows().length, 0, [{ name: name, preset: raw }]);
+    // The sync writes the named copy and the in-use raw inside the journal, so a failed save undoes it as well.
+    var syncError = null;
+    try {
+      rollbackDraft = completionPresetSyncHostWrite(name);
+    } catch (error) {
+      syncError = error;
+    }
+    journal.seal();
+    try {
+      if (syncError) throw syncError;
+      await saveData('meta');
+    } catch (error) {
+      journal.rollback();
+      if (rollbackDraft) rollbackDraft();
+      throw error;
+    }
+    return !existing;
+  };
+  return _completionPresetRuntimeTransaction ? write() : completionPresetQueueRuntime(write);
+}
+function presetDiffersOnlyInExtensions(raw, base) {
+  var left = Object.assign({}, raw),
+    right = Object.assign({}, base);
+  delete left.extensions;
+  delete right.extensions;
+  return completionPresetDraftValueEqual(left, right);
 }
 async function deletePreset(name) {
   name = String(name);
@@ -1421,25 +1459,10 @@ function presetRequestSettings(route, rawOverride) {
   next._completionPresetRaw = raw;
   return next;
 }
-function presetStageSlice(messages, stages, start, end) {
-  var a = stages.find(function (row) {
-      return row.id === start;
-    }),
-    b = stages.find(function (row) {
-      return row.id === end;
-    }),
-    from = a ? Number(a.messageIndex) || 0 : 0,
-    to = b ? Number(b.messageIndex) || 0 : messages.length;
-  return messages.slice(from, to).map(function (row) {
-    var copy = { role: row.role, content: row.content };
-    if (row.name) copy.name = row.name;
-    if (row.identifier) copy.identifier = row.identifier;
-    if (row._yeyuConversation === true) copy._yeyuConversation = true;
-    if (row._yeyuPresetSupplemental === true) copy._yeyuPresetSupplemental = true;
-    if (row._yeyuPresetPostEverything === true) copy._yeyuPresetPostEverything = true;
-    if (row._yeyuRisuLiteral === true) copy._yeyuRisuLiteral = true;
-    if (row._yeyuGenerationImageKey) copy._yeyuGenerationImageKey = String(row._yeyuGenerationImageKey);
-    return copy;
+// Copies of one prompt section's messages, so this round's assembly never shares a message between two slots.
+function presetSectionRows(sections, id) {
+  return ((sections && sections[id]) || []).map(function (row) {
+    return Object.assign({}, row);
   });
 }
 function presetApplyRole(messages, role) {
@@ -1729,7 +1752,7 @@ function presetUnsupportedFeatures(raw) {
     )
   );
 }
-function presetAssembleMessages(legacy, stages, context) {
+function presetAssembleMessages(sections, context) {
   context = context || {};
   var raw = Object.prototype.hasOwnProperty.call(context, 'completionPresetRaw')
     ? context.completionPresetRaw
@@ -1744,14 +1767,14 @@ function presetAssembleMessages(legacy, stages, context) {
     if (id && !byId.has(id)) byId.set(id, prompt);
   });
   var sources = {
-      worldInfoBefore: presetStageSlice(legacy, stages, 'worldbook-before-char', 'character-card'),
+      worldInfoBefore: presetSectionRows(sections, 'worldInfoBefore'),
       personaDescription: context.personaDescription ? [{ role: 'system', content: context.personaDescription }] : [],
       charDescription: context.charDescription ? [{ role: 'system', content: context.charDescription }] : [],
       charPersonality: context.charPersonality ? [{ role: 'system', content: context.charPersonality }] : [],
       scenario: context.scenario ? [{ role: 'system', content: context.scenario }] : [],
-      worldInfoAfter: presetStageSlice(legacy, stages, 'worldbook-after-char', 'examples'),
-      dialogueExamples: presetStageSlice(legacy, stages, 'examples', 'token-budget'),
-      chatHistory: presetStageSlice(legacy, stages, 'memory', 'memory-tail'),
+      worldInfoAfter: presetSectionRows(sections, 'worldInfoAfter'),
+      dialogueExamples: presetSectionRows(sections, 'dialogueExamples'),
+      chatHistory: presetSectionRows(sections, 'chatHistory'),
     },
     relative = [],
     inChat = [],
@@ -1777,30 +1800,14 @@ function presetAssembleMessages(legacy, stages, context) {
         presetPromptTriggered(prompt, context.mode)
       );
     }),
-    prePostHistory = presetStageSlice(legacy, stages, 'memory-tail', 'post-history'),
-    postHistoryTail = presetStageSlice(legacy, stages, 'post-history', 'cache-commit'),
-    postHistorySupplementals = postHistoryTail.filter(function (row) {
-      return row && row._yeyuPresetSupplemental === true;
-    }),
-    postEverything = postHistoryTail.filter(function (row) {
-      return row && row._yeyuPresetPostEverything === true;
-    }),
+    // Memory, story direction and style audit go just before the post-history slot, or last when it sends nothing.
+    historyTail = presetSectionRows(sections, 'historyTail'),
+    postEverything = presetSectionRows(sections, 'postEverything'),
     continuation = null;
   if (context.mode === 'continue') {
-    var continuationIndex = -1;
-    for (var i = postHistoryTail.length - 1; i >= 0; i--) {
-      if (
-        postHistoryTail[i]._yeyuPresetSupplemental !== true &&
-        postHistoryTail[i]._yeyuPresetPostEverything !== true &&
-        postHistoryTail[i].role === 'assistant' &&
-        String(postHistoryTail[i].content || '').trim()
-      ) {
-        continuationIndex = i;
-        break;
-      }
-    }
-    if (continuationIndex >= 0)
-      continuation = presetHistoryNames([postHistoryTail.splice(continuationIndex, 1)[0]], raw, context)[0];
+    var target = presetSectionRows(sections, 'continuation')[0];
+    if (target && target.role === 'assistant' && String(target.content || '').trim())
+      continuation = presetHistoryNames([target], raw, context)[0];
   }
   function rowsForPrompt(prompt, orderItem) {
     var id = String((prompt && prompt.identifier) || ''),
@@ -1897,15 +1904,14 @@ function presetAssembleMessages(legacy, stages, context) {
     if (!active && !disabledMain) return;
     rows = rowsForPrompt(prompt, orderItem);
     if (!rows.length) return;
-    if (id === 'jailbreak' && (prePostHistory.length || postHistorySupplementals.length)) {
-      relative.push.apply(relative, prePostHistory.concat(postHistorySupplementals));
-      prePostHistory = [];
-      postHistorySupplementals = [];
+    if (id === 'jailbreak' && historyTail.length) {
+      relative.push.apply(relative, historyTail);
+      historyTail = [];
     }
     layers.push({ id: id, name: String(prompt.name || id), count: rows.length, order: index });
     if (!presetPromptInChat(prompt)) relative.push.apply(relative, rows);
   });
-  relative.push.apply(relative, prePostHistory.concat(postHistorySupplementals));
+  relative.push.apply(relative, historyTail);
   // Risu tail lore follows every ordered preset slot, retaining its own roles and prefill order.
   relative.push.apply(relative, postEverything);
   if (chatMarkerActive && context.mode === 'continue' && continuation) {
@@ -1925,6 +1931,12 @@ function presetAssembleMessages(legacy, stages, context) {
 }
 
 var YEYU_DEFAULT_PRESET_NAME = '夜欲默认';
+// A new prompt entry waits outside the list until saved, and never outlives its editor.
+registerModalClose('prompt-entry-modal', {
+  onClose: function () {
+    _completionPresetPromptPending = null;
+  },
+});
 var _completionPresetDraftRows = null,
   _completionPresetDraftActive = '',
   _completionPresetPromptIndex = -1,

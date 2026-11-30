@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
-const {loadPlaywright, listenOnBrowserSafePort, resolveEdgeExecutable} = require('./source');
+const {loadPlaywright, listenOnBrowserSafePort} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 const {createViewportReadingHelpers} = require('./helpers/viewport');
@@ -52,7 +52,7 @@ function serve(req, res) {
   const server = http.createServer(serve);
   await listenOnBrowserSafePort(server);
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  const browser = await loadPlaywright().chromium.launch();
   try {
     const page = await browser.newPage({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
     page.setDefaultTimeout(120000);

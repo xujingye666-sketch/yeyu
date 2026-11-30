@@ -5,7 +5,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const { createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable } = require('./source');
+const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
 const { capturePageDiagnostics } = require('./helpers/page-diagnostics');
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -18,7 +18,7 @@ let server;
 (async () => {
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({ executablePath: resolveEdgeExecutable(), headless: true });
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   const { pageErrors } = capturePageDiagnostics(page, { captureConsole: false });
   const url = `http://127.0.0.1:${server.address().port}/index.html`;
@@ -170,6 +170,40 @@ let server;
     }
   });
   assert.deepStrictEqual(structured, [null, 16384], '整理输出上限为 0 时请求不得带 max_tokens，正数时必须按该值发送');
+
+  // The settings page takes every default from defaults(): a missing value shows it, and the
+  // parameter page's reset restores it. Rows that show the stored value as is stay out of the missing case.
+  const registry = await page.evaluate(() => {
+    const storedAsIs = ['s-embedding-model', 's-show-thinking', 's-inner-os'];
+    const shown = settings => {
+      D = defaults();
+      D.settings = settings;
+      ensureProviderSettings(D.settings);
+      renderSettingsForm();
+      const values = {};
+      SETTINGS_PAGE_FIELDS.forEach(row => {
+        if (row.key && row.kind !== 'prompt') values[row.id] = $(row.id).type === 'checkbox' ? $(row.id).checked : $(row.id).value;
+      });
+      return values;
+    };
+    const shipped = shown(defaults().settings);
+    const missing = defaults().settings;
+    SETTINGS_PAGE_FIELDS.forEach(row => { if (row.key && !storedAsIs.includes(row.id)) delete missing[row.key]; });
+    const absent = shown(missing);
+    storedAsIs.forEach(id => { delete absent[id]; });
+    SETTINGS_PAGE_FIELDS.forEach(row => { if (row.parameter) $(row.id).value = '7'; });
+    resetParameterSettings();
+    const reset = {};
+    SETTINGS_PAGE_FIELDS.forEach(row => { if (row.parameter) reset[row.id] = $(row.id).value; });
+    const parameterShipped = {};
+    Object.keys(reset).forEach(id => { parameterShipped[id] = shipped[id]; });
+    const absentFromDefaults = SETTINGS_PAGE_FIELDS.filter(row => row.key && row.kind !== 'prompt' && !(row.key in defaults().settings)).map(row => row.key);
+    return {shipped, absent, reset, parameterShipped, absentFromDefaults};
+  });
+  Object.keys(registry.absent).forEach(id => assert.strictEqual(registry.absent[id], registry.shipped[id], id + ' 缺键时须显示 defaults() 的值'));
+  assert.deepStrictEqual(registry.reset, registry.parameterShipped, '恢复参数页默认值须回到 defaults()');
+  assert.deepStrictEqual(registry.absentFromDefaults, ['autoContinueOnTruncation'], '只有截断补写开关不在 defaults() 里，缺键按关闭');
+  assert.strictEqual(registry.shipped['s-auto-continue-truncation'], false);
 
   assert.deepStrictEqual(pageErrors, [], '真实页面不得出现脚本错误');
   console.log(JSON.stringify({

@@ -186,21 +186,25 @@ function risuDependencyReport(char) {
   });
   return { version: 2, ecosystem: 'risu', items: items, counts: counts, mode: 'full' };
 }
+// `options.transactionState` is the macro state of a running Risu transaction. The new state then reads and writes
+// that transaction's variables in place, so its writes are committed or dropped with the transaction and never
+// committed on their own.
 function createRisuMacroState(char, session, options) {
   options = options || {};
-  var saved = (session && session.risu) || {};
+  var saved = (session && session.risu) || {},
+    owner = options.transactionState;
   return {
     ecosystem: 'risu',
     character: char,
     session: session,
     runtimeSession: session,
-    commit: options.commit === true,
+    commit: options.commit === true && !owner,
     random: options.random || Math.random,
     messages: (session && session.msgs) || [],
-    vars: Object.assign(Object.create(null), saved.scriptstate || {}),
-    globalVars: Object.assign(Object.create(null), saved.globalVariables || {}),
-    changedVars: new Set(),
-    changedGlobals: new Set(),
+    vars: owner ? owner.vars : Object.assign(Object.create(null), saved.scriptstate || {}),
+    globalVars: owner ? owner.globalVars : Object.assign(Object.create(null), saved.globalVariables || {}),
+    changedVars: owner ? owner.changedVars : new Set(),
+    changedGlobals: owner ? owner.changedGlobals : new Set(),
     diagnostics: [],
     triggerId: session && _risuTriggerIds.get(session) ? _risuTriggerIds.get(session).value : undefined,
   };
@@ -309,7 +313,6 @@ function createRisuCBSContext(char, session, options) {
       return !message.opening;
     }),
     position = risuCBSPosition(char, session, options),
-    defaults = risuDefaultVariables(char),
     runtimeSettings = D.settings,
     runtimeRoute = resolveApiRoute('chat'),
     runtimeModel = runtimeRoute.model,
@@ -375,31 +378,6 @@ function createRisuCBSContext(char, session, options) {
       historyEffectStart: options.historyEffectStart,
       trackHistory: options.trackHistory === true,
       strict: options.strict === true,
-      getChatVar: function (key) {
-        var value = state.vars['$' + key];
-        return value == null ? (own.call(defaults, key) ? defaults[key] : 'null') : String(value);
-      },
-      setChatVar: function (key, value) {
-        state.vars['$' + key] = String(value);
-        state.changedVars.add('$' + key);
-      },
-      getGlobalVar: function (key) {
-        return own.call(state.globalVars, key) ? String(state.globalVars[key]) : 'null';
-      },
-      setGlobalVar: function (key, value) {
-        state.globalVars[key] = String(value);
-        state.changedGlobals.add(key);
-      },
-      onError: function (error) {
-        if (
-          options.effect &&
-          /^(?:command|v2Command)$/.test(options.effect.type) &&
-          error.code === 'UNKNOWN_MACRO' &&
-          /^\{\{(?:pipe|slot)\}\}$/.test(error.macro)
-        )
-          return;
-        state.diagnostics.push(error);
-      },
     };
   if (runtimeModel !== undefined) {
     context.metadata.modelshortname = String(runtimeModel);

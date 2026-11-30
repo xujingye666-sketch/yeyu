@@ -2,14 +2,14 @@
 'use strict';
 const assert = require('assert');
 const path = require('path');
-const { createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable } = require('./source');
+const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
 const { capturePageDiagnostics } = require('./helpers/page-diagnostics');
 
 const {waitForAppReady} = require('./helpers/app-ready');
 (async () => {
   const server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
   const port = await listenOnBrowserSafePort(server);
-  const browser = await loadPlaywright().chromium.launch({ headless: true, executablePath: resolveEdgeExecutable() });
+  const browser = await loadPlaywright().chromium.launch();
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await context.route('https://**', (r) =>

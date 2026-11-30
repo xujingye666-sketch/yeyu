@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('../source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('../source');
 const {waitForAppReady} = require('./app-ready');
 const {pageAssertSource} = require('./page-assert');
 
@@ -12,6 +12,7 @@ const assets = path.resolve(__dirname, '../../../app/src/main/assets');
 //   body(steps, type)  a streaming Response delivering bytes, {delay: ms}, a function to run, or an Error that
 //                breaks the stream; the provider points at a placeholder API
 //   chunk(text)  one SSE content delta;  sse(value)  one SSE data event
+//   mainChatOptions(overrides)  options for a main-chat read with a fresh card token relay
 //   reset({visible})  a fresh library with character c1 and session s1 ending in the user message "请继续"
 //                     (seq 1); visible puts the conversation on screen, otherwise another character is current
 const streamHarness = `
@@ -36,6 +37,12 @@ const streamHarness = `
     }), {headers: {'content-type': type}});
   };
   const chunk = text => sse({choices: [{delta: {content: text}}]});
+  // A main-chat read hands its result back and forwards text through a relay, as the coordinator does.
+  const mainChatOptions = (overrides) => ({
+    deferCommit: true,
+    tokenRelay: cardFrontendStreamTokenRelay(100),
+    ...overrides,
+  });
   const storedDrafts = async () => (await YeyuRepository.loadStreamDrafts(sanitizeStoredStreamDraft)).drafts;
   const failure = work => work().then(() => null, error => error);
   const setOnline = online => Object.defineProperty(navigator, 'onLine', {configurable: true, get: () => online});
@@ -75,7 +82,7 @@ async function openStreamPage() {
   };
   try {
     const port = await listenOnBrowserSafePort(server);
-    browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+    browser = await loadPlaywright().chromium.launch();
     page = await browser.newPage();
     await page.addInitScript(pageAssertSource);
     await page.goto(`http://127.0.0.1:${port}/index.html`, {waitUntil: 'load'});

@@ -15,7 +15,7 @@ runStreamPage(async scenario => {
     const realFetch = window.fetch;
     window.fetch = async () => { modelFetches++; throw new Error('不应发出请求'); };
     D.settings.providers[0].model = '';
-    await assert.rejects(callDeepSeek([{role: 'user', content: 'hi'}], null, {route: 'chat'}), /选择模型/);
+    await assert.rejects(callDeepSeek([{role: 'user', content: 'hi'}], null, mainChatOptions({route: 'chat'})), /选择模型/);
     assert.strictEqual(modelFetches, 0, '未选模型时不得发出请求');
     window.fetch = realFetch;
     D.settings.providers[0].model = 'test-model';
@@ -150,7 +150,7 @@ runStreamPage(async scenario => {
         return body([chunk('第 4 次成功'), done]);
       };
       setGenerationState('preparing');
-      const res = await requestGenerationWithRetry([{role: 'user', content: 'hi'}], target, {route: 'chat', deferCommit: true});
+      const res = await requestGenerationWithRetry([{role: 'user', content: 'hi'}], target, mainChatOptions({route: 'chat'}));
       assert.strictEqual(attempts, 4, '应允许首次 + 3 次重试');
       assert.strictEqual(res.content, '第 4 次成功');
       assert.ok(timestamps[2] - timestamps[1] >= timestamps[1] - timestamps[0] - 10, '重试间隔应递增');
@@ -163,7 +163,7 @@ runStreamPage(async scenario => {
       };
       setGenerationState('preparing');
       await assert.rejects(
-        () => requestGenerationWithRetry([{role: 'user', content: 'hi'}], target, {route: 'chat', deferCommit: true}),
+        () => requestGenerationWithRetry([{role: 'user', content: 'hi'}], target, mainChatOptions({route: 'chat'})),
         /too many requests/
       );
       assert.strictEqual(failAttempts, 4, '耗尽 3 次重试共发 4 次请求并保留原错误');
@@ -178,7 +178,7 @@ runStreamPage(async scenario => {
       };
       setGenerationState('preparing');
       await assert.rejects(
-        () => requestGenerationWithRetry([{role: 'user', content: 'hi'}], target, {route: 'chat', deferCommit: true}),
+        () => requestGenerationWithRetry([{role: 'user', content: 'hi'}], target, mainChatOptions({route: 'chat'})),
         /已取消/
       );
       assert.strictEqual(stopAttempts, 1, '退避等待期间点停止不得继续重发');
@@ -209,7 +209,7 @@ runStreamPage(async scenario => {
       return body([chunk('正常回包'), done]);
     };
     setGenerationState('preparing');
-    await callDeepSeek(markedInput, target, {route: 'chat', deferCommit: true});
+    await callDeepSeek(markedInput, target, mainChatOptions({route: 'chat'}));
     assert.strictEqual(JSON.stringify(markedInput), originalSnapshot, '不得修改原始消息副本');
     assert.strictEqual(captured.tools, undefined, '开关关闭时不得发送 tools');
     assert.ok(!JSON.stringify(captured.messages).includes(begin) && !JSON.stringify(captured.messages).includes(end),
@@ -232,7 +232,7 @@ runStreamPage(async scenario => {
           : body([chunk('ok'), done]);
       };
       setGenerationState('preparing');
-      await callDeepSeek(markedInput, target, {route: 'chat', deferCommit: true});
+      await callDeepSeek(markedInput, target, mainChatOptions({route: 'chat'}));
       const markedBody = sentBodies[0];
       assert.ok(!JSON.stringify(markedBody).includes(begin) && !JSON.stringify(markedBody).includes(end),
         protocol + ' 开启藏上下文时边界标记同样不得发给模型');
@@ -253,7 +253,7 @@ runStreamPage(async scenario => {
         {role: 'user', content: '最新真实发言'},
       ];
       setGenerationState('preparing');
-      await callDeepSeek(unmarkedInput, target, {route: 'chat', deferCommit: true});
+      await callDeepSeek(unmarkedInput, target, mainChatOptions({route: 'chat'}));
       const unmarkedBody = sentBodies[1];
       const unmarkedTool = protocol === 'gemini'
         ? unmarkedBody.tools[0].functionDeclarations[0]
@@ -295,7 +295,7 @@ runStreamPage(async scenario => {
         }), {headers: {'content-type': 'application/json'}});
       };
       setGenerationState('preparing');
-      const result = await callDeepSeek([{role: 'user', content: '写一段'}], target, {route: 'chat', deferCommit: true});
+      const result = await callDeepSeek([{role: 'user', content: '写一段'}], target, mainChatOptions({route: 'chat'}));
       assert.strictEqual(sentBody.tool_choice, 'auto');
       assert.strictEqual(result.content, streamOutput ? '流式\\n"正文"中文' : '非流式正文');
       assert.strictEqual(result.finishReason, 'stop', '输出通道 tool_calls 结束应映射为 stop');
@@ -330,7 +330,7 @@ runStreamPage(async scenario => {
         ]);
       };
       setGenerationState('preparing');
-      const result = await callDeepSeek([{role: 'user', content: '写一段'}], target, {route: 'chat', deferCommit: true});
+      const result = await callDeepSeek([{role: 'user', content: '写一段'}], target, mainChatOptions({route: 'chat'}));
       assert.strictEqual(sentBody.toolConfig, undefined, '不得下发 allowedFunctionNames 屏蔽其他工具');
       const expected = {
         'stream-partial': '分块还原正文',
@@ -366,7 +366,7 @@ runStreamPage(async scenario => {
         {role: 'user', content: '上一轮问题'},
         {role: 'assistant', content: '上一轮回答'},
         {role: 'user', content: '本轮最新请求'},
-      ], target, {route: 'chat', deferCommit: true});
+      ], target, mainChatOptions({route: 'chat'}));
       assert.strictEqual(result.content, '双开成功', protocol);
       if (protocol === 'gemini') {
         const names = sentBody.tools[0].functionDeclarations.map(d => d.name);
@@ -401,7 +401,7 @@ runStreamPage(async scenario => {
       const result = await callDeepSeek([
         {role: 'system', content: '设定资料'},
         {role: 'user', content: '开始'},
-      ], target, {route: 'chat', deferCommit: true});
+      ], target, mainChatOptions({route: 'chat'}));
       assert.strictEqual(result.content, streamOutput ? '误调资料工具也要还原' : '非流式误调保底');
     }
 
@@ -470,7 +470,7 @@ runStreamPage(async scenario => {
           : body([sse({choices: [{delta: {tool_calls: [{index: 0, id: 'c1', type: 'function', function: {name: 'deliver_reply', arguments: '{"content":"ok"}'}}]}, finish_reason: 'tool_calls'}]}), done]);
       };
       setGenerationState('preparing');
-      await callDeepSeek(longInput, target, {route: 'chat', deferCommit: true});
+      await callDeepSeek(longInput, target, mainChatOptions({route: 'chat'}));
       if (protocol === 'openai') {
         const ctxTools = sentBody.tools.filter(t => t.function.name.startsWith('wave_context_reference'));
         assert.ok(ctxTools.length > 10, '3万字长资料在 OpenAI 应拆成多个工具: ' + ctxTools.length);

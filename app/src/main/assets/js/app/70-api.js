@@ -8,10 +8,10 @@ function applyThinkingForRoute(body, route, options) {
   if (effort === 'xhigh') effort = 'max';
   if (!['off', 'auto', 'low', 'medium', 'high', 'max'].includes(effort)) effort = 'auto';
   if (route && route.protocol === 'grok-subscription') return applyGrokThinking(body, effort, options);
+  var nativeProtocol = route && providerProtocolIsNative(route.protocol);
   if (
     options.disableThinking === true &&
-    route &&
-    (route.protocol === 'anthropic' || route.protocol === 'gemini') &&
+    nativeProtocol &&
     nativeProviderMinimumThinking(route.protocol, body.model || route.model)
   ) {
     clearOptionalSamplingParameters(body);
@@ -25,18 +25,13 @@ function applyThinkingForRoute(body, route, options) {
   // 所有方言都被拒时请求必须失败，不能删掉参数后无声退回供应商默认模式。
   // Native structured output supports thinking; only explicit off disables it there.
   // Some native models cannot turn thinking off, so the OpenAI JSON workaround must stay protocol-local.
-  if (
-    (options.structured && !(route && (route.protocol === 'anthropic' || route.protocol === 'gemini'))) ||
-    options.disableThinking === true ||
-    effort === 'off'
-  ) {
+  if ((options.structured && !nativeProtocol) || options.disableThinking === true || effort === 'off') {
     applyNonThinkingSamplingParameters(body, s);
     setProviderThinkingMode(body, 'disabled');
     return applyDisabledThinkingDialect(body, route);
   }
   clearOptionalSamplingParameters(body);
-  if (route && (route.protocol === 'anthropic' || route.protocol === 'gemini'))
-    setProviderThinkingMode(body, effort === 'auto' ? 'auto' : 'enabled');
+  if (nativeProtocol) setProviderThinkingMode(body, effort === 'auto' ? 'auto' : 'enabled');
   if (effort !== 'auto') {
     body.thinking = { type: 'enabled' };
     body.reasoning_effort = effort;
@@ -149,28 +144,16 @@ async function readTransientCompletionResponse(resp, options) {
         ended = true;
         break;
       }
-      var json = event.data;
-      if (!json) continue;
-      if (json.error) {
-        var providerError = new Error(providerErrorText(json) || '供应商在回复途中返回错误');
-        providerError.interruptionReason = json.interruptionReason || 'provider_error';
-        providerError.responseText = JSON.stringify(json.error);
-        throw providerError;
-      }
-      if (json.usage) usage = json.usage;
-      var choice = (json.choices && json.choices[0]) || {},
-        delta = choice.delta || {};
-      if (delta.refusal) refused = true;
-      if (choice.finish_reason) finishReason = choice.finish_reason;
+      if (!event.data) continue;
+      var frame = completionStreamFrame(event.data);
+      if (frame.error) throw frame.error;
+      if (frame.usage) usage = frame.usage;
+      if (frame.refused || String(frame.finishReason || '').toLowerCase() === 'refusal') refused = true;
+      if (frame.finishReason) finishReason = frame.finishReason;
       if (refused) finishReason = 'refusal';
-      content += clean(completionContentPart(delta.content, false) || '');
-      reasoning += clean(
-        completionContentPart(delta.reasoning_content, true) ||
-          completionContentPart(delta.reasoning, true) ||
-          completionContentPart(delta.thinking, true) ||
-          ''
-      );
-      reasoningSignature += completionReasoningSignature(delta);
+      content += clean(frame.content);
+      reasoning += clean(frame.reasoning);
+      reasoningSignature += completionReasoningSignature(frame.delta);
     }
     reportProgress({ content: content, reasoning: reasoning, usage: usage, finishReason: finishReason });
   }
@@ -848,7 +831,7 @@ function prepareCompletionPrompt(messages, target, options, route, s) {
       !useToolOutputChannel &&
       mainChatRequest &&
       ['new', 'regenerate', 'swipe'].includes(generationMode) &&
-      (!(route.protocol === 'anthropic' || route.protocol === 'gemini') ||
+      (!providerProtocolIsNative(route.protocol) ||
         (function () {
           var thinkingBody = {};
           applyThinkingForRoute(thinkingBody, route, Object.assign({}, options, { settings: s }));
@@ -896,7 +879,7 @@ function completionWirePreview(messages, target, route, settings, options) {
   applyThinkingForRoute(body, route, Object.assign({}, options || {}, { settings: settings }));
   var rows = body.messages,
     wire = body;
-  if (route.protocol === 'anthropic' || route.protocol === 'gemini') {
+  if (providerProtocolIsNative(route.protocol)) {
     wire = nativeProviderRequest(route, body).body;
     if (route.protocol === 'anthropic') {
       rows = (wire.system ? [{ role: 'system', content: wire.system }] : []).concat(wire.messages);
@@ -911,8 +894,13 @@ function completionWirePreview(messages, target, route, settings, options) {
   return wire.tools?.length ? rows.concat({ role: 'tools', content: JSON.stringify(wire.tools) }) : rows;
 }
 
+// A transient request returns its result to the caller. Every other request is a main-chat reply read by
+// streamResponse and committed by its caller (deferCommit), the generation coordinator in the app; a call
+// asking for neither has nobody to commit it and fails before sending.
 async function callDeepSeek(messages, target, options) {
   options = options || {};
+  if (options.transient !== true && options.deferCommit !== true)
+    throw new Error('主对话请求须由调用方提交：请传 transient 或 deferCommit');
   var transient = options.transient === true,
     output = options.output || options.structuredOutput || null;
   var contentValid = function (content) {
@@ -966,7 +954,7 @@ async function callDeepSeek(messages, target, options) {
 
   if (navigator.onLine === false) {
     var offlineError = new Error('网络未连接，请检查网络后重试');
-    offlineError.interruptionReason = 'network_offline';
+    markGenerationInterruption(offlineError, 'network_offline');
     throw offlineError;
   }
   var requestController;
@@ -1015,7 +1003,7 @@ async function callDeepSeek(messages, target, options) {
   function makeFirstOutputTimeoutError() {
     var seconds = Math.max(1, Math.round(firstOutputTimeoutMs / 1000)),
       timeoutError = new Error('Gemini 超过 ' + seconds + ' 秒未返回任何数据，已超时');
-    timeoutError.interruptionReason = 'first_output_timeout';
+    markGenerationInterruption(timeoutError, 'first_output_timeout');
     return timeoutError;
   }
   try {
@@ -1060,7 +1048,7 @@ async function callDeepSeek(messages, target, options) {
       );
       if (maxTokens > 0) body.max_tokens = Math.min(393216, maxTokens);
       applyThinkingForRoute(body, route, Object.assign({}, options, { settings: s }));
-      if (route.protocol === 'anthropic' || route.protocol === 'gemini') body.__yeyuPromptNames = preparedPrompt.names;
+      if (providerProtocolIsNative(route.protocol)) body.__yeyuPromptNames = preparedPrompt.names;
       Object.keys(
         options.requestBodyPatch && typeof options.requestBodyPatch === 'object' ? options.requestBodyPatch : {}
       ).forEach(function (key) {
@@ -1094,7 +1082,7 @@ async function callDeepSeek(messages, target, options) {
         if (e && (e.name === 'AbortError' || requestController.signal.aborted)) throw new Error('已取消');
         if (e && e.status) {
           var providerError = new Error(providerHttpErrorText(e.status, e.message));
-          providerError.interruptionReason = 'provider_error';
+          markGenerationInterruption(providerError, 'provider_error');
           providerError.status = e.status;
           providerError.responseText = e.responseText || '';
           throw providerError;
@@ -1102,7 +1090,10 @@ async function callDeepSeek(messages, target, options) {
         var networkError = new Error(
           navigator.onLine === false ? '网络连接已断开' : '网络请求失败：' + ((e && e.message) || '连接异常')
         );
-        networkError.interruptionReason = navigator.onLine === false ? 'network_offline' : 'network_interrupted';
+        markGenerationInterruption(
+          networkError,
+          navigator.onLine === false ? 'network_offline' : 'network_interrupted'
+        );
         throw networkError;
       }
       if (!transient) break;

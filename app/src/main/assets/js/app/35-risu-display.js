@@ -102,7 +102,7 @@ async function risuDisplayAssetContext(char) {
   // object replacement, and status changes only affect the later display URL
   // pass and must not flash the unprocessed message by clearing that cache.
   if (cached && cached.logicalSignature !== logicalSignature && typeof _risuDisplayCache !== 'undefined')
-    _risuDisplayCache = new WeakMap();
+    risuDropDisplayCache();
   var previousAliases = cached && cached.value ? cached.value.logicalAssetAliases || [] : [],
     record = {
       signature: signature,
@@ -254,18 +254,28 @@ function risuDeferredCBSAssetContext(context) {
     risuLogoUrl: context && context.risuLogoUrl,
   };
 }
-// Asset macros become media when a message is displayed; as text they are neither read nor searched.
+// Asset macros become media when a message is displayed; as text they are neither read nor searched. Asset names
+// match in any case and their macro may span lines, while an inlay token is upstream's inlayTokenRegex: a lowercase
+// name and an id on one line. One pattern holds both so the leftmost macro still wins where they overlap; the asset
+// names are spelled caseless because a regex flag would apply to the inlay names too.
+var RISU_HAS_INLAY_TOKEN = new RegExp(RISU_INLAY_TOKEN_PATTERN.source);
+var RISU_STRIPPED_MACRO_PATTERN = new RegExp(
+  '\\{\\{(?:' +
+    'raw|path|img|image|video|audio|bgm|bg|emotion|asset|video-img|source'.replace(/[a-z]/g, function (letter) {
+      return '[' + letter + letter.toUpperCase() + ']';
+    }) +
+    ')::[\\s\\S]*?\\}\\}|' +
+    RISU_INLAY_TOKEN_PATTERN.source,
+  'g'
+);
 function risuStripAssetMacros(value) {
-  return String(value == null ? '' : value).replace(
-    /\{\{(?:raw|path|img|image|video|audio|bgm|bg|emotion|asset|video-img|source|inlay|inlayed|inlayeddata)::[\s\S]*?\}\}/gi,
-    ''
-  );
+  return String(value == null ? '' : value).replace(RISU_STRIPPED_MACRO_PATTERN, '');
 }
 function risuAdoptDisplayContextOwner(char) {
   var nextOwner = char && isRisuCharacter(char) ? char : null;
   if (_risuDisplayContextOwner && _risuDisplayContextOwner !== nextOwner) {
     _risuDisplayContexts.delete(_risuDisplayContextOwner);
-    if (typeof _risuDisplayCache !== 'undefined') _risuDisplayCache = new WeakMap();
+    if (typeof _risuDisplayCache !== 'undefined') risuDropDisplayCache();
   }
   _risuDisplayContextOwner = nextOwner;
   return nextOwner;
@@ -431,15 +441,11 @@ function risuImageInlayToken(kind, item, field) {
   if (!item) return '';
   return '{{inlayed::' + risuImageInlayId(kind, item, field || 'avatar_image') + '}}';
 }
-// 文本里引用的 inlay id（{{inlay::}}、{{inlayed::}}、{{inlayeddata::}}），按出现顺序去重。
+// Collect referenced inlay IDs in their first occurrence order.
 function risuReferencedInlayIds(value) {
-  var ids = [];
-  String(value == null ? '' : value).replace(/\{\{(?:inlay|inlayed|inlayeddata)::(.+?)\}\}/gims, function (_, id) {
-    id = String(id).trim();
-    if (ids.indexOf(id) < 0) ids.push(id);
-    return '';
-  });
-  return ids;
+  var ids = new Set();
+  for (var match of String(value == null ? '' : value).matchAll(RISU_INLAY_TOKEN_PATTERN)) ids.add(match[2].trim());
+  return Array.from(ids);
 }
 // 角色/人格头像 inlay，加上会话 session.risu.inlays（缺省为当前会话）与 staged（事务里尚未提交的出图）。
 // 给了 ids 时只读入其中的会话 inlay，免得每次显示都把整个会话的图片读成 Blob。
@@ -483,20 +489,20 @@ async function risuImageInlayContext(char, session, staged, ids, isCurrent, disp
 }
 function risuResolveInlayMacros(value, context) {
   var occurrences = Object.create(null);
-  return String(value == null ? '' : value).replace(
-    /\{\{(?:inlay|inlayed|inlayeddata)::(.+?)\}\}/gims,
-    function (_, id) {
-      id = String(id).trim();
-      var entry = context && context.inlayMap && context.inlayMap[id],
-        occurrence = occurrences[id] || 0;
-      occurrences[id] = occurrence + 1;
-      if (!entry || !entry.url) return RichDisplay.missingImage(id).outerHTML;
-      var html = risuMediaElement('image', entry);
-      return entry.generated
-        ? html.replace('<img ', '<img data-generated-image="' + escAttr(id) + '" data-risu-inlay-occurrence="' + occurrence + '" ')
-        : html;
-    }
-  );
+  return String(value == null ? '' : value).replace(RISU_INLAY_TOKEN_PATTERN, function (_all, _type, id) {
+    id = id.trim();
+    var entry = context && context.inlayMap && context.inlayMap[id],
+      occurrence = occurrences[id] || 0;
+    occurrences[id] = occurrence + 1;
+    if (!entry || !entry.url) return RichDisplay.missingImage(id).outerHTML;
+    var html = risuMediaElement('image', entry);
+    return entry.generated
+      ? html.replace(
+          '<img ',
+          '<img data-generated-image="' + escAttr(id) + '" data-risu-inlay-occurrence="' + occurrence + '" '
+        )
+      : html;
+  });
 }
 function risuCardDisplayOptions(char) {
   var card = char ? risuCardSources(char).card || {} : {};
@@ -632,9 +638,8 @@ function risuNeedsIsolatedDisplay(value) {
       value
     ) ||
     /\{\{ImgGen=/i.test(value) ||
-    /\{\{(?:raw|path|source|img|image|video|audio|bgm|bg|emotion|asset|video-img|inlay|inlayed|inlayeddata)::/i.test(
-      value
-    )
+    /\{\{(?:raw|path|source|img|image|video|audio|bgm|bg|emotion|asset|video-img)::/i.test(value) ||
+    RISU_HAS_INLAY_TOKEN.test(value)
   );
 }
 // options.imgGenPending：这条消息的卡片出图正在进行（见 33 号 risuInlayScreenPending）。
@@ -1324,9 +1329,20 @@ function risuPrepareFrameHtml(source, role) {
 function risuResizeFrame(frame) {
   if (!frame || !frame.contentDocument || frame.classList.contains('risu-background-frame')) return;
   var doc = frame.contentDocument,
-    root = doc.getElementById('risu-root'),
-    bounds = root && root.getBoundingClientRect(),
-    height = Math.ceil(Math.max(1, bounds ? bounds.top + root.scrollHeight : 0, bounds ? bounds.bottom : 0)),
+    view = doc.defaultView,
+    root = doc.getElementById('risu-root');
+  // The frame is as tall as its document, so the document has nothing to scroll; focus or a script can still leave
+  // it scrolled while the frame is briefly shorter than its content. That offset is dropped, and the bounds are
+  // read in document coordinates, so the height never shrinks by it.
+  var offset = view ? view.scrollY : 0;
+  if (offset) {
+    view.scrollTo({ left: view.scrollX, top: 0, behavior: 'instant' });
+    offset = view.scrollY;
+  }
+  var bounds = root && root.getBoundingClientRect(),
+    height = Math.ceil(
+      Math.max(1, bounds ? offset + bounds.top + root.scrollHeight : 0, bounds ? offset + bounds.bottom : 0)
+    ),
     oldHeight = frame.clientHeight;
   if (height === oldHeight) return;
   var chat = document.getElementById('chat-messages'),
@@ -1428,9 +1444,10 @@ function risuInlayDeleteTargetCurrent(target) {
     risuDisplayScriptState(target.char, target.session, false) === target.displayState;
 }
 function risuInlayTokenSpans(text, id) {
-  var spans = [], pattern = /\{\{(?:inlay|inlayed|inlayeddata)::(.+?)\}\}/gims, match;
-  while ((match = pattern.exec(text)))
-    if (String(match[1]).trim() === id) spans.push({ start: match.index, end: pattern.lastIndex });
+  var spans = [];
+  for (var match of String(text).matchAll(RISU_INLAY_TOKEN_PATTERN)) {
+    if (match[2].trim() === id) spans.push({ start: match.index, end: match.index + match[0].length });
+  }
   return spans;
 }
 function risuInlaySourceSpan(before, displayed, chosen, id) {
@@ -1535,7 +1552,7 @@ async function deleteRisuInlayImage(target) {
       }
       message.edited = true;
       syncMvuMessageActiveSwipe(message);
-      if (Number(message.seq)) rollbackMemoryDependencies(char.id, session, Number(message.seq));
+      rollbackMemoryDependencies(char.id, session, message);
       invalidateCacheContexts(char.id, index, true, session.id);
       await refreshMessageMutation(char, session, mutation);
       await saveData('sessions', { urgent: true });

@@ -5,13 +5,13 @@ const fs = require('fs');
 const crypto = require('crypto');
 const {isDeepStrictEqual} = require('util');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('../tests/source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('../tests/source');
 
 const root = path.resolve(__dirname, '../..');
 const assetsRoot = path.join(root, 'app/src/main/assets');
 const usage = '用法：node tools/probes/card_package_browser_acceptance.js --package <卡包目录>（或 -p <卡包目录>）\n'
-  + '或：node tools/probes/card_package_browser_acceptance.js --card <原卡路径> --worldbook <世界书路径> --preset <预设路径>\n'
-  + '可加 --generation [--ejs-probe]；卡包相对文件名见本脚本 samples，可用各文件参数覆盖。';
+  + '或：node tools/probes/card_package_browser_acceptance.js [--card <原卡路径>] [--worldbook <世界书路径>] [--preset <预设路径>]\n'
+  + '只验证给出的样本；可加 --generation [--ejs-probe]，此时原卡、世界书与预设须齐全。卡包相对文件名见本脚本 samples，可用各文件参数覆盖。';
 function option(name, fallback = null) {
   const index = process.argv.indexOf(name);
   if (index < 0) return fallback;
@@ -30,8 +30,10 @@ const samples = {
   communityWorldBook: option('--worldbook', packageSample('世界书', '类脑-五官世界书-v8.0.json')),
   communityPreset: option('--preset', packageSample('预设', '咩咩预设 - ver 5.7.8.json'))
 };
-assert(samples.communityCard && samples.communityWorldBook && samples.communityPreset,
-  '必须显式提供卡包目录，或同时提供原卡、世界书与预设路径。\n' + usage);
+assert(samples.communityCard || samples.communityWorldBook || samples.communityPreset,
+  '必须提供卡包目录，或至少一个原卡、世界书或预设路径。\n' + usage);
+assert(!generation || (samples.communityCard && samples.communityWorldBook && samples.communityPreset),
+  '--generation 需要原卡、世界书与预设齐全。\n' + usage);
 
 for (const [kind, file] of Object.entries(samples)) {
   if (!file) continue;
@@ -123,7 +125,7 @@ async function checkGeneration(page) {
 (async () => {
   const server = createAssetServer(assetsRoot);
   await listenOnBrowserSafePort(server);
-  const browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  const browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   let pageErrors = 0;
   page.on('pageerror', () => pageErrors++);
@@ -190,62 +192,75 @@ async function checkGeneration(page) {
     });
     assert.deepStrictEqual(committedCards.map(card => card.worldBookImported), parsedCards.map(card => card.worldBookImportableEntries));
 
-    await page.evaluate(() => { resetPendingWorldBookImport(true); openWBSection('import'); });
-    await page.locator('#wb-file').setInputFiles(samples.communityWorldBook);
-    await page.waitForFunction(() => _pendingWorldBookImports.length > 0);
-    const stagedWorldBook = await page.evaluate(() => ({
-      groups: _pendingWorldBookImports.length,
-      entries: _pendingWorldBookImports.reduce((total, group) => total + (group.entries || []).length, 0)
-    }));
-    assert(stagedWorldBook.groups >= 1 && stagedWorldBook.entries > 0, '世界书未解析到条目');
-    const importedWorldBook = await page.evaluate(async () => {
-      const original = {confirm: appConfirm, toast};
-      appConfirm = async () => true;
-      toast = () => {};
-      try {
-        setAllPendingWorldBookImportModes('direct');
-        return await confirmWBImport();
-      } finally {
-        appConfirm = original.confirm;
-        toast = original.toast;
-      }
-    });
-    assert.strictEqual(importedWorldBook, stagedWorldBook.entries, '世界书导入数量不符');
+    let stagedWorldBook = null, importedWorldBook = null;
+    if (samples.communityWorldBook) {
+      await page.evaluate(() => { resetPendingWorldBookImport(true); openWBSection('import'); });
+      await page.locator('#wb-file').setInputFiles(samples.communityWorldBook);
+      await page.waitForFunction(() => _pendingWorldBookImports.length > 0);
+      stagedWorldBook = await page.evaluate(() => ({
+        groups: _pendingWorldBookImports.length,
+        entries: _pendingWorldBookImports.reduce((total, group) => total + (group.entries || []).length, 0)
+      }));
+      assert(stagedWorldBook.groups >= 1 && stagedWorldBook.entries > 0, '世界书未解析到条目');
+      importedWorldBook = await page.evaluate(async () => {
+        const original = {confirm: appConfirm, toast};
+        appConfirm = async () => true;
+        toast = () => {};
+        try {
+          setAllPendingWorldBookImportModes('direct');
+          return await confirmWBImport();
+        } finally {
+          appConfirm = original.confirm;
+          toast = original.toast;
+        }
+      });
+      assert.strictEqual(importedWorldBook, stagedWorldBook.entries, '世界书导入数量不符');
+    }
 
-    await page.evaluate(() => loadPromptManager());
-    await page.locator('#prompt-preset-file').setInputFiles(samples.communityPreset);
-    await page.waitForFunction(() => _completionPresetDraftActive && completionPresetDraftRow());
-    const importedPreset = await page.evaluate(async () => {
-      const row = completionPresetDraftRow();
-      const expectedRaw = JSON.stringify(row.preset);
-      await savePromptManager();
-      const saved = D.settings.chatCompletionPresets.find(item => item.name === row.name);
-      return {
-        prompts: saved && Array.isArray(saved.preset.prompts) ? saved.preset.prompts.length : 0,
-        orders: saved && Array.isArray(saved.preset.prompt_order) ? saved.preset.prompt_order.length : 0,
-        rawPreserved: !!saved && JSON.stringify(saved.preset) === expectedRaw
-      };
-    });
-    assert(importedPreset.prompts > 0 && importedPreset.orders >= 1 && importedPreset.rawPreserved,
-      JSON.stringify(importedPreset));
-    const beforeReload = await page.evaluate(() => JSON.stringify({characters: D.characters.map(card => [card.id, card.rawCard || card.importMeta?.rawCard]), worldBook: D.worldBook.categories.map(category => [category.id, category.entries.map(entry => [entry.id, entry.content, entry._raw])]), preset: D.settings.chatCompletionPresetInUse}));
+    let importedPreset = null;
+    if (samples.communityPreset) {
+      await page.evaluate(() => loadPromptManager());
+      await page.locator('#prompt-preset-file').setInputFiles(samples.communityPreset);
+      await page.waitForFunction(() => _completionPresetDraftActive && completionPresetDraftRow());
+      importedPreset = await page.evaluate(async () => {
+        const row = completionPresetDraftRow();
+        const expectedRaw = JSON.stringify(row.preset);
+        await savePromptManager();
+        const saved = D.settings.chatCompletionPresets.find(item => item.name === row.name);
+        return {
+          prompts: saved && Array.isArray(saved.preset.prompts) ? saved.preset.prompts.length : 0,
+          orders: saved && Array.isArray(saved.preset.prompt_order) ? saved.preset.prompt_order.length : 0,
+          rawPreserved: !!saved && JSON.stringify(saved.preset) === expectedRaw
+        };
+      });
+      assert(importedPreset.prompts > 0 && importedPreset.orders >= 1 && importedPreset.rawPreserved,
+        JSON.stringify(importedPreset));
+    }
+    // The reload check and the report cover the sections that ran.
+    const sections = {card: cardCount > 0, worldBook: !!stagedWorldBook, preset: !!importedPreset};
+    const persisted = () => page.evaluate(ran => JSON.stringify({
+      characters: ran.card ? D.characters.map(card => [card.id, card.rawCard || card.importMeta?.rawCard]) : null,
+      worldBook: ran.worldBook ? D.worldBook.categories.map(category => [category.id, category.entries.map(entry => [entry.id, entry.content, entry._raw])]) : null,
+      preset: ran.preset ? D.settings.chatCompletionPresetInUse : null}), sections);
+    const beforeReload = await persisted();
     await page.reload();
     await page.waitForFunction(count => D && D.characters.length === count, cardCount);
-    const afterReload = await page.evaluate(() => JSON.stringify({characters: D.characters.map(card => [card.id, card.rawCard || card.importMeta?.rawCard]), worldBook: D.worldBook.categories.map(category => [category.id, category.entries.map(entry => [entry.id, entry.content, entry._raw])]), preset: D.settings.chatCompletionPresetInUse}));
+    const afterReload = await persisted();
     assert.ok(isDeepStrictEqual(JSON.parse(afterReload), JSON.parse(beforeReload)), '重载后原卡、世界书或活动预设变化');
-    await page.evaluate(groups => { window.__packageWorldBookGroups = groups; }, stagedWorldBook.groups);
+    if (stagedWorldBook) await page.evaluate(groups => { window.__packageWorldBookGroups = groups; }, stagedWorldBook.groups);
     const generationResult = generation ? await checkGeneration(page) : null;
     assert.strictEqual(pageErrors, 0, '页面运行发生错误，请在本地检查原卡');
 
     console.log(JSON.stringify({
       stage: 'card-package-real-instances',
       sources: Object.fromEntries(Object.entries(samples).filter(([,file]) => file).map(([kind,file]) => [kind, {file: path.basename(file), sha256: crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')}])),
+      sections: Object.keys(sections).filter(name => sections[name]),
       reload: true,
       generation: generationResult,
       viewport: '390x844',
-      cards: {parsed: parsedCards, committed: committedCards},
-      worldBook: {staged: stagedWorldBook, imported: importedWorldBook},
-      preset: importedPreset,
+      ...(sections.card ? {cards: {parsed: parsedCards, committed: committedCards}} : {}),
+      ...(sections.worldBook ? {worldBook: {staged: stagedWorldBook, imported: importedWorldBook}} : {}),
+      ...(sections.preset ? {preset: importedPreset} : {}),
       pageErrors
     }));
   } finally {

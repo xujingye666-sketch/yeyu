@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const {execFileSync} = require('child_process');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('../tests/source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('../tests/source');
 const {visualDevice, installNativeSafeArea} = require('../qa/visual_device');
 const root = path.resolve(__dirname, '../..');
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -704,7 +704,7 @@ async function withDesktopPage(cardPath, work) {
   await listenOnBrowserSafePort(server);
   let browser;
   try {
-    browser = await loadPlaywright().chromium.launch({executablePath:resolveEdgeExecutable(),headless:true});
+    browser = await loadPlaywright().chromium.launch();
     const device = visualDevice(), page = await browser.newPage(device.browserContext);
     await installNativeSafeArea(page, device);
     const errors = [];

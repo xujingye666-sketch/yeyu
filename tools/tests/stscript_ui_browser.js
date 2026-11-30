@@ -3,7 +3,7 @@
 const assert=require('assert');
 const fs=require('fs');
 const path=require('path');
-const {createAssetServer, listenOnBrowserSafePort,loadPlaywright,resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort,loadPlaywright} = require('./source');
 const {visualDevice,installNativeSafeArea}=require('../qa/visual_device');
 const {capturePageDiagnostics}=require('./helpers/page-diagnostics');
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -13,7 +13,7 @@ let browser,server;
   fs.mkdirSync(evidence,{recursive:true});
   server=createAssetServer(assets);
   const port=await listenOnBrowserSafePort(server);
-  browser=await loadPlaywright().chromium.launch({executablePath:resolveEdgeExecutable(),headless:true});
+  browser=await loadPlaywright().chromium.launch();
   const device=visualDevice(),page=await browser.newPage(device.browserContext);
   await installNativeSafeArea(page,device);
   const {pageErrors,consoleErrors}=capturePageDiagnostics(page,{ignoreFavicon:true,appendUrl:true});

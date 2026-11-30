@@ -64,8 +64,7 @@ async function retryWorldBookLocalization(catId) {
     renderWBAll();
     return;
   }
-  var route = resolveApiRoute('importLocalization');
-  if (!route.apiKey && route.protocol !== 'grok-subscription') {
+  if (!importLocalizationRoute()) {
     toast('请先在设置中配置导入汉化使用的供应商和模型', 'err');
     return;
   }
@@ -83,16 +82,8 @@ async function retryWorldBookLocalization(catId) {
       )
     ),
     before = copyJsonData(cat);
-  if (!tasks.length) {
-    pendingEntries.forEach(function (entry) {
-      entry.localizationStatus = 'complete';
-    });
-    if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts();
-    await saveData(['worldbook', 'sessions']);
-    renderWBAll();
-    toast('剩余内容不需要翻译，已直接完成', 'ok');
-    return;
-  }
+  // Never empty: a pending category yields its name task, and every pending entry yields at least one
+  // term, because the judgement that made it pending is the one that collects its terms.
   showImportProgress(
     '正在补全世界书汉化',
     '仅处理 ' + (pendingEntries.length + (categoryPending ? 1 : 0)) + ' 项未完成内容…',
@@ -461,11 +452,11 @@ async function prepareWorldBookImportAttempts(items) {
   }
   return attempts;
 }
-function pendingWorldBookImportMode(group) {
+function pendingWorldBookImportMode(group, audit = null) {
   var current = _pendingWorldBookImportModes.get(group);
   return current === 'ai' || current === 'direct'
     ? current
-    : recommendedCardImportMode(auditStandaloneWorldBookImportLocalization(group));
+    : recommendedCardImportMode(audit || auditStandaloneWorldBookImportLocalization(group));
 }
 function setPendingWorldBookImportMode(index, mode) {
   var group = _pendingWorldBookImports[Number(index)];
@@ -490,9 +481,6 @@ function resetPendingWorldBookImport(clearPaste) {
     if (clearPaste && $('wb-paste')) $('wb-paste').value = '';
   }
 }
-function worldBookImportLanguageLabel(language) {
-  return language === 'chinese' ? '纯中文' : language === 'mixed' ? '中英混合' : '主要非中文';
-}
 function renderWBImportPreview() {
   var preview = $('wb-import-preview');
   if (!preview) return;
@@ -506,51 +494,30 @@ function renderWBImportPreview() {
       : '';
   _pendingWorldBookImports.forEach(function (group, index) {
     var audit = auditStandaloneWorldBookImportLocalization(group),
-      mode = pendingWorldBookImportMode(group),
-      suggested = recommendedCardImportMode(audit),
-      risk = audit.primaryMissing + audit.secondaryMissing,
-      unsupportedItems = worldBookImportUnsupportedItems(group, String(group.name || '导入世界书'));
+      name = String(group.name || '导入世界书');
     html +=
-      '<article class="import-mode-card"><header class="import-card-head"><span class="import-card-avatar is-book" aria-hidden="true">' +
-      uiIcon('book') +
-      '</span><div class="import-card-title"><strong>' +
-      esc(group.name || '导入世界书') +
-      '</strong><small>' +
-      (group.entries || []).length +
-      ' 条来源记录</small></div></header><section class="import-card-section"><h4>内容检查</h4><p class="import-audit' +
-      (risk ? ' warn' : '') +
+      '<article class="import-mode-card" data-import-index="' +
+      index +
       '">' +
-      esc(worldBookImportLanguageLabel(audit.language)) +
-      ' · 可补充中文的分类名 ' +
-      audit.categories +
-      ' · 条目名 ' +
-      audit.entryNames +
-      ' · 缺少中文别名的主关键词 ' +
-      audit.primaryMissing +
-      ' · 次关键词 ' +
-      audit.secondaryMissing +
-      ' · 已有中文别名 ' +
-      audit.aliasesReady +
-      '</p><p class="import-suggestion">建议' +
-      (suggested === 'ai' ? ' AI 汉化后导入' : '直接导入（内容已是中文）') +
-      (risk
-        ? '<span class="import-risk">；直接导入时 ' + risk + ' 个外语触发词可能无法被中文对话触发</span>'
-        : '') +
-      '</p>' +
-      importUnsupportedItemsHtml(unsupportedItems) +
-      '</section><div class="import-choice-group"><h4>内容处理</h4><div class="import-mode-options"><label class="import-mode-option"><input type="radio" name="wb-import-mode-' +
-      index +
-      '" value="ai" ' +
-      (mode === 'ai' ? 'checked' : '') +
-      ' onchange="setPendingWorldBookImportMode(' +
-      index +
-      ',\'ai\')"><span><strong>AI 汉化后导入</strong><small>为分类名、条目名和触发词补充中文，结果全部准备好后才保存</small></span></label><label class="import-mode-option"><input type="radio" name="wb-import-mode-' +
-      index +
-      '" value="direct" ' +
-      (mode === 'direct' ? 'checked' : '') +
-      ' onchange="setPendingWorldBookImportMode(' +
-      index +
-      ",'direct')\"><span><strong>直接导入</strong><small>不调用 AI，分类名、条目名、关键词、正文、别名和其他内容保持原样</small></span></label></div></div></article>";
+      importPreviewHeadHtml(
+        '<span class="import-card-avatar is-book" aria-hidden="true">' + uiIcon('book') + '</span>',
+        name,
+        (group.entries || []).length + ' 条来源记录'
+      ) +
+      importAuditSectionHtml(
+        audit,
+        [['可补充中文的分类名', audit.categories]],
+        importUnsupportedItemsHtml(worldBookImportUnsupportedItems(group, name))
+      ) +
+      importContentModeHtml(
+        'wb-import-mode',
+        index,
+        pendingWorldBookImportMode(group, audit),
+        'setPendingWorldBookImportMode',
+        '为分类名、条目名和触发词补充中文，结果全部准备好后才保存',
+        '不调用 AI，分类名、条目名、关键词、正文、别名和其他内容保持原样'
+      ) +
+      '</article>';
   });
   html +=
     '<button class="btn primary import-confirm" type="button" onclick="confirmWBImport()">确认导入 ' +
@@ -584,36 +551,34 @@ function stageStandaloneWorldBookImport(json, sourceLabel) {
 function importWBJSON(json, sourceLabel) {
   return stageStandaloneWorldBookImport(json, sourceLabel);
 }
-async function confirmDirectWorldBookImportRisks(items) {
-  var risks = (items || [])
-    .filter(function (item) {
-      return item.mode === 'direct';
-    })
-    .map(function (item) {
-      var audit = auditStandaloneWorldBookImportLocalization(item.group),
-        count = audit.primaryMissing + audit.secondaryMissing;
-      return count ? { name: String((item.group && item.group.name) || '导入世界书'), count: count } : null;
-    })
-    .filter(Boolean);
-  if (!risks.length) return true;
-  var total = risks.reduce(function (sum, row) {
-      return sum + row.count;
-    }, 0),
-    detail = risks
-      .slice(0, 5)
-      .map(function (row) {
-        return '• ' + row.name + '：' + row.count + ' 个';
-      })
-      .join('\n');
-  return await appConfirm(
-    '以下分类仍有 ' +
-      total +
-      ' 个外语触发词缺少中文别名：\n' +
-      detail +
-      (risks.length > 5 ? '\n另有 ' + (risks.length - 5) + ' 个分类。' : '') +
-      '\n\n继续会按原文直接导入，不调用 AI；选择「取消」可回到预览改为 AI 汉化。',
-    '直接导入风险提示',
-    '继续导入'
+function confirmDirectWorldBookImportRisks(items) {
+  return confirmDirectImportTriggerRisks(
+    items.map(function (item) {
+      return { subject: item.group, mode: item.mode };
+    }),
+    auditStandaloneWorldBookImportLocalization,
+    function (risks) {
+      var total = risks.reduce(function (sum, risk) {
+          return sum + risk.count;
+        }, 0),
+        detail = risks
+          .slice(0, 5)
+          .map(function (risk) {
+            return '• ' + String((risk.subject && risk.subject.name) || '导入世界书') + '：' + risk.count + ' 个';
+          })
+          .join('\n');
+      return {
+        message:
+          '以下分类仍有 ' +
+          total +
+          ' 个外语触发词缺少中文别名：\n' +
+          detail +
+          (risks.length > 5 ? '\n另有 ' + (risks.length - 5) + ' 个分类。' : '') +
+          '\n\n继续会按原文直接导入，不调用 AI；选择「取消」可回到预览改为 AI 汉化。',
+        title: '直接导入风险提示',
+        ok: '继续导入',
+      };
+    }
   );
 }
 async function confirmWBImport() {

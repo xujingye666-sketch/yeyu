@@ -5,7 +5,7 @@
 // reply and clears its record, "丢弃" deletes the draft; both outcomes survive a reload.
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -48,7 +48,7 @@ let server;
 (async () => {
   server = createAssetServer(assets);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const context = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true});
   await context.addInitScript(simulateFullStorage, FULL_STORAGE_FLAG);
   const page = await context.newPage();

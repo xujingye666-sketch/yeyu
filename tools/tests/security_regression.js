@@ -1,5 +1,5 @@
 'use strict';
-const {createAssetServer,listenOnBrowserSafePort,loadPlaywright,resolveEdgeExecutable}=require('./source');
+const {createAssetServer,listenOnBrowserSafePort,loadPlaywright}=require('./source');
 const {waitForAppReady}=require('./helpers/app-ready');
 const fs=require('fs'),path=require('path'),vm=require('vm'),assert=require('assert');
 const root=path.resolve(__dirname,'../..');
@@ -26,7 +26,7 @@ assert.match(java,/"\."\.equals\(\s*value\s*\)\s*\|\|\s*"\.\."\.equals\(\s*value
 (async()=>{
   const server=createAssetServer(path.join(root,'app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  const browser=await loadPlaywright().chromium.launch({executablePath:resolveEdgeExecutable(),headless:true});
+  const browser=await loadPlaywright().chromium.launch();
   try {
     const page=await browser.newPage(), errors=[];
     page.on('pageerror',error=>errors.push(String(error)));

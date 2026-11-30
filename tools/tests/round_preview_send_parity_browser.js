@@ -6,14 +6,14 @@
 // 不改动显示正则、发送按钮和提示；运行了 EJS 或卡片脚本时注记脚本自行生成的随机与时间，纯静态卡不注记。
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 
 let browser, server;
 (async () => {
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 450, height: 974}});
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
@@ -229,6 +229,17 @@ let browser, server;
   });
   assert.ok(regexDraws[0], '应读到正则随机');
   assert.strictEqual(regexDraws[1], regexDraws[0], '正则随机须由本轮种子与所转换的文本决定，不依赖转换顺序');
+
+  // A card's own generate prepares its prompt as the preview and the send do: entries only a regex key activates still
+  // pass the world book regex.
+  const beforeHelper = requests.length;
+  await page.evaluate(async () => {
+    const char = getChar(), session = getActiveSession(char.id);
+    await cardFrontendCall({kind: 'parity-helper', charId: char.id, owner: {sessionId: session.id}}, 'generate',
+      {config: {user_input: 'helper'}});
+  });
+  const helperText = text(requests[beforeHelper].messages);
+  assert.ok(/WB_REGEXKEY_RX \d/.test(helperText) && !/WB_REGEXKEY \d/.test(helperText), '卡片 generate 中正则关键词激活的条目也应经过世界书正则');
 
   // A failing Data Bank search in a preview is a note, not a toast.
   const next = await page.evaluate(async () => {

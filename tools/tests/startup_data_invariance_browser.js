@@ -7,7 +7,7 @@
 // a full device is neither deleted nor pruned, even past its retention, and is saved once storage works again.
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 
 const DRAFT_PREFIX = 'stream_draft_v1:';
@@ -113,7 +113,7 @@ let browser, server;
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
   const port = await listenOnBrowserSafePort(server);
   const url = `http://127.0.0.1:${port}/index.html`;
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const context = await browser.newContext();
   await context.addInitScript(installFullStorage);
   const page = await context.newPage();

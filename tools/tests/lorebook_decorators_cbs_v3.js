@@ -2,7 +2,7 @@
 
 const assert = require('assert');
 const path = require('path');
-const {createAssetServer, listenOnBrowserSafePort, loadPlaywright, resolveEdgeExecutable} = require('./source');
+const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -14,7 +14,7 @@ let server;
 (async () => {
   server = createAssetServer(assetsRoot);
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({executablePath: resolveEdgeExecutable(), headless: true});
+  browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page);
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, {waitUntil: 'load'});
@@ -201,7 +201,7 @@ let server;
     const postDisabledBuilt = buildMessages(card, promptSession.msgs, promptSession, {commit: true});
     const postDisabledText = postDisabledBuilt.messages.map(message => String(message.content || '')).join('\n');
     check(postDisabledText.includes('POST_DISABLE_ACTIVE') && postDisabledText.includes('APP_SYSTEM_PROMPT') && postDisabledText.includes('CARD_SYSTEM_PROMPT') && !postDisabledText.includes('APP_POST_HISTORY') && postDisabledText.includes('CARD_POST_HISTORY'), 'post_history_instructions 未按规范仅禁用应用发送后模板');
-    check(postDisabledText.includes('```status\nstate\n```') && !postDisabledBuilt.pipelineStages.some(stage => /status/i.test(String(stage && stage.id || ''))), '卡片原生协议文本应原样进入，Prompt 流水线不得增加相邻派生阶段');
+    check(postDisabledText.includes('```status\nstate\n```') && !postDisabledBuilt.sections.some(section => /status/i.test(String(section && section.id || ''))), '卡片原生协议文本应原样进入，Prompt 流水线不得增加相邻派生阶段');
     check(!Object.prototype.hasOwnProperty.call(promptSession.msgs[0], 'worldBookSnapshot'), '构建不得在消息上写冻结快照');
     promptSession.msgs.push({role: 'assistant', content: 'partial', seq: 2});
     const continuationBase = DEFAULT_CONTINUATION_POST_HISTORY_TPL;

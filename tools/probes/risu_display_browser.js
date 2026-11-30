@@ -7,7 +7,6 @@ const {
   createAssetServer,
   listenOnBrowserSafePort,
   loadPlaywright,
-  resolveEdgeExecutable,
 } = require('../tests/source');
 const root = path.resolve(__dirname, '../..');
 const {resolveCardPaths} = require('./real_cards');
@@ -786,7 +785,7 @@ async function probeCard(page, file) {
 (async () => {
   server = createAssetServer(path.join(root, 'app/src/main/assets'));
   await listenOnBrowserSafePort(server);
-  browser = await loadPlaywright().chromium.launch({ executablePath: resolveEdgeExecutable(), headless: true });
+  browser = await loadPlaywright().chromium.launch();
   for (const file of files) {
     const context = await browser.newContext({ viewport: { width: 450, height: 974 } }),
       page = await context.newPage();

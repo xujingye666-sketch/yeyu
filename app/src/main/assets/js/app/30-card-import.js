@@ -728,6 +728,11 @@ var _importProgressActive = false,
   _importLocalizationCancelled = false,
   _importProgressDone = 0,
   _importProgressTotal = 1;
+registerModalClose('import-progress-modal', {
+  busy: function () {
+    return _importProgressActive;
+  },
+});
 function showImportProgress(title, text, total) {
   _importProgressActive = true;
   _importLocalizationCancelled = false;
@@ -1050,8 +1055,7 @@ function buildWorldBookCategoryNameTask(owner, ownerType, title) {
   };
 }
 function configuredLocalizationBatchSize() {
-  var value = typeof D !== 'undefined' && D && D.settings ? parseInt(D.settings.worldBookLocalizationBatchSize) : 80;
-  return Math.max(10, Math.min(120, value || 80));
+  return normalizeWorldBookLocalizationBatchSize(D && D.settings && D.settings.worldBookLocalizationBatchSize);
 }
 function localizationTermKey(value) {
   return String(value || '')
@@ -1521,9 +1525,14 @@ function applyImportLocalizationStructuredMode(body, route, payload) {
   } else body.response_format = { type: 'json_object' };
   return body;
 }
-async function requestImportLocalization(payload, controller, ownerType, state) {
+// The route import localization calls, or null while it has nothing to call with.
+function importLocalizationRoute() {
   var route = resolveApiRoute('importLocalization');
-  if (!route.apiKey && route.protocol !== 'grok-subscription') throw new Error('未配置角色卡 AI 汉化供应商和模型');
+  return route.apiKey || route.protocol === 'grok-subscription' ? route : null;
+}
+async function requestImportLocalization(payload, controller, ownerType, state) {
+  var route = importLocalizationRoute();
+  if (!route) throw new Error('未配置角色卡 AI 汉化供应商和模型');
   state = state || { requests: 0 };
   var system = settingsPromptText(ownerType === 'card' ? 'cardLocalizationPrompt' : 'worldBookLocalizationPrompt'),
     last = null,
@@ -1734,8 +1743,7 @@ function importLocalizationTaskIds(tasks) {
 }
 async function runLocalizationTasks(tasks, progressText, options) {
   options = options || {};
-  var localizationRoute = resolveApiRoute('importLocalization');
-  if (!localizationRoute.apiKey && localizationRoute.protocol !== 'grok-subscription') {
+  if (!importLocalizationRoute()) {
     tasks.forEach(function (task) {
       markLocalizationTask(task, 'pending');
     });
@@ -1915,9 +1923,10 @@ function pendingImportAudit(card) {
   var audit = auditCardImportLocalization(card);
   return { audit: audit, suggested: recommendedCardImportMode(audit) };
 }
-function pendingImportMode(card) {
+function pendingImportMode(card, audit = null) {
   var current = _pendingImportModes.get(card);
-  return current === 'ai' || current === 'direct' ? current : pendingImportAudit(card).suggested;
+  if (current === 'ai' || current === 'direct') return current;
+  return audit ? recommendedCardImportMode(audit) : pendingImportAudit(card).suggested;
 }
 function setPendingImportMode(index, mode) {
   var card = pending[Number(index)];
@@ -1963,14 +1972,23 @@ function releasePendingImportUrls(items) {
     });
   });
 }
-function resetImport() {
+registerModalClose('import-modal', {
+  onClose: function () {
+    resetImport();
+  },
+});
+// Drops the cards waiting for confirmation with the choices made for them and their preview URLs.
+function discardPendingImports() {
   releasePendingImportUrls(pending);
-  $('import-preview').innerHTML = '';
-  $('paste-json').value = '';
-  $('paste-result').innerHTML = '';
   pending = [];
   _pendingImportModes = new WeakMap();
   _pendingComponentModes = new WeakMap();
+}
+function resetImport() {
+  discardPendingImports();
+  $('import-preview').innerHTML = '';
+  $('paste-json').value = '';
+  $('paste-result').innerHTML = '';
 }
 function removePendingImport(index) {
   var rows = Array.from($('import-preview').querySelectorAll('.import-mode-card')),
@@ -2102,10 +2120,7 @@ async function handleFileImport(e) {
   const f = e.target.files && e.target.files[0];
   if (!f) return;
 
-  releasePendingImportUrls(pending);
-  pending = [];
-  _pendingImportModes = new WeakMap();
-  _pendingComponentModes = new WeakMap();
+  discardPendingImports();
   $('import-preview').innerHTML = '<p class="ui-empty">正在解析…</p>';
   showImportProgress('正在解析角色卡', '正在读取 ' + f.name + '…', 1);
   try {
@@ -2154,6 +2169,78 @@ function importModeOptionHtml(name, index, value, checked, handler, title, detai
     '</small></span></label>'
   );
 }
+// The parts of an import preview entry that character cards and world books share. Each import still
+// parses, audits and commits in its own domain; inline handlers are named global functions.
+function importLanguageLabel(language) {
+  return language === 'chinese' ? '纯中文' : language === 'mixed' ? '中英混合' : '主要非中文';
+}
+// Foreign trigger words without a Chinese alias: what a direct import leaves unreachable from Chinese chat.
+function importTriggerRisk(audit) {
+  return audit.primaryMissing + audit.secondaryMissing;
+}
+// Resolves true when the import may go on. `items` are { subject, mode } in preview order; those set to
+// direct import whose `audit(subject)` finds such trigger words need the reader's go-ahead. `dialog`
+// gets them as { subject, count } in the same order and returns the domain's { message, title, ok }.
+async function confirmDirectImportTriggerRisks(items, audit, dialog) {
+  var risks = [];
+  (items || []).forEach(function (item) {
+    if (item.mode !== 'direct') return;
+    var count = importTriggerRisk(audit(item.subject));
+    if (count > 0) risks.push({ subject: item.subject, count: count });
+  });
+  if (!risks.length) return true;
+  var copy = dialog(risks);
+  return await appConfirm(copy.message, copy.title, copy.ok);
+}
+function importPreviewHeadHtml(avatarHtml, title, metaHtml, actionHtml) {
+  return (
+    '<header class="import-card-head">' +
+    avatarHtml +
+    '<div class="import-card-title"><strong>' +
+    esc(title) +
+    '</strong><small>' +
+    metaHtml +
+    '</small></div>' +
+    (actionHtml || '') +
+    '</header>'
+  );
+}
+// `counts` are the subject's own leading [label, value] pairs; the entry and keyword counts follow.
+function importAuditSectionHtml(audit, counts, extraHtml) {
+  var risk = importTriggerRisk(audit);
+  return (
+    '<section class="import-card-section"><h4>内容检查</h4><p class="import-audit' +
+    (risk ? ' warn' : '') +
+    '">' +
+    esc(importLanguageLabel(audit.language)) +
+    counts
+      .concat([
+        ['条目名', audit.entryNames],
+        ['缺少中文别名的主关键词', audit.primaryMissing],
+        ['次关键词', audit.secondaryMissing],
+        ['已有中文别名', audit.aliasesReady],
+      ])
+      .map(function (row) {
+        return ' · ' + row[0] + ' ' + row[1];
+      })
+      .join('') +
+    '</p><p class="import-suggestion">建议' +
+    (recommendedCardImportMode(audit) === 'ai' ? ' AI 汉化后导入' : '直接导入（内容已是中文）') +
+    (risk ? '<span class="import-risk">；直接导入时 ' + risk + ' 个外语触发词可能无法被中文对话触发</span>' : '') +
+    '</p>' +
+    (extraHtml || '') +
+    '</section>'
+  );
+}
+// The handler receives the entry's data-import-index, so entries must carry it.
+function importContentModeHtml(name, index, mode, handler, aiDetail, directDetail) {
+  return (
+    '<div class="import-choice-group"><h4>内容处理</h4><div class="import-mode-options">' +
+    importModeOptionHtml(name, index, 'ai', mode === 'ai', handler, 'AI 汉化后导入', aiDetail) +
+    importModeOptionHtml(name, index, 'direct', mode === 'direct', handler, '直接导入', directDetail) +
+    '</div></div>'
+  );
+}
 function renderImportPreview() {
   if (!pending.length) {
     $('import-preview').innerHTML = '<p class="ui-empty">没有可导入的角色。可以重新选择文件或粘贴 JSON。</p>';
@@ -2178,16 +2265,13 @@ function renderImportPreview() {
     const originalDescription = String(c.description || c.personality || '').trim();
     const descriptionPreview = originalDescription.slice(0, 70) + (originalDescription.length > 70 ? '…' : '');
     const risu = typeof isRisuCharacter === 'function' && isRisuCharacter(c);
-    const modeInfo = pendingImportAudit(c),
-      audit = modeInfo.audit,
-      mode = pendingImportMode(c),
+    const audit = auditCardImportLocalization(c),
+      mode = pendingImportMode(c, audit),
       componentMode = pendingComponentMode(c),
       dependencyReport =
         typeof analyzeCardDependencies === 'function'
           ? analyzeCardDependencies(c)
           : { items: [], counts: { ready: 0, preserved: 0, missing: 0 } },
-      languageLabel = audit.language === 'chinese' ? '纯中文' : audit.language === 'mixed' ? '中英混合' : '主要非中文',
-      risk = audit.primaryMissing + audit.secondaryMissing,
       auditItems = cardImportAuditItems(c),
       unsupportedItems = auditItems.unsupported,
       regexSummary =
@@ -2215,16 +2299,18 @@ function renderImportPreview() {
         .join(' · ');
 
     h += `<article class="import-mode-card" data-import-index="${i}">
-      <header class="import-card-head">${av}<div class="import-card-title"><strong>${esc(canonicalCharacterName(c))}</strong><small>${meta}</small></div><button type="button" class="btn icon sm text" onclick="removePendingImport(this.closest('.import-mode-card').dataset.importIndex)" aria-label="移除待导入角色">${uiIcon('close')}</button></header>
+      ${importPreviewHeadHtml(av, canonicalCharacterName(c), meta, `<button type="button" class="btn icon sm text" onclick="removePendingImport(this.closest('.import-mode-card').dataset.importIndex)" aria-label="移除待导入角色">${uiIcon('close')}</button>`)}
       ${descriptionPreview ? `<p class="import-card-desc">${esc(descriptionPreview)}</p>` : ''}
-      <section class="import-card-section"><h4>内容检查</h4>
-      <p class="import-audit${risk ? ' warn' : ''}">${languageLabel} · 可补充中文的名称 ${audit.names} · 世界书分类 ${audit.categories} · 条目名 ${audit.entryNames} · 缺少中文别名的主关键词 ${audit.primaryMissing} · 次关键词 ${audit.secondaryMissing} · 已有中文别名 ${audit.aliasesReady}</p>
-      <p class="import-suggestion">建议${modeInfo.suggested === 'ai' ? ' AI 汉化后导入' : '直接导入（内容已是中文）'}${risk ? '<span class="import-risk">；直接导入时 ' + risk + ' 个外语触发词可能无法被中文对话触发</span>' : ''}</p>
-      ${regexHint}
-      ${importRuntimeNotesHtml(auditItems.notes)}
-      ${importUnsupportedItemsHtml(unsupportedItems)}</section>
+      ${importAuditSectionHtml(
+        audit,
+        [
+          ['可补充中文的名称', audit.names],
+          ['世界书分类', audit.categories],
+        ],
+        regexHint + importRuntimeNotesHtml(auditItems.notes) + importUnsupportedItemsHtml(unsupportedItems)
+      )}
       <section class="import-card-section"><h4>运行依赖</h4>${cardDependencyReportHtml(dependencyReport, { context: 'import' })}</section>
-      <div class="import-choice-group"><h4>内容处理</h4><div class="import-mode-options">${importModeOptionHtml('import-mode', i, 'ai', mode === 'ai', 'setPendingImportMode', 'AI 汉化后导入', '为名称和触发词补充中文，结果全部准备好后才保存；不改写开场白和正文')}${importModeOptionHtml('import-mode', i, 'direct', mode === 'direct', 'setPendingImportMode', '直接导入', '不调用 AI，名称、关键词、正文和别名保持原样')}</div></div>
+      ${importContentModeHtml('import-mode', i, mode, 'setPendingImportMode', '为名称和触发词补充中文，结果全部准备好后才保存；不改写开场白和正文', '不调用 AI，名称、关键词、正文和别名保持原样')}
       ${risu ? '' : `<div class="import-choice-group"><h4>卡片脚本</h4><div class="import-mode-options">${importModeOptionHtml('component-mode', i, 'full', componentMode === 'full', 'setPendingComponentMode', '完整保留（推荐）', '保留全部材料；夜欲支持的组件按本卡开关运行，其余只保存不执行')}${importModeOptionHtml('component-mode', i, 'basic', componentMode === 'basic', 'setPendingComponentMode', '仅基础内容', '角色、素材和世界书照常导入；关闭随卡正则和本卡脚本，以后可在卡片设置开启。提示词模板（EJS）不受此项控制，照常执行')}</div></div>`}
       </article>`;
   });
@@ -2366,77 +2452,6 @@ function cardPlayableImportText(c, raw) {
   (typeof exportedAdditionalCharacterBooks === 'function' ? exportedAdditionalCharacterBooks(c) : []).forEach(addBook);
   return parts.join('\n');
 }
-function cardImportUnevaluatedMacroCounts(text) {
-  if (typeof characterMacroUnsupportedCounts === 'function') {
-    return characterMacroUnsupportedCounts(text);
-  }
-  var supported = {
-      char: 1,
-      user: 1,
-      bot: 1,
-      random: 1,
-      pick: 1,
-      roll: 1,
-      reverse: 1,
-      comment: 1,
-      setvar: 1,
-      getvar: 1,
-      addvar: 1,
-      incvar: 1,
-      decvar: 1,
-      hasvar: 1,
-      varexists: 1,
-      deletevar: 1,
-      flushvar: 1,
-      setglobalvar: 1,
-      getglobalvar: 1,
-      addglobalvar: 1,
-      incglobalvar: 1,
-      decglobalvar: 1,
-      hasglobalvar: 1,
-      globalvarexists: 1,
-      deleteglobalvar: 1,
-      flushglobalvar: 1,
-      else: 1,
-      space: 1,
-      newline: 1,
-      trim: 1,
-      noop: 1,
-      input: 1,
-      time: 1,
-      date: 1,
-      weekday: 1,
-      isotime: 1,
-      isodate: 1,
-      datetimeformat: 1,
-      idleduration: 1,
-      idle_duration: 1,
-      time_utc: 1,
-      timediff: 1,
-      lastmessage: 1,
-      lastmessageid: 1,
-      lastusermessage: 1,
-      lastcharmessage: 1,
-      firstincludedmessageid: 1,
-      firstdisplayedmessageid: 1,
-      lastswipeid: 1,
-      currentswipeid: 1,
-      allchatrange: 1,
-    },
-    counts = {},
-    re = new RegExp('\\{\\{\\s*(\\/\\/|[#/:]*[A-Za-z_][\\w]*)((?:::?)[^{}]*)?', 'g'),
-    match;
-  while ((match = re.exec(String(text || '')))) {
-    var raw = match[1];
-    if (raw === '//') continue;
-    var written = String(raw || '').replace(/^[#/:]+/, ''),
-      name = written.toLowerCase();
-    if (!name || supported[name]) continue;
-    written += String(match[2] || '').replace(/\s+$/, '');
-    counts[written] = (counts[written] || 0) + 1;
-  }
-  return counts;
-}
 function cardImportMacroNameCount(text, name) {
   var re = new RegExp('\\{\\{\\s*' + escapeRegexText(String(name || '')) + '\\b', 'gi'),
     n = 0;
@@ -2570,8 +2585,8 @@ function cardImportAuditItems(c) {
         getvarCount +
         ' 处。'
     );
-  var unavailable =
-      typeof characterMacroUnavailableCounts === 'function' ? characterMacroUnavailableCounts(playable) : {},
+  var macroCounts = characterMacroClassifiedCounts(playable),
+    unavailable = macroCounts.unavailable,
     unavailableNames = Object.keys(unavailable).sort();
   if (unavailableNames.length)
     add(
@@ -2587,7 +2602,7 @@ function cardImportAuditItems(c) {
           .join('、') +
         '。这些宏已识别，但当前不会伪造结果，标记会原样进入提示词。'
     );
-  var leftover = cardImportUnevaluatedMacroCounts(playable);
+  var leftover = macroCounts.custom;
   Object.keys(leftover).forEach(function (key) {
     // Keys keep the parameters the card wrote, so the known marker is dropped by macro name.
     if (String(key).split(/[\s:]/)[0].toLowerCase() === 'group') delete leftover[key];
@@ -2856,6 +2871,12 @@ function isCleanableCharacterCardBlankEntry(category, entry) {
     !hasSemanticWorldBookValue(entry)
   );
 }
+// The category name a card's book is imported under before deduplication: its Chinese or own name, or
+// the character's name when the book carries none or only an exporter's generic one.
+function characterBookBaseName(c, book) {
+  var candidate = String(book.localizedName || book.localized_name || book.name || '').trim();
+  return !candidate || isGenericExportWorldBookName(candidate) ? canonicalCharacterName(c) + ' 世界书' : candidate;
+}
 function importCharacterBookCategoryForCharacter(c, book, sourceLabel, targetWorldBook) {
   if (!c || !book || typeof book !== 'object') return 0;
   var analysis = analyzeCharacterBookEntries(book),
@@ -2870,10 +2891,7 @@ function importCharacterBookCategoryForCharacter(c, book, sourceLabel, targetWor
   }
   var worldBook = targetWorldBook || D.worldBook;
   if (!worldBook.categories) worldBook.categories = [];
-  var candidate = String(book.localizedName || book.localized_name || book.name || '').trim(),
-    baseName = isGenericExportWorldBookName(candidate)
-      ? canonicalCharacterName(c) + ' 世界书'
-      : candidate || canonicalCharacterName(c) + ' 世界书',
+  var baseName = characterBookBaseName(c, book),
     name = baseName,
     n = 2;
   while (
@@ -2991,21 +3009,26 @@ function assertPendingImportUnchanged(items, snapshots) {
   });
   return true;
 }
-async function confirmDirectImportRisks(items, modes) {
-  var risky = [];
-  (items || []).forEach(function (card, index) {
-    if (modes[index] !== 'direct') return;
-    var audit = auditCardImportLocalization(card),
-      count = audit.primaryMissing + audit.secondaryMissing;
-    if (count) risky.push('「' + canonicalCharacterName(card) + '」：' + count + ' 个触发词缺少中文别名');
-  });
-  if (!risky.length) return true;
-  return await appConfirm(
-    '以下角色卡的英文触发词可能无法被中文对话触发：\n\n' +
-      risky.join('\n') +
-      '\n\n直接导入不调用 AI、不修改原内容；也可以返回预览改选“AI 汉化后导入”。',
-    '直接导入风险',
-    '仍然直接导入'
+function confirmDirectImportRisks(cards, modes) {
+  return confirmDirectImportTriggerRisks(
+    cards.map(function (card, index) {
+      return { subject: card, mode: modes[index] };
+    }),
+    auditCardImportLocalization,
+    function (risks) {
+      return {
+        message:
+          '以下角色卡的英文触发词可能无法被中文对话触发：\n\n' +
+          risks
+            .map(function (risk) {
+              return '「' + canonicalCharacterName(risk.subject) + '」：' + risk.count + ' 个触发词缺少中文别名';
+            })
+            .join('\n') +
+          '\n\n直接导入不调用 AI、不修改原内容；也可以返回预览改选“AI 汉化后导入”。',
+        title: '直接导入风险',
+        ok: '仍然直接导入',
+      };
+    }
   );
 }
 async function preparePendingCharacterCards(originals, modes, componentModes) {
@@ -3051,59 +3074,98 @@ async function preparePendingCharacterCards(originals, modes, componentModes) {
     directCards: prepared.length - aiCards.length,
   };
 }
-async function commitPreparedCharacterCards(prepared, options) {
+// The books a replace-import may pair with: the character's own card books. A shared ownerless book has
+// no proven owner, even when extensions.world names it.
+function replacedCharacterBooks(worldBook, previous) {
+  if (!previous) return [];
+  return worldBook.categories.filter(function (row) {
+    return (
+      row &&
+      row.sourceType === 'character_card' &&
+      (row.ownerCharId === previous.id ||
+        (!row.ownerCharId &&
+          Array.isArray(row.boundCharIds) &&
+          row.boundCharIds.length === 1 &&
+          row.boundCharIds[0] === previous.id))
+    );
+  });
+}
+// How a replace-import maps the new card's books onto the books the previous import left behind. Each
+// new book pairs with the one previous book that agrees on the name in the card file, then on the
+// Chinese name, then on the category name; a different name in the card file rules a book out, and a
+// tie pairs nothing. `pairs` lines up with importedBooks (null keeps a book new). `world` is the card's
+// book pointer: the category that replaced the book the card's own character_book became, or, for a
+// card without one, the category that replaced the book its pointer names; undefined leaves the pointer
+// as the card file has it. Reads only; the commit applies the plan.
+function planCharacterBookReplacement(card, previous, importedBooks, previousBooks) {
+  var pairs = importedBooks.map(function () {
+    return null;
+  });
+  if (!previous) return { pairs: pairs, world: undefined };
   // rawPath identifies a book in the previous card, never a position in the replacement card.
   // This recovers names from older imports without interpreting literal numeric suffixes.
-  var bookNames = function (book, character, imported) {
-      var meta = book.sourceMeta || {},
-        source = null;
-      if (meta.rawPath === 'character.importMeta.rawCard') source = character.character_book;
-      else {
-        var match = String(meta.rawPath || '').match(/^character\.extensions\.yeyu\.boundWorldBooks\[(\d+)\]$/);
-        if (match) source = exportedAdditionalCharacterBooks(character)[Number(match[1])];
-      }
-      var rawName = Object.prototype.hasOwnProperty.call(meta, 'rawName')
-          ? String(meta.rawName || '')
-          : String((source && source.name) || ''),
-        localizedName = String(book.localizedName || ''),
-        name = String(book.name || '');
-      if (imported && source) {
-        var candidate = String(source.localizedName || source.localized_name || source.name || '').trim();
-        name = isGenericExportWorldBookName(candidate)
-          ? canonicalCharacterName(character) + ' 世界书'
-          : candidate || canonicalCharacterName(character) + ' 世界书';
-      }
-      return { rawName: rawName, localizedName: localizedName, name: name };
-    },
-    pairImportedBooks = function (importedBooks, previousBooks, card, previous) {
-      var remaining = (previousBooks || []).map(function (book) {
-          return { book: book, names: bookNames(book, previous, false) };
-        }),
-        paired = importedBooks.map(function () {
-          return null;
-        }),
-        keys = importedBooks.map(function (book) {
-          return bookNames(book, card, true);
-        });
-      ['rawName', 'localizedName', 'name'].forEach(function (key) {
-        keys.forEach(function (row, index) {
-          if (paired[index] || !row[key]) return;
-          var matches = remaining.filter(function (candidate) {
-            var names = candidate.names;
-            if (row.rawName && names.rawName && row.rawName !== names.rawName) return false;
-            return names[key] === row[key];
-          });
-          if (matches.length !== 1) return;
-          paired[index] = matches[0].book;
-          remaining.splice(remaining.indexOf(matches[0]), 1);
-        });
-      });
-      return paired;
-    },
-    isPrimaryImportedBook = function (book) {
-      var rawPath = book && book.sourceMeta ? book.sourceMeta.rawPath : '';
-      return !rawPath || rawPath === 'character.importMeta.rawCard';
+  function bookNames(book, character, imported) {
+    var meta = book.sourceMeta || {},
+      source = null;
+    if (meta.rawPath === 'character.importMeta.rawCard') source = character.character_book;
+    else {
+      var match = String(meta.rawPath || '').match(/^character\.extensions\.yeyu\.boundWorldBooks\[(\d+)\]$/);
+      if (match) source = exportedAdditionalCharacterBooks(character)[Number(match[1])];
+    }
+    return {
+      rawName: Object.prototype.hasOwnProperty.call(meta, 'rawName')
+        ? String(meta.rawName || '')
+        : String((source && source.name) || ''),
+      localizedName: String(book.localizedName || ''),
+      name: imported && source ? characterBookBaseName(character, source) : String(book.name || ''),
     };
+  }
+  var remaining = previousBooks.map(function (book) {
+      return { book: book, names: bookNames(book, previous, false) };
+    }),
+    keys = importedBooks.map(function (book) {
+      return bookNames(book, card, true);
+    });
+  ['rawName', 'localizedName', 'name'].forEach(function (key) {
+    keys.forEach(function (row, index) {
+      if (pairs[index] || !row[key]) return;
+      var matchIndex = -1;
+      var ambiguous = remaining.some(function (candidate, candidateIndex) {
+        var names = candidate.names;
+        if ((row.rawName && names.rawName && row.rawName !== names.rawName) || names[key] !== row[key]) return false;
+        if (matchIndex !== -1) return true;
+        matchIndex = candidateIndex;
+        return false;
+      });
+      if (ambiguous || matchIndex === -1) return;
+      pairs[index] = remaining[matchIndex].book;
+      remaining.splice(matchIndex, 1);
+    });
+  });
+  // {{charLoreBook}}, promptTemplateDefaultWorldInfoName and world-book rename sync read this pointer.
+  var world;
+  importedBooks.forEach(function (book, index) {
+    var rawPath = book.sourceMeta ? book.sourceMeta.rawPath : '';
+    if (!rawPath || rawPath === 'character.importMeta.rawCard') world = pairs[index] ? pairs[index].name : book.name;
+  });
+  // The pointer a card without character_book carries from its own file can name a book the user has
+  // since renamed; only the category that replaced that very book takes it over.
+  if (world === undefined && card.extensions && card.extensions.world) {
+    var pointer = String(card.extensions.world);
+    importedBooks.some(function (book, index) {
+      var names = keys[index],
+        named =
+          names.name === pointer ||
+          (book.localizedName && String(book.localizedName) === pointer) ||
+          names.rawName === pointer;
+      if (!pairs[index] || !named) return false;
+      world = pairs[index].name;
+      return true;
+    });
+  }
+  return { pairs: pairs, world: world };
+}
+async function commitPreparedCharacterCards(prepared, options) {
   if (options && options.replaceId && prepared.length !== 1) throw new Error('替换角色时只能导入一张角色卡');
   var before = { characters: D.characters, chats: D.chats, worldBook: D.worldBook },
     nextCharacters = (D.characters || []).slice(),
@@ -3119,42 +3181,13 @@ async function commitPreparedCharacterCards(prepared, options) {
         });
       card.id = previous ? previous.id : 'c_' + uid();
       ensureCharacterIntelligence(card);
-      // A shared ownerless book has no proven owner, even when extensions.world names it.
-      var previousBooks = !previous
-        ? []
-        : nextWorldBook.categories.filter(function (row) {
-            return (
-              row &&
-              row.sourceType === 'character_card' &&
-              (row.ownerCharId === previous.id ||
-                (!row.ownerCharId &&
-                  Array.isArray(row.boundCharIds) &&
-                  row.boundCharIds.length === 1 &&
-                  row.boundCharIds[0] === previous.id))
-            );
-          });
-      var bookCount = nextWorldBook.categories.length;
+      var previousBooks = replacedCharacterBooks(nextWorldBook, previous),
+        bookCount = nextWorldBook.categories.length;
       importCharacterBookForCharacter(card, nextWorldBook);
       var importedBooks = nextWorldBook.categories.slice(bookCount),
-        pairedBooks = pairImportedBooks(importedBooks, previousBooks, card, previous),
-        primaryImported = false,
-        pairedNames = [];
+        plan = planCharacterBookReplacement(card, previous, importedBooks, previousBooks);
       importedBooks.forEach(function (importedBook, index) {
-        var previousBook = pairedBooks[index];
-        if (previousBook)
-          pairedNames.push({
-            baseName: bookNames(importedBook, card, true).name,
-            localizedName: String(importedBook.localizedName || ''),
-            rawName: String((importedBook.sourceMeta && importedBook.sourceMeta.rawName) || ''),
-            previousName: previousBook.name,
-          });
-        // {{charLoreBook}}, promptTemplateDefaultWorldInfoName and world-book rename sync read this
-        // pointer, so it follows the book that replaced the primary character_book of this card.
-        if (previous && isPrimaryImportedBook(importedBook)) {
-          primaryImported = true;
-          if (!card.extensions || typeof card.extensions !== 'object') card.extensions = {};
-          card.extensions.world = previousBook ? previousBook.name : importedBook.name;
-        }
+        var previousBook = plan.pairs[index];
         if (!previousBook) return;
         var synced = syncedCharacterBookEntries(previousBook, importedBook),
           report = card.importMeta.worldBookImportReport;
@@ -3188,19 +3221,9 @@ async function commitPreparedCharacterCards(prepared, options) {
         nextWorldBook.categories.splice(nextWorldBook.categories.indexOf(importedBook), 1);
         if (nextWorldBook.activeCategoryId === importedBook.id) nextWorldBook.activeCategoryId = previousBook.id;
       });
-      // A card without character_book carries the pointer from its own file, which can name a book the
-      // user has since renamed. Only the category that replaced that very book may take the pointer
-      // over: a card pointing elsewhere, or pointing nowhere, keeps what it had.
-      if (previous && !primaryImported && card.extensions && card.extensions.world) {
-        var pointer = String(card.extensions.world),
-          repointed = pairedNames.find(function (pair) {
-            return (
-              pair.baseName === pointer ||
-              (pair.localizedName && pair.localizedName === pointer) ||
-              pair.rawName === pointer
-            );
-          });
-        if (repointed) card.extensions.world = repointed.previousName;
+      if (plan.world !== undefined) {
+        if (!card.extensions || typeof card.extensions !== 'object') card.extensions = {};
+        card.extensions.world = plan.world;
       }
       delete card._src;
       if (previous) nextCharacters[nextCharacters.indexOf(previous)] = card;
@@ -3257,14 +3280,7 @@ async function confirmImport() {
     updateImportProgress('正在保存角色卡', '全部处理完成，正在保存角色和随卡世界书');
     await commitPreparedCharacterCards(prepared);
     assertPendingImportUnchanged(originals, snapshots);
-    originals.forEach(function (c) {
-      ['avatar_image', 'background_image'].forEach(function (k) {
-        if (typeof c[k] === 'string' && c[k].startsWith('blob:')) URL.revokeObjectURL(c[k]);
-      });
-    });
-    pending = [];
-    _pendingImportModes = new WeakMap();
-    _pendingComponentModes = new WeakMap();
+    discardPendingImports();
     renderCharList();
     renderWBSidebar();
     $('import-preview').innerHTML = '';
@@ -3913,15 +3929,15 @@ function loadCharacterCardJsonIntoImportPreview(raw, sourceLabel) {
   raw = String(raw || '').trim();
   if (!raw) throw new Error('角色卡 JSON 为空');
   var parsed = parseCharacterCardJsonText(raw),
-    items = Array.isArray(parsed) ? parsed : [parsed];
-  releasePendingImportUrls(pending);
-  pending = parseCardList(items).map(function (card) {
-    card._src = sourceLabel || '粘贴 JSON';
-    ensureCharacterIntelligence(applyChineseNicknameAsDisplayName(card));
-    return card;
-  });
-  _pendingImportModes = new WeakMap();
-  _pendingComponentModes = new WeakMap();
+    items = Array.isArray(parsed) ? parsed : [parsed],
+    // JSON that holds no character card fails here and leaves the cards already waiting as they were.
+    cards = parseCardList(items).map(function (card) {
+      card._src = sourceLabel || '粘贴 JSON';
+      ensureCharacterIntelligence(applyChineseNicknameAsDisplayName(card));
+      return card;
+    });
+  discardPendingImports();
+  pending = cards;
   $('paste-result').innerHTML =
     '<p class="status-line ok">' +
     uiIcon('check') +
