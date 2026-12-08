@@ -1,0 +1,48 @@
+name: 角色卡 / 预设兼容性反馈
+description: 反馈 SillyTavern 或 RisuAI 角色卡、世界书、预设在夜欲中的表现差异
+title: "[兼容] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前可以先看一下[兼容矩阵](https://github.com/xujingye666-sketch/yeyu/blob/main/docs/COMPATIBILITY_MATRIX.md)里的已知差异。
+        请勿直接公开上传有版权或私密的角色卡原文件，描述结构特征或提供最小复现样本即可。
+
+  - type: input
+    id: yeyu_version
+    attributes:
+      label: 夜欲版本
+      placeholder: "例如：1.1.2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ecosystem
+    attributes:
+      label: 所属生态与文件类型
+      options:
+        - SillyTavern 角色卡（PNG / JSON / CHARX）
+        - RisuAI 角色卡 / 模块（PNG / CHARX / RISUM）
+        - Chat Completion 预设 / 世界书 / 正则包
+        - 前端页面 / TavernHelper / MVU / EJS
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: 原版表现 vs 夜欲表现
+      description: 说明在电脑版 SillyTavern / RisuAI 里正常是什么样，在夜欲里哪里不对
+      placeholder: |
+        - 原版表现：
+        - 夜欲表现：
+        - 涉及功能（例如正则、变量、世界书触发、开场白按钮、立绘等）：
+    validations:
+      required: true
+
+  - type: textarea
+    id: sample_info
+    attributes:
+      label: 卡片来源或最小复现说明（选填）
+      description: 公开卡片可附来源名称或链接；自制的最小复现结构可直接贴脱敏片段

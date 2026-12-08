@@ -1,0 +1,70 @@
+name: 问题反馈（Bug）
+description: 反馈打不开、黑屏、闪退、界面异常或功能故障
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请填写下面几项基本信息，方便我们尽快定位问题。
+        如果是「打不开 / 纯黑屏」，通常与手机系统的 Android System WebView 版本过旧或被停用有关，可以先尝试在应用商店更新 WebView。
+
+  - type: input
+    id: yeyu_version
+    attributes:
+      label: 夜欲版本
+      description: 在侧栏底部或「关于」页查看，例如 1.1.2
+      placeholder: "例如：1.1.2（GitHub Release 下载）"
+    validations:
+      required: true
+
+  - type: input
+    id: device_os
+    attributes:
+      label: 手机型号与系统版本
+      description: 写明品牌、机型和系统版本（如果是平板或模拟器也请注明）
+      placeholder: "例如：小米 14 / HyperOS 2（Android 15）"
+    validations:
+      required: true
+
+  - type: input
+    id: webview
+    attributes:
+      label: 系统 WebView 版本（选填）
+      description: 可在手机「设置 → 应用管理」中搜索 Android System WebView 查看，不确定可留空
+      placeholder: "例如：131.0.6778.135"
+
+  - type: dropdown
+    id: symptom
+    attributes:
+      label: 问题类型
+      options:
+        - 打开后纯黑屏 / 白屏 / 一直加载
+        - 打开或操作时直接闪退
+        - 模型连接 / 生成回复异常
+        - 界面显示 / 布局 / 手势异常
+        - 数据保存 / 切换角色异常
+        - 其他问题
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与具体表现
+      description: 请描述你做了哪些操作、看到了什么现象（强烈建议直接拖入截图）
+      placeholder: |
+        1. 打开应用并进入……
+        2. 点击……
+        3. 实际结果：……
+        4. 预期结果：……
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我已确认截图和文字中不包含自己的 API Key 或私密账号信息
+          required: true

@@ -9,6 +9,7 @@
 [![最新版本](https://img.shields.io/github/v/release/xujingye666-sketch/yeyu?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/xujingye666-sketch/yeyu/releases/latest)
 ![Android 13+](https://img.shields.io/badge/Android-13%2B-3DDC84?logo=android&logoColor=white)
 [![许可证](https://img.shields.io/github/license/xujingye666-sketch/yeyu?label=%E8%AE%B8%E5%8F%AF%E8%AF%81)](LICENSE)
+[![CI](https://github.com/xujingye666-sketch/yeyu/actions/workflows/ci.yml/badge.svg)](https://github.com/xujingye666-sketch/yeyu/actions/workflows/ci.yml)
 
 ### [⬇ 下载最新版 APK](https://github.com/xujingye666-sketch/yeyu/releases/latest)
 
@@ -57,7 +58,13 @@
 
 应用启动或切回前台时会自动检查有无新的正式版（每天最多一次），也可在侧栏版本号旁的「关于」中手动检查。发现新版本后，点击「前往更新」会在浏览器中打开发布页面，下载后直接覆盖安装即可，聊天数据会保留。
 
+各版本的变化见[更新日志](CHANGELOG.md)，官方安装包的签名证书指纹与校验方法见[安全说明](SECURITY.md)。
+
 ## 常见问题
+
+**打开后黑屏或打不开怎么办？**
+
+夜欲的界面由手机系统自带的 Android System WebView 显示。如果系统 WebView 版本过旧或被停用，可能会黑屏或打不开。请先在应用商店或系统更新中将「Android System WebView」更新到最新版本并重启手机；如果仍有问题，请附上手机型号、系统版本和截图[提交问题反馈](https://github.com/xujingye666-sketch/yeyu/issues/new?template=bug_report.yml)。
 
 **需要自己准备模型吗？**
 
@@ -76,9 +83,10 @@
 <details>
 <summary>构建 APK</summary>
 
-构建需要 JDK 17 或更高版本（可直接使用 Android Studio 自带的 JDK）和 Android SDK 35。
+构建需要 JDK 17 或更高版本（可直接使用 Android Studio 自带的 JDK）、Android SDK 35 和 Node.js 22.13 或更高版本。首次构建前，先在项目根目录安装依赖，再执行构建：
 
 ```powershell
+npm ci
 .\gradlew.bat :app:assembleDebug
 ```
 
@@ -98,6 +106,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -G
 刚克隆仓库且尚未拉取正式 tag 时，可加上 `-BaselineRef HEAD`。验证方式、测试准入和版本规则见[发布检查清单](docs/RELEASE_CHECKLIST.md)，代码结构见[架构说明](docs/ARCHITECTURE.md)与[前端模块索引](docs/FRONTEND_MODULES.md)，数据格式见[数据模型](docs/DATA_MODEL.md)，界面规范见 [DESIGN.md](DESIGN.md)。
 
 </details>
+
+参与代码贡献前请先阅读[贡献指南](CONTRIBUTING.md)。
 
 ## 许可
 

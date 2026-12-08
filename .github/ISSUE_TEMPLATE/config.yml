@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 下载最新版 APK
+    url: https://github.com/xujingye666-sketch/yeyu/releases/latest
+    about: 查看最新正式发布与安装说明
+  - name: 查看酒馆 / RisuAI 兼容矩阵
+    url: https://github.com/xujingye666-sketch/yeyu/blob/main/docs/COMPATIBILITY_MATRIX.md
+    about: 反馈卡片差异前先核对已支持范围与已知限制
