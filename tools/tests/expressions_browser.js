@@ -119,7 +119,7 @@ let remoteHits = 0;
     };
   }, {pixel, secondPixel});
 
-  const saveRollback = await page.evaluate(async ({pixel, automaticLabel}) => {
+  const saveRollback = await page.evaluate(async ({automaticLabel}) => {
     function check(value, message) { if (!value) throw new Error(message); }
     async function readableImage(source) {
       const response = await fetch(source);
@@ -183,7 +183,7 @@ let remoteHits = 0;
       && config.hidden === beforeFailedSave.hidden, '立绘保存失败后内存状态没有回滚');
     await saveData(['characters', 'sessions'], {urgent: true});
     return {saveRollback: true, mediaIdentityRollback: true, sharedBlobConsumer: true};
-  }, {pixel, automaticLabel: recognition.automaticLabel});
+  }, {automaticLabel: recognition.automaticLabel});
 
   const sessionReset = await page.evaluate(async () => {
     function check(value, message) { if (!value) throw new Error(message); }
@@ -428,6 +428,7 @@ let remoteHits = 0;
   await waitForAppReady(page);
   const reloaded = await page.evaluate(async () => {
     const single = D.characters.find(row => row.id === 'expression-single');
+    await ensureChatBoxes([single.id]);
     D.currentCharId = single.id;
     switchAppPage('chat');
     updateChatUI();

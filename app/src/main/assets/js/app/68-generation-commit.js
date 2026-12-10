@@ -602,7 +602,9 @@ function chatBottomFollowObserve(session) {
     session.observed.add(node);
     try {
       session.observer.observe(node);
-    } catch (_) {}
+    } catch {
+      // Detached or unsupported node: it simply is not observed.
+    }
   });
 }
 // A redraw and a frame reporting its height both end with somebody else restoring the position they
@@ -1349,9 +1351,10 @@ async function commitGeneratedResponse(target, full, meta) {
           body = el.querySelector('.msg-body'),
           bubble = body && body.querySelector(':scope > .msg-bubble'),
           replyParts = assistantMessageParts(reply),
-          displayOptions = { preserveImages: true, depth: replyDepth },
-          displayContent = regexScriptDisplayText(replyParts.content, 'assistant', char, reply, displayOptions),
-          markdownOptions = {
+          displayOptions = { preserveImages: true, depth: replyDepth };
+        // On Risu cards this opens the reply's display entry with these options before the render reuses it.
+        regexScriptDisplayText(replyParts.content, 'assistant', char, reply, displayOptions);
+        var markdownOptions = {
             role: 'assistant',
             preserveImages: true,
             mediaAssets: (char && char.media_assets) || [],
@@ -1374,7 +1377,7 @@ async function commitGeneratedResponse(target, full, meta) {
           bubble.setAttribute('onclick', 'toggleMessageActions(' + idx + ',event)');
           reconcileStreamHtml(slots.reasoning, reasoningBlockHtml(replyParts.reasoning, reply));
           reconcileStreamHtml(slots.content, displayBody + assistantMessageMediaHtml(char, reply, idx));
-          var generationHtml = generationMetaHtml(reply.generationMeta, reply),
+          var generationHtml = generationMetaHtml(reply.generationMeta),
             metaHtml = '<div class="msg-bubble-meta">' + messageTimeHtml(reply.time) + generationHtml + '</div>',
             metaNode = bubble.querySelector(':scope > .msg-bubble-meta');
           if (metaNode) reconcileStreamElement(metaNode, metaHtml);

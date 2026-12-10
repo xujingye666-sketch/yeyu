@@ -5,7 +5,7 @@ const {runStreamPage} = require('./helpers/stream-page');
 // The shipped app owns prompt preparation, transport and commits. Only the HTTP boundary supplies replies.
 async function worldBookScenarios() {
   const assert = window.assert;
-  const storedBeforeBuild = await YeyuRepository.load();
+  const storedBeforeBuild = await YeyuRepository.readAll();
   const originalSaveData = saveData;
   let buildSaveCalls = 0;
   saveData = function (...args) {
@@ -220,7 +220,7 @@ async function worldBookScenarios() {
 
   saveData = originalSaveData;
   assert.strictEqual(buildSaveCalls, 0, '构建阶段不得安排延迟保存');
-  assert.deepStrictEqual(await YeyuRepository.load(), storedBeforeBuild, '构建阶段不得写入持久库');
+  assert.deepStrictEqual(await YeyuRepository.readAll(), storedBeforeBuild, '构建阶段不得写入持久库');
 
   const payload = committed.messages.map(message => ({role: message.role, content: message.content}));
   for (const sentinel of Object.values(sentinels)) {
@@ -279,7 +279,7 @@ async function worldBookScenarios() {
     await commitGeneratedResponse(zeroTarget, '没有触发世界书的回复', {});
     for (const key of ['matched', 'activated', 'injected', 'dropped', 'tokens'])
       assert.strictEqual(session.msgs[2].worldBookMetrics[key], 0, `未触发世界书时 ${key} 必须如实保存为 0`);
-    const stored = await YeyuRepository.load();
+    const stored = await YeyuRepository.readAll();
     const savedMessages = stored.data.chats[char.id].sessions[0].msgs;
     assert.deepStrictEqual(
       savedMessages.map(message => message.worldBookMetrics),

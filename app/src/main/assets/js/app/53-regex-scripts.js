@@ -46,7 +46,7 @@ function regexScriptBool(value, fallback) {
   if (value === 0 || value === '0' || String(value).toLowerCase() === 'false') return false;
   return fallback;
 }
-function regexScriptCopy(value, label) {
+function regexScriptCopy(value) {
   if (value == null) return value;
   return copyJsonData(value);
 }
@@ -61,8 +61,12 @@ function regexScriptNewId() {
   _regexScriptIdCounter++;
   return 'regex_' + (typeof uid === 'function' ? uid() : Date.now().toString(36) + '_' + _regexScriptIdCounter);
 }
+// ST stores placement as a list; a lone value is read as a list of one.
+function regexScriptPlacementList(value) {
+  return Array.isArray(value) ? value : value == null ? [] : [value];
+}
 function regexScriptPlacementValues(value) {
-  return (Array.isArray(value) ? value : value == null ? [] : [value])
+  return regexScriptPlacementList(value)
     .map(function (item) {
       return Number(item);
     })
@@ -131,10 +135,14 @@ function regexScriptSubstituteMode(value) {
   if (value === true) return 1;
   return 0;
 }
+// The import evidence a record keeps beside its normalized fields: the original row in ST's shape.
+function regexScriptRawEvidence(record) {
+  return record.raw && typeof record.raw === 'object' && !Array.isArray(record.raw) ? record.raw : null;
+}
 function regexScriptOfficialPhaseFlag(source, key) {
   source = source && typeof source === 'object' ? source : {};
   if (regexScriptOwn(source, key)) return regexScriptBool(source[key], false);
-  var raw = source.raw && typeof source.raw === 'object' && !Array.isArray(source.raw) ? source.raw : null;
+  var raw = regexScriptRawEvidence(source);
   return raw && regexScriptOwn(raw, key) ? regexScriptBool(raw[key], false) : false;
 }
 function normalizeRegexScriptRecord(source, options) {
@@ -142,18 +150,15 @@ function normalizeRegexScriptRecord(source, options) {
   options = options || {};
   var targets = regexScriptTargetState(source),
     phases = regexScriptPhaseState(source),
-    enabled,
     markdownOnly = regexScriptOfficialPhaseFlag(source, 'markdownOnly'),
-    promptOnly = regexScriptOfficialPhaseFlag(source, 'promptOnly');
-  if (regexScriptOwn(source, 'enabled')) enabled = source.enabled !== false;
-  else if (regexScriptOwn(source, 'disabled')) enabled = !regexScriptBool(source.disabled, false);
-  else enabled = options.imported === true ? false : true;
-  var raw =
-      source.raw && typeof source.raw === 'object' && !Array.isArray(source.raw)
-        ? regexScriptCopy(source.raw, '正则脚本原始字段')
-        : options.imported === true
-          ? regexScriptCopy(source, '导入的正则脚本')
-          : {},
+    promptOnly = regexScriptOfficialPhaseFlag(source, 'promptOnly'),
+    enabled = regexScriptOwn(source, 'enabled')
+      ? source.enabled !== false
+      : regexScriptOwn(source, 'disabled')
+        ? !regexScriptBool(source.disabled, false)
+        : options.imported !== true,
+    evidence = regexScriptRawEvidence(source),
+    raw = evidence ? regexScriptCopy(evidence) : options.imported === true ? regexScriptCopy(source) : {},
     id = regexScriptIdOf(source) || regexScriptNewId();
   var record = {
     id: id,
@@ -275,7 +280,7 @@ function regexScriptSafety(source) {
   if (!parsed.pattern) return store({ valid: false, reason: '正则模式不能为空' });
   try {
     new RegExp(parsed.pattern, parsed.flags);
-  } catch (_) {
+  } catch {
     return store({ valid: false, reason: '正则语法无效，或当前设备无法使用这些选项' });
   }
   return store({ valid: true, pattern: parsed.pattern, flags: parsed.flags, literal: parsed.literal });
@@ -530,21 +535,21 @@ function regexScriptFingerprint(script) {
 }
 function regexTransformOps(char, role, phase, depth) {
   var ops = [];
+  function runsInPhase(script) {
+    if (phase === 'edit') return script.runOnEdit && !script.markdownOnly && !script.promptOnly;
+    return phase === 'display' ? script.applyDisplay : script.applySend;
+  }
+  function targetsRole(script) {
+    if (role === 'user') return script.targetUser;
+    if (role === 'assistant') return script.targetAssistant;
+    return role !== 'worldbook' || regexScriptRewritesWorldBook(script);
+  }
   if (phase === 'display' || phase === 'send' || phase === 'edit')
     effectiveRegexScriptRows(char).forEach(function (row) {
       if (row.scope === 'character' && !cardRegexesEnabled(char)) return;
       var plan = regexScriptPlan(row.script),
         script = plan.script;
-      if (!script.enabled || plan.reason) return;
-      if (phase === 'edit') {
-        if (!script.runOnEdit || script.markdownOnly || script.promptOnly) return;
-      } else {
-        if (phase === 'display' && !script.applyDisplay) return;
-        if (phase === 'send' && !script.applySend) return;
-      }
-      if (role === 'user' && !script.targetUser) return;
-      if (role === 'assistant' && !script.targetAssistant) return;
-      if (role === 'worldbook' && !regexScriptRewritesWorldBook(script)) return;
+      if (!script.enabled || plan.reason || !runsInPhase(script) || !targetsRole(script)) return;
       // The fixed ST edit call omits depth, so minDepth/maxDepth never filter edit saves.
       if (phase !== 'edit' && !regexScriptDepthAllows(script, depth)) return;
       var safety = script.substituteRegex ? regexScriptSafety(regexScriptFindSource(script, char)) : plan.safety;
@@ -569,37 +574,40 @@ async function applyRegexScriptsForEdit(value, role, char) {
   return runRegexTransform(char, role, 'edit', String(value == null ? '' : value));
 }
 function regexScriptDisplaySourceText(value, role, phase) {
-  var text = String(value == null ? '' : value);
-  if (role !== 'assistant' || phase !== 'display') return text;
   // Complete blocks still reach the card's ordered regexes (some repair body markup).
   // Only an unfinished ERA block is hidden, before status placeholders become HTML.
-  var tokens =
-      /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*|<\s*(\/?)\s*(variable(?:think|insert|edit|delete)|era_data)(?=\s|\/?>)[^>]*>|<\s*StatusPlaceHolderImpl\s*\/\s*>/gim,
-    active = null,
-    fence = '',
-    removed = [],
-    token;
-  while ((token = tokens.exec(text))) {
-    if (token[1]) {
-      if (!active) {
+  function unfinishedControlRanges(text) {
+    var tokens =
+        /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*|<\s*(\/?)\s*(variable(?:think|insert|edit|delete)|era_data)(?=\s|\/?>)[^>]*>|<\s*StatusPlaceHolderImpl\s*\/\s*>/gim,
+      active = null,
+      fence = '',
+      removed = [],
+      token;
+    while ((token = tokens.exec(text))) {
+      if (token[1]) {
+        if (active) continue;
         if (!fence) fence = token[1];
         else if (token[1][0] === fence[0] && token[1].length >= fence.length && token[0].trim() === token[1])
           fence = '';
+        continue;
       }
-      continue;
+      if (fence) continue;
+      if (!token[3]) {
+        if (active) removed.push([active.start, token.index]);
+        active = null;
+      } else if (token[2]) {
+        if (active && active.name === token[3].toLowerCase()) active = null;
+      } else if (!/\/\s*>$/.test(token[0])) {
+        if (active) removed.push([active.start, token.index]);
+        active = { name: token[3].toLowerCase(), start: token.index };
+      }
     }
-    if (fence) continue;
-    if (!token[3]) {
-      if (active) removed.push([active.start, token.index]);
-      active = null;
-    } else if (token[2]) {
-      if (active && active.name === token[3].toLowerCase()) active = null;
-    } else if (!/\/\s*>$/.test(token[0])) {
-      if (active) removed.push([active.start, token.index]);
-      active = { name: token[3].toLowerCase(), start: token.index };
-    }
+    if (active) removed.push([active.start, text.length]);
+    return removed;
   }
-  if (active) removed.push([active.start, text.length]);
+  var text = String(value == null ? '' : value);
+  if (role !== 'assistant' || phase !== 'display') return text;
+  var removed = unfinishedControlRanges(text);
   for (var index = removed.length - 1; index >= 0; index--)
     text = text.slice(0, removed[index][0]) + text.slice(removed[index][1]);
   return text;
@@ -746,30 +754,21 @@ function startRegexTransform(request) {
     }
   );
 }
-function scheduleRegexTransform(char, role, phase, value, key, depth, options) {
-  var listenerKey =
-      String((options && options.streamDisplaySlot) || 'body') +
-      '\u0000' +
-      String(Number(options && options.streamDisplayRevision) || 0),
-    listener =
-      options && options.streamPreview === true && typeof options.onStreamDisplayComplete === 'function'
-        ? function (text) {
-            options.onStreamDisplayComplete({
-              slot: String(options.streamDisplaySlot || 'body'),
-              revision: Number(options.streamDisplayRevision) || 0,
-              text: String(text == null ? '' : text),
-              key: key,
-              async: true,
-            });
-          }
-        : null,
-    streamCacheOwner =
-      options && options.streamPreview === true && typeof options.onStreamDisplayComplete === 'function'
-        ? [String(role || ''), String(phase || ''), String(options.streamDisplaySlot || 'body')].join('\u0000')
-        : '',
+// One transform per text key: a reader asking for a key already in flight joins it, leaving its repaint
+// target (a display reader) or its completion listener (a stream preview).
+function scheduleRegexTransform(job, options) {
+  options = options || {};
+  var char = job.char,
+    key = job.key,
+    streamPreview = options.streamPreview === true && typeof options.onStreamDisplayComplete === 'function',
+    listenerKey =
+      String(options.streamDisplaySlot || 'body') + '\u0000' + String(Number(options.streamDisplayRevision) || 0),
+    streamCacheOwner = streamPreview
+      ? [String(job.role || ''), String(job.phase || ''), String(options.streamDisplaySlot || 'body')].join('\u0000')
+      : '',
     pending = _cardScriptTextPending.get(key),
     target =
-      phase === 'display' && options && options.message && Number.isInteger(options.index)
+      job.phase === 'display' && options.message && Number.isInteger(options.index)
         ? {
             charId: String(char.id),
             sessionId: cardScriptSessionKey(char),
@@ -782,37 +781,44 @@ function scheduleRegexTransform(char, role, phase, value, key, depth, options) {
     if (previousStreamKey && previousStreamKey !== key) _cardScriptTextCache.delete(previousStreamKey);
     _cardScriptStreamCacheKeys.set(streamCacheOwner, key);
   }
-  if (pending) {
+  function join(running) {
     if (
       target &&
-      !pending.targets.some(function (item) {
+      !running.targets.some(function (item) {
         return item.index === target.index && item.message === target.message;
       })
     )
-      pending.targets.push(target);
-    if (listener && !pending.listenerKeys[listenerKey]) {
-      pending.listenerKeys[listenerKey] = true;
-      pending.listeners.push(listener);
+      running.targets.push(target);
+    if (streamPreview && !running.listenerKeys[listenerKey]) {
+      running.listenerKeys[listenerKey] = true;
+      running.listeners.push(function (text) {
+        options.onStreamDisplayComplete({
+          slot: String(options.streamDisplaySlot || 'body'),
+          revision: Number(options.streamDisplayRevision) || 0,
+          text: String(text == null ? '' : text),
+          key: key,
+          async: true,
+        });
+      });
     }
+  }
+  if (pending) {
+    join(pending);
     return;
   }
-  pending = {
-    listeners: listener ? [listener] : [],
-    listenerKeys: Object.create(null),
-    targets: target ? [target] : [],
-  };
-  if (listener) pending.listenerKeys[listenerKey] = true;
+  pending = { listeners: [], listenerKeys: Object.create(null), targets: [] };
+  join(pending);
   _cardScriptTextPending.set(key, pending);
   var request = {
     lane: null,
     owner: streamCacheOwner,
     char: char,
-    role: role,
-    phase: phase,
-    value: value,
+    role: job.role,
+    phase: job.phase,
+    value: job.value,
     key: key,
-    depth: depth,
-    options: Object.assign({}, options || {}, { depth: depth }),
+    depth: job.depth,
+    options: Object.assign({}, options, { depth: job.depth }),
     pending: pending,
   };
   if (streamCacheOwner) {
@@ -1089,8 +1095,8 @@ function regexScriptAssembleParts(parts, char, state, trimStrings) {
 }
 // A depth change only invalidates a text whose ordered applicable scripts actually change, so the
 // signature carries the ordered content fingerprints and nothing macro expansion rewrites.
-function regexScriptTextCacheKey(char, role, phase, text, depth, ops) {
-  var signature = (ops || regexTransformOps(char, role, phase, depth))
+function regexScriptTextCacheKey(char, role, phase, text, ops) {
+  var signature = ops
     .map(function (op) {
       return op.fingerprint;
     })
@@ -1106,7 +1112,7 @@ function applyRegexScriptsToText(value, role, phase, char, options) {
     depth = options && typeof options.depth === 'number' ? options.depth : undefined;
   if (!char) return { text: text, rawText: text, ready: true };
   var ops = regexTransformOps(char, role, phase, depth),
-    key = regexScriptTextCacheKey(char, role, phase, text, depth, ops);
+    key = regexScriptTextCacheKey(char, role, phase, text, ops);
   if (_cardScriptTextCache.has(key)) {
     var cached = String(_cardScriptTextCache.get(key));
     // Streaming already owns its current display slot. Its changing prefixes
@@ -1131,7 +1137,7 @@ function applyRegexScriptsToText(value, role, phase, char, options) {
     return { text: text, rawText: text, ready: true };
   }
   if (phase === 'send') _regexScriptSendMisses.push({ role: role, phase: phase, depth: depth, text: text });
-  scheduleRegexTransform(char, role, phase, text, key, depth, options);
+  scheduleRegexTransform({ char: char, role: role, phase: phase, value: text, key: key, depth: depth }, options);
   var snapshot = phase === 'display' ? cardScriptDisplaySnapshot(char, role, text) : null;
   if (snapshot != null) return { text: snapshot, rawText: snapshot, ready: false, snapshot: true };
   return { text: text, rawText: text, ready: false };
@@ -1166,7 +1172,7 @@ async function prepareRegexScriptTexts(char, entries, options) {
       depth = typeof row.depth === 'number' ? row.depth : undefined,
       phase = row.phase || 'send',
       ops = regexTransformOps(char, row.role, phase, depth),
-      key = regexScriptTextCacheKey(char, row.role, phase, text, depth, ops);
+      key = regexScriptTextCacheKey(char, row.role, phase, text, ops);
     if (!ops.length) continue;
     if (_cardScriptTextCache.has(key)) continue;
     if (options && options.signal && options.signal.aborted) {
@@ -1199,15 +1205,13 @@ function regexScriptMessageEligible(message) {
   );
 }
 function regexScriptDisplayText(value, role, char, message, options) {
-  if (isRisuCharacter(char)) {
+  // Risu cards display through their own runtime, which wants the message's place in the chat.
+  function risuText() {
     var session = char && typeof getActiveSession === 'function' ? getActiveSession(char.id) : null,
+      opening = !!(message && message.opening),
       chatIndex =
-        message && message.opening
-          ? -1
-          : session && message && typeof risuChatIndex === 'function'
-            ? risuChatIndex(session, message)
-            : -1;
-    if (chatIndex < 0 && (!message || !message.opening) && options && Number.isInteger(Number(options.index)))
+        !opening && session && message && typeof risuChatIndex === 'function' ? risuChatIndex(session, message) : -1;
+    if (chatIndex < 0 && !opening && options && Number.isInteger(Number(options.index)))
       chatIndex = Number(options.index);
     return typeof risuDisplayText === 'function'
       ? risuDisplayText(value, char, session, message, {
@@ -1216,11 +1220,9 @@ function regexScriptDisplayText(value, role, char, message, options) {
         })
       : String(value == null ? '' : value);
   }
-  if (!regexScriptMessageEligible(message)) return String(value == null ? '' : value);
-  options = Object.assign({}, options || {}, { message: message });
-  var result = applyRegexScriptsToText(value, role, 'display', char, options),
-    streaming = options.streamPreview === true && typeof options.streamDisplaySnapshot === 'function';
-  if (streaming) {
+  // A stream preview reports a finished transform and then shows the stream's own settled snapshot,
+  // if it has one.
+  function streamSnapshotText(result) {
     if (result.ready && typeof options.onStreamDisplayComplete === 'function')
       options.onStreamDisplayComplete({
         slot: String(options.streamDisplaySlot || 'body'),
@@ -1234,8 +1236,17 @@ function regexScriptDisplayText(value, role, char, message, options) {
       revision: Number(options.streamDisplayRevision) || 0,
       ready: result.ready,
     });
-    if (snapshot && snapshot.ready) return String(snapshot.text == null ? '' : snapshot.text);
+    return snapshot && snapshot.ready ? String(snapshot.text == null ? '' : snapshot.text) : null;
   }
+  if (isRisuCharacter(char)) return risuText();
+  if (!regexScriptMessageEligible(message)) return String(value == null ? '' : value);
+  options = Object.assign({}, options || {}, { message: message });
+  var result = applyRegexScriptsToText(value, role, 'display', char, options),
+    streamed =
+      options.streamPreview === true && typeof options.streamDisplaySnapshot === 'function'
+        ? streamSnapshotText(result)
+        : null;
+  if (streamed != null) return streamed;
   // While the exact transform is pending, the last finished snapshot for the same text keeps the
   // rendered body in place; an empty return here would collapse the layout under the reader.
   return result.ready || result.snapshot ? result.text : '';
@@ -1323,85 +1334,93 @@ function regexScriptExportPhases(script) {
     ? { markdownOnly: false, promptOnly: false }
     : { markdownOnly: script.applyDisplay, promptOnly: script.applySend };
 }
+// Each edited field is written back under its primary name, and under the alias the row already used.
+var REGEX_SCRIPT_EXPORT_ALIASES = [
+  { field: 'name', primary: 'scriptName', alias: 'name' },
+  { field: 'findRegex', primary: 'findRegex', alias: 'find' },
+  { field: 'replaceString', primary: 'replaceString', alias: 'replacement' },
+];
+// These are written back only when the value actually changed, so a card that stored the legacy
+// boolean form of substituteRegex exports byte for byte.
+var REGEX_SCRIPT_EXPORT_READERS = [
+  {
+    field: 'minDepth',
+    read: function (value) {
+      return regexScriptDepthValue(value, -1);
+    },
+  },
+  {
+    field: 'maxDepth',
+    read: function (value) {
+      return regexScriptDepthValue(value, 0);
+    },
+  },
+  { field: 'substituteRegex', read: regexScriptSubstituteMode },
+  {
+    field: 'runOnEdit',
+    read: function (value) {
+      return value === true;
+    },
+  },
+];
+// Exports a record in ST's shape on top of its import evidence, rewriting only what the record changed.
 function exportRegexScriptRecord(source) {
   var script = normalizeRegexScriptRecord(source),
-    raw =
-      script.raw && typeof script.raw === 'object' && !Array.isArray(script.raw)
-        ? regexScriptCopy(script.raw, '正则脚本导出字段')
-        : {},
-    rawTargets = regexScriptTargetState(raw),
-    rawPhases = regexScriptPhaseState(raw),
-    rawEnabled = regexScriptOwn(raw, 'disabled')
-      ? !regexScriptBool(raw.disabled, false)
-      : script.imported
-        ? false
-        : true,
-    exportedPhases = regexScriptExportPhases(script),
-    extras = (Array.isArray(raw.placement) ? raw.placement : raw.placement == null ? [] : [raw.placement]).filter(
-      function (item) {
-        var number = Number(item);
-        return number !== 1 && number !== 2 && number !== 5;
-      }
-    );
-  raw.id = raw.id == null || String(raw.id).trim() === '' ? script.id : raw.id;
-  raw.scriptName = script.name;
-  if (regexScriptOwn(raw, 'name')) raw.name = script.name;
-  raw.findRegex = script.findRegex;
-  if (regexScriptOwn(raw, 'find')) raw.find = script.findRegex;
-  raw.replaceString = script.replaceString;
-  if (regexScriptOwn(raw, 'replacement')) raw.replacement = script.replaceString;
-  if (
-    regexScriptOwn(raw, 'placement') ||
-    !script.imported ||
-    !regexScriptSameTargets(rawTargets, {
+    evidence = regexScriptRawEvidence(script),
+    raw = evidence ? regexScriptCopy(evidence) : {},
+    sameTargets = regexScriptSameTargets(regexScriptTargetState(raw), {
       user: script.targetUser,
       assistant: script.targetAssistant,
       worldBook: script.targetWorldBook,
-    })
-  ) {
-    if (
-      !regexScriptSameTargets(rawTargets, {
-        user: script.targetUser,
-        assistant: script.targetAssistant,
-        worldBook: script.targetWorldBook,
-      }) ||
-      !regexScriptOwn(raw, 'placement')
-    ) {
-      raw.placement = [];
-      if (script.targetUser) raw.placement.push(1);
-      if (script.targetAssistant) raw.placement.push(2);
-      if (script.targetWorldBook) raw.placement.push(5);
-      raw.placement = raw.placement.concat(extras);
-    }
+    }),
+    samePhases = regexScriptSamePhases(regexScriptPhaseState(raw), {
+      display: script.applyDisplay,
+      send: script.applySend,
+    }),
+    rawEnabled = regexScriptOwn(raw, 'disabled') ? !regexScriptBool(raw.disabled, false) : !script.imported,
+    exportedPhases = regexScriptExportPhases(script),
+    extras = regexScriptPlacementList(raw.placement).filter(function (item) {
+      var number = Number(item);
+      return number !== 1 && number !== 2 && number !== 5;
+    }),
+    hasMarkdownFlag = regexScriptOwn(raw, 'markdownOnly'),
+    hasPromptFlag = regexScriptOwn(raw, 'promptOnly');
+  raw.id = raw.id == null || String(raw.id).trim() === '' ? script.id : raw.id;
+  REGEX_SCRIPT_EXPORT_ALIASES.forEach(function (row) {
+    raw[row.primary] = script[row.field];
+    if (regexScriptOwn(raw, row.alias)) raw[row.alias] = script[row.field];
+  });
+  // Targets are rewritten when they changed, or when a script of our own stores no placement.
+  if (!sameTargets || (!regexScriptOwn(raw, 'placement') && !script.imported)) {
+    raw.placement = [
+      { value: 1, on: script.targetUser },
+      { value: 2, on: script.targetAssistant },
+      { value: 5, on: script.targetWorldBook },
+    ]
+      .filter(function (row) {
+        return row.on;
+      })
+      .map(function (row) {
+        return row.value;
+      })
+      .concat(extras);
   }
   if (regexScriptOwn(raw, 'disabled') || !script.imported || rawEnabled !== script.enabled)
     raw.disabled = !script.enabled;
-  // These are written back only when the value actually changed, so a card that stored the
-  // legacy boolean form of substituteRegex or an equivalent trim list exports byte for byte.
+  // An equivalent trim list is kept as stored.
   if (
     JSON.stringify(regexScriptTrimStrings(raw)) !== JSON.stringify(script.trimStrings) ||
     (!regexScriptOwn(raw, 'trimStrings') && script.trimStrings.length)
   )
     raw.trimStrings = script.trimStrings.slice();
-  if (regexScriptDepthValue(raw.minDepth, -1) !== script.minDepth) raw.minDepth = script.minDepth;
-  if (regexScriptDepthValue(raw.maxDepth, 0) !== script.maxDepth) raw.maxDepth = script.maxDepth;
-  if (regexScriptSubstituteMode(raw.substituteRegex) !== script.substituteRegex)
-    raw.substituteRegex = script.substituteRegex;
-  if ((raw.runOnEdit === true) !== script.runOnEdit) raw.runOnEdit = script.runOnEdit;
-  if (
-    regexScriptOwn(raw, 'markdownOnly') ||
-    regexScriptOwn(raw, 'promptOnly') ||
-    !script.imported ||
-    !regexScriptSamePhases(rawPhases, { display: script.applyDisplay, send: script.applySend })
-  ) {
-    if (
-      !regexScriptSamePhases(rawPhases, { display: script.applyDisplay, send: script.applySend }) ||
-      !regexScriptOwn(raw, 'markdownOnly') ||
-      !regexScriptOwn(raw, 'promptOnly')
-    ) {
-      raw.markdownOnly = exportedPhases.markdownOnly;
-      raw.promptOnly = exportedPhases.promptOnly;
-    }
+  REGEX_SCRIPT_EXPORT_READERS.forEach(function (row) {
+    if (row.read(raw[row.field]) !== script[row.field]) raw[row.field] = script[row.field];
+  });
+  // The official phase flags are rewritten when the phases changed, when only one of them is stored, or
+  // when a script of our own stores neither.
+  if (!samePhases || hasMarkdownFlag !== hasPromptFlag || (!hasMarkdownFlag && !hasPromptFlag && !script.imported)) {
+    raw.markdownOnly = exportedPhases.markdownOnly;
+    raw.promptOnly = exportedPhases.promptOnly;
   }
   return raw;
 }
@@ -1951,7 +1970,9 @@ async function regexScriptPersist(owners, mutate) {
     if (touchesPreset)
       try {
         completionPresetSyncHostWrite('in_use');
-      } catch (_) {}
+      } catch {
+        // Best-effort resync after rollback; the save error is what gets reported.
+      }
     throw error;
   }
 }
@@ -2018,67 +2039,85 @@ function saveRegexScriptEditor() {
   return runModalSave('regex-script-editor-modal', commitRegexScriptEditor);
 }
 async function commitRegexScriptEditor() {
-  if (!_regexScriptEditorState) return;
-  if (typeof blockDuringGeneration === 'function' && blockDuringGeneration('保存正则脚本')) return;
-  var name = $('regex-script-name').value.trim(),
-    targetUser = $('regex-script-target-user').checked,
-    targetAssistant = $('regex-script-target-assistant').checked,
-    targetWorldBook = $('regex-script-target-worldbook').checked,
-    applyDisplay = $('regex-script-phase-display').checked,
-    applySend = $('regex-script-phase-send').checked;
-  if (!name) {
-    toast('请填写脚本名称', 'err');
-    return;
+  // The form's fields, or null once the user has been told what is missing.
+  function readForm() {
+    var form = {
+        name: $('regex-script-name').value.trim(),
+        targetUser: $('regex-script-target-user').checked,
+        targetAssistant: $('regex-script-target-assistant').checked,
+        targetWorldBook: $('regex-script-target-worldbook').checked,
+        applyDisplay: $('regex-script-phase-display').checked,
+        applySend: $('regex-script-phase-send').checked,
+      },
+      problem = !form.name
+        ? '请填写脚本名称'
+        : !String($('regex-script-find').value || '').trim()
+          ? '请填写查找正则'
+          : !form.targetUser && !form.targetAssistant && !form.targetWorldBook
+            ? '请至少选择一个作用对象'
+            : !form.applyDisplay && !form.applySend
+              ? '请至少选择“聊天显示”或“发送给 AI”之一'
+              : '';
+    if (!problem) return form;
+    toast(problem, 'err');
+    return null;
   }
-  if (!String($('regex-script-find').value || '').trim()) {
-    toast('请填写查找正则', 'err');
-    return;
+  // The owner select encodes where the script goes: 'preset', 'character:<id>', 'global', or
+  // 'script:<id>' for a global row a card script owns.
+  function storageTarget(owner) {
+    var scope = owner === 'preset' ? 'preset' : owner.indexOf('character:') === 0 ? 'character' : 'global';
+    return {
+      scope: scope,
+      ownerId: scope === 'preset' ? 'in_use' : scope === 'character' ? owner.slice('character:'.length) : '',
+      scriptOwner: owner.indexOf('script:') === 0 ? owner.slice('script:'.length) : '',
+    };
   }
-  if (!targetUser && !targetAssistant && !targetWorldBook) {
-    toast('请至少选择一个作用对象', 'err');
-    return;
-  }
-  if (!applyDisplay && !applySend) {
-    toast('请至少选择“聊天显示”或“发送给 AI”之一', 'err');
-    return;
-  }
-  var state = _regexScriptEditorState,
-    existing = state.id ? regexScriptStoredRecord(state.scope, state.ownerId, state.id) : null,
-    existingNormalized = existing ? normalizeRegexScriptRecord(existing) : null,
-    unchangedPhases =
-      !!existingNormalized &&
-      existingNormalized.applyDisplay === applyDisplay &&
-      existingNormalized.applySend === applySend,
-    officialPhases = unchangedPhases
-      ? { markdownOnly: existingNormalized.markdownOnly, promptOnly: existingNormalized.promptOnly }
-      : regexScriptExportPhases({ applyDisplay: applyDisplay, applySend: applySend }),
-    owner = $('regex-script-owner').value,
-    targetScope = owner === 'preset' ? 'preset' : owner.indexOf('character:') === 0 ? 'character' : 'global',
-    targetOwner =
-      targetScope === 'preset' ? 'in_use' : targetScope === 'character' ? owner.slice('character:'.length) : '',
-    scriptOwner = owner.indexOf('script:') === 0 ? owner.slice('script:'.length) : '',
-    record = normalizeRegexScriptRecord({
+  // Where the edit is stored, with the edited record. The record keeps what the form does not show:
+  // trim strings, depth bounds, macro substitution, run on edit, the import evidence, and the official
+  // phase flags while the phases stay as they were. The owner select is read after the previous record.
+  function editedPlacement(form, existing, state) {
+    var previous = existing ? normalizeRegexScriptRecord(existing) : null,
+      unchangedPhases =
+        !!previous && previous.applyDisplay === form.applyDisplay && previous.applySend === form.applySend,
+      officialPhases = unchangedPhases
+        ? { markdownOnly: previous.markdownOnly, promptOnly: previous.promptOnly }
+        : regexScriptExportPhases({ applyDisplay: form.applyDisplay, applySend: form.applySend }),
+      target = storageTarget($('regex-script-owner').value);
+    target.record = normalizeRegexScriptRecord({
       id: regexScriptIdOf(existing) || state.draftId,
-      name: name,
+      name: form.name,
       findRegex: $('regex-script-find').value,
       replaceString: $('regex-script-replace').value,
-      targetUser: targetUser,
-      targetAssistant: targetAssistant,
-      targetWorldBook: targetWorldBook,
-      applyDisplay: applyDisplay,
-      applySend: applySend,
+      targetUser: form.targetUser,
+      targetAssistant: form.targetAssistant,
+      targetWorldBook: form.targetWorldBook,
+      applyDisplay: form.applyDisplay,
+      applySend: form.applySend,
       markdownOnly: officialPhases.markdownOnly,
       promptOnly: officialPhases.promptOnly,
-      trimStrings: (existingNormalized && existingNormalized.trimStrings) || [],
-      minDepth: existingNormalized && existingNormalized.minDepth,
-      maxDepth: existingNormalized && existingNormalized.maxDepth,
-      substituteRegex: existingNormalized && existingNormalized.substituteRegex,
-      runOnEdit: existingNormalized && existingNormalized.runOnEdit === true,
+      trimStrings: (previous && previous.trimStrings) || [],
+      minDepth: previous && previous.minDepth,
+      maxDepth: previous && previous.maxDepth,
+      substituteRegex: previous && previous.substituteRegex,
+      runOnEdit: previous && previous.runOnEdit === true,
       enabled: $('regex-script-enabled').checked,
       imported: existing && existing.imported === true,
-      ownerCharacterId: scriptOwner,
+      ownerCharacterId: target.scriptOwner,
       raw: regexScriptStoredEvidence(state.scope, existing) || {},
-    }),
+    });
+    return target;
+  }
+  if (!_regexScriptEditorState) return;
+  if (typeof blockDuringGeneration === 'function' && blockDuringGeneration('保存正则脚本')) return;
+  var form = readForm();
+  if (!form) return;
+  var state = _regexScriptEditorState,
+    existing = state.id ? regexScriptStoredRecord(state.scope, state.ownerId, state.id) : null,
+    target = editedPlacement(form, existing, state),
+    targetScope = target.scope,
+    targetOwner = target.ownerId,
+    scriptOwner = target.scriptOwner,
+    record = target.record,
     owners = [{ scope: targetScope, ownerId: targetOwner }].concat(
       existing ? [{ scope: state.scope, ownerId: state.ownerId }] : []
     );
@@ -2168,7 +2207,7 @@ async function deleteRegexScript(scope, ownerId, id) {
 // ---- one derivation for both the send pre-warm and the prompt builder ----
 // buildMessages and the pre-warm must agree byte for byte, so both call this and nothing
 // reimplements it. It is pure: no macro state is written and no message is mutated.
-function regexScriptPromptSourceText(message, char) {
+function regexScriptPromptSourceText(message) {
   var content = (message && message.content) || '';
   if (message && message.role === 'assistant') {
     if (typeof splitAssistantResponseText === 'function') content = splitAssistantResponseText(content).content;
@@ -2205,7 +2244,7 @@ function regexScriptPromptEntries(char, messages, generationTarget) {
       depth: depths[index],
       index: index,
       message: message,
-      text: regexScriptPromptSourceText(message, char),
+      text: regexScriptPromptSourceText(message),
     });
   });
   return entries;
@@ -2228,20 +2267,35 @@ function keepOnlySessionRegexTexts(char) {
   });
 }
 // Warm the display texts before the first paint, using the same message body with opening macros expanded.
-// Select the prompt template's regex owner first so the paint can reuse the warmed results.
+// Select the prompt template's regex owner first so the paint can reuse the warmed results. Only the rows
+// the chat is about to render are awaited; earlier history warms in the background, newest first, while
+// the same session stays open, so loading older messages finds them ready. Depth always counts the
+// whole history.
 async function prepareRegexScriptDisplayTexts(char, messages) {
   // A late warm for a character no longer shown would only disturb the shown session, so it does nothing.
   if (!char || char !== getChar()) return 0;
-  if (typeof promptTemplateSelectRegexOwner === 'function')
-    promptTemplateSelectRegexOwner(char, getActiveSession(char.id));
+  var session = getActiveSession(char.id),
+    rows = Array.isArray(messages) ? messages : [],
+    start =
+      session && rows === session.msgs && typeof getHistoryRenderStart === 'function'
+        ? getHistoryRenderStart(session, rows)
+        : 0;
+  if (typeof promptTemplateSelectRegexOwner === 'function') promptTemplateSelectRegexOwner(char, session);
   keepOnlySessionRegexTexts(char);
-  if (isRisuCharacter(char)) return prepareRisuDisplayTexts(char, getActiveSession(char.id), messages || []);
-  var rows = Array.isArray(messages) ? messages : [],
-    depths = regexScriptMessageDepths(rows),
-    entries = [];
+  if (isRisuCharacter(char)) {
+    var warmed = await prepareRisuDisplayTexts(char, session, rows.slice(start));
+    warmEarlierDisplayTexts(char, session, rows.slice(0, start), function (batch) {
+      return prepareRisuDisplayTexts(char, session, batch);
+    });
+    return warmed;
+  }
+  var depths = regexScriptMessageDepths(rows),
+    visible = [],
+    earlier = [];
   rows.forEach(function (message, index) {
     if (!regexScriptMessageEligible(message)) return;
-    entries.push({
+    var batch = index >= start ? visible : earlier;
+    batch.push({
       role: message.role,
       phase: 'display',
       depth: depths[index],
@@ -2250,5 +2304,24 @@ async function prepareRegexScriptDisplayTexts(char, messages) {
       text: messageDisplayParts(char, message).content,
     });
   });
-  return prepareRegexScriptTexts(char, entries);
+  var filled = await prepareRegexScriptTexts(char, visible);
+  warmEarlierDisplayTexts(char, session, earlier, function (batch) {
+    return prepareRegexScriptTexts(char, batch);
+  });
+  return filled;
+}
+// Warms `rows` (oldest first) in small batches from the newest, yielding between batches, while the same
+// session stays open.
+function warmEarlierDisplayTexts(char, session, rows, warm) {
+  var BATCH = 8;
+  if (!rows.length) return;
+  (async function () {
+    for (var end = rows.length; end > 0; end -= BATCH) {
+      await new Promise(function (resolve) {
+        setTimeout(resolve, 0);
+      });
+      if (getChar() !== char || getActiveSession(char.id) !== session) return;
+      await warm(rows.slice(Math.max(0, end - BATCH), end));
+    }
+  })().catch(function () {});
 }

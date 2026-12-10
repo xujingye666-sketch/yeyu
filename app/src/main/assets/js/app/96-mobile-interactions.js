@@ -1,15 +1,19 @@
 // ===== Tab switching =====
 function switchTab(tab) {
-  document.querySelectorAll('#sidebar .sidebar-tabs button').forEach((b) => {
-    b.classList.toggle('active', b.dataset.tab === tab);
-    b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+  var previous = document.querySelector('#sidebar .sidebar-tabs button.active'),
+    next = document.querySelector('#sidebar .sidebar-tabs button[data-tab="' + tab + '"]');
+  document.querySelectorAll('#sidebar .sidebar-tabs button').forEach(function (button) {
+    var active = button === next;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
   });
+  var target = $('tab-' + tab);
   ['chars', 'personas', 'worldbook', 'wheels'].forEach((t) => $('tab-' + t).classList.remove('active'));
-  $('tab-' + tab).classList.add('active');
+  target.classList.add('active');
   if (tab === 'personas') renderPersonaList();
   if (tab === 'worldbook') renderWBSidebar();
   if (tab === 'wheels') renderWheelSchemeLibrary();
-  revealUiContent($('tab-' + tab));
+  revealUiTab(previous, next, target);
 }
 function openSidebarTab(tab) {
   if (window.innerWidth <= 768) setSidebarOpen(true);
@@ -18,7 +22,7 @@ function openSidebarTab(tab) {
 
 function switchSub(prefix, tab, btn) {
   const modal = btn.closest('.modal-overlay');
-  var changed = !btn.classList.contains('active');
+  var previous = btn.parentElement.querySelector('button.active');
   modal.querySelectorAll('.tabs button').forEach(function (b) {
     b.classList.remove('active');
   });
@@ -30,7 +34,7 @@ function switchSub(prefix, tab, btn) {
     if (panel) panel.style.display = suffix === tab ? '' : 'none';
   });
   if (typeof scheduleAutoGrowTextareas === 'function') scheduleAutoGrowTextareas(modal);
-  if (changed) revealUiContent(modal.querySelector('#' + prefix + '-' + tab));
+  revealUiTab(previous, btn, modal.querySelector('#' + prefix + '-' + tab));
 }
 
 function switchSettingsTab(tab, btn) {
@@ -52,10 +56,8 @@ function switchSettingsTab(tab, btn) {
   if (tab === 'regex' && typeof renderRegexScriptManager === 'function') renderRegexScriptManager();
   if (tab === 'qr' && typeof renderQuickReplyManager === 'function') renderQuickReplyManager();
   if (target && typeof scheduleAutoGrowTextareas === 'function') scheduleAutoGrowTextareas(target);
-  if (target && previous !== btn) {
-    target.closest('.modal-body').scrollTop = 0;
-    revealUiContent(target);
-  }
+  if (target && previous !== btn) target.closest('.modal-body').scrollTop = 0;
+  revealUiTab(previous, btn, target);
 }
 
 function generateLatestMessageImage() {
@@ -100,11 +102,10 @@ function switchMemoryTab(tab, btn) {
   });
   $('memory-overview').hidden = tab !== 'overview';
   $('memory-settings').hidden = tab !== 'settings';
-  scheduleAutoGrowTextareas($('memory-' + tab));
-  if (previous !== btn) {
-    $('memory-' + tab).closest('.modal-body').scrollTop = 0;
-    revealUiContent($('memory-' + tab));
-  }
+  var target = $('memory-' + tab);
+  scheduleAutoGrowTextareas(target);
+  if (previous !== btn) target.closest('.modal-body').scrollTop = 0;
+  revealUiTab(previous, btn, target);
 }
 
 // ===== Mobile sidebar =====
@@ -167,7 +168,7 @@ function applyComposerPair(open, close) {
   input.value = input.value.slice(0, start) + open + selected + close + input.value.slice(end);
   try {
     input.focus({ preventScroll: true });
-  } catch (_) {
+  } catch {
     input.focus();
   }
   if (end > start) input.setSelectionRange(start + open.length, end + open.length);
@@ -176,7 +177,7 @@ function applyComposerPair(open, close) {
   var event;
   try {
     event = new InputEvent('input', { bubbles: true, inputType: 'insertText', data: open + close });
-  } catch (_) {
+  } catch {
     event = new Event('input', { bubbles: true });
   }
   input.dispatchEvent(event);

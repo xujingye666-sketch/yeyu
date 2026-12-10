@@ -14,12 +14,15 @@ function messageTransactionTargetIndex(target) {
   if (target.message.content !== target.content || target.message.role !== target.role) return -1;
   return target.session.msgs.indexOf(target.message);
 }
-function createMutationJournal() {
-  var records = [],
-    seen = new Map(),
-    removedItems = new Set(),
-    pendingInsertions = [],
-    undo = [];
+var createMutationJournal = (function () {
+  function sameArrayItems(left, right) {
+    return (
+      left.length === right.length &&
+      left.every(function (item, index) {
+        return item === right[index];
+      })
+    );
+  }
   function unchangedGuard(value) {
     var pending = [value],
       saved = new Map();
@@ -54,191 +57,198 @@ function createMutationJournal() {
       return true;
     };
   }
-  // One record per object: a later capture of the same object adds the fields it names, and every
-  // field keeps the value it had when first captured, so callers need not coordinate their order.
-  function capture(value, fields, shallow) {
-    if (!value || typeof value !== 'object') return;
-    var record = seen.get(value);
-    if (Array.isArray(value)) {
-      if (record) return;
-      record = { value: value, items: value.slice() };
-      seen.set(value, record);
-      records.push(record);
-      value.forEach(function (item) {
-        capture(item);
-      });
-      return;
-    }
-    if (!record) {
-      record = { value: value, fields: fields ? [] : undefined, before: new Map() };
-      seen.set(value, record);
-      records.push(record);
-    } else if (!fields) record.fields = undefined;
-    (fields || Object.keys(value)).forEach(function (key) {
-      if (!record.before.has(key)) {
-        record.before.set(key, { present: Object.prototype.hasOwnProperty.call(value, key), value: value[key] });
-        if (record.fields) record.fields.push(key);
-      }
-      if (!shallow) capture(value[key]);
-    });
-  }
-  function seal() {
-    pendingInsertions.forEach(function (entry) {
-      entry.unchanged = unchangedGuard(entry.row);
-    });
-    pendingInsertions = [];
-    records.forEach(function (record) {
-      if (record.items) {
-        var written = record.value.slice(),
-          before = record.items;
+  // Queues the undo steps for one captured record whose value the operation has changed.
+  function pushRecordUndo(record, pushUndo) {
+    if (record.items) {
+      var written = record.value.slice(),
+        before = record.items;
+      if (sameArrayItems(written, before)) return;
+      pushUndo(function () {
+        // A later append belongs to its caller and must survive this failed operation.
         if (
-          written.length === before.length &&
-          written.every(function (item, index) {
-            return item === before[index];
+          record.value.length < written.length ||
+          !written.every(function (item, index) {
+            return record.value[index] === item;
           })
         )
           return;
-        undo.push(function () {
-          // A later append belongs to its caller and must survive this failed operation.
-          if (
-            record.value.length < written.length ||
-            !written.every(function (item, index) {
-              return record.value[index] === item;
-            })
-          )
-            return;
-          var tail = record.value.slice(written.length);
-          record.value.length = 0;
-          before.forEach(function (item) {
-            record.value.push(item);
+        var tail = record.value.slice(written.length);
+        record.value.length = 0;
+        before.forEach(function (item) {
+          record.value.push(item);
+        });
+        tail.forEach(function (item) {
+          record.value.push(item);
+        });
+      });
+      return;
+    }
+    var keys = new Set(record.fields || Object.keys(record.value));
+    record.before.forEach(function (_, key) {
+      keys.add(key);
+    });
+    keys.forEach(function (key) {
+      var before = record.before.get(key) || { present: false },
+        present = Object.prototype.hasOwnProperty.call(record.value, key),
+        written = record.value[key];
+      if (before.present === present && before.value === written) return;
+      var unchanged = unchangedGuard(written),
+        unchangedWritten = false;
+      var restore = function () {
+        if (
+          Object.prototype.hasOwnProperty.call(record.value, key) !== present ||
+          record.value[key] !== written ||
+          !unchangedWritten
+        )
+          return;
+        if (before.present)
+          Object.defineProperty(record.value, key, {
+            value: before.value,
+            writable: true,
+            enumerable: true,
+            configurable: true,
           });
-          tail.forEach(function (item) {
-            record.value.push(item);
-          });
+        else delete record.value[key];
+      };
+      restore.prepare = function () {
+        unchangedWritten = unchanged();
+      };
+      pushUndo(restore);
+    });
+  }
+  function replaceRecord(capture, target, next) {
+    capture(target, undefined, true);
+    Object.keys(target).forEach(function (key) {
+      if (!Object.prototype.hasOwnProperty.call(next, key)) delete target[key];
+    });
+    Object.keys(next).forEach(function (key) {
+      if (key === '__proto__' || key === 'prototype' || key === 'constructor') return;
+      var before = target[key],
+        value = next[key];
+      if (before === value) return;
+      if (
+        Object.prototype.toString.call(before) === '[object Object]' &&
+        Object.prototype.toString.call(value) === '[object Object]'
+      ) {
+        replaceRecord(capture, before, value);
+      } else if (!(Array.isArray(before) && Array.isArray(value) && sameArrayItems(before, value))) {
+        target[key] = value;
+      }
+    });
+    return target;
+  }
+  // Undo for one journal splice: `previous` and `next` are the neighbours the removed rows sat between.
+  function spliceUndo(array, index, removed, insertions, neighbours) {
+    var restore = function () {
+      insertions.forEach(function (entry) {
+        // Later stages of this same operation may have changed the inserted object.
+        // They have now been undone; an exact original snapshot is also safe to remove.
+        if (!entry.moved && !entry.unchangedWritten && !entry.unchanged()) return;
+        var at = array.indexOf(entry.row);
+        if (at >= 0) array.splice(at, 1);
+      });
+      var after = array.indexOf(neighbours.next),
+        before = array.indexOf(neighbours.previous),
+        at = after >= 0 ? after : before >= 0 ? before + 1 : Math.min(index, array.length);
+      removed.forEach(function (row) {
+        var existing = array.indexOf(row);
+        if (existing >= 0) at = existing + 1;
+        else array.splice(at++, 0, row);
+      });
+    };
+    restore.prepare = function () {
+      insertions.forEach(function (entry) {
+        entry.unchangedWritten = entry.moved || entry.unchanged();
+      });
+    };
+    return restore;
+  }
+  return function createMutationJournal() {
+    var records = [],
+      seen = new Map(),
+      removedItems = new Set(),
+      pendingInsertions = [],
+      undo = [];
+    // Accessors can reenter rollback and replace the queue while a record is being sealed.
+    function pushUndo(restore) {
+      undo.push(restore);
+    }
+    // One record per object: a later capture of the same object adds the fields it names, and every
+    // field keeps the value it had when first captured, so callers need not coordinate their order.
+    function capture(value, fields, shallow) {
+      if (!value || typeof value !== 'object') return;
+      var record = seen.get(value);
+      if (Array.isArray(value)) {
+        if (record) return;
+        record = { value: value, items: value.slice() };
+        seen.set(value, record);
+        records.push(record);
+        value.forEach(function (item) {
+          capture(item);
         });
         return;
       }
-      var keys = new Set(record.fields || Object.keys(record.value));
-      record.before.forEach(function (_, key) {
-        keys.add(key);
-      });
-      keys.forEach(function (key) {
-        var before = record.before.get(key) || { present: false },
-          present = Object.prototype.hasOwnProperty.call(record.value, key),
-          written = record.value[key];
-        if (before.present === present && before.value === written) return;
-        var unchanged = unchangedGuard(written),
-          unchangedWritten = false;
-        var restore = function () {
-          if (
-            Object.prototype.hasOwnProperty.call(record.value, key) !== present ||
-            record.value[key] !== written ||
-            !unchangedWritten
-          )
-            return;
-          if (before.present)
-            Object.defineProperty(record.value, key, {
-              value: before.value,
-              writable: true,
-              enumerable: true,
-              configurable: true,
-            });
-          else delete record.value[key];
-        };
-        restore.prepare = function () {
-          unchangedWritten = unchanged();
-        };
-        undo.push(restore);
-      });
-    });
-    records = [];
-    seen.clear();
-  }
-  return {
-    replaceRecord: function replaceRecord(target, next) {
-      capture(target, undefined, true);
-      Object.keys(target).forEach(function (key) {
-        if (!Object.prototype.hasOwnProperty.call(next, key)) delete target[key];
-      });
-      Object.keys(next).forEach(function (key) {
-        if (key === '__proto__' || key === 'prototype' || key === 'constructor') return;
-        var before = target[key],
-          value = next[key];
-        if (before === value) return;
-        if (
-          Object.prototype.toString.call(before) === '[object Object]' &&
-          Object.prototype.toString.call(value) === '[object Object]'
-        ) {
-          replaceRecord(before, value);
-        } else if (
-          !(
-            Array.isArray(before) &&
-            Array.isArray(value) &&
-            before.length === value.length &&
-            before.every(function (item, index) {
-              return item === value[index];
-            })
-          )
-        ) {
-          target[key] = value;
+      if (!record) {
+        record = { value: value, fields: fields ? [] : undefined, before: new Map() };
+        seen.set(value, record);
+        records.push(record);
+      } else if (!fields) record.fields = undefined;
+      (fields || Object.keys(value)).forEach(function (key) {
+        if (!record.before.has(key)) {
+          record.before.set(key, { present: Object.prototype.hasOwnProperty.call(value, key), value: value[key] });
+          if (record.fields) record.fields.push(key);
         }
+        if (!shallow) capture(value[key]);
       });
-      return target;
-    },
-    capture: capture,
-    seal: seal,
-    splice: function (array, index, count, inserted) {
-      inserted = inserted || [];
-      var previous = array[index - 1],
-        next = array[index + count],
-        removed = array.splice(index, count);
-      removed.forEach(function (row) {
-        removedItems.add(row);
+    }
+    function seal() {
+      pendingInsertions.forEach(function (entry) {
+        entry.unchanged = unchangedGuard(entry.row);
       });
-      var insertions = inserted.map(function (row) {
-        var entry = { row: row, moved: removedItems.has(row) };
-        if (!entry.moved) pendingInsertions.push(entry);
-        return entry;
+      pendingInsertions = [];
+      records.forEach(function (record) {
+        pushRecordUndo(record, pushUndo);
       });
-      inserted.forEach(function (row, offset) {
-        array.splice(index + offset, 0, row);
-      });
-      var restore = function () {
-        insertions.forEach(function (entry) {
-          // Later stages of this same operation may have changed the inserted object.
-          // They have now been undone; an exact original snapshot is also safe to remove.
-          if (!entry.moved && !entry.unchangedWritten && !entry.unchanged()) return;
-          var at = array.indexOf(entry.row);
-          if (at >= 0) array.splice(at, 1);
-        });
-        var after = array.indexOf(next),
-          before = array.indexOf(previous),
-          at = after >= 0 ? after : before >= 0 ? before + 1 : Math.min(index, array.length);
+      records = [];
+      seen.clear();
+    }
+    return {
+      replaceRecord: function (target, next) {
+        return replaceRecord(capture, target, next);
+      },
+      capture: capture,
+      seal: seal,
+      splice: function (array, index, count, inserted) {
+        inserted = inserted || [];
+        var neighbours = { previous: array[index - 1], next: array[index + count] },
+          removed = array.splice(index, count);
         removed.forEach(function (row) {
-          var existing = array.indexOf(row);
-          if (existing >= 0) at = existing + 1;
-          else array.splice(at++, 0, row);
+          removedItems.add(row);
         });
-      };
-      restore.prepare = function () {
-        insertions.forEach(function (entry) {
-          entry.unchangedWritten = entry.moved || entry.unchanged();
+        var insertions = inserted.map(function (row) {
+          var entry = { row: row, moved: removedItems.has(row) };
+          if (!entry.moved) pendingInsertions.push(entry);
+          return entry;
         });
-      };
-      undo.push(restore);
-      return removed;
-    },
-    rollback: function () {
-      seal();
-      undo.forEach(function (restore) {
-        if (restore.prepare) restore.prepare();
-      });
-      for (var i = undo.length - 1; i >= 0; i--) undo[i]();
-      undo = [];
-      removedItems.clear();
-    },
+        inserted.forEach(function (row, offset) {
+          array.splice(index + offset, 0, row);
+        });
+        var restore = spliceUndo(array, index, removed, insertions, neighbours);
+        pushUndo(restore);
+        return removed;
+      },
+      rollback: function () {
+        seal();
+        undo.forEach(function (restore) {
+          if (restore.prepare) restore.prepare();
+        });
+        for (var i = undo.length - 1; i >= 0; i--) undo[i]();
+        undo = [];
+        removedItems.clear();
+      },
+    };
   };
-}
+})();
 function beginMessageMutation(char, session, message, extraSessionFields) {
   var journal = createMutationJournal(),
     parent =
@@ -312,6 +322,30 @@ function saveEditMessage() {
 }
 async function commitEditMessage() {
   var target = _editMessageTarget;
+  // Writes the edited text into the message; returns the opening media the edit registered.
+  function applyEdit(char, message, role, edited) {
+    var openingMedia = { assets: [], changed: false };
+    if (role === 'user') message.content = edited;
+    else {
+      // 编辑只清掉当前候选的思考；旧数据先落成分格，别把属于其他候选的消息级思考当成当前候选的删掉。
+      messageSwipeAdoptReasoning(message);
+      invalidateMessageImageCandidate(message, messageSwipeState(message).active);
+      message.content = edited;
+      delete message.reasoning;
+      delete message.generationMeta;
+      delete message.original_content;
+      delete message.translated;
+      delete message.restored;
+      delete message.continueBase;
+    }
+    if (role === 'assistant') {
+      messageSwipeNormalize(message);
+      syncMvuMessageActiveSwipe(message);
+      if (message.opening === true) openingMedia = registerEditedOpeningMediaAssets(char, message);
+    }
+    message.edited = true;
+    return openingMedia;
+  }
   try {
     if (!(await appConfirm('确定保存对这条消息的修改？这会改变后续上下文。', '保存消息修改', '保存'))) return false;
     if (blockDuringGenerationOrPostCommit('编辑消息', getActiveSession(D.currentCharId))) return false;
@@ -364,27 +398,9 @@ async function commitEditMessage() {
     setEditMessageSaveState('saving');
     var sess = target.session,
       mutation = beginMessageMutation(char, sess, message),
-      openingMedia = { assets: [], changed: false };
+      openingMedia;
     try {
-      if (role === 'user') message.content = edited;
-      else {
-        // 编辑只清掉当前候选的思考；旧数据先落成分格，别把属于其他候选的消息级思考当成当前候选的删掉。
-        messageSwipeAdoptReasoning(message);
-        invalidateMessageImageCandidate(message, messageSwipeState(message).active);
-        message.content = edited;
-        delete message.reasoning;
-        delete message.generationMeta;
-        delete message.original_content;
-        delete message.translated;
-        delete message.restored;
-        delete message.continueBase;
-      }
-      if (role === 'assistant') {
-        messageSwipeNormalize(message);
-        syncMvuMessageActiveSwipe(message);
-        if (message.opening === true) openingMedia = registerEditedOpeningMediaAssets(char, message);
-      }
-      message.edited = true;
+      openingMedia = applyEdit(char, message, role, edited);
       rollbackMemoryDependencies(charId, sess, message);
       invalidateCacheContexts(charId, idx, true, sess.id);
       await refreshMessageMutation(char, sess, mutation);
@@ -492,6 +508,11 @@ async function deleteMessage(idx) {
   await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_DELETED, [sess.msgs.length]);
 }
 
+// The candidate a switch asks for: an explicit targetIndex, else one step from the active index.
+function messageSwipeStepTarget(model, indexKey, step, options) {
+  var requested = Number(options.targetIndex);
+  return Number.isFinite(requested) ? Math.floor(requested) : model[indexKey] + (Number(step) < 0 ? -1 : 1);
+}
 async function switchOpeningGreeting(idx, step, options) {
   options = options || {};
   var char = getChar(),
@@ -500,45 +521,56 @@ async function switchOpeningGreeting(idx, step, options) {
   if (!char || !sess || !msg || msg.role !== 'assistant' || msg.opening !== true) return false;
   // Everything up to the guard only reads. An opening whose candidates were never materialised would
   // otherwise be rewritten — including an edited body falling back to greeting 0 — and a refusal
-  // would leave that rewrite in memory for the next saveData to persist.
-  var activeId = msg.swipeId == null && Number.isInteger(msg.openingIndex) ? msg.openingIndex : msg.swipeId;
-  // Once the session holds its own candidate set it wins: rebuilding from the card greetings here
-  // would throw away an edited opening. Greetings added to or removed from the card afterwards are
-  // deliberately not merged back, so the message keeps exactly the candidates the session edited.
-  var existing =
-      Array.isArray(msg.swipes) && msg.swipes.length
-        ? messageSwipeState({ content: msg.content, swipes: msg.swipes, swipeId: activeId })
-        : null,
-    model = existing
-      ? { candidates: existing.swipes, index: existing.active }
-      : openingMessageCandidateModel(char, msg, activeId, msg.content),
-    requested = options && Number(options.targetIndex),
-    next = Number.isFinite(requested) ? Math.floor(requested) : model.index + (Number(step) < 0 ? -1 : 1);
-  if (next < 0 && options.wrapLeft === true && model.candidates.length > 1) next = model.candidates.length - 1;
-  if (next < 0 || next >= model.candidates.length) return false;
-  // After the validity checks, so an out-of-range step or a message without candidates stays silent
-  // instead of blaming the background task for a call that would have done nothing anyway.
-  if (blockDuringGenerationOrPostCommit('切换开场白', sess, options)) return false;
-  var target = messageTransactionTarget(idx);
+  // would leave that rewrite in memory for the next saveData to persist. Returns null when the
+  // requested candidate does not exist.
+  function plan() {
+    var activeId = msg.swipeId == null && Number.isInteger(msg.openingIndex) ? msg.openingIndex : msg.swipeId;
+    // Once the session holds its own candidate set it wins: rebuilding from the card greetings here
+    // would throw away an edited opening. Greetings added to or removed from the card afterwards are
+    // deliberately not merged back, so the message keeps exactly the candidates the session edited.
+    var existing =
+        Array.isArray(msg.swipes) && msg.swipes.length
+          ? messageSwipeState({ content: msg.content, swipes: msg.swipes, swipeId: activeId })
+          : null,
+      model = existing
+        ? { candidates: existing.swipes, index: existing.active }
+        : openingMessageCandidateModel(char, msg, activeId, msg.content),
+      next = messageSwipeStepTarget(model, 'index', step, options);
+    if (next < 0 && options.wrapLeft === true && model.candidates.length > 1) next = model.candidates.length - 1;
+    if (next < 0 || next >= model.candidates.length) return null;
+    return { activeId: activeId, existing: existing, model: model, next: next };
+  }
   // The next index points into the session candidate set while opening media assets index the card
   // greeting list; hydrate the card greeting carrying the same text, and fall back to the same
   // position when the text no longer matches, because a card-side rewrite (本地化、翻译) makes every
   // candidate miss and would otherwise leave the opening media unhydrated forever.
-  var cardGreetings = getGreetings(char),
-    matchedIndex = cardGreetings.indexOf(String(model.candidates[next] == null ? '' : model.candidates[next])),
-    hydrateIndex = matchedIndex >= 0 ? matchedIndex : next < cardGreetings.length ? next : -1;
-  if (hydrateIndex >= 0) await queueOpeningMediaHydration(char, hydrateIndex);
+  function hydrateIndex(model, position) {
+    var cardGreetings = getGreetings(char),
+      matchedIndex = cardGreetings.indexOf(
+        String(model.candidates[position] == null ? '' : model.candidates[position])
+      );
+    return matchedIndex >= 0 ? matchedIndex : position < cardGreetings.length ? position : -1;
+  }
+  var choice = plan();
+  if (!choice) return false;
+  var next = choice.next;
+  // After the validity checks, so an out-of-range step or a message without candidates stays silent
+  // instead of blaming the background task for a call that would have done nothing anyway.
+  if (blockDuringGenerationOrPostCommit('切换开场白', sess, options)) return false;
+  var target = messageTransactionTarget(idx),
+    hydrate = hydrateIndex(choice.model, next);
+  if (hydrate >= 0) await queueOpeningMediaHydration(char, hydrate);
   idx = messageTransactionTargetIndex(target);
   if (idx < 0 || blockDuringGenerationOrPostCommit('切换开场白', sess, options)) return false;
   var before = beginMessageMutation(char, sess, msg);
   try {
-    if (activeId != null) msg.swipeId = activeId;
+    if (choice.activeId != null) msg.swipeId = choice.activeId;
     messageRevertTranslation(msg);
-    if (existing) {
+    if (choice.existing) {
       messageSwipeSetActive(msg, next);
       msg.openingIndex = next;
       sess.openingIndex = next;
-    } else setOpeningMessageCandidate(char, sess, msg, next, model.candidates[next]);
+    } else setOpeningMessageCandidate(char, sess, msg, next, choice.model.candidates[next]);
   } catch (error) {
     before.rollback();
     clearMvuSessionRuntime(char.id, sess.id);
@@ -546,11 +578,7 @@ async function switchOpeningGreeting(idx, step, options) {
     return false;
   }
   return await messageSwipeCommitMutation(
-    char,
-    sess,
-    msg,
-    idx,
-    before,
+    { char: char, sess: sess, message: msg, index: idx, mutation: before },
     CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED,
     [idx],
     function (error) {
@@ -791,7 +819,15 @@ function messageSwipeSetActive(message, index) {
   delete message.continueBase;
   return active;
 }
-async function messageSwipeCommitMutation(char, sess, message, index, before, eventName, eventArgs, onSaveError) {
+// Finishes a candidate change already applied to `change.message` and journalled in `change.mutation`:
+// saves it, then redraws and broadcasts `eventName` for the message. A save failure rolls the change
+// back and is handed to onSaveError when given, else rethrown.
+async function messageSwipeCommitMutation(change, eventName, eventArgs, onSaveError) {
+  var char = change.char,
+    sess = change.sess,
+    message = change.message,
+    index = change.index,
+    before = change.mutation;
   try {
     rollbackMemoryDependencies(char.id, sess, message);
     invalidateCacheContexts(char.id, index, true, sess.id);
@@ -807,7 +843,9 @@ async function messageSwipeCommitMutation(char, sess, message, index, before, ev
           text: messageDisplayParts(char, message).content,
         },
       ]);
-    } catch (_) {}
+    } catch {
+      // Display warm-up is an optimization; rendering recomputes on a miss.
+    }
     await saveData('sessions', { urgent: true });
   } catch (error) {
     before.rollback();
@@ -829,8 +867,7 @@ async function switchMessageSwipe(idx, step, options) {
   if (!char || !sess || !message || message.role !== 'assistant') return false;
   if (message.opening === true) return switchOpeningGreeting(idx, step, options);
   var model = messageSwipeState(message),
-    requested = Number(options.targetIndex),
-    next = Number.isFinite(requested) ? Math.floor(requested) : model.active + (Number(step) < 0 ? -1 : 1);
+    next = messageSwipeStepTarget(model, 'active', step, options);
   // Swiping past the last candidate generates a genuinely new one through the normal
   // generation/drain pipeline (generateMessageSwipe -> awaitGenerationPostCommit) and must
   // not be rejected by the snapshot-rollback guard below.
@@ -847,11 +884,7 @@ async function switchMessageSwipe(idx, step, options) {
   messageSwipeSetActive(message, next);
   try {
     return await messageSwipeCommitMutation(
-      char,
-      sess,
-      message,
-      idx,
-      before,
+      { char: char, sess: sess, message: message, index: idx, mutation: before },
       CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED,
       [idx]
     );
@@ -860,13 +893,16 @@ async function switchMessageSwipe(idx, step, options) {
     return false;
   }
 }
+// The message a candidate command addresses: options.messageIndex, else the last message.
+function messageSwipeCommandIndex(sess, options) {
+  return options.messageIndex == null ? (sess ? sess.msgs.length - 1 : -1) : Math.floor(Number(options.messageIndex));
+}
 async function addMessageSwipeCandidate(text, options) {
   options = options || {};
   var char = getChar(),
     sess = char && getActiveSession(char.id);
   if (blockDuringGenerationOrPostCommit('添加回复候选', sess, options)) return null;
-  var index =
-      options.messageIndex == null ? (sess ? sess.msgs.length - 1 : -1) : Math.floor(Number(options.messageIndex)),
+  var index = messageSwipeCommandIndex(sess, options),
     message = sess && sess.msgs[index],
     value = String(text == null ? '' : text);
   if (!char || !sess || !message || message.role !== 'assistant' || message.opening === true)
@@ -882,12 +918,9 @@ async function addMessageSwipeCandidate(text, options) {
     message.tavernHelperSwipeInfo.push(hostWriteMessageExtra(message, { api: 'manual', model: 'slash command' }));
   if (options.switch === true) messageSwipeSetActive(message, newIndex);
   try {
+    // Keep the event name and its arguments as separate option reads, in that order.
     await messageSwipeCommitMutation(
-      char,
-      sess,
-      message,
-      index,
-      before,
+      { char: char, sess: sess, message: message, index: index, mutation: before },
       options.switch === true ? CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED : null,
       options.switch === true ? [index] : null
     );
@@ -901,8 +934,7 @@ async function deleteMessageSwipeCandidate(swipeIndex, options) {
   var char = getChar(),
     sess = char && getActiveSession(char.id);
   if (blockDuringGenerationOrPostCommit('删除回复候选', sess, options)) return null;
-  var index =
-      options.messageIndex == null ? (sess ? sess.msgs.length - 1 : -1) : Math.floor(Number(options.messageIndex)),
+  var index = messageSwipeCommandIndex(sess, options),
     message = sess && sess.msgs[index];
   if (!char || !sess || !message || message.role !== 'assistant' || message.opening === true)
     throw new Error((options.messageIndex == null ? '当前最后一条' : '这条消息') + '不是可删除候选的普通回复');
@@ -911,29 +943,38 @@ async function deleteMessageSwipeCandidate(swipeIndex, options) {
   if (model.swipes.length <= 1) throw new Error('不能删除唯一的候选回复');
   var remove = swipeIndex == null ? model.active : Math.floor(Number(swipeIndex));
   if (!Number.isInteger(remove) || remove < 0 || remove >= model.swipes.length) throw new Error('候选编号无效');
-  messageRevertTranslation(message);
-  model = messageSwipeNormalize(message);
-  messageSwipeStashActive(message);
-  var removedActive = remove === model.active,
-    newActive =
+  // Drops candidate `remove` from every per-candidate array; returns the candidate that becomes active.
+  function removeCandidate() {
+    var newActive =
       remove < model.active
         ? model.active - 1
         : remove > model.active
           ? model.active
           : Math.min(remove, model.swipes.length - 2);
-  removeMessageImageCandidateIdentity(message, remove);
-  message.swipes.splice(remove, 1);
-  if (Array.isArray(message.tavernHelperSwipeInfo)) message.tavernHelperSwipeInfo.splice(remove, 1);
-  if (message.yeyuMvu && Array.isArray(message.yeyuMvu.candidates)) message.yeyuMvu.candidates.splice(remove, 1);
-  if (Array.isArray(message.swipeGenerationMeta)) message.swipeGenerationMeta.splice(remove, 1);
-  message.swipeReasoning.splice(remove, 1);
-  if (Array.isArray(message.swipeImages)) message.swipeImages.splice(remove, 1);
+    removeMessageImageCandidateIdentity(message, remove);
+    message.swipes.splice(remove, 1);
+    if (Array.isArray(message.tavernHelperSwipeInfo)) message.tavernHelperSwipeInfo.splice(remove, 1);
+    if (message.yeyuMvu && Array.isArray(message.yeyuMvu.candidates)) message.yeyuMvu.candidates.splice(remove, 1);
+    if (Array.isArray(message.swipeGenerationMeta)) message.swipeGenerationMeta.splice(remove, 1);
+    message.swipeReasoning.splice(remove, 1);
+    if (Array.isArray(message.swipeImages)) message.swipeImages.splice(remove, 1);
+    return newActive;
+  }
+  messageRevertTranslation(message);
+  model = messageSwipeNormalize(message);
+  messageSwipeStashActive(message);
+  var removedActive = remove === model.active,
+    newActive = removeCandidate();
   message.swipeId = newActive;
   message.content = String(message.swipes[newActive] || '');
   messageSwipeRestoreActive(message);
   messageSwipeSetActive(message, newActive);
   try {
-    await messageSwipeCommitMutation(char, sess, message, index, before, null, null);
+    await messageSwipeCommitMutation(
+      { char: char, sess: sess, message: message, index: index, mutation: before },
+      null,
+      null
+    );
     await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPE_DELETED, [
       { messageId: index, swipeId: remove, newSwipeId: newActive },
     ]);
@@ -1004,43 +1045,10 @@ async function buildMessageTranslationPlan(message, char, session, signal) {
   });
   return { conditional: true, base: base, runs: runs };
 }
-async function translateMessage(idx) {
-  var sess = getActiveSession(D.currentCharId);
-  if (blockDuringGenerationOrPostCommit('翻译消息', sess)) return;
-  const msgs = getMsgs(D.currentCharId);
-  if (idx < 0 || idx >= msgs.length) return;
-  const s = D.settings,
-    route = resolveApiRoute('translation');
-  if ((!route.apiKey && route.protocol !== 'grok-subscription') || !route.apiUrl || !route.model) {
-    toast('请先配置翻译模型路由', 'err');
-    return;
-  }
-  const m = msgs[idx];
-  if (!m || !String(m.original_content || m.content || '').trim()) return;
-  var char = getChar(),
-    owner = messageTransactionTarget(idx),
-    mutation = null;
-  setGenerationStatusLabel('正在翻译');
-  setGenerationState('preparing', { helper: true });
-  var controller = abortController;
-  try {
-    var plan = await buildMessageTranslationPlan(m, char, sess, controller.signal),
-      hiddenPatterns = risuHiddenTriggerPatterns(char),
-      sendable = [],
-      guardedRuns = (
-        await risuComputeInWorker(
-          'protect-translation',
-          {
-            texts: plan.runs.map(function (run) {
-              return run.source;
-            }),
-            patterns: hiddenPatterns,
-          },
-          char,
-          sess,
-          { signal: controller.signal }
-        )
-      ).guarded;
+var translateMessage = (function () {
+  // Keeps the runs whose protected text still has something to translate.
+  function sendableRuns(plan, guardedRuns) {
+    var sendable = [];
     plan.runs.forEach(function (run, runIndex) {
       var guarded = guardedRuns[runIndex];
       run.slots = guarded.slots;
@@ -1048,17 +1056,16 @@ async function translateMessage(idx) {
       run.send = window.YeyuPure.visibleCharacterCount(YeyuPure.translationComparableText(guarded.source)) > 0;
       if (run.send) sendable.push(run);
     });
-    if (!sendable.length) {
-      toast(plan.conditional ? '这条消息当前显示的内容没有可翻译的文字' : '这条消息没有可翻译的文字', 'info');
-      return;
-    }
+    return sendable;
+  }
+  function requestBody(route, char, sendable, settings) {
     var glossary = characterNameGlossary(char),
       protectedInput = sendable
         .map(function (run, index) {
           return (index ? '\n' + YeyuPure.translationPartToken(index) + '\n' : '') + run.request;
         })
         .join(''),
-      translationSystem = settingsPromptText('translationPrompt', s),
+      translationSystem = settingsPromptText('translationPrompt', settings),
       contextSource = '',
       contextFields = ['mes_example', 'personality', 'description'];
     for (var contextIndex = 0; contextIndex < contextFields.length; contextIndex++) {
@@ -1082,7 +1089,7 @@ async function translateMessage(idx) {
       runtimeParts.push(
         '[强制名称表]\n' + glossary + '\n所有人物名称必须使用上述规范中文名；原名、简称和爱称只用于识别，不得另造译名。'
       );
-    var body = {
+    return {
       model: route.model,
       stream: false,
       messages: [
@@ -1096,10 +1103,21 @@ async function translateMessage(idx) {
         { role: 'user', content: protectedInput },
       ],
     };
-    applyThinkingForRoute(body, route, { route: 'translation' });
-    var resp = await fetchCompatibleCompletion(route, body, controller.signal),
-      json = await resp.json(),
-      choice = (json && json.choices && json.choices[0]) || {},
+  }
+  function comparableCount(sendable, field) {
+    return window.YeyuPure.visibleCharacterCount(
+      YeyuPure.translationComparableText(
+        sendable
+          .map(function (run) {
+            return run[field];
+          })
+          .join('\n')
+      )
+    );
+  }
+  // Checks the reply and sets each sendable run's `output`; throws when the reply cannot be written back.
+  function readReply(json, sendable, plan) {
+    var choice = (json && json.choices && json.choices[0]) || {},
       raw = cleanTranslationResult(getChatCompletionContent(json));
     if (!raw) throw new Error('翻译结果为空');
     if (choice.finish_reason === 'length') throw new Error('翻译结果被输出上限截断，已保留原文');
@@ -1122,28 +1140,12 @@ async function translateMessage(idx) {
     // cannot: moving a hidden trigger or losing one half of a natural-language fence changes what
     // the reader sees just as surely as losing a card macro.
     if (lostRequired) throw new Error('译文丢失了 ' + lostRequired + ' 个格式占位符，已保留原文');
-    var srcCount = window.YeyuPure.visibleCharacterCount(
-        YeyuPure.translationComparableText(
-          sendable
-            .map(function (run) {
-              return run.source;
-            })
-            .join('\n')
-        )
-      ),
-      outCount = window.YeyuPure.visibleCharacterCount(
-        YeyuPure.translationComparableText(
-          sendable
-            .map(function (run) {
-              return run.output;
-            })
-            .join('\n')
-        )
-      );
+    var srcCount = comparableCount(sendable, 'source'),
+      outCount = comparableCount(sendable, 'output');
     if (srcCount > 300 && outCount < srcCount * 0.16) throw new Error('翻译结果明显不完整，已保留原文');
-    if (isGenerationCancelled()) throw new Error('已取消');
-    idx = messageTransactionTargetIndex(owner);
-    if (idx < 0) throw new Error('消息或对话已变化，请重新翻译');
+  }
+  // The message text with every translated run written over its span.
+  function translatedText(plan) {
     var next = plan.base;
     for (var runIndex = plan.runs.length - 1; runIndex >= 0; runIndex--) {
       var target = plan.runs[runIndex];
@@ -1152,34 +1154,86 @@ async function translateMessage(idx) {
     }
     if (YeyuPure.translationPlaceholderResidue(next, plan.base))
       throw new Error('译文里残留了格式占位符，无法安全写回，已保留原文');
-    mutation = beginMessageMutation(char, sess, m);
-    rollbackMemoryForMessage(idx);
-    if (!m.original_content) m.original_content = m.content;
-    m.content = next;
-    syncMvuMessageActiveSwipe(m);
-    delete m.generationMeta;
-    delete m.continueBase;
-    m.translated = true;
-    m.edited = true;
-    invalidateCacheContexts(char.id, idx + 1, true, sess.id);
-    await refreshMessageMutation(char, sess, mutation);
-    await saveData('sessions', { urgent: true });
-    mutation = null;
-    renderChat();
-    updateTokensBar(getChar());
-    toast('已翻译成中文', 'ok');
-  } catch (e) {
-    if (mutation) {
-      mutation.rollback();
-      clearMvuSessionRuntime(char.id, sess.id);
-    }
-    if (isGenerationCancelled(e)) toast('已停止翻译', 'info');
-    else toast('翻译失败，原文已保留：' + e.message, 'err');
-  } finally {
-    finishGeneration(null);
-    setGenerationStatusLabel('正在生成');
+    return next;
   }
-}
+  return async function translateMessage(idx) {
+    var sess = getActiveSession(D.currentCharId);
+    if (blockDuringGenerationOrPostCommit('翻译消息', sess)) return;
+    const msgs = getMsgs(D.currentCharId);
+    if (idx < 0 || idx >= msgs.length) return;
+    const s = D.settings,
+      route = resolveApiRoute('translation');
+    if ((!route.apiKey && route.protocol !== 'grok-subscription') || !route.apiUrl || !route.model) {
+      toast('请先配置翻译模型路由', 'err');
+      return;
+    }
+    const m = msgs[idx];
+    if (!m || !String(m.original_content || m.content || '').trim()) return;
+    var char = getChar(),
+      owner = messageTransactionTarget(idx),
+      mutation = null;
+    setGenerationStatusLabel('正在翻译');
+    setGenerationState('preparing', { helper: true });
+    var controller = abortController;
+    try {
+      var plan = await buildMessageTranslationPlan(m, char, sess, controller.signal),
+        hiddenPatterns = risuHiddenTriggerPatterns(char),
+        guardedRuns = (
+          await risuComputeInWorker(
+            'protect-translation',
+            {
+              texts: plan.runs.map(function (run) {
+                return run.source;
+              }),
+              patterns: hiddenPatterns,
+            },
+            char,
+            sess,
+            { signal: controller.signal }
+          )
+        ).guarded,
+        sendable = sendableRuns(plan, guardedRuns);
+      if (!sendable.length) {
+        toast(plan.conditional ? '这条消息当前显示的内容没有可翻译的文字' : '这条消息没有可翻译的文字', 'info');
+        return;
+      }
+      var body = requestBody(route, char, sendable, s);
+      applyThinkingForRoute(body, route, { route: 'translation' });
+      var resp = await fetchCompatibleCompletion(route, body, controller.signal);
+      readReply(await resp.json(), sendable, plan);
+      if (isGenerationCancelled()) throw new Error('已取消');
+      idx = messageTransactionTargetIndex(owner);
+      if (idx < 0) throw new Error('消息或对话已变化，请重新翻译');
+      var next = translatedText(plan);
+      mutation = beginMessageMutation(char, sess, m);
+      rollbackMemoryForMessage(idx);
+      if (!m.original_content) m.original_content = m.content;
+      m.content = next;
+      syncMvuMessageActiveSwipe(m);
+      delete m.generationMeta;
+      delete m.continueBase;
+      m.translated = true;
+      m.edited = true;
+      invalidateCacheContexts(char.id, idx + 1, true, sess.id);
+      await refreshMessageMutation(char, sess, mutation);
+      await saveData('sessions', { urgent: true });
+      mutation = null;
+      renderChat();
+      updateTokensBar(getChar());
+      toast('已翻译成中文', 'ok');
+    } catch (e) {
+      if (mutation) {
+        mutation.rollback();
+        clearMvuSessionRuntime(char.id, sess.id);
+      }
+      if (isGenerationCancelled(e)) toast('已停止翻译', 'info');
+      else toast('翻译失败，原文已保留：' + e.message, 'err');
+    } finally {
+      finishGeneration(null);
+      setGenerationStatusLabel('正在生成');
+    }
+  };
+})();
 async function restoreOriginalMessage(idx, continued) {
   var action = continued ? '撤销续写' : '恢复原文',
     sess = getActiveSession(D.currentCharId);

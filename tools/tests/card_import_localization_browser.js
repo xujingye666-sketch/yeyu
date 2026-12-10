@@ -66,7 +66,7 @@ let fixture;
   const {pageErrors} = capturePageDiagnostics(page, {captureConsole: false});
   await page.goto(`${origin}/index.html`, {waitUntil: 'load'});
   await waitForAppReady(page);
-  const storedData = () => page.evaluate(async () => { await flushPendingSave(); return (await YeyuRepository.load()).data; });
+  const storedData = () => page.evaluate(async () => { await flushPendingSave(); return (await YeyuRepository.readAll()).data; });
 
   // Characters and personas created by hand in their editors reach storage.
   await page.evaluate(async () => {

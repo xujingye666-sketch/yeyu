@@ -107,39 +107,55 @@ function promptTemplatePreviewRegexes() {
 function promptTemplateRegexTable(transaction) {
   return (transaction && transaction.regexes) || _promptTemplateRegexes;
 }
+function promptTemplateRegexChanged(existing, row) {
+  return (
+    !existing ||
+    Object.keys(row).some(function (key) {
+      if (key === 'sticky') return false;
+      if (key === 'search' && promptTemplateRegex(row[key]) && promptTemplateRegex(existing[key]))
+        return row[key].source !== existing[key].source || row[key].flags !== existing[key].flags;
+      if (key === 'replace' && typeof row[key] === 'function' && typeof existing[key] === 'function')
+        return String(row[key]) !== String(existing[key]);
+      return !Object.is(row[key], existing[key]);
+    })
+  );
+}
+// A basic rule is a regex script row; its quirks (the findRegex form, worldinfo defaulting to whether the rule
+// existed, maxDepth read from minDepth) are upstream's.
+function promptTemplateBasicRegexRow(id, pattern, replace, opts, existing) {
+  return {
+    id: id,
+    scriptName: '\u200b' + id,
+    findRegex: promptTemplateRegex(pattern)
+      ? existing
+        ? '/' + pattern.source + '/' + pattern.flags
+        : pattern.source
+      : pattern,
+    replaceString: replace,
+    trimStrings: [],
+    placement: [
+      (opts.user ?? true) ? 1 : 0,
+      (opts.assistant ?? true) ? 2 : 0,
+      (opts.worldinfo ?? !!existing) ? 5 : 0,
+      (opts.reasoning ?? true) ? 6 : 0,
+    ].filter(Boolean),
+    disabled: false,
+    markdownOnly: false,
+    promptOnly: true,
+    runOnEdit: false,
+    substituteRegex: 0,
+    minDepth: existing ? existing.minDepth : (opts.minDepth ?? NaN),
+    maxDepth: existing ? existing.maxDepth : (opts.minDepth ?? NaN),
+  };
+}
 function promptTemplateActivateRegex(pattern, replace, options, table) {
   if (typeof pattern !== 'string' && !promptTemplateRegex(pattern)) throw new TypeError('动态正则需要字符串或 RegExp');
   table = table || _promptTemplateRegexes;
   var opts = options || {},
-    shared = table === _promptTemplateRegexes,
     id = opts.uuid || String(pattern) + '@' + String(replace);
   if (opts.basic || (opts.basic == null && opts.message == null && opts.generate == null)) {
     if (typeof replace !== 'string') throw new Error('Basic mode regexes must have a string replace value.');
-    var existing = table.basic.get(id);
-    table.basic.set(id, {
-      id: id,
-      scriptName: '\u200b' + id,
-      findRegex: promptTemplateRegex(pattern)
-        ? existing
-          ? '/' + pattern.source + '/' + pattern.flags
-          : pattern.source
-        : pattern,
-      replaceString: replace,
-      trimStrings: [],
-      placement: [
-        (opts.user ?? true) ? 1 : 0,
-        (opts.assistant ?? true) ? 2 : 0,
-        (opts.worldinfo ?? !!existing) ? 5 : 0,
-        (opts.reasoning ?? true) ? 6 : 0,
-      ].filter(Boolean),
-      disabled: false,
-      markdownOnly: false,
-      promptOnly: true,
-      runOnEdit: false,
-      substituteRegex: 0,
-      minDepth: existing ? existing.minDepth : (opts.minDepth ?? NaN),
-      maxDepth: existing ? existing.maxDepth : (opts.minDepth ?? NaN),
-    });
+    table.basic.set(id, promptTemplateBasicRegexRow(id, pattern, replace, opts, table.basic.get(id)));
     if (typeof invalidateRegexScriptRuntimeCache === 'function') invalidateRegexScriptRuntimeCache();
   }
   ['generate', 'message'].forEach(function (kind) {
@@ -161,18 +177,9 @@ function promptTemplateActivateRegex(pattern, replace, options, table) {
         after: opts.after ?? false,
         html: opts.html ?? false,
       };
-    var changed =
-      !existing ||
-      Object.keys(row).some(function (key) {
-        if (key === 'sticky') return false;
-        if (key === 'search' && promptTemplateRegex(row[key]) && promptTemplateRegex(existing[key]))
-          return row[key].source !== existing[key].source || row[key].flags !== existing[key].flags;
-        if (key === 'replace' && typeof row[key] === 'function' && typeof existing[key] === 'function')
-          return String(row[key]) !== String(existing[key]);
-        return !Object.is(row[key], existing[key]);
-      });
     table[kind].set(id, row);
-    if (kind === 'message' && changed && shared) _promptTemplateRegexRevision++;
+    if (kind === 'message' && table === _promptTemplateRegexes && promptTemplateRegexChanged(existing, row))
+      _promptTemplateRegexRevision++;
   });
 }
 function promptTemplateRegexMatches(row, kind, flags) {
@@ -296,12 +303,11 @@ function promptTemplateMergeContext(target, patch) {
   Object.keys(patch).forEach(function (key) {
     if (!promptTemplateSafeKey(key)) return;
     var value = patch[key];
-    if (objectRecord(value) && objectRecord(target[key]))
-      promptTemplateMergeContext(target[key], value);
+    if (objectRecord(value) && objectRecord(target[key])) promptTemplateMergeContext(target[key], value);
     else
       try {
         target[key] = cloneData(value);
-      } catch (_) {
+      } catch {
         target[key] = value;
       }
   });
@@ -313,7 +319,7 @@ function promptTemplateParseJSON(value) {
 function promptTemplateOptionalJSON(value) {
   try {
     return JSON.parse(value);
-  } catch (_) {
+  } catch {
     return undefined;
   }
 }
@@ -448,8 +454,8 @@ function promptTemplateEntryLabel(entry) {
 }
 
 function promptTemplateCurrent() {
-  var char = typeof getChar === 'function' ? getChar() : null,
-    session = char && typeof getActiveSession === 'function' ? getActiveSession(char.id) : null;
+  var char = getChar(),
+    session = char ? getActiveSession(char.id) : null;
   return { char: char, session: session };
 }
 function promptTemplateMessageIndex(session, value) {
@@ -479,13 +485,8 @@ function promptTemplateUpdateInitialOwner(transaction) {
   var key = promptTemplateOwnerKey(transaction.char, transaction.session),
     next = cloneData(transaction.initial) || {},
     current = _promptTemplateInitialByOwner.get(key);
-  if (!current) {
-    current = next;
-    _promptTemplateInitialByOwner.set(key, current);
-    return current;
-  }
-  promptTemplateSyncVariableView(current, next);
-  return current;
+  if (current) promptTemplateSyncVariableView(current, next);
+  else _promptTemplateInitialByOwner.set(key, next);
 }
 function promptTemplateInjectionSnapshot(char, session) {
   var stored = _promptTemplateStickyInjections.get(promptTemplateOwnerKey(char, session)),
@@ -505,23 +506,15 @@ function promptTemplateInjectionSnapshot(char, session) {
 }
 function promptTemplateScopeRead(live, type, option) {
   try {
-    return typeof hostWriteGetVariables === 'function'
-      ? hostWriteGetVariables(live, Object.assign({ type: type }, option || {}))
-      : {};
-  } catch (_) {
+    return hostWriteGetVariables(live, Object.assign({ type: type }, option || {}));
+  } catch {
     return {};
   }
 }
-function promptTemplatePreviousMessageVariables(char, session, messageId, key) {
-  var index = promptTemplateMessageIndex(session, messageId),
-    live = promptTemplateLive(char, session, index);
-  for (var at = index; at >= 0; at--) {
-    var value = promptTemplateScopeRead(live, 'message', { message_id: at });
-    if (key == null && Object.keys(value).length) return value;
-    var found = promptTemplateGet(value, key);
-    if (found !== undefined) return found;
-  }
-  return key == null ? {} : undefined;
+// A message with no variables of its own starts from the ones stored on the message before it.
+function promptTemplatePreviousMessageVariables(char, session, messageId) {
+  var index = promptTemplateMessageIndex(session, messageId);
+  return promptTemplateScopeRead(promptTemplateLive(char, session, index), 'message', { message_id: index });
 }
 function promptTemplateFindVariables(transaction, key, messageId) {
   var length = transaction.session && Array.isArray(transaction.session.msgs) ? transaction.session.msgs.length : 0,
@@ -587,15 +580,44 @@ function promptTemplateCreateTransaction(char, session, messageId, env, swipeId)
     closed: false,
   };
 }
+// A bare string in an options slot names the option it sets.
+var PROMPT_TEMPLATE_OPTION_WORDS = {
+  old: 'results',
+  new: 'results',
+  fullcache: 'results',
+  nx: 'flags',
+  xx: 'flags',
+  nxs: 'flags',
+  xxs: 'flags',
+  n: 'flags',
+  cache: 'scope',
+  global: 'scope',
+  local: 'scope',
+  message: 'scope',
+  initial: 'scope',
+};
+function promptTemplateOptionWord(value) {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(PROMPT_TEMPLATE_OPTION_WORDS, value)
+    ? PROMPT_TEMPLATE_OPTION_WORDS[value]
+    : '';
+}
 function promptTemplateVariableOptions(options) {
-  if (typeof options === 'string') {
-    if (['old', 'new', 'fullcache'].includes(options)) return { results: options };
-    if (['nx', 'xx', 'nxs', 'xxs', 'n'].includes(options)) return { flags: options };
-    if (['cache', 'global', 'local', 'message', 'initial'].includes(options))
-      return { scope: options, inscope: options, outscope: options };
-  }
+  var word = promptTemplateOptionWord(options);
+  if (word === 'scope') return { scope: options, inscope: options, outscope: options };
+  if (word) return { [word]: options };
   if (typeof options === 'boolean') return { dryRun: options };
   return Object.assign({}, objectRecord(options) || {});
+}
+// Variable writes merge by appending arrays and deep-merging objects; any other value replaces.
+function promptTemplateMergeValue(old, value) {
+  if (Array.isArray(value)) return (Array.isArray(old) ? cloneData(old) : []).concat(cloneData(value));
+  return objectRecord(value) ? promptTemplateMerge(objectRecord(old) || {}, value) : value;
+}
+// nx/xx test the composed cache and nxs/xxs the target scope; any other flag sets no condition (null).
+function promptTemplateWriteCondition(flags, hasCache, hasScoped) {
+  if (flags === 'nx' || flags === 'xx') return (flags === 'nx') !== hasCache;
+  if (flags === 'nxs' || flags === 'xxs') return (flags === 'nxs') !== hasScoped;
+  return null;
 }
 function promptTemplateComposeVariables(transaction) {
   var out = promptTemplateMerge(
@@ -654,6 +676,22 @@ function promptTemplateVariablesView(transaction) {
   }
   return transaction.variablesView;
 }
+// The newest message whose role matches (a role filter searches the whole chat, otherwise the search starts at the
+// transaction's message) and, for reads, that holds variables.
+function promptTemplateLastMessageWith(transaction, rows, filter, getter) {
+  for (var at = filter.role === undefined ? transaction.messageId : rows.length - 1; at >= 0; at--) {
+    var role = String((rows[at] && rows[at].role) || 'assistant');
+    if (filter.role !== undefined && filter.role !== 'any' && role !== filter.role) continue;
+    if (
+      getter &&
+      !Object.keys(promptTemplateScopeRead(transaction.live, 'message', { message_id: at, swipe_id: filter.swipe_id }))
+        .length
+    )
+      continue;
+    return at;
+  }
+  return undefined;
+}
 function promptTemplateMessageFilter(transaction, filter, getter) {
   filter = objectRecord(filter) || {};
   var rows = transaction.session && Array.isArray(transaction.session.msgs) ? transaction.session.msgs : [],
@@ -661,36 +699,12 @@ function promptTemplateMessageFilter(transaction, filter, getter) {
   if (filter.id !== undefined) {
     index = Number(filter.id);
     if (index < 0) index = rows.length + index;
-  } else if (filter.role !== undefined) {
-    for (var at = rows.length - 1; at >= 0; at--) {
-      var role = String((rows[at] && rows[at].role) || 'assistant'),
-        matches = filter.role === 'any' || role === filter.role;
-      if (!matches) continue;
-      if (getter) {
-        var probe = promptTemplateScopeRead(transaction.live, 'message', { message_id: at, swipe_id: filter.swipe_id });
-        if (!Object.keys(probe).length) continue;
-      }
-      index = at;
-      break;
-    }
-  } else if (getter) {
-    for (var previous = transaction.messageId; previous >= 0; previous--) {
-      var available = promptTemplateScopeRead(transaction.live, 'message', {
-        message_id: previous,
-        swipe_id: filter.swipe_id,
-      });
-      if (Object.keys(available).length) {
-        index = previous;
-        break;
-      }
-    }
-  } else index = transaction.messageId;
+  } else if (filter.role !== undefined || getter)
+    index = promptTemplateLastMessageWith(transaction, rows, filter, getter);
+  else index = transaction.messageId;
   if (!Number.isInteger(index) || index < 0 || index >= rows.length) return null;
   var message = rows[index] || {},
-    swipe =
-      filter.swipe_id == null
-        ? messageActiveSwipeIndex(message)
-        : Math.floor(Number(filter.swipe_id) || 0),
+    swipe = filter.swipe_id == null ? messageActiveSwipeIndex(message) : Math.floor(Number(filter.swipe_id) || 0),
     length = Array.isArray(message.swipes) ? message.swipes.length : 1;
   if (swipe < 0) swipe = length + swipe;
   return { id: index, swipe: Math.max(0, swipe) };
@@ -742,6 +756,10 @@ function promptTemplateCacheDelete(transaction, path) {
   promptTemplateDelete(transaction.cache, path);
   transaction.cacheDeletes.push(path);
 }
+function promptTemplateCacheStore(transaction, path, value) {
+  if (value === undefined) promptTemplateCacheDelete(transaction, path);
+  else promptTemplateCacheSet(transaction, path, value);
+}
 function promptTemplateMarkVariableDirty(transaction, scope, options) {
   if (transaction.cancelled) return;
   if (scope === 'message' && options && options.withMsg) {
@@ -784,7 +802,6 @@ function promptTemplateSetVariable(transaction, key, value, options) {
   if (transaction.isDryRun && !transaction.preview && options.dryRun !== true) return undefined;
   if (options.noCache) promptTemplateRefreshCanonical(transaction, true);
   var scope = String(options.scope || 'message').toLowerCase(),
-    flags = String(options.flags || '').toLowerCase(),
     results = options.results || options.result;
   if (scope === 'chat') scope = 'local';
   if (!['global', 'local', 'message', 'cache', 'initial'].includes(scope))
@@ -797,86 +814,65 @@ function promptTemplateSetVariable(transaction, key, value, options) {
       key,
       Object.assign({}, options, { scope: scope, index: undefined, noCache: false, clone: true })
     ),
-    indexed = options.index !== undefined && options.index !== '',
-    old,
-    next = cloneData(value),
-    storedNext,
-    cacheNext;
-  if (indexed) {
-    var cacheData =
-        typeof cacheRoot === 'string' ? (promptTemplateOptionalJSON(cacheRoot) ?? {}) : cloneData(cacheRoot),
-      scopeData =
-        typeof scopedRoot === 'string' ? (promptTemplateOptionalJSON(scopedRoot) ?? {}) : cloneData(scopedRoot);
-    if (!objectRecord(cacheData) && !Array.isArray(cacheData))
-      cacheData = /^\d+$/.test(String(options.index)) ? [] : {};
-    if (!objectRecord(scopeData) && !Array.isArray(scopeData))
-      scopeData = /^\d+$/.test(String(options.index)) ? [] : {};
-    old = promptTemplateGet(cacheData, options.index);
-    var cacheHas = old !== undefined,
-      scopeHas = promptTemplateGet(scopeData, options.index) !== undefined;
-    if (
-      (flags === 'nx' && cacheHas) ||
-      (flags === 'xx' && !cacheHas) ||
-      (flags === 'nxs' && scopeHas) ||
-      (flags === 'xxs' && !scopeHas)
-    )
-      return undefined;
-    if (options.merge) {
-      if (Array.isArray(next)) next = (Array.isArray(old) ? cloneData(old) : []).concat(cloneData(next));
-      else if (objectRecord(next)) next = promptTemplateMerge(objectRecord(old) || {}, next);
-    }
-    if (next === undefined) {
-      promptTemplateDelete(cacheData, options.index);
-      promptTemplateDelete(scopeData, options.index);
-    } else {
-      promptTemplateSet(cacheData, options.index, next);
-      promptTemplateSet(scopeData, options.index, next);
-    }
-    cacheNext = typeof cacheRoot === 'string' ? JSON.stringify(cacheData) : cacheData;
-    storedNext = typeof scopedRoot === 'string' ? JSON.stringify(scopeData) : scopeData;
-  } else {
-    old = cacheRoot;
-    var hasCache = key == null ? Object.keys(cache).length > 0 : cacheRoot !== undefined,
-      hasScoped = scopedRoot !== undefined;
-    if (
-      (flags === 'nx' && hasCache) ||
-      (flags === 'xx' && !hasCache) ||
-      (flags === 'nxs' && hasScoped) ||
-      (flags === 'xxs' && !hasScoped)
-    )
-      return undefined;
-    if (options.merge) {
-      if (Array.isArray(next)) next = (Array.isArray(old) ? cloneData(old) : []).concat(cloneData(next));
-      else if (objectRecord(next)) next = promptTemplateMerge(objectRecord(old) || {}, next);
-    }
-    if (key == null && next !== undefined) {
-      storedNext = Object.assign({}, objectRecord(scopedRoot) || {}, objectRecord(next) || {});
-      cacheNext = Object.assign({}, objectRecord(cacheRoot) || {}, objectRecord(next) || {});
-    } else {
-      storedNext = next;
-      cacheNext = next;
-    }
-  }
-  if (scope === 'cache') {
-    if (cacheNext === undefined) promptTemplateCacheDelete(transaction, cachePath);
-    else promptTemplateCacheSet(transaction, cachePath, cacheNext);
-  } else {
-    var store = promptTemplateScope(transaction, scope, options, false);
-    if (key == null) {
-      if (scope === 'initial') transaction.initial = storedNext === undefined ? {} : storedNext;
-      else if (scope === 'message' && options.withMsg) {
-        var replaceRecord = promptTemplateMessageRecord(transaction, options.withMsg, false);
-        if (replaceRecord) replaceRecord.scope = storedNext === undefined ? {} : storedNext;
-      } else transaction.scopes[scope] = storedNext === undefined ? {} : storedNext;
-    } else if (storedNext === undefined) promptTemplateDelete(store, key);
-    else promptTemplateSet(store, key, storedNext);
-    promptTemplateMarkVariableDirty(transaction, scope, options);
-    if (cacheNext === undefined) promptTemplateCacheDelete(transaction, cachePath);
-    else promptTemplateCacheSet(transaction, cachePath, cacheNext);
-  }
-  var result = results === 'old' ? cloneData(old) : results === 'fullcache' ? null : cloneData(next),
+    write = promptTemplateVariableWrite(cacheRoot, scopedRoot, cloneData(value), options, key == null);
+  if (!write) return undefined;
+  if (scope !== 'cache') promptTemplateStoreVariable(transaction, scope, key, write.storedNext, options);
+  promptTemplateCacheStore(transaction, cachePath, write.cacheNext);
+  var result = results === 'old' ? cloneData(write.old) : results === 'fullcache' ? null : cloneData(write.next),
     full = promptTemplateRefreshVariables(transaction);
   return results === 'fullcache' ? full : result;
+}
+// An indexed write edits a copy of its root (a JSON string root is parsed); a root that is no container starts
+// over as an array for a numeric index and as an object otherwise.
+function promptTemplateIndexedRoot(root, index) {
+  var data = typeof root === 'string' ? (promptTemplateOptionalJSON(root) ?? {}) : cloneData(root);
+  return objectRecord(data) || Array.isArray(data) ? data : /^\d+$/.test(String(index)) ? [] : {};
+}
+// What a set writes into the composed cache and into its target scope, or null when its flags refuse the write.
+// A whole-store write (no key) merges an object value into both roots.
+function promptTemplateVariableWrite(cacheRoot, scopedRoot, next, options, whole) {
+  var indexed = options.index !== undefined && options.index !== '',
+    cacheData = indexed ? promptTemplateIndexedRoot(cacheRoot, options.index) : cacheRoot,
+    scopeData = indexed ? promptTemplateIndexedRoot(scopedRoot, options.index) : scopedRoot,
+    old = indexed ? promptTemplateGet(cacheData, options.index) : cacheRoot,
+    hasCache = whole && !indexed ? Object.keys(cacheRoot).length > 0 : old !== undefined,
+    hasScoped = (indexed ? promptTemplateGet(scopeData, options.index) : scopedRoot) !== undefined,
+    flags = String(options.flags || '').toLowerCase();
+  if (promptTemplateWriteCondition(flags, hasCache, hasScoped) === false) return null;
+  if (options.merge) next = promptTemplateMergeValue(old, next);
+  if (indexed) {
+    [cacheData, scopeData].forEach(function (data) {
+      if (next === undefined) promptTemplateDelete(data, options.index);
+      else promptTemplateSet(data, options.index, next);
+    });
+    return {
+      old: old,
+      next: next,
+      cacheNext: typeof cacheRoot === 'string' ? JSON.stringify(cacheData) : cacheData,
+      storedNext: typeof scopedRoot === 'string' ? JSON.stringify(scopeData) : scopeData,
+    };
+  }
+  if (whole && next !== undefined)
+    return {
+      old: old,
+      next: next,
+      cacheNext: Object.assign({}, objectRecord(cacheRoot) || {}, objectRecord(next) || {}),
+      storedNext: Object.assign({}, objectRecord(scopedRoot) || {}, objectRecord(next) || {}),
+    };
+  return { old: old, next: next, cacheNext: next, storedNext: next };
+}
+function promptTemplateStoreVariable(transaction, scope, key, value, options) {
+  var store = promptTemplateScope(transaction, scope, options, false),
+    root = value === undefined ? {} : value;
+  if (key != null) {
+    if (value === undefined) promptTemplateDelete(store, key);
+    else promptTemplateSet(store, key, value);
+  } else if (scope === 'initial') transaction.initial = root;
+  else if (scope === 'message' && options.withMsg) {
+    var record = promptTemplateMessageRecord(transaction, options.withMsg, false);
+    if (record) record.scope = root;
+  } else transaction.scopes[scope] = root;
+  promptTemplateMarkVariableDirty(transaction, scope, options);
 }
 function promptTemplateDeleteVariable(transaction, key, index, options) {
   if (options === undefined && objectRecord(index)) {
@@ -934,17 +930,11 @@ function promptTemplateChangeVariable(transaction, key, value, options, directio
       withMsg: options.withMsg,
       noCache: options.noCache,
     }),
-    exists = raw !== undefined,
-    cacheExists = promptTemplateGetVariable(transaction, key, { scope: 'cache' }) !== undefined,
-    allowed =
-      flags === 'n' ||
-      !flags ||
-      (flags === 'nx' && !cacheExists) ||
-      (flags === 'xx' && cacheExists) ||
-      (flags === 'nxs' && !exists) ||
-      (flags === 'xxs' && exists);
-  if (!allowed) return undefined;
-  var next = Number(raw === undefined ? (options.defaults == null ? 0 : options.defaults) : raw) || 0;
+    cacheExists = promptTemplateGetVariable(transaction, key, { scope: 'cache' }) !== undefined;
+  // Unlike a set, a change refuses flags that are not conditions.
+  if (flags && flags !== 'n' && promptTemplateWriteCondition(flags, cacheExists, raw !== undefined) !== true)
+    return undefined;
+  var next = Number(raw === undefined ? (options.defaults ?? 0) : raw) || 0;
   next += direction * (value === undefined ? 1 : Number(value) || 0);
   if (options.min != null) next = Math.max(next, Number(options.min));
   if (options.max != null) next = Math.min(next, Number(options.max));
@@ -960,7 +950,7 @@ function promptTemplateChangeVariable(transaction, key, value, options, directio
 function promptTemplateSame(left, right) {
   try {
     return JSON.stringify(left) === JSON.stringify(right);
-  } catch (_) {
+  } catch {
     return left === right;
   }
 }
@@ -983,14 +973,18 @@ function promptTemplateApplyDelta(base, next, latest) {
   });
   return out;
 }
-function promptTemplateCanonicalScope(transaction, scope) {
-  var type = scope === 'local' ? 'chat' : scope,
-    option = {};
+// The stored variable scope a transaction scope reads and writes.
+function promptTemplateScopeTarget(transaction, scope) {
+  var target = { type: scope === 'local' ? 'chat' : scope };
   if (scope === 'message') {
-    option.message_id = transaction.messageId;
-    option.swipe_id = transaction.messageSwipeId;
+    target.message_id = transaction.messageId;
+    target.swipe_id = transaction.messageSwipeId;
   }
-  var value = promptTemplateScopeRead(transaction.live, type, option);
+  return target;
+}
+function promptTemplateCanonicalScope(transaction, scope) {
+  var target = promptTemplateScopeTarget(transaction, scope),
+    value = promptTemplateScopeRead(transaction.live, target.type, target);
   if (scope === 'message' && !Object.keys(value).length && transaction.messageId > 0)
     value = promptTemplatePreviousMessageVariables(transaction.char, transaction.session, transaction.messageId - 1);
   return value;
@@ -1054,31 +1048,29 @@ async function promptTemplateFlush(transaction, close) {
     dirtyTargets = Array.from(transaction.messageTargets.values()).filter(function (row) {
       return row.dirty;
     }),
-    writes = [];
+    writes = [],
+    write = function (merged, target) {
+      writes.push(Promise.resolve(hostWriteReplaceVariables(transaction.live, merged, target)));
+    };
   dirty.forEach(function (scope) {
-    var type = scope === 'local' ? 'chat' : scope,
-      option = { type: type },
-      latest = promptTemplateCanonicalScope(transaction, scope),
+    var latest = promptTemplateCanonicalScope(transaction, scope),
       merged = promptTemplateApplyDelta(transaction.bases[scope], transaction.scopes[scope], latest);
-    if (scope === 'message') {
-      option.message_id = transaction.messageId;
-      option.swipe_id = transaction.messageSwipeId;
-    }
     transaction.scopes[scope] = merged;
-    if (typeof hostWriteReplaceVariables === 'function')
-      writes.push(Promise.resolve(hostWriteReplaceVariables(transaction.live, merged, option)));
+    write(merged, promptTemplateScopeTarget(transaction, scope));
   });
   dirtyTargets.forEach(function (row) {
-    var option = { type: 'message', message_id: row.messageId, swipe_id: row.swipeId },
-      latest = promptTemplateScopeRead(transaction.live, 'message', option),
-      merged = promptTemplateApplyDelta(row.base, row.scope, latest);
+    var target = { type: 'message', message_id: row.messageId, swipe_id: row.swipeId },
+      merged = promptTemplateApplyDelta(
+        row.base,
+        row.scope,
+        promptTemplateScopeRead(transaction.live, 'message', target)
+      );
     row.scope = merged;
-    if (typeof hostWriteReplaceVariables === 'function')
-      writes.push(Promise.resolve(hostWriteReplaceVariables(transaction.live, merged, option)));
+    write(merged, target);
   });
   await Promise.all(writes);
   if (transaction.cancelled) return;
-  if (writes.length && typeof saveData === 'function') {
+  if (writes.length) {
     var sections = [];
     if (transaction.dirty.has('global')) sections.push('meta');
     if (transaction.dirty.has('local') || transaction.dirty.has('message') || dirtyTargets.length)
@@ -1179,21 +1171,20 @@ async function promptTemplateTrackedEvaluation(transaction, callback) {
   }
 }
 
+// toastr's levels on the host toast.
 function promptTemplateToast() {
-  return {
-    success: function (value) {
-      if (typeof toast === 'function') toast(String(value || ''), 'ok');
-    },
-    error: function (value) {
-      if (typeof toast === 'function') toast(String(value || ''), 'err');
-    },
-    warning: function (value) {
-      if (typeof toast === 'function') toast(String(value || ''), 'info');
-    },
-    info: function (value) {
-      if (typeof toast === 'function') toast(String(value || ''), 'info');
-    },
-  };
+  var out = {};
+  [
+    ['success', 'ok'],
+    ['error', 'err'],
+    ['warning', 'info'],
+    ['info', 'info'],
+  ].forEach(function (pair) {
+    out[pair[0]] = function (value) {
+      if (typeof toast === 'function') toast(String(value || ''), pair[1]);
+    };
+  });
+  return out;
 }
 function promptTemplateFindCharacter(current, name) {
   var rows = typeof D !== 'undefined' && D && Array.isArray(D.characters) ? D.characters.filter(Boolean) : [];
@@ -1231,20 +1222,17 @@ function promptTemplateCharacterDefine(char) {
     creator: String(char.creator || ''),
   };
 }
+function promptTemplateWorldBook() {
+  return (typeof D !== 'undefined' && D && D.worldBook) || {};
+}
 function promptTemplateWorldInfoData(char, name) {
-  var categories =
-      typeof D !== 'undefined' && D && D.worldBook && Array.isArray(D.worldBook.categories)
-        ? D.worldBook.categories
-        : [],
+  var worldBook = promptTemplateWorldBook(),
+    categories = Array.isArray(worldBook.categories) ? worldBook.categories : [],
     rows = [];
   categories.forEach(function (category) {
     if (name !== undefined && (name === '' || String((category && category.name) || '') !== String(name))) return;
     ((category && category.entries) || []).forEach(function (entry) {
-      rows.push(
-        typeof wbRuntimeEntry === 'function'
-          ? wbRuntimeEntry(entry, category)
-          : Object.assign({}, entry, { _catId: category.id, _catName: category.name })
-      );
+      rows.push(wbRuntimeEntry(entry, category));
     });
   });
   return rows;
@@ -1282,44 +1270,57 @@ function promptTemplateOfficialRole(entry) {
   var role = String(source).toLowerCase();
   return role === 'user' || role === '1' ? 1 : role === 'assistant' || role === '2' ? 2 : 0;
 }
+// The entry settings SillyTavern also mirrors into extensions, in extensions order.
+function promptTemplateWorldInfoSettings(entry, raw) {
+  return {
+    position: promptTemplateOfficialPosition(entry),
+    excludeRecursion: !!entry.excludeRecursion,
+    displayIndex: Number(raw.displayIndex ?? raw.display_index ?? entry.displayIndex ?? 0),
+    probability: Number(entry.probability ?? 100),
+    useProbability: entry.useProbability !== false,
+    depth: Number(entry.depth ?? 4),
+    selectiveLogic: Number(entry.selectiveLogic ?? 0),
+    group: String(entry.group || ''),
+    groupOverride: !!entry.groupOverride,
+    groupWeight: Number(entry.groupWeight ?? 100),
+    preventRecursion: !!entry.preventRecursion,
+    delayUntilRecursion: entry.delayUntilRecursion || false,
+    scanDepth: entry.scanDepth == null ? null : Number(entry.scanDepth),
+    matchWholeWords: entry.matchWholeWords == null ? null : !!entry.matchWholeWords,
+    useGroupScoring: entry.useGroupScoring == null ? null : !!entry.useGroupScoring,
+    caseSensitive: entry.caseSensitive == null ? null : !!entry.caseSensitive,
+    automationId: String(entry.automationId || ''),
+    role: promptTemplateOfficialRole(entry),
+    vectorized: !!entry.vectorized,
+    sticky: Number(entry.sticky || 0),
+    cooldown: Number(entry.cooldown || 0),
+    delay: Number(entry.delay || 0),
+    matchPersonaDescription: !!entry.matchPersonaDescription,
+    matchCharacterDescription: !!entry.matchCharacterDescription,
+    matchCharacterPersonality: !!entry.matchCharacterPersonality,
+    matchCharacterDepthPrompt: !!entry.matchCharacterDepthPrompt,
+    matchScenario: !!entry.matchScenario,
+    matchCreatorNotes: !!entry.matchCreatorNotes,
+    ignoreBudget: !!entry.ignoreBudget,
+  };
+}
+// Extensions spell the settings in snake_case, except the three upstream keeps in camelCase.
+function promptTemplateWorldInfoExtensionKey(field) {
+  return /^(?:useProbability|selectiveLogic|ignoreBudget)$/.test(field)
+    ? field
+    : field.replace(/[A-Z]/g, function (letter) {
+        return '_' + letter.toLowerCase();
+      });
+}
 function promptTemplateWorldInfoOfficial(entry) {
   entry = entry || {};
   var raw = objectRecord(entry._raw) || {},
     filter = objectRecord(entry.characterFilter) || { isExclude: false, names: [], tags: [] },
-    position = promptTemplateOfficialPosition(entry),
-    role = promptTemplateOfficialRole(entry),
-    displayIndex = Number(raw.displayIndex ?? raw.display_index ?? entry.displayIndex ?? 0),
-    extensions = Object.assign({}, objectRecord(entry.extensions) || {}, {
-      position: position,
-      exclude_recursion: !!entry.excludeRecursion,
-      display_index: displayIndex,
-      probability: Number(entry.probability ?? 100),
-      useProbability: entry.useProbability !== false,
-      depth: Number(entry.depth ?? 4),
-      selectiveLogic: Number(entry.selectiveLogic ?? 0),
-      group: String(entry.group || ''),
-      group_override: !!entry.groupOverride,
-      group_weight: Number(entry.groupWeight ?? 100),
-      prevent_recursion: !!entry.preventRecursion,
-      delay_until_recursion: entry.delayUntilRecursion || false,
-      scan_depth: entry.scanDepth == null ? null : Number(entry.scanDepth),
-      match_whole_words: entry.matchWholeWords == null ? null : !!entry.matchWholeWords,
-      use_group_scoring: entry.useGroupScoring == null ? null : !!entry.useGroupScoring,
-      case_sensitive: entry.caseSensitive == null ? null : !!entry.caseSensitive,
-      automation_id: String(entry.automationId || ''),
-      role: role,
-      vectorized: !!entry.vectorized,
-      sticky: Number(entry.sticky || 0),
-      cooldown: Number(entry.cooldown || 0),
-      delay: Number(entry.delay || 0),
-      match_persona_description: !!entry.matchPersonaDescription,
-      match_character_description: !!entry.matchCharacterDescription,
-      match_character_personality: !!entry.matchCharacterPersonality,
-      match_character_depth_prompt: !!entry.matchCharacterDepthPrompt,
-      match_scenario: !!entry.matchScenario,
-      match_creator_notes: !!entry.matchCreatorNotes,
-      ignoreBudget: !!entry.ignoreBudget,
-    });
+    settings = promptTemplateWorldInfoSettings(entry, raw),
+    extensions = Object.assign({}, objectRecord(entry.extensions) || {});
+  Object.keys(settings).forEach(function (field) {
+    extensions[promptTemplateWorldInfoExtensionKey(field)] = settings[field];
+  });
   return {
     uid: promptTemplateOfficialUid(entry),
     key: cloneData(entry.keys || []),
@@ -1327,32 +1328,32 @@ function promptTemplateWorldInfoOfficial(entry) {
     comment: String(entry.comment || entry.name || ''),
     content: String(entry.content || ''),
     constant: !!entry.constant,
-    vectorized: !!entry.vectorized,
+    vectorized: settings.vectorized,
     selective: !!entry.selective,
-    selectiveLogic: Number(entry.selectiveLogic ?? 0),
+    selectiveLogic: settings.selectiveLogic,
     addMemo: !!entry.addMemo,
     order: Number(entry.order ?? 100),
-    position: position,
+    position: settings.position,
     disable: !entry.enabled,
-    excludeRecursion: !!entry.excludeRecursion,
-    preventRecursion: !!entry.preventRecursion,
-    delayUntilRecursion: entry.delayUntilRecursion || false,
-    probability: Number(entry.probability ?? 100),
-    useProbability: entry.useProbability !== false,
-    depth: Number(entry.depth ?? 4),
-    group: String(entry.group || ''),
-    groupOverride: !!entry.groupOverride,
-    groupWeight: Number(entry.groupWeight ?? 100),
-    scanDepth: entry.scanDepth == null ? null : Number(entry.scanDepth),
-    caseSensitive: entry.caseSensitive == null ? null : !!entry.caseSensitive,
-    matchWholeWords: entry.matchWholeWords == null ? null : !!entry.matchWholeWords,
-    useGroupScoring: entry.useGroupScoring == null ? null : !!entry.useGroupScoring,
-    automationId: String(entry.automationId || ''),
-    role: role,
-    sticky: Number(entry.sticky || 0),
-    cooldown: Number(entry.cooldown || 0),
-    delay: Number(entry.delay || 0),
-    displayIndex: displayIndex,
+    excludeRecursion: settings.excludeRecursion,
+    preventRecursion: settings.preventRecursion,
+    delayUntilRecursion: settings.delayUntilRecursion,
+    probability: settings.probability,
+    useProbability: settings.useProbability,
+    depth: settings.depth,
+    group: settings.group,
+    groupOverride: settings.groupOverride,
+    groupWeight: settings.groupWeight,
+    scanDepth: settings.scanDepth,
+    caseSensitive: settings.caseSensitive,
+    matchWholeWords: settings.matchWholeWords,
+    useGroupScoring: settings.useGroupScoring,
+    automationId: settings.automationId,
+    role: settings.role,
+    sticky: settings.sticky,
+    cooldown: settings.cooldown,
+    delay: settings.delay,
+    displayIndex: settings.displayIndex,
     world: String(entry._catName || ''),
     decorators: promptTemplateLines(entry).map(function (line) {
       return String(line).trim();
@@ -1368,24 +1369,17 @@ function promptTemplateWorldInfoOfficial(entry) {
     characterFilterNames: cloneData(filter.names || []),
     characterFilterTags: cloneData(filter.tags || []),
     characterFilterExclude: !!filter.isExclude,
-    matchPersonaDescription: !!entry.matchPersonaDescription,
-    matchCharacterDescription: !!entry.matchCharacterDescription,
-    matchCharacterPersonality: !!entry.matchCharacterPersonality,
-    matchCharacterDepthPrompt: !!entry.matchCharacterDepthPrompt,
-    matchScenario: !!entry.matchScenario,
-    matchCreatorNotes: !!entry.matchCreatorNotes,
-    ignoreBudget: !!entry.ignoreBudget,
+    matchPersonaDescription: settings.matchPersonaDescription,
+    matchCharacterDescription: settings.matchCharacterDescription,
+    matchCharacterPersonality: settings.matchCharacterPersonality,
+    matchCharacterDepthPrompt: settings.matchCharacterDepthPrompt,
+    matchScenario: settings.matchScenario,
+    matchCreatorNotes: settings.matchCreatorNotes,
+    ignoreBudget: settings.ignoreBudget,
   };
 }
 function promptTemplatePersonaWorld(char) {
-  var persona =
-    typeof getActivePersona === 'function'
-      ? getActivePersona(char && char.id)
-      : typeof D !== 'undefined' && D && Array.isArray(D.personas)
-        ? D.personas.find(function (row) {
-            return row && String(row.id || '') === String(D.activePersonaId || '');
-          })
-        : null;
+  var persona = getActivePersona(char && char.id);
   return String(
     (persona && ((persona.extensions && persona.extensions.world) || persona.world || persona.lorebook)) || ''
   );
@@ -1425,7 +1419,7 @@ function promptTemplateWorldEntry(char, book, name, session) {
   return null;
 }
 function promptTemplatePresetPrompt(name) {
-  var raw = typeof completionPresetRawForGeneration === 'function' ? completionPresetRawForGeneration('in_use') : null,
+  var raw = completionPresetRawForGeneration('in_use'),
     row =
       raw && Array.isArray(raw.prompts)
         ? raw.prompts.find(function (value) {
@@ -1459,14 +1453,13 @@ function promptTemplateQuickReplyData(char, session, name) {
     }) || null
   );
 }
-function promptTemplateEnabledLoreBooks(char, session, chara, global, persona, charaExtra, chat, onlyExisting) {
-  chara = chara !== false;
-  global = global !== false;
-  persona = persona !== false;
-  charaExtra = charaExtra !== false;
-  chat = chat !== false;
-  onlyExisting = onlyExisting !== false;
-  var worldBook = (typeof D !== 'undefined' && D && D.worldBook) || {},
+// sources holds upstream's positional (chara, global, persona, charaExtra, chat, onlyExisting) switches; only an
+// explicit false turns one off.
+function promptTemplateEnabledLoreBooks(char, session, sources) {
+  var [chara, global, persona, charaExtra, chat, onlyExisting] = [0, 1, 2, 3, 4, 5].map(function (at) {
+      return !sources || sources[at] !== false;
+    }),
+    worldBook = promptTemplateWorldBook(),
     categories = Array.isArray(worldBook.categories) ? worldBook.categories : [],
     names = [],
     push = function (value) {
@@ -1499,21 +1492,11 @@ function promptTemplateEnabledLoreBooks(char, session, chara, global, persona, c
       })
     : names;
 }
-function promptTemplateEnabledWorldInfoEntries(char, session, chara, global, persona, charaExtra, chat, onlyExisting) {
-  var names = promptTemplateEnabledLoreBooks(char, session, chara, global, persona, charaExtra, chat, onlyExisting);
+function promptTemplateEnabledWorldInfoEntries(char, session, sources) {
+  var names = promptTemplateEnabledLoreBooks(char, session, sources);
   return promptTemplateWorldInfoData(char).filter(function (entry) {
     return names.includes(String(entry._catName || ''));
   });
-}
-function promptTemplateChatRows(char, session) {
-  return (session && Array.isArray(session.msgs) ? session.msgs : []).map(function (message, index) {
-    return typeof hostWriteMessageRow === 'function'
-      ? hostWriteMessageRow(char, message, index, true)
-      : cloneData(message);
-  });
-}
-function promptTemplateModel(settings) {
-  return typeof resolveApiRoute === 'function' ? String(resolveApiRoute('chat', { settings: settings }).model || '') : '';
 }
 function promptTemplateWorldEntryKey(entry) {
   return String((entry && entry._catId) || (entry && entry._catName) || '') + '|' + String((entry && entry.id) || '');
@@ -1530,21 +1513,17 @@ function promptTemplateSelectionEntry(original) {
 }
 function promptTemplateWorldKeyMatch(source, key, entry, char, random) {
   key = promptTemplateMacroResult(key, char, random);
-  var parsed = typeof wbParseRegexPattern === 'function' ? wbParseRegexPattern(key) : null;
+  var parsed = wbParseRegexPattern(key);
   if (parsed && parsed.valid) {
     parsed.regex.lastIndex = 0;
     return parsed.regex.test(source);
   }
   var sensitive =
-      entry.caseSensitive == null
-        ? !!(typeof D !== 'undefined' && D && D.worldBook && D.worldBook.case_sensitive)
-        : entry.caseSensitive === true,
+      entry.caseSensitive == null ? !!promptTemplateWorldBook().case_sensitive : entry.caseSensitive === true,
     haystack = sensitive ? String(source) : String(source).toLowerCase(),
     needle = sensitive ? String(key) : String(key).toLowerCase(),
     whole =
-      entry.matchWholeWords == null
-        ? !!(typeof D !== 'undefined' && D && D.worldBook && D.worldBook.match_whole_words)
-        : entry.matchWholeWords === true;
+      entry.matchWholeWords == null ? !!promptTemplateWorldBook().match_whole_words : entry.matchWholeWords === true;
   if (!whole) return haystack.includes(needle);
   if (/\s/.test(needle)) return haystack.includes(needle);
   return new RegExp('(?:^|\\W)(' + escapeRegexText(String(needle)) + ')(?:$|\\W)').test(haystack);
@@ -1558,7 +1537,8 @@ function promptTemplateWorldInfoDepth(entry, top) {
     return Math.max(0, Number(typeof D !== 'undefined' && D && D.settings && D.settings.anDepth) || 0) + depth;
   return offsets[position] == null ? depth : offsets[position] + top;
 }
-function promptTemplateWorldInfoSort(entries) {
+// Sorts in place, deepest insertion first, then by order and newest uid.
+function promptTemplateSortWorldInfo(entries) {
   var top = Math.max(
     0,
     ...entries.map(function (entry) {
@@ -1567,13 +1547,13 @@ function promptTemplateWorldInfoSort(entries) {
         : 0;
     })
   );
-  return function (a, b) {
+  return entries.sort(function (a, b) {
     return (
       promptTemplateWorldInfoDepth(b, top) - promptTemplateWorldInfoDepth(a, top) ||
       Number(a.order ?? 100) - Number(b.order ?? 100) ||
       Number(b.uid ?? promptTemplateOfficialUid(b)) - Number(a.uid ?? promptTemplateOfficialUid(a))
     );
-  };
+  });
 }
 function promptTemplateWorldInfoScore(source, entry, char) {
   var primary = (entry.keys || []).filter(function (key) {
@@ -1588,129 +1568,96 @@ function promptTemplateWorldInfoScore(source, entry, char) {
     return secondary === (entry.secondary_keys || []).length ? primary + secondary : primary;
   return primary;
 }
+function promptTemplateEntryMeetsCondition(entry, condition) {
+  return (
+    (condition.constant == null || entry.constant === condition.constant) &&
+    (condition.disabled == null || !entry.enabled === condition.disabled) &&
+    (condition.vectorized == null || !!entry.vectorized === condition.vectorized)
+  );
+}
+// The probability roll comes first and draws from random; key macros draw next.
+function promptTemplateEntryActivates(entry, source, condition, char, random) {
+  if (!promptTemplateEntryMeetsCondition(entry, condition)) return false;
+  if (entry.useProbability && Number(entry.probability) < Math.floor(random() * 100) + 1) return false;
+  if (entry.constant || promptTemplateHasDecorator(entry, 'activate')) return true;
+  if (promptTemplateHasDecorator(entry, 'dont_activate') || promptTemplateHasDecorator(entry, 'only_preload'))
+    return false;
+  var primary = (entry.keys || []).map(function (key) {
+    return promptTemplateWorldKeyMatch(source, key, entry, char, random);
+  });
+  if (!primary.some(Boolean)) return false;
+  var secondary = entry.secondary_keys || [];
+  if (!entry.selective || !secondary.length) return true;
+  var matches = secondary.map(function (key) {
+      return promptTemplateWorldKeyMatch(source, key, entry, char, random);
+    }),
+    logic = Number(entry.selectiveLogic || 0);
+  if (logic === 0) return matches.some(Boolean);
+  if (logic === 1) return !matches.every(Boolean);
+  return logic === 2 ? !matches.some(Boolean) : matches.every(Boolean);
+}
+// One inclusion group keeps one entry: the lowest order when an entry overrides, else the best key score when
+// scoring applies, else a weighted roll among the plain entries (which may keep none).
+function promptTemplateGroupWinner(rows, source, char, random) {
+  if (rows.length === 1) return rows[0];
+  if (
+    rows.some(function (row) {
+      return row.groupOverride;
+    })
+  ) {
+    var orders = rows.map(function (row) {
+        return Number(row.order ?? 100);
+      }),
+      top = Math.min.apply(Math, orders);
+    if (top) return rows[orders.indexOf(top)];
+  }
+  var globalScoring = !!promptTemplateWorldBook().use_group_scoring;
+  if (
+    rows.some(function (row) {
+      return row.useGroupScoring ?? globalScoring;
+    })
+  ) {
+    var scores = rows.map(function (row) {
+        return promptTemplateWorldInfoScore(source, promptTemplateSelectionEntry(row), char);
+      }),
+      best = Math.max.apply(Math, scores);
+    if (best) return rows[scores.indexOf(best)];
+  }
+  var weighted = rows.filter(function (row) {
+      return !row.groupOverride && !row.useGroupScoring;
+    }),
+    total = weighted.reduce(function (sum, row) {
+      return sum + Number(row.groupWeight ?? 100);
+    }, 0),
+    roll = Math.floor(random() * Math.max(1, total)) + 1;
+  for (var i = 0; i < weighted.length; i++) {
+    roll -= Number(weighted[i].groupWeight ?? 100);
+    if (roll <= 0) return weighted[i];
+  }
+  return null;
+}
 function promptTemplateSelectActivatedEntries(char, entries, text, condition, random) {
   random = typeof random === 'function' ? random : Math.random;
   condition = objectRecord(condition) || {};
   var source = Array.isArray(text) ? text.map(String).join('\n\n') : String(text == null ? '' : text),
-    activated = [];
-  (Array.isArray(entries) ? entries : []).forEach(function (original) {
-    var entry = promptTemplateSelectionEntry(original);
-    if (
-      (condition.constant != null && entry.constant !== condition.constant) ||
-      (condition.disabled != null && !entry.enabled !== condition.disabled) ||
-      (condition.vectorized != null && !!entry.vectorized !== condition.vectorized)
-    )
-      return;
-    if (entry.useProbability && Number(entry.probability) < Math.floor(random() * 100) + 1) return;
-    if (entry.constant || promptTemplateHasDecorator(entry, 'activate')) {
-      activated.push(original);
-      return;
-    }
-    if (promptTemplateHasDecorator(entry, 'dont_activate') || promptTemplateHasDecorator(entry, 'only_preload')) return;
-    var primary = (entry.keys || []).map(function (key) {
-      return promptTemplateWorldKeyMatch(source, key, entry, char, random);
+    groups = new Map(),
+    selected = [];
+  // Every entry's activation test runs before any group is read.
+  (Array.isArray(entries) ? entries : [])
+    .filter(function (original) {
+      return promptTemplateEntryActivates(promptTemplateSelectionEntry(original), source, condition, char, random);
+    })
+    .forEach(function (original) {
+      var group = String(original.group || '');
+      if (!group) selected.push(original);
+      else if (groups.has(group)) groups.get(group).push(original);
+      else groups.set(group, [original]);
     });
-    if (!primary.some(Boolean)) return;
-    var secondary = entry.secondary_keys || [];
-    if (!entry.selective || !secondary.length) {
-      activated.push(original);
-      return;
-    }
-    var matches = secondary.map(function (key) {
-        return promptTemplateWorldKeyMatch(source, key, entry, char, random);
-      }),
-      logic = Number(entry.selectiveLogic || 0),
-      pass =
-        logic === 0
-          ? matches.some(Boolean)
-          : logic === 1
-            ? !matches.every(Boolean)
-            : logic === 2
-              ? !matches.some(Boolean)
-              : matches.every(Boolean);
-    if (pass) activated.push(original);
-  });
-  if (!activated.length) return [];
-  var groups = new Map(),
-    ungrouped = [];
-  activated.forEach(function (original) {
-    var group = String(original.group || '');
-    if (!group) {
-      ungrouped.push(original);
-      return;
-    }
-    if (!groups.has(group)) groups.set(group, []);
-    groups.get(group).push(original);
-  });
-  var globalScoring = !!(typeof D !== 'undefined' && D && D.worldBook && D.worldBook.use_group_scoring),
-    matched = [];
   groups.forEach(function (rows) {
-    if (rows.length === 1) {
-      matched.push(rows[0]);
-      return;
-    }
-    if (
-      rows.some(function (row) {
-        return row.groupOverride;
-      })
-    ) {
-      var orders = rows.map(function (row) {
-          return Number(row.order ?? 100);
-        }),
-        top = Math.min.apply(Math, orders);
-      if (top) {
-        matched.push(
-          rows[
-            Math.max(
-              orders.findIndex(function (order) {
-                return order <= top;
-              }),
-              0
-            )
-          ]
-        );
-        return;
-      }
-    }
-    if (
-      rows.some(function (row) {
-        return row.useGroupScoring ?? globalScoring;
-      })
-    ) {
-      var scores = rows.map(function (row) {
-          return promptTemplateWorldInfoScore(source, promptTemplateSelectionEntry(row), char);
-        }),
-        scoreTop = Math.max.apply(Math, scores);
-      if (scoreTop) {
-        matched.push(
-          rows[
-            Math.max(
-              scores.findIndex(function (score) {
-                return score >= scoreTop;
-              }),
-              0
-            )
-          ]
-        );
-        return;
-      }
-    }
-    var weighted = rows.filter(function (row) {
-        return !row.groupOverride && !row.useGroupScoring;
-      }),
-      total = weighted.reduce(function (sum, row) {
-        return sum + Number(row.groupWeight ?? 100);
-      }, 0),
-      roll = Math.floor(random() * Math.max(1, total)) + 1;
-    for (var i = 0; i < weighted.length; i++) {
-      roll -= Number(weighted[i].groupWeight ?? 100);
-      if (roll <= 0) {
-        matched.push(weighted[i]);
-        break;
-      }
-    }
+    var winner = promptTemplateGroupWinner(rows, source, char, random);
+    if (winner) selected.push(winner);
   });
-  return ungrouped.concat(matched).sort(promptTemplateWorldInfoSort(ungrouped.concat(matched)));
+  return promptTemplateSortWorldInfo(selected);
 }
 function promptTemplateSelectActivated(transaction, text, condition, entries) {
   return promptTemplateSelectActivatedEntries(
@@ -1733,15 +1680,18 @@ function promptTemplateActivateEntry(transaction, world, uid, force) {
   }
   var entry = promptTemplateWorldEntry(transaction.char, world, uid, transaction.session);
   if (!entry) return null;
+  transaction.forcedEntries.set(promptTemplateWorldEntryKey(entry), { entry: cloneData(entry), force: force === true });
+  promptTemplateRecordActivated(transaction, entry);
+  return cloneData(entry);
+}
+function promptTemplateRecordActivated(transaction, entry) {
   var key = promptTemplateWorldEntryKey(entry);
-  transaction.forcedEntries.set(key, { entry: cloneData(entry), force: force === true });
   if (
     !transaction.activated.some(function (row) {
       return promptTemplateWorldEntryKey(row) === key;
     })
   )
     transaction.activated.push(cloneData(entry));
-  return cloneData(entry);
 }
 function promptTemplateActivateByKeywords(transaction, text, condition) {
   condition = objectRecord(condition) || {};
@@ -1761,11 +1711,9 @@ function promptTemplateMessageRole(message) {
   return role === 'user' || role === 'assistant' || role === 'system' ? role : 'system';
 }
 function promptTemplateMacroResult(value, char, random) {
-  if (typeof replaceCharacterMacros !== 'function') return String(value == null ? '' : value);
-  var state = typeof characterMacroStateForChar === 'function' ? characterMacroStateForChar(char) : undefined;
+  var state = characterMacroStateForChar(char);
   if (state && typeof random === 'function') state.random = random;
-  return replaceCharacterMacros(String(value == null ? '' : value), char,
-    typeof displayName === 'function' ? displayName('user') : '用户', state);
+  return replaceCharacterMacros(String(value == null ? '' : value), char, displayName('user'), state);
 }
 function promptTemplateChatText(char, session, message, index) {
   if (!message) return '';
@@ -1779,56 +1727,43 @@ function promptTemplateChatText(char, session, message, index) {
         return String(part.text || '');
       })
       .join('\n');
-  var value = String(content == null ? '' : content);
-  if (typeof applyRegexScriptsToText === 'function')
-    value = applyRegexScriptsToText(value, promptTemplateMessageRole(message), 'send', char, {
-      depth: Math.max(0, (session.msgs || []).length - index - 1),
-    }).text;
-  if (typeof replaceCharacterMacros === 'function')
-    value = replaceCharacterMacros(
-      value,
-      char,
-      typeof displayName === 'function' ? displayName('user') : '用户',
-      typeof characterMacroStateForChar === 'function' ? characterMacroStateForChar(char) : undefined
-    );
+  var value = applyRegexScriptsToText(
+    String(content == null ? '' : content),
+    promptTemplateMessageRole(message),
+    'send',
+    char,
+    { depth: Math.max(0, (session.msgs || []).length - index - 1) }
+  ).text;
+  value = replaceCharacterMacros(value, char, displayName('user'), characterMacroStateForChar(char));
   return String(value == null ? '' : value);
 }
-function promptTemplateChatMessages(char, session, startOrCount, endOrRole, role) {
-  var messages = (session && Array.isArray(session.msgs) ? session.msgs : []).map(function (message, index) {
+// The chat's messages with their indexes, keeping only one role when role is given.
+function promptTemplateRoleMessages(session, role) {
+  return (session && Array.isArray(session.msgs) ? session.msgs : [])
+    .map(function (message, index) {
       return { message: message, index: index };
-    }),
-    filter = function (value) {
-      return !value
-        ? messages
-        : messages.filter(function (row) {
-            return promptTemplateMessageRole(row.message) === value;
-          });
-    },
+    })
+    .filter(function (row) {
+      return !role || promptTemplateMessageRole(row.message) === role;
+    });
+}
+// Upstream's overloads: (count), (count, role) and (start, end, role); a negative count takes the newest messages.
+function promptTemplateChatMessages(char, session, startOrCount, endOrRole, role) {
+  var count = arguments.length < 3 ? promptTemplateRoleMessages(session).length : startOrCount,
     selected = [];
-  if (arguments.length < 3) startOrCount = messages.length;
-  if (endOrRole == null) {
-    if (startOrCount > 0) selected = messages.slice(0, startOrCount);
-    else if (startOrCount < 0) selected = messages.slice(startOrCount);
-  } else if (typeof endOrRole === 'string') {
-    var byRole = filter(endOrRole);
-    if (startOrCount > 0) selected = byRole.slice(0, startOrCount);
-    else if (startOrCount < 0) selected = byRole.slice(startOrCount);
-  } else if (typeof endOrRole === 'number' && (startOrCount > 0 || startOrCount < 0))
-    selected = filter(role).slice(startOrCount, endOrRole);
+  if (endOrRole == null || typeof endOrRole === 'string') {
+    var rows = promptTemplateRoleMessages(session, endOrRole);
+    if (count > 0) selected = rows.slice(0, count);
+    else if (count < 0) selected = rows.slice(count);
+  } else if (typeof endOrRole === 'number' && (count > 0 || count < 0))
+    selected = promptTemplateRoleMessages(session, role).slice(count, endOrRole);
   return selected.map(function (row) {
     return promptTemplateChatText(char, session, row.message, row.index);
   });
 }
 function promptTemplateChatMessage(char, session, index, role) {
-  var messages = (session && Array.isArray(session.msgs) ? session.msgs : [])
-      .map(function (message, at) {
-        return { message: message, index: at };
-      })
-      .filter(function (row) {
-        return !role || promptTemplateMessageRole(row.message) === role;
-      }),
-    at = index > -1 ? index : messages.length + index,
-    row = messages[at];
+  var messages = promptTemplateRoleMessages(session, role),
+    row = messages[index > -1 ? index : messages.length + index];
   return row ? promptTemplateChatText(char, session, row.message, row.index) : '';
 }
 function promptTemplateMatchChatMessages(char, session, pattern, options) {
@@ -1836,13 +1771,9 @@ function promptTemplateMatchChatMessages(char, session, pattern, options) {
   var messages = promptTemplateChatMessages(char, session, options.start ?? -2, options.end, options.role),
     patterns = Array.isArray(pattern) ? pattern : [pattern];
   return messages.some(function (message) {
-    return options.and === true
-      ? patterns.every(function (value) {
-          return message.match(value) != null;
-        })
-      : patterns.some(function (value) {
-          return message.match(value) != null;
-        });
+    return patterns[options.and === true ? 'every' : 'some'](function (value) {
+      return message.match(value) != null;
+    });
   });
 }
 function promptTemplateInjectionUid(key, prompt) {
@@ -1851,14 +1782,14 @@ function promptTemplateInjectionUid(key, prompt) {
   for (var i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 2654435761);
   return String(hash >>> 0);
 }
-function promptTemplateInject(transaction, key, prompt, order, sticky, uid) {
+function promptTemplateInject(transaction, key, prompt, options) {
   key = String(key || '');
   if (!transaction.injections.has(key)) transaction.injections.set(key, new Map());
-  uid = String(uid || promptTemplateInjectionUid(key, prompt));
-  var row = {
+  var uid = String(options.uid || promptTemplateInjectionUid(key, prompt)),
+    row = {
       prompt: String(prompt || ''),
-      order: order == null ? 100 : Number(order) || 0,
-      sticky: Math.max(0, Number(sticky) || 0),
+      order: options.order == null ? 100 : Number(options.order) || 0,
+      sticky: Math.max(0, Number(options.sticky) || 0),
       uid: uid,
     },
     ownerKey = promptTemplateOwnerKey(transaction.char, transaction.session);
@@ -1955,8 +1886,7 @@ function promptTemplateApplyInjected(transaction, value) {
   return output;
 }
 async function promptTemplateExecuteRun(command, owner, abort, nested) {
-  if (typeof executeStscript !== 'function') throw new Error('STScript 运行时不可用');
-  if (typeof stscriptBeginRun === 'function') stscriptBeginRun({ nested: nested, owner: owner });
+  stscriptBeginRun({ nested: nested, owner: owner });
   try {
     var result = await executeStscript(String(command || ''), {
       abortController: abort,
@@ -1964,10 +1894,10 @@ async function promptTemplateExecuteRun(command, owner, abort, nested) {
       handleExecutionErrors: false,
       source: 'prompt-template',
     });
-    if (typeof stscriptFlushVars === 'function') await stscriptFlushVars();
+    await stscriptFlushVars();
     return String(result && result.pipe !== undefined ? result.pipe : result == null ? '' : result);
   } finally {
-    if (typeof stscriptEndRun === 'function') stscriptEndRun();
+    stscriptEndRun();
   }
 }
 // Host STScript remains a dry-run placeholder; card network effects run normally.
@@ -1977,170 +1907,186 @@ function promptTemplatePreviewSkipped(transaction, label) {
   if (notes && !notes.includes(marker)) notes.push(marker);
   return marker;
 }
-// A request occupies its own sequence slot, even when two calls have identical arguments.
-// Only clonable, finite response bodies are replayed. Native clones retain URL/status/headers and body errors;
-// neither capture nor replay drains the response before handing it to the template.
-function promptTemplateNetworkRequestKey(request, body) {
-  var bodyKey = null;
-  if (request.body) {
-    if (typeof body === 'string') bodyKey = body;
-    else if (!(body instanceof URLSearchParams || body instanceof ArrayBuffer || ArrayBuffer.isView(body))) return null;
-  }
-  var fields = [
-    request.url,
-    request.method,
-    Array.from(request.headers),
-    request.mode,
-    request.credentials,
-    request.cache,
-    request.redirect,
-    request.referrer,
-    request.referrerPolicy,
-    request.integrity,
-    request.keepalive,
-  ];
-  if (request.body && typeof body !== 'string')
-    return request.clone().arrayBuffer().then(function (bytes) {
-      return JSON.stringify(fields.concat([Array.from(new Uint8Array(bytes))]));
+// Resolves to the request's replay key, or to null when it has none; returns null for a request that cannot be
+// keyed: one built from a Request object, carrying its own signal, or with a body that is not finite.
+function promptTemplateNetworkRequestKey(request, input, observed) {
+  if (!(typeof input === 'string' || input instanceof URL) || observed.signal) return null;
+  var body = observed.body;
+  try {
+    var bodyKey = null;
+    if (request.body) {
+      if (typeof body === 'string') bodyKey = body;
+      else if (!(body instanceof URLSearchParams || body instanceof ArrayBuffer || ArrayBuffer.isView(body)))
+        return null;
+    }
+    var fields = [
+        request.url,
+        request.method,
+        Array.from(request.headers),
+        request.mode,
+        request.credentials,
+        request.cache,
+        request.redirect,
+        request.referrer,
+        request.referrerPolicy,
+        request.integrity,
+        request.keepalive,
+      ],
+      key =
+        request.body && typeof body !== 'string'
+          ? request
+              .clone()
+              .arrayBuffer()
+              .then(function (bytes) {
+                return JSON.stringify(fields.concat([Array.from(new Uint8Array(bytes))]));
+              })
+          : Promise.resolve(JSON.stringify(fields.concat([bodyKey])));
+    return key.catch(function () {
+      return null;
     });
-  return Promise.resolve(JSON.stringify(fields.concat([bodyKey])));
+  } catch {
+    // A signature failure must never retry the caller's already-normalized parameters.
+    return null;
+  }
+}
+function promptTemplateAnySignal(signals) {
+  if (signals.length < 2) return signals[0];
+  var controller = new AbortController();
+  signals.forEach(function (source) {
+    if (source.aborted) controller.abort(source.reason);
+    else
+      source.addEventListener(
+        'abort',
+        function () {
+          controller.abort(source.reason);
+        },
+        { once: true }
+      );
+  });
+  return controller.signal;
+}
+// Only finite responses that nobody has read are kept for replay.
+function promptTemplateReplayableResponse(response) {
+  return (
+    response.type !== 'opaque' &&
+    response.type !== 'opaqueredirect' &&
+    !response.bodyUsed &&
+    !(response.body && response.body.locked) &&
+    !/event-stream|ndjson|json-seq/i.test(response.headers.get('content-type') || '')
+  );
+}
+// The fetch EJS locals see: it follows the transaction's abort signal and, inside a network run, replays the
+// responses its preview captured while the requests keep matching slot by slot. A request occupies its own
+// sequence slot, even when two calls have identical arguments. Only clonable, finite response bodies are replayed.
+// Native clones retain URL/status/headers and body errors; neither capture nor replay drains the response before
+// handing it to the template.
+function promptTemplateNetworkFetch(transaction, run, nativeFetch) {
+  function replayCheck(cached, keyPromise) {
+    // Finite upload signatures may finish out of order. Compare slots in invocation order so a
+    // mismatch also prevents later slots from replaying, without serializing native requests.
+    run.replayCheck = (run.replayCheck || Promise.resolve()).then(async function () {
+      var key = keyPromise ? await keyPromise : null,
+        reusable = run.replay && run.active && !transaction.cancelled && cached && key !== null && cached.key === key;
+      if (!reusable) run.replay = false;
+      return reusable;
+    });
+    return run.replayCheck;
+  }
+  function capture(slot, keyPromise, response, signal) {
+    if (!run.active || transaction.cancelled || !promptTemplateReplayableResponse(response)) return;
+    var captured = response.clone();
+    Promise.all([keyPromise, captured.body ? captured.clone().arrayBuffer() : null]).then(
+      function (values) {
+        if (values[0] !== null && run.active && !transaction.cancelled && !(signal && signal.aborted))
+          run.entries[slot] = { key: values[0], response: captured };
+      },
+      function () {
+        /* A failed body is delivered by the native response, never cached as a success. */
+      }
+    );
+  }
+  // Let the native dictionary conversion read each caller property once, including inherited/non-enumerable
+  // fields and one-shot HeadersInit. The observer only remembers values for replay eligibility.
+  function observe(init, observed) {
+    if (init == null || (typeof init !== 'object' && typeof init !== 'function')) return init;
+    return new Proxy(init, {
+      get: function (target, name) {
+        var value = Reflect.get(target, name, target);
+        if (name === 'body' || name === 'signal') observed[name] = value;
+        return value;
+      },
+    });
+  }
+  return async function (input, init) {
+    if (transaction.cancelled || (transaction.signal && transaction.signal.aborted))
+      throw cardFrontendAbortError('EJS 模板');
+    var observed = {},
+      request = new Request(input, run ? observe(init, observed) : init),
+      slot = run ? run.cursor++ : -1,
+      keyPromise = run ? promptTemplateNetworkRequestKey(request, input, observed) : null,
+      signal = promptTemplateAnySignal([transaction.signal, request.signal].filter(Boolean));
+    if (signal && signal.aborted) throw signal.reason;
+    if (run && run.replay) {
+      var cached = run.source[slot],
+        match = replayCheck(cached, keyPromise);
+      if (cached && keyPromise) {
+        var reusable = await match;
+        if (transaction.cancelled) throw cardFrontendAbortError('EJS 模板');
+        if (signal && signal.aborted) throw signal.reason;
+        if (reusable) {
+          var replay = cached.response.clone();
+          run.entries[slot] = cached;
+          return replay;
+        }
+      }
+    }
+    // New requests start in this task; finite-body signature capture runs alongside the native request.
+    var response = await nativeFetch(request, signal ? { signal: signal } : undefined);
+    if (run && keyPromise) capture(slot, keyPromise, response, signal);
+    return response;
+  };
+}
+// Constructed XHR, WebSocket and EventSource resources close when the transaction aborts.
+function promptTemplateAbortableConstructor(transaction, name, Native) {
+  return new Proxy(Native, {
+    construct: function (target, args, newTarget) {
+      if (transaction.cancelled) throw cardFrontendAbortError('EJS 模板');
+      var resource = Reflect.construct(target, args, newTarget),
+        signal = transaction.signal;
+      if (!signal) return resource;
+      var cancel = function () {
+          if (name === 'XMLHttpRequest') resource.abort();
+          else resource.close();
+        },
+        release = function () {
+          // A load handler may already have started the next XHR before the old loadend fires.
+          if (name === 'XMLHttpRequest' && resource.readyState !== 0 && resource.readyState !== 4) return;
+          signal.removeEventListener('abort', cancel);
+        };
+      if (signal.aborted) cancel();
+      else signal.addEventListener('abort', cancel, { once: true });
+      if (typeof resource.addEventListener !== 'function') return resource;
+      if (name === 'XMLHttpRequest') {
+        // XHR instances can start another request after loadend removed the previous listener.
+        resource.addEventListener('loadstart', function () {
+          if (signal.aborted) cancel();
+          else signal.addEventListener('abort', cancel, { once: true });
+        });
+        resource.addEventListener('loadend', release);
+      } else resource.addEventListener('close', release, { once: true });
+      return resource;
+    },
+  });
 }
 function promptTemplateNetwork(transaction) {
   var host = globalThis,
-    nativeFetch = typeof host.fetch === 'function' ? host.fetch.bind(host) : null,
     run = transaction.env.networkRun && transaction.env.networkRun.key !== null ? transaction.env.networkRun : null,
     shadows = {};
-  if (nativeFetch)
-    shadows.fetch = async function (input, init) {
-      if (transaction.cancelled || (transaction.signal && transaction.signal.aborted))
-        throw cardFrontendAbortError('EJS 模板');
-      // Let the native dictionary conversion read each caller property once, including inherited/non-enumerable
-      // fields and one-shot HeadersInit. The observer only remembers values for replay eligibility.
-      var observed = {},
-        options =
-          run && init != null && (typeof init === 'object' || typeof init === 'function')
-            ? new Proxy(init, {
-                get: function (target, name) {
-                  var value = Reflect.get(target, name, target);
-                  if (name === 'body' || name === 'signal') observed[name] = value;
-                  return value;
-                },
-              })
-            : init,
-        request = new Request(input, options),
-        slot = run ? run.cursor++ : -1,
-        signals = [transaction.signal, request.signal].filter(Boolean),
-        signal = signals[0],
-        keyPromise = null;
-      if (run && (typeof input === 'string' || input instanceof URL) && !observed.signal) {
-        try {
-          keyPromise = promptTemplateNetworkRequestKey(request, observed.body);
-          if (keyPromise)
-            keyPromise = keyPromise.catch(function () {
-              return null;
-            });
-        } catch (_) {
-          // A signature failure must never retry the caller's already-normalized parameters.
-        }
-      }
-      if (signals.length > 1) {
-        var controller = new AbortController();
-        signals.forEach(function (source) {
-          if (source.aborted) controller.abort(source.reason);
-          else
-            source.addEventListener(
-              'abort',
-              function () {
-                controller.abort(source.reason);
-              },
-              { once: true }
-            );
-        });
-        signal = controller.signal;
-      }
-      if (signal && signal.aborted) throw signal.reason;
-      var cached = run && run.replay && run.source[slot];
-      if (run && run.replay) {
-        // Finite upload signatures may finish out of order. Compare slots in invocation order so a
-        // mismatch also prevents later slots from replaying, without serializing native requests.
-        var match = (run.replayCheck || Promise.resolve()).then(async function () {
-          var key = keyPromise ? await keyPromise : null,
-            reusable = run.replay && run.active && !transaction.cancelled && cached && key !== null && cached.key === key;
-          if (!reusable) run.replay = false;
-          return reusable;
-        });
-        run.replayCheck = match;
-        if (cached && keyPromise) {
-          var reusable = await match;
-          if (transaction.cancelled) throw cardFrontendAbortError('EJS 模板');
-          if (signal && signal.aborted) throw signal.reason;
-          if (reusable) {
-            var replay = cached.response.clone();
-            run.entries[slot] = cached;
-            return replay;
-          }
-        }
-      }
-      // New requests start in this task; finite-body signature capture runs alongside the native request.
-      var response = await nativeFetch(request, signal ? { signal: signal } : undefined);
-      if (
-        run &&
-        run.active &&
-        !transaction.cancelled &&
-        keyPromise &&
-        response.type !== 'opaque' &&
-        response.type !== 'opaqueredirect' &&
-        !response.bodyUsed &&
-        !(response.body && response.body.locked) &&
-        !/event-stream|ndjson|json-seq/i.test(response.headers.get('content-type') || '')
-      ) {
-        var captured = response.clone();
-        Promise.all([keyPromise, captured.body ? captured.clone().arrayBuffer() : null]).then(
-          function (values) {
-            if (values[0] !== null && run.active && !transaction.cancelled && !(signal && signal.aborted))
-              run.entries[slot] = { key: values[0], response: captured };
-          },
-          function () {
-            /* A failed body is delivered by the native response, never cached as a success. */
-          }
-        );
-      }
-      return response;
-    };
+  if (typeof host.fetch === 'function')
+    shadows.fetch = promptTemplateNetworkFetch(transaction, run, host.fetch.bind(host));
   ['XMLHttpRequest', 'WebSocket', 'EventSource'].forEach(function (name) {
-    var Native = host[name];
-    if (typeof Native !== 'function') return;
-    shadows[name] = new Proxy(Native, {
-      construct: function (target, args, newTarget) {
-        if (transaction.cancelled) throw cardFrontendAbortError('EJS 模板');
-        var resource = Reflect.construct(target, args, newTarget),
-          signal = transaction.signal;
-        if (signal) {
-          var cancel = function () {
-              if (name === 'XMLHttpRequest') resource.abort();
-              else resource.close();
-            },
-            release = function () {
-              // A load handler may already have started the next XHR before the old loadend fires.
-              if (name === 'XMLHttpRequest' && resource.readyState !== 0 && resource.readyState !== 4) return;
-              signal.removeEventListener('abort', cancel);
-            };
-          if (signal.aborted) cancel();
-          else signal.addEventListener('abort', cancel, { once: true });
-          if (typeof resource.addEventListener === 'function') {
-            if (name === 'XMLHttpRequest') {
-              // XHR instances can start another request after loadend removed the previous listener.
-              resource.addEventListener('loadstart', function () {
-                if (signal.aborted) cancel();
-                else signal.addEventListener('abort', cancel, { once: true });
-              });
-              resource.addEventListener('loadend', release);
-            } else resource.addEventListener('close', release, { once: true });
-          }
-        }
-        return resource;
-      },
-    });
+    if (typeof host[name] === 'function')
+      shadows[name] = promptTemplateAbortableConstructor(transaction, name, host[name]);
   });
   // This facade is local to EJS locals. Host fetch, modules, DOM resources and navigation are untouched.
   var facade = new Proxy(host, {
@@ -2170,17 +2116,13 @@ async function promptTemplateExecute(command, transaction) {
     try {
       if (sameRun && typeof _stscriptVarNest === 'number' && _stscriptVarNest > 0)
         return await promptTemplateExecuteRun(command, owner, currentRun.abort, true);
-      if (typeof qrRunTop === 'function') {
-        var abort = typeof StscriptAbortController === 'function' ? new StscriptAbortController() : null;
-        return await qrRunTop(
-          function (runAbort, runOwner) {
-            return promptTemplateExecuteRun(command, runOwner, runAbort, false);
-          },
-          abort,
-          owner
-        );
-      }
-      return await promptTemplateExecuteRun(command, owner, null, false);
+      return await qrRunTop(
+        function (runAbort, runOwner) {
+          return promptTemplateExecuteRun(command, runOwner, runAbort, false);
+        },
+        new StscriptAbortController(),
+        owner
+      );
     } finally {
       promptTemplateRebaseAfterExternal(transaction, before);
     }
@@ -2224,111 +2166,228 @@ function promptTemplateScopedEjsTemplate(transaction) {
   }
   return facade;
 }
+// A context's env copy, with a stored world info entry in SillyTavern's shape.
+function promptTemplateContextEnv(env) {
+  var next = Object.assign({}, env || {});
+  if (next.world_info && next.world_info._catName) next.world_info = promptTemplateWorldInfoOfficial(next.world_info);
+  return next;
+}
 async function promptTemplateContext(transaction, env) {
   if (!transaction.contextPromise) {
     transaction.contextPromise = promptTemplateCreateContext(transaction, env);
     return transaction.contextPromise;
   }
   var context = await transaction.contextPromise,
-    next = Object.assign({}, env || {});
-  if (next.world_info && next.world_info._catName) next.world_info = promptTemplateWorldInfoOfficial(next.world_info);
+    next = promptTemplateContextEnv(env);
   Object.keys(next).forEach(function (key) {
     if (typeof context[key] !== 'function') context[key] = next[key];
   });
   return context;
 }
-async function promptTemplateCreateContext(transaction, env) {
-  if (!transaction.preview) promptTemplateSelectRegexOwner(transaction.char, transaction.session);
-  var char = transaction.char || {},
-    session = transaction.session || {},
-    rows = promptTemplateChatRows(char, session),
-    user = typeof displayName === 'function' ? displayName('user') : '用户',
-    assistant = typeof canonicalCharacterName === 'function' ? canonicalCharacterName(char) : String(char.name || ''),
-    context = {},
-    finalEnv = Object.assign({}, env || {});
-  if (finalEnv.world_info && finalEnv.world_info._catName)
-    finalEnv.world_info = promptTemplateWorldInfoOfficial(finalEnv.world_info);
-  Object.assign(context, finalEnv);
-  function scoped(scope, operation) {
+// Host-owned effects refuse to run once the transaction is cancelled.
+function promptTemplateGuarded(transaction, operation) {
+  return function () {
+    if (transaction.cancelled) throw cardFrontendAbortError('EJS 模板');
+    return operation.apply(this, arguments);
+  };
+}
+var PROMPT_TEMPLATE_GUARDED_FUNCTIONS = [
+  'activewi',
+  'activateWorldInfo',
+  'activateWorldInfoByKeywords',
+  'activateRegex',
+  'injectPrompt',
+  'setVariableSchema',
+  'execute',
+  'define',
+  'patchVariables',
+];
+function promptTemplateScopedOptions(options, field, scope) {
+  return scope ? Object.assign(promptTemplateVariableOptions(options), { [field]: scope }) : options;
+}
+function promptTemplateChangeBinder(direction) {
+  return function (transaction, scope) {
     return function (key, value, options) {
-      options = Object.assign(promptTemplateVariableOptions(options), { scope: scope });
-      return operation(transaction, key, value, options);
+      var scoped = promptTemplateScopedOptions(options, 'outscope', scope);
+      return promptTemplateChangeVariable(transaction, key, value === undefined ? 1 : value, scoped, direction);
     };
-  }
-  function read(scope) {
-    return function (key, options) {
-      return promptTemplateGetVariable(
-        transaction,
-        key,
-        Object.assign(promptTemplateVariableOptions(options), { scope: scope })
-      );
-    };
-  }
-  function change(scope, direction) {
-    return function (key, value, options) {
-      return promptTemplateChangeVariable(
-        transaction,
-        key,
-        value === undefined ? 1 : value,
-        Object.assign(promptTemplateVariableOptions(options), { outscope: scope }),
-        direction
-      );
-    };
-  }
-  function remove(scope) {
-    return function (key, index, options) {
-      if (
-        options === undefined &&
-        (objectRecord(index) ||
-          typeof index === 'boolean' ||
-          (typeof index === 'string' &&
-            [
-              'old',
-              'new',
-              'fullcache',
-              'nx',
-              'xx',
-              'nxs',
-              'xxs',
-              'n',
-              'cache',
-              'global',
-              'local',
-              'message',
-              'initial',
-            ].includes(index)))
-      ) {
-        options = index;
-        index = undefined;
+  };
+}
+// Each family has an unscoped function that passes its options through and Local/Global/Message forms that pin the
+// scope (inc/dec pin the output scope). Every family but get writes, so its functions are guarded.
+var PROMPT_TEMPLATE_VARIABLE_FAMILIES = {
+  set: {
+    name: 'setvar',
+    prefix: 'set',
+    bind: function (transaction, scope) {
+      return function (key, value, options) {
+        return promptTemplateSetVariable(transaction, key, value, promptTemplateScopedOptions(options, 'scope', scope));
+      };
+    },
+  },
+  get: {
+    name: 'getvar',
+    prefix: 'get',
+    read: true,
+    bind: function (transaction, scope) {
+      return function (key, options) {
+        return promptTemplateGetVariable(transaction, key, promptTemplateScopedOptions(options, 'scope', scope));
+      };
+    },
+  },
+  inc: { name: 'incvar', prefix: 'inc', bind: promptTemplateChangeBinder(1) },
+  dec: { name: 'decvar', prefix: 'dec', bind: promptTemplateChangeBinder(-1) },
+  del: {
+    name: 'delvar',
+    prefix: 'del',
+    bind: function (transaction, scope) {
+      return function (key, index, options) {
+        // The scoped forms also read a boolean or an option word in the index slot as the options.
+        if (
+          scope &&
+          options === undefined &&
+          (objectRecord(index) || typeof index === 'boolean' || promptTemplateOptionWord(index))
+        ) {
+          options = index;
+          index = undefined;
+        }
+        return promptTemplateDeleteVariable(
+          transaction,
+          key,
+          index,
+          promptTemplateScopedOptions(options, 'scope', scope)
+        );
+      };
+    },
+  },
+  ins: {
+    name: 'insvar',
+    prefix: 'insert',
+    bind: function (transaction, scope) {
+      return function (key, value, index, options) {
+        var scoped = promptTemplateScopedOptions(options, 'scope', scope);
+        return promptTemplateInsertVariable(transaction, key, value, index, scoped);
+      };
+    },
+  },
+};
+function promptTemplateVariableApi(transaction, families) {
+  var api = {};
+  families.forEach(function (name) {
+    var family = PROMPT_TEMPLATE_VARIABLE_FAMILIES[name];
+    [undefined, 'local', 'global', 'message'].forEach(function (scope) {
+      var operation = family.bind(transaction, scope),
+        key = scope ? family.prefix + scope.charAt(0).toUpperCase() + scope.slice(1) + 'Var' : family.name;
+      api[key] = family.read ? operation : promptTemplateGuarded(transaction, operation);
+    });
+  });
+  return api;
+}
+// Template includes run on the caller's context as tracked evaluations, with their data merged in first.
+function promptTemplateInclude(transaction, context, data, render) {
+  return promptTemplateTrackedEvaluation(transaction, async function () {
+    promptTemplateMergeContext(context, data || {});
+    return render();
+  });
+}
+function promptTemplateIncludeApi(transaction, context, char, session) {
+  var getWorldInfo = async function (book, entry, data) {
+      if (objectRecord(entry) && !promptTemplateRegex(entry)) {
+        data = entry;
+        entry = book;
+        book = undefined;
       }
-      return promptTemplateDeleteVariable(
-        transaction,
-        key,
-        index,
-        Object.assign(promptTemplateVariableOptions(options), { scope: scope })
-      );
+      var row = promptTemplateWorldEntry(char, book, entry, session);
+      if (!row) return '';
+      return promptTemplateInclude(transaction, context, data, function () {
+        promptTemplateMergeContext(context, { world_info: promptTemplateWorldInfoOfficial(row) });
+        var source = String(row.content || '');
+        source = promptTemplateMacroResult(
+          applyRegexScriptsToText(source, 'worldbook', 'send', char).text,
+          char,
+          transaction.env.random
+        );
+        return promptTemplateEval(source, context, { when: promptTemplateEntryLabel(row) });
+      });
+    },
+    getChara = async function (name, template, data) {
+      var found = promptTemplateFindCharacter(char, name);
+      if (!found) return '';
+      if (objectRecord(template)) {
+        data = template;
+        template = PROMPT_TEMPLATE_DEFAULT_CHAR_DEFINE;
+      }
+      return promptTemplateInclude(transaction, context, data, async function () {
+        promptTemplateMergeContext(context, promptTemplateCharacterDefine(found));
+        promptTemplateMergeContext(context, { chara_name: String(found.name || '') });
+        var value = await promptTemplateEval(
+          String(template == null ? PROMPT_TEMPLATE_DEFAULT_CHAR_DEFINE : template),
+          context,
+          { when: String(found.name || name || '') }
+        );
+        if (isRisuCharacter(found)) {
+          if (!chatBoxHeld(found.id)) await ensureChatBoxes([found.id]);
+          var sourceSession = getActiveSession(found.id);
+          return risuRenderCBSInWorker(value, found, session, {
+            contextSession: sourceSession,
+            state: createRisuMacroState(found, sourceSession),
+            userName: displayName('user'),
+          });
+        }
+        return replaceCharacterMacros(value, found, displayName('user'));
+      });
+    },
+    getPresetPrompt = async function (name, data) {
+      return promptTemplateInclude(transaction, context, data, async function () {
+        promptTemplateMergeContext(context, { prompt_name: name });
+        return promptTemplateMacroResult(
+          await promptTemplateEval(promptTemplatePresetPrompt(name), context, { when: String(name || '') }),
+          char,
+          transaction.env.random
+        );
+      });
+    },
+    getQuickReply = async function (name, label, data) {
+      var link = promptTemplateQuickReplyData(char, session, name),
+        set = link && link.set,
+        reply =
+          set && Array.isArray(set.qrList)
+            ? set.qrList.find(function (row) {
+                return promptTemplateMatches(row.label || row.id, label);
+              })
+            : null;
+      if (!reply) return '';
+      return promptTemplateInclude(transaction, context, data, async function () {
+        promptTemplateMergeContext(context, { qr_name: name, qr_label: label });
+        return promptTemplateMacroResult(
+          await promptTemplateEval(String(reply.message || reply.text || ''), context, {
+            when: String(name || '') + '.' + String(label || ''),
+          }),
+          char,
+          transaction.env.random
+        );
+      });
     };
-  }
-  function insert(scope) {
-    return function (key, value, index, options) {
-      return promptTemplateInsertVariable(
-        transaction,
-        key,
-        value,
-        index,
-        Object.assign(promptTemplateVariableOptions(options), { scope: scope })
-      );
-    };
-  }
-  Object.assign(context, {
-    _: typeof YeyuMvuVendor === 'object' ? YeyuMvuVendor._ : window._,
-    $: window.jQuery || window.$,
-    z: typeof YeyuMvuVendor === 'object' ? YeyuMvuVendor.z : window.z,
-    toastr:
-      transaction.preview
-        ? { success: function () {}, error: function () {}, warning: function () {}, info: function () {} }
-        : promptTemplateToast(),
-    console: console,
+  return {
+    getWorldInfo: getWorldInfo,
+    getwi: getWorldInfo,
+    getChara: getChara,
+    getchar: getChara,
+    getchr: getChara,
+    getPresetPrompt: getPresetPrompt,
+    getpreset: getPresetPrompt,
+    getprp: getPresetPrompt,
+    getQuickReply: getQuickReply,
+    getqr: getQuickReply,
+  };
+}
+// The context's host functions for characters, world info, chat history, dynamic regex and prompt injection.
+function promptTemplateHostApi(transaction, context, char, session) {
+  var activateWorldInfo = async function (world, uid, force) {
+    var row = promptTemplateActivateEntry(transaction, world, uid, force);
+    return row ? promptTemplateWorldInfoOfficial(row) : null;
+  };
+  return {
     getCharaData: function (name) {
       return promptTemplateCharacterData(promptTemplateFindCharacter(char, name));
     },
@@ -2336,19 +2395,12 @@ async function promptTemplateCreateContext(transaction, env) {
       return context.getCharaData(name);
     },
     getWorldInfoData: async function (name) {
-      return promptTemplateWorldInfoData(
-        char,
-        name === undefined ? promptTemplateDefaultWorldInfoName(char, session) : name
-      )
-        .map(promptTemplateWorldInfoOfficial)
-        .sort(
-          promptTemplateWorldInfoSort(
-            promptTemplateWorldInfoData(
-              char,
-              name === undefined ? promptTemplateDefaultWorldInfoName(char, session) : name
-            ).map(promptTemplateWorldInfoOfficial)
-          )
-        );
+      return promptTemplateSortWorldInfo(
+        promptTemplateWorldInfoData(
+          char,
+          name === undefined ? promptTemplateDefaultWorldInfoName(char, session) : name
+        ).map(promptTemplateWorldInfoOfficial)
+      );
     },
     getQuickReplyData: function (name) {
       return promptTemplateQuickReplyData(char, session, name);
@@ -2361,38 +2413,23 @@ async function promptTemplateCreateContext(transaction, env) {
         promptTemplateWorldInfoData(char, name)
       ).map(promptTemplateWorldInfoOfficial);
     },
-    getEnabledWorldInfoEntries: async function (chara, global, persona, charaExtra, chat, onlyExisting) {
-      var entries = promptTemplateEnabledWorldInfoEntries(
-        char,
-        session,
-        chara,
-        global,
-        persona,
-        charaExtra,
-        chat,
-        onlyExisting
-      ).map(promptTemplateWorldInfoOfficial);
-      return entries.sort(promptTemplateWorldInfoSort(entries));
+    getEnabledWorldInfoEntries: async function (...sources) {
+      return promptTemplateSortWorldInfo(
+        promptTemplateEnabledWorldInfoEntries(char, session, sources).map(promptTemplateWorldInfoOfficial)
+      );
     },
     selectActivatedEntries: function (entries, keyword, condition) {
       return promptTemplateSelectActivatedEntries(char, entries, keyword, condition, transaction.env.random);
     },
-    activewi: async function (world, uid, force) {
-      var row = promptTemplateActivateEntry(transaction, world, uid, force);
-      return row ? promptTemplateWorldInfoOfficial(row) : null;
-    },
-    activateWorldInfo: async function (world, uid, force) {
-      var row = promptTemplateActivateEntry(transaction, world, uid, force);
-      return row ? promptTemplateWorldInfoOfficial(row) : null;
-    },
+    activewi: activateWorldInfo,
+    activateWorldInfo: activateWorldInfo,
     getChatMessage: function (id, role) {
       return promptTemplateChatMessage(char, session, Number(id) || 0, role);
     },
     getChatMessages: function (startOrCount, endOrRole, role) {
-      if (arguments.length === 0) return promptTemplateChatMessages(char, session);
-      if (arguments.length === 1) return promptTemplateChatMessages(char, session, startOrCount);
-      if (arguments.length === 2) return promptTemplateChatMessages(char, session, startOrCount, endOrRole);
-      return promptTemplateChatMessages(char, session, startOrCount, endOrRole, role);
+      return arguments.length
+        ? promptTemplateChatMessages(char, session, startOrCount, endOrRole, role)
+        : promptTemplateChatMessages(char, session);
     },
     activateRegex: function (pattern, replace, options) {
       var previous = _promptTemplateRegexRevision;
@@ -2400,7 +2437,7 @@ async function promptTemplateCreateContext(transaction, env) {
       if (transaction.renderRevision === previous) transaction.renderRevision = _promptTemplateRegexRevision;
     },
     injectPrompt: function (key, prompt, order, sticky, uid) {
-      promptTemplateInject(transaction, key, prompt, order == null ? 100 : order, sticky, uid);
+      promptTemplateInject(transaction, key, prompt, { order: order, sticky: sticky, uid: uid });
     },
     getPromptsInjected: function (key, postprocess, outlet) {
       return promptTemplateInjected(transaction, key, postprocess, outlet);
@@ -2408,8 +2445,8 @@ async function promptTemplateCreateContext(transaction, env) {
     activateWorldInfoByKeywords: async function (text, condition) {
       return promptTemplateActivateByKeywords(transaction, text, condition).map(promptTemplateWorldInfoOfficial);
     },
-    getEnabledLoreBooks: function (chara, global, persona, charaExtra, chat, onlyExisting) {
-      return promptTemplateEnabledLoreBooks(char, session, chara, global, persona, charaExtra, chat, onlyExisting);
+    getEnabledLoreBooks: function (...sources) {
+      return promptTemplateEnabledLoreBooks(char, session, sources);
     },
     hasPromptsInjected: function (key) {
       return transaction.injections.has(String(key || ''));
@@ -2423,261 +2460,144 @@ async function promptTemplateCreateContext(transaction, env) {
       transaction.variableSchema = schema;
       return schema;
     },
-    get variables() {
-      return promptTemplateVariablesView(transaction);
+  };
+}
+// Variable tools; evalTemplate sits among them to keep upstream's context key order.
+function promptTemplateVariableTools(transaction, context, char, session) {
+  return {
+    patchVariables: function (key, change, options) {
+      options = promptTemplateVariableOptions(options);
+      var operations = typeof change === 'string' ? promptTemplateParseJSON(change) : change;
+      if (!Array.isArray(operations)) throw new Error('JSON Patch 必须是操作数组');
+      var next = promptTemplateJsonPatch(promptTemplateGetVariable(transaction, key, options), operations);
+      return promptTemplateSetVariable(transaction, key, next, options);
     },
-    execute: function (command) {
-      return promptTemplateExecute(command, transaction);
+    applyVarYamlAnnotate: function (key) {
+      var value =
+        key == null ? promptTemplateRefreshVariables(transaction) : promptTemplateGetVariable(transaction, key);
+      return promptTemplateYaml().stringifyYaml(value);
     },
-    get SillyTavern() {
-      return typeof cardFrontendSillyTavernContext === 'function'
-        ? cardFrontendSillyTavernContext(char, session)
-        : { chat: rows };
+    evalTemplate: async function (content, data, options) {
+      return promptTemplateInclude(transaction, context, data, async function () {
+        return promptTemplateMacroResult(
+          await promptTemplateEval(content, context, { options: options || {} }),
+          char,
+          transaction.env.random
+        );
+      });
     },
-    faker: await promptTemplateLoadFaker(),
-    userName: user,
-    assistantName: assistant,
-    charName: assistant,
-    chatId: String(session.id || ''),
-    characterId: String(char.id || ''),
-    charAvatar: promptAvatarSrc('char', char),
-    userAvatar: promptAvatarSrc('user', char),
-    charLoreBook: String((char.extensions && char.extensions.world) || ''),
-    userLoreBook: promptTemplatePersonaWorld(char),
-    chatLoreBook: String(session.tavernHelperChatLorebook || ''),
-    get lastUserMessageId() {
-      for (var i = session.msgs.length - 1; i >= 0; i--)
-        if (session.msgs[i] && session.msgs[i].role === 'user') return i;
-      return -1;
+    findVariables: function (key, messageId) {
+      return promptTemplateFindVariables(transaction, key, messageId == null ? session.msgs.length : messageId);
     },
-    get lastUserMessage() {
-      var id = context.lastUserMessageId;
-      return id >= 0 ? String(session.msgs[id].content || '') : '';
+  };
+}
+function promptTemplateLastRoleIndex(session, role) {
+  for (var i = session.msgs.length - 1; i >= 0; i--) if (session.msgs[i] && session.msgs[i].role === role) return i;
+  return -1;
+}
+async function promptTemplateCreateContext(transaction, env) {
+  if (!transaction.preview) promptTemplateSelectRegexOwner(transaction.char, transaction.session);
+  var char = transaction.char || {},
+    session = transaction.session || {},
+    user = displayName('user'),
+    assistant = canonicalCharacterName(char),
+    context = promptTemplateContextEnv(env);
+  // Object.assign reads each getter once, after faker has loaded; context keys keep upstream's order.
+  Object.assign(
+    context,
+    {
+      _: typeof YeyuMvuVendor === 'object' ? YeyuMvuVendor._ : window._,
+      $: window.jQuery || window.$,
+      z: typeof YeyuMvuVendor === 'object' ? YeyuMvuVendor.z : window.z,
+      toastr: transaction.preview
+        ? { success: function () {}, error: function () {}, warning: function () {}, info: function () {} }
+        : promptTemplateToast(),
+      console: console,
     },
-    get lastCharMessageId() {
-      for (var i = session.msgs.length - 1; i >= 0; i--)
-        if (session.msgs[i] && session.msgs[i].role === 'assistant') return i;
-      return -1;
-    },
-    get lastCharMessage() {
-      var id = context.lastCharMessageId;
-      return id >= 0 ? String(session.msgs[id].content || '') : '';
-    },
-    get lastMessageId() {
-      return session.msgs.length - 1;
-    },
-    get model() {
-      return promptTemplateModel(transaction.env.promptSettings);
-    },
-  });
-  context.getwi = context.getWorldInfo = async function (book, entry, data) {
-    if (objectRecord(entry) && !promptTemplateRegex(entry)) {
-      data = entry;
-      entry = book;
-      book = undefined;
+    promptTemplateHostApi(transaction, context, char, session),
+    {
+      get variables() {
+        return promptTemplateVariablesView(transaction);
+      },
+      execute: function (command) {
+        return promptTemplateExecute(command, transaction);
+      },
+      get SillyTavern() {
+        return cardFrontendSillyTavernContext(char, session);
+      },
+      faker: await promptTemplateLoadFaker(),
+      userName: user,
+      assistantName: assistant,
+      charName: assistant,
+      chatId: String(session.id || ''),
+      characterId: String(char.id || ''),
+      charAvatar: promptAvatarSrc('char', char),
+      userAvatar: promptAvatarSrc('user', char),
+      charLoreBook: String((char.extensions && char.extensions.world) || ''),
+      userLoreBook: promptTemplatePersonaWorld(char),
+      chatLoreBook: String(session.tavernHelperChatLorebook || ''),
+      get lastUserMessageId() {
+        return promptTemplateLastRoleIndex(session, 'user');
+      },
+      get lastUserMessage() {
+        var id = context.lastUserMessageId;
+        return id >= 0 ? String(session.msgs[id].content || '') : '';
+      },
+      get lastCharMessageId() {
+        return promptTemplateLastRoleIndex(session, 'assistant');
+      },
+      get lastCharMessage() {
+        var id = context.lastCharMessageId;
+        return id >= 0 ? String(session.msgs[id].content || '') : '';
+      },
+      get lastMessageId() {
+        return session.msgs.length - 1;
+      },
+      get model() {
+        return String(resolveApiRoute('chat', { settings: transaction.env.promptSettings }).model || '');
+      },
     }
-    var row = promptTemplateWorldEntry(char, book, entry, session);
-    if (!row) return '';
-    return promptTemplateTrackedEvaluation(transaction, async function () {
-      promptTemplateMergeContext(context, data || {});
-      promptTemplateMergeContext(context, { world_info: promptTemplateWorldInfoOfficial(row) });
-      var source = String(row.content || '');
-      if (typeof applyRegexScriptsToText === 'function')
-        source = applyRegexScriptsToText(source, 'worldbook', 'send', char).text;
-      source = promptTemplateMacroResult(source, char, transaction.env.random);
-      return promptTemplateEval(source, context, { when: promptTemplateEntryLabel(row) });
-    });
-  };
-  context.getchr =
-    context.getchar =
-    context.getChara =
-      async function (name, template, data) {
-        var found = promptTemplateFindCharacter(char, name);
-        if (!found) return '';
-        return promptTemplateTrackedEvaluation(transaction, async function () {
-          if (objectRecord(template)) {
-            data = template;
-            template = PROMPT_TEMPLATE_DEFAULT_CHAR_DEFINE;
-          }
-          promptTemplateMergeContext(context, data || {});
-          promptTemplateMergeContext(context, promptTemplateCharacterDefine(found));
-          promptTemplateMergeContext(context, { chara_name: String(found.name || '') });
-          var value = await promptTemplateEval(
-            String(template == null ? PROMPT_TEMPLATE_DEFAULT_CHAR_DEFINE : template),
-            context,
-            { when: String(found.name || name || '') }
-          );
-          if (isRisuCharacter(found)) {
-            var sourceSession = getActiveSession(found.id);
-            return risuRenderCBSInWorker(value, found, session, {
-              contextSession: sourceSession,
-              state: createRisuMacroState(found, sourceSession),
-              userName: typeof displayName === 'function' ? displayName('user') : '用户',
-            });
-          }
-          return typeof replaceCharacterMacros === 'function'
-            ? replaceCharacterMacros(value, found, typeof displayName === 'function' ? displayName('user') : '用户')
-            : value;
-        });
-      };
-  context.getprp =
-    context.getpreset =
-    context.getPresetPrompt =
-      async function (name, data) {
-        return promptTemplateTrackedEvaluation(transaction, async function () {
-          promptTemplateMergeContext(context, data || {});
-          promptTemplateMergeContext(context, { prompt_name: name });
-          return promptTemplateMacroResult(
-            await promptTemplateEval(promptTemplatePresetPrompt(name), context, { when: String(name || '') }),
-            char, transaction.env.random
-          );
-        });
-      };
-  context.getqr = context.getQuickReply = async function (name, label, data) {
-    var link = promptTemplateQuickReplyData(char, session, name),
-      set = link && link.set,
-      reply =
-        set && Array.isArray(set.qrList)
-          ? set.qrList.find(function (row) {
-              return promptTemplateMatches(row.label || row.id, label);
-            })
-          : null;
-    if (!reply) return '';
-    return promptTemplateTrackedEvaluation(transaction, async function () {
-      promptTemplateMergeContext(context, data || {});
-      promptTemplateMergeContext(context, { qr_name: name, qr_label: label });
-      return promptTemplateMacroResult(
-        await promptTemplateEval(String(reply.message || reply.text || ''), context, {
-          when: String(name || '') + '.' + String(label || ''),
-        }),
-        char, transaction.env.random
-      );
-    });
-  };
-  // A preview's definitions stay on its own context.
-  context.define = function (name, value, merge) {
-    var defines = transaction.preview ? context : _promptTemplateDefines,
-      old = promptTemplateGet(defines, name);
-    if (merge) {
-      if (Array.isArray(value)) value = (Array.isArray(old) ? cloneData(old) : []).concat(cloneData(value));
-      else if (objectRecord(value)) value = promptTemplateMerge(objectRecord(old) || {}, value);
-    }
-    if (!transaction.preview) promptTemplateSet(_promptTemplateDefines, name, value);
-    promptTemplateSet(context, name, value);
-    return old;
-  };
-  Object.assign(context, promptTemplateNetwork(transaction));
-  context.setvar = function (key, value, options) {
-    return promptTemplateSetVariable(transaction, key, value, options);
-  };
-  context.setLocalVar = scoped('local', promptTemplateSetVariable);
-  context.setGlobalVar = scoped('global', promptTemplateSetVariable);
-  context.setMessageVar = scoped('message', promptTemplateSetVariable);
-  context.getvar = function (key, options) {
-    return promptTemplateGetVariable(transaction, key, options);
-  };
-  context.getLocalVar = read('local');
-  context.getGlobalVar = read('global');
-  context.getMessageVar = read('message');
-  context.incvar = function (key, value, options) {
-    return promptTemplateChangeVariable(transaction, key, value === undefined ? 1 : value, options, 1);
-  };
-  context.incLocalVar = change('local', 1);
-  context.incGlobalVar = change('global', 1);
-  context.incMessageVar = change('message', 1);
-  context.decvar = function (key, value, options) {
-    return promptTemplateChangeVariable(transaction, key, value === undefined ? 1 : value, options, -1);
-  };
-  context.decLocalVar = change('local', -1);
-  context.decGlobalVar = change('global', -1);
-  context.decMessageVar = change('message', -1);
-  context.patchVariables = function (key, change, options) {
-    options = promptTemplateVariableOptions(options);
-    var operations = typeof change === 'string' ? promptTemplateParseJSON(change) : change;
-    if (!Array.isArray(operations)) throw new Error('JSON Patch 必须是操作数组');
-    var next = promptTemplateJsonPatch(promptTemplateGetVariable(transaction, key, options), operations);
-    return promptTemplateSetVariable(transaction, key, next, options);
-  };
-  context.applyVarYamlAnnotate = function (key) {
-    var value = key == null ? promptTemplateRefreshVariables(transaction) : promptTemplateGetVariable(transaction, key);
-    return promptTemplateYaml().stringifyYaml(value);
-  };
-  context.evalTemplate = async function (content, data, options) {
-    return promptTemplateTrackedEvaluation(transaction, async function () {
-      promptTemplateMergeContext(context, data || {});
-      return promptTemplateMacroResult(await promptTemplateEval(content, context, { options: options || {} }), char, transaction.env.random);
-    });
-  };
-  context.findVariables = function (key, messageId) {
-    return promptTemplateFindVariables(transaction, key, messageId == null ? session.msgs.length : messageId);
-  };
-  context.delvar = function (key, index, options) {
-    return promptTemplateDeleteVariable(transaction, key, index, options);
-  };
-  context.delLocalVar = remove('local');
-  context.delGlobalVar = remove('global');
-  context.delMessageVar = remove('message');
-  context.insvar = function (key, value, index, options) {
-    return promptTemplateInsertVariable(transaction, key, value, index, options);
-  };
-  context.insertLocalVar = insert('local');
-  context.insertGlobalVar = insert('global');
-  context.insertMessageVar = insert('message');
-  context.EjsTemplate = promptTemplateScopedEjsTemplate(transaction);
+  );
+  Object.assign(
+    context,
+    promptTemplateIncludeApi(transaction, context, char, session),
+    {
+      // A preview's definitions stay on its own context.
+      define: function (name, value, merge) {
+        var defines = transaction.preview ? context : _promptTemplateDefines,
+          old = promptTemplateGet(defines, name);
+        if (merge) value = promptTemplateMergeValue(old, value);
+        if (!transaction.preview) promptTemplateSet(_promptTemplateDefines, name, value);
+        promptTemplateSet(context, name, value);
+        return old;
+      },
+    },
+    promptTemplateNetwork(transaction),
+    promptTemplateVariableApi(transaction, ['set', 'get', 'inc', 'dec']),
+    promptTemplateVariableTools(transaction, context, char, session),
+    promptTemplateVariableApi(transaction, ['del', 'ins']),
+    { EjsTemplate: promptTemplateScopedEjsTemplate(transaction) }
+  );
   // Guard only host-owned effects; library placeholders and user definitions rely on identity.
-  [
-    'activewi',
-    'activateWorldInfo',
-    'activateWorldInfoByKeywords',
-    'activateRegex',
-    'injectPrompt',
-    'setVariableSchema',
-    'execute',
-    'define',
-    'setvar',
-    'setLocalVar',
-    'setGlobalVar',
-    'setMessageVar',
-    'incvar',
-    'incLocalVar',
-    'incGlobalVar',
-    'incMessageVar',
-    'decvar',
-    'decLocalVar',
-    'decGlobalVar',
-    'decMessageVar',
-    'patchVariables',
-    'delvar',
-    'delLocalVar',
-    'delGlobalVar',
-    'delMessageVar',
-    'insvar',
-    'insertLocalVar',
-    'insertGlobalVar',
-    'insertMessageVar',
-  ].forEach(function (key) {
-    var operation = context[key];
-    context[key] = function () {
-      if (transaction.cancelled) throw cardFrontendAbortError('EJS 模板');
-      return operation.apply(this, arguments);
-    };
+  PROMPT_TEMPLATE_GUARDED_FUNCTIONS.forEach(function (key) {
+    context[key] = promptTemplateGuarded(transaction, context[key]);
   });
   // A generation's templates draw Math.random() from its round, so a preview and the send it shows compute the same
   // values. Only template code sees this Math; the page's own Math is untouched.
   if (typeof transaction.env.random === 'function')
     context.Math = Object.create(Math, { random: { value: transaction.env.random } });
-  if (transaction.preview && transaction.env.previewNotes) _promptTemplatePreviewNotes.set(context, transaction.env.previewNotes);
+  if (transaction.preview && transaction.env.previewNotes)
+    _promptTemplatePreviewNotes.set(context, transaction.env.previewNotes);
   Object.keys(_promptTemplateDefines).forEach(function (key) {
     context[key] = _promptTemplateDefines[key];
   });
-  if (typeof cardFrontendAwaitBroadcastEvent === 'function')
-    await cardFrontendAwaitBroadcastEvent(
-      'prompt_template_prepare',
-      [context],
-      transaction.preview
-        ? { signal: transaction.signal, dryRun: true, previewNotes: transaction.env.previewNotes }
-        : { signal: transaction.signal }
-    );
+  await cardFrontendAwaitBroadcastEvent(
+    'prompt_template_prepare',
+    [context],
+    transaction.preview
+      ? { signal: transaction.signal, dryRun: true, previewNotes: transaction.env.previewNotes }
+      : { signal: transaction.signal }
+  );
   return context;
 }
 
@@ -2711,8 +2631,7 @@ async function promptTemplateCompile(content, options, data) {
 }
 async function promptTemplateEval(content, data, options) {
   if (typeof content !== 'string' || (content.indexOf('<%') < 0 && content.indexOf('&lt;%') < 0)) return content;
-  if (data && typeof generationPromptNoteScriptRan === 'function')
-    generationPromptNoteScriptRan(_promptTemplatePreviewNotes.get(data));
+  if (data) generationPromptNoteScriptRan(_promptTemplatePreviewNotes.get(data));
   var compile = await promptTemplateCompile(content, options, data),
     result = await compile.call(data || {}, data || {});
   return result == null ? '' : String(result);
@@ -2781,120 +2700,140 @@ async function promptTemplateLoadInitialEntries(transaction, entries, env) {
   }
   if (!transaction.preview) promptTemplateUpdateInitialOwner(transaction);
 }
+// An @@if decorator gates its entry; a condition that fails or throws skips it. The context may still be
+// pending: awaiting it inside the guard skips the entry when building it fails.
+async function promptTemplateConditionHolds(entry, condition, context) {
+  try {
+    return (
+      String(
+        await promptTemplateEval('<%- !!(' + condition + ') %>', await context, {
+          when: promptTemplateEntryLabel(entry) + '.if',
+        })
+      ).trim() === 'true'
+    );
+  } catch {
+    return false;
+  }
+}
+// Preprocessing evaluates the entry's content and keys once, before world info activation reads them.
+async function promptTemplatePreprocessEntry(transaction, row, processed, context) {
+  var label = promptTemplateEntryLabel(row);
+  processed.content = await promptTemplateEval(
+    promptTemplateApplyRegex(
+      transaction,
+      context,
+      promptTemplateWorldInfoSource(transaction, row, context),
+      'generate'
+    ),
+    context,
+    { when: label }
+  );
+  for (var field of ['keys', 'secondary_keys']) {
+    processed[field] = [];
+    for (var key of row[field] || [])
+      processed[field].push(
+        await promptTemplateEval(
+          promptTemplateApplyRegex(transaction, context, String(key || ''), 'generate'),
+          context,
+          {
+            when: label + '.' + field,
+          }
+        )
+      );
+  }
+}
+// Records whether the entry may take part in this generation and the form world info activation sees.
+async function promptTemplatePrepareEntry(transaction, row) {
+  var enabled = promptTemplateEntryEnabled(row),
+    kind = promptTemplateSpecialKind(row),
+    context = await promptTemplateContext(transaction, {
+      runType: 'generate',
+      world_info: row,
+      generateType: transaction.env.generationType || transaction.env.generateType || '',
+    }),
+    condition = !kind ? promptTemplateDecoratorValue(row, 'if') : '',
+    allowed = enabled && condition ? await promptTemplateConditionHolds(row, condition, context) : true,
+    plain = enabled && allowed && !kind,
+    processed = Object.assign({}, row);
+  if (
+    plain &&
+    (promptTemplateHasDecorator(row, 'preprocessing') || promptTemplateCommentIncludes(row, '[Preprocessing]'))
+  )
+    await promptTemplatePreprocessEntry(transaction, row, processed, context);
+  else if (plain && promptTemplateHasDecorator(row, 'private'))
+    processed.content = '<% await (async()=>{%>' + String(row.content || '') + '<%})(); %>';
+  transaction.processed.set(promptTemplateWorldEntryKey(row), { allowed: allowed, entry: processed });
+  if (
+    plain &&
+    (row.forceActivate || promptTemplateHasDecorator(row, 'activate')) &&
+    !promptTemplateHasDecorator(row, 'dont_activate')
+  )
+    promptTemplateActivateEntry(transaction, row._catName, promptTemplateOfficialUid(row), true);
+}
+// Evaluates the preload entries in list order and returns their joined output.
+async function promptTemplatePreloadEntries(transaction, entries, env) {
+  var output = '';
+  for (var entry of entries) {
+    var hit = transaction.processed.get(promptTemplateWorldEntryKey(entry)),
+      current = (hit && hit.entry) || entry,
+      kind = promptTemplateSpecialKind(current),
+      wanted =
+        !promptTemplateHasDecorator(current, 'dont_preload') &&
+        (promptTemplateHasDecorator(current, 'preload') ||
+          kind === 'only_preload' ||
+          (!_promptTemplateFeatures.preload_only && !kind));
+    if (!hit || !hit.allowed || !wanted || !promptTemplateEntryEnabled(current)) continue;
+    var value = await promptTemplateEval(
+      promptTemplateMacroResult(String(current.content || ''), transaction.char, transaction.env.random),
+      await promptTemplateContext(transaction, Object.assign({}, env, { world_info: current })),
+      { when: promptTemplateEntryLabel(current) }
+    );
+    if (value != null) output += value;
+  }
+  return output;
+}
+// A dry-run preparation evaluates as SillyTavern's prompt-preparation pass; a real run preloads.
+function promptTemplatePreloadEnv(transaction, preparation) {
+  return preparation
+    ? {
+        runType: 'preparation',
+        message_id: undefined,
+        swipe_id: undefined,
+        is_last: undefined,
+        is_user: undefined,
+        is_system: undefined,
+        name: undefined,
+        isDryRun: true,
+        generateType: '',
+      }
+    : { runType: 'preload', generateType: transaction.env.generationType || transaction.env.generateType || '' };
+}
 async function promptTemplatePrepareEntries(transaction) {
-  if (transaction && isRisuCharacter(transaction.char)) {
+  if (isRisuCharacter(transaction.char)) {
     transaction.entries = [];
     transaction.initial = {};
     return [];
   }
   var entries = promptTemplateEnabledWorldInfoEntries(transaction.char, transaction.session),
     preparation = transaction.isDryRun && !transaction.preview,
-    preloadEnv = preparation
-      ? {
-          runType: 'preparation',
-          message_id: undefined,
-          swipe_id: undefined,
-          is_last: undefined,
-          is_user: undefined,
-          is_system: undefined,
-          name: undefined,
-          isDryRun: true,
-          generateType: '',
-        }
-      : { runType: 'preload', generateType: transaction.env.generationType || transaction.env.generateType || '' };
+    preloadEnv = promptTemplatePreloadEnv(transaction, preparation),
+    resetEnv = Object.assign({}, preloadEnv, { world_info: undefined });
   transaction.entries = entries;
   var ownerInitial = _promptTemplateInitialByOwner.get(promptTemplateOwnerKey(transaction.char, transaction.session));
   if (preparation || !ownerInitial) await promptTemplateLoadInitialEntries(transaction, entries, preloadEnv);
   else transaction.initial = cloneData(ownerInitial);
-  if (preparation)
-    entries.forEach(function (row) {
+  for (var row of entries) {
+    if (preparation)
       transaction.processed.set(promptTemplateWorldEntryKey(row), { allowed: true, entry: Object.assign({}, row) });
-    });
-  else
-    for (var at = 0; at < entries.length; at++) {
-      var row = entries[at],
-        enabled = promptTemplateEntryEnabled(row),
-        kind = promptTemplateSpecialKind(row),
-        contextRow = await promptTemplateContext(transaction, {
-          runType: 'generate',
-          world_info: row,
-          generateType: transaction.env.generationType || transaction.env.generateType || '',
-        }),
-        condition = !kind ? promptTemplateDecoratorValue(row, 'if') : '',
-        allowed = true;
-      if (enabled && condition)
-        try {
-          allowed =
-            String(
-              await promptTemplateEval('<%- !!(' + condition + ') %>', contextRow, {
-                when: promptTemplateEntryLabel(row) + '.if',
-              })
-            ).trim() === 'true';
-        } catch (_) {
-          allowed = false;
-        }
-      var processed = Object.assign({}, row),
-        preprocess =
-          !kind &&
-          (promptTemplateHasDecorator(row, 'preprocessing') || promptTemplateCommentIncludes(row, '[Preprocessing]'));
-      if (enabled && allowed && preprocess) {
-        processed.content = await promptTemplateEval(
-          promptTemplateApplyRegex(transaction, contextRow, promptTemplateWorldInfoSource(transaction, row, contextRow), 'generate'),
-          contextRow,
-          {
-            when: promptTemplateEntryLabel(row),
-          }
-        );
-        for (var keyField of ['keys', 'secondary_keys']) {
-          processed[keyField] = [];
-          for (var key of row[keyField] || [])
-            processed[keyField].push(
-              await promptTemplateEval(
-                promptTemplateApplyRegex(transaction, contextRow, String(key || ''), 'generate'),
-                contextRow,
-                {
-                  when: promptTemplateEntryLabel(row) + '.' + keyField,
-                }
-              )
-            );
-        }
-      } else if (enabled && allowed && !kind && promptTemplateHasDecorator(row, 'private'))
-        processed.content = '<% await (async()=>{%>' + String(row.content || '') + '<%})(); %>';
-      transaction.processed.set(promptTemplateWorldEntryKey(row), { allowed: allowed, entry: processed });
-      if (
-        enabled &&
-        allowed &&
-        !kind &&
-        (row.forceActivate || promptTemplateHasDecorator(row, 'activate')) &&
-        !promptTemplateHasDecorator(row, 'dont_activate')
-      )
-        promptTemplateActivateEntry(transaction, row._catName, promptTemplateOfficialUid(row), true);
-    }
-  if (transaction.contextPromise)
-    await promptTemplateContext(transaction, Object.assign({}, preloadEnv, { world_info: undefined }));
+    else await promptTemplatePrepareEntry(transaction, row);
+  }
+  if (transaction.contextPromise) await promptTemplateContext(transaction, resetEnv);
   var prompts = '';
   if (preparation && _promptTemplateFeatures.generate_loader)
-    prompts += await promptTemplateEvalEntries(transaction, 'generate_before', preloadEnv, undefined, '', '');
+    prompts += await promptTemplateEvalEntries(transaction, 'generate_before', preloadEnv, '', '');
   if (_promptTemplateFeatures.preload_worldinfo) {
-    for (var preloadIndex = 0; preloadIndex < entries.length; preloadIndex++) {
-      var preload = entries[preloadIndex],
-        preloadHit = transaction.processed.get(promptTemplateWorldEntryKey(preload)),
-        preloadEntry = (preloadHit && preloadHit.entry) || preload,
-        preloadKind = promptTemplateSpecialKind(preloadEntry),
-        shouldPreload =
-          !promptTemplateHasDecorator(preloadEntry, 'dont_preload') &&
-          (promptTemplateHasDecorator(preloadEntry, 'preload') ||
-            preloadKind === 'only_preload' ||
-            (!_promptTemplateFeatures.preload_only && !preloadKind));
-      if (preloadHit && preloadHit.allowed && shouldPreload && promptTemplateEntryEnabled(preloadEntry)) {
-        var preloadValue = await promptTemplateEval(
-          promptTemplateMacroResult(String(preloadEntry.content || ''), transaction.char, transaction.env.random),
-          await promptTemplateContext(transaction, Object.assign({}, preloadEnv, { world_info: preloadEntry })),
-          { when: promptTemplateEntryLabel(preloadEntry) }
-        );
-        if (preparation && preloadValue != null) prompts += preloadValue;
-      }
-    }
+    var preloaded = await promptTemplatePreloadEntries(transaction, entries, preloadEnv);
+    if (preparation) prompts += preloaded;
   }
   if (preparation) {
     var define = promptTemplateCharacterDefine(transaction.char);
@@ -2902,16 +2841,16 @@ async function promptTemplatePrepareEntries(transaction) {
       prompts += await promptTemplateEval(
         promptTemplateMacroResult(
           String(define.description || '') + '\n---\n' + String(define.scenario || ''),
-          transaction.char, transaction.env.random
+          transaction.char,
+          transaction.env.random
         ),
         await promptTemplateContext(transaction, preloadEnv),
         { when: 'preparation.character' }
       );
     if (_promptTemplateFeatures.generate_loader)
-      await promptTemplateEvalEntries(transaction, 'generate_after', preloadEnv, undefined, prompts, '');
+      await promptTemplateEvalEntries(transaction, 'generate_after', preloadEnv, prompts, '');
   }
-  if (transaction.contextPromise)
-    await promptTemplateContext(transaction, Object.assign({}, preloadEnv, { world_info: undefined }));
+  if (transaction.contextPromise) await promptTemplateContext(transaction, resetEnv);
 }
 function promptTemplateWorldInfoRuntimeEntry(entry, run) {
   if (!_promptTemplateFeatures.enabled) return entry;
@@ -2924,24 +2863,26 @@ function promptTemplateWorldInfoRuntimeEntry(entry, run) {
   var next = hit ? hit.entry : entry,
     forced = transaction && transaction.forcedEntries.get(promptTemplateWorldEntryKey(entry));
   if (promptTemplateHasDecorator(next, 'always_enabled')) next = Object.assign({}, next, { enabled: true });
-  if (forced)
-    next = Object.assign({}, next, {
-      enabled: true,
-      forceActivate: true,
-      dontActivate: false,
-      constant: forced.force ? true : next.constant,
-      probability: 100,
-      useProbability: false,
-      ignoreBudget: forced.force || next.ignoreBudget,
-      group: forced.force ? '' : next.group,
-      triggers: forced.force ? [] : next.triggers,
-      cooldown: forced.force ? 0 : next.cooldown,
-      delay: forced.force ? 0 : next.delay,
-      sticky: forced.force ? 0 : next.sticky,
-      delayUntilRecursion: forced.force ? false : next.delayUntilRecursion,
-      vectorized: forced.force ? false : next.vectorized,
-    });
-  return next;
+  return forced ? promptTemplateForcedEntry(next, forced.force) : next;
+}
+// A forced activation always fires; force also lifts the entry out of its group, timing and budget rules.
+function promptTemplateForcedEntry(entry, force) {
+  return Object.assign({}, entry, {
+    enabled: true,
+    forceActivate: true,
+    dontActivate: false,
+    constant: force ? true : entry.constant,
+    probability: 100,
+    useProbability: false,
+    ignoreBudget: force || entry.ignoreBudget,
+    group: force ? '' : entry.group,
+    triggers: force ? [] : entry.triggers,
+    cooldown: force ? 0 : entry.cooldown,
+    delay: force ? 0 : entry.delay,
+    sticky: force ? 0 : entry.sticky,
+    delayUntilRecursion: force ? false : entry.delayUntilRecursion,
+    vectorized: force ? false : entry.vectorized,
+  });
 }
 function promptTemplateForcedWorldInfoEntries(run) {
   var transaction = run && run.transaction;
@@ -2950,7 +2891,9 @@ function promptTemplateForcedWorldInfoEntries(run) {
     return cloneData(row.entry);
   });
 }
-function promptTemplatePhaseEntries(transaction, kind, index) {
+// Message phases ('before'/'after') take the [GENERATE:i:*] entries of env.message_id; other phases take the
+// entries of their kind whose decorator carries no value.
+function promptTemplatePhaseEntries(transaction, kind, messageId) {
   return (transaction.entries || [])
     .map(function (entry) {
       var hit = transaction.processed.get(promptTemplateWorldEntryKey(entry));
@@ -2958,59 +2901,40 @@ function promptTemplatePhaseEntries(transaction, kind, index) {
     })
     .filter(function (entry) {
       if (!entry || !promptTemplateEntryEnabled(entry)) return false;
-      var entryKind = promptTemplateSpecialKind(entry);
-      if (index != null)
-        return promptTemplateCommentStartsWith(
-          entry,
-          '[GENERATE:' + index + ':' + (kind === 'before' ? 'BEFORE' : 'AFTER') + ']'
-        );
+      if (kind === 'before' || kind === 'after')
+        return promptTemplateCommentStartsWith(entry, '[GENERATE:' + messageId + ':' + kind.toUpperCase() + ']');
       return (
-        entryKind === kind && (!promptTemplateHasDecorator(entry, kind) || !promptTemplateDecoratorValue(entry, kind))
+        promptTemplateSpecialKind(entry) === kind && (!promptTemplateHasDecorator(entry, kind) || !promptTemplateDecoratorValue(entry, kind))
       );
     });
 }
 function promptTemplateWorldInfoSource(transaction, entry, env) {
-  var source = promptTemplateMacroResult(String(entry.content || ''), transaction.char, transaction.env.random);
-  if (typeof applyRegexScriptsToText === 'function')
-    source = applyRegexScriptsToText(
-      source,
-      'worldbook',
-      env && env.runType === 'render' ? 'display' : 'send',
-      transaction.char
-    ).text;
-  return source;
+  return applyRegexScriptsToText(
+    promptTemplateMacroResult(String(entry.content || ''), transaction.char, transaction.env.random),
+    'worldbook',
+    env && env.runType === 'render' ? 'display' : 'send',
+    transaction.char
+  ).text;
 }
-async function promptTemplateEvalEntries(transaction, kind, env, index, content, buffer) {
+// Evaluates a phase's entries that content activates and returns their joined output; buffer is the generation
+// text so far, exposed to them as generateBuffer.
+async function promptTemplateEvalEntries(transaction, kind, env, content, buffer) {
   var output = '',
-    candidates = promptTemplatePhaseEntries(transaction, kind, index),
     entries = promptTemplateSelectActivatedEntries(
       transaction.char,
-      candidates,
+      promptTemplatePhaseEntries(transaction, kind, env.message_id),
       String(content == null ? '' : content),
       { vectorized: false },
       transaction.env.random
     );
-  for (var i = 0; i < entries.length; i++) {
-    var entry = entries[i],
-      entryEnv = Object.assign({}, env, { world_info: entry, generateBuffer: String(buffer == null ? '' : buffer) }),
-      condition = promptTemplateDecoratorValue(entry, 'if'),
-      allowed = true;
-    if (condition)
-      try {
-        allowed =
-          String(
-            await promptTemplateEval(
-              '<%- !!(' + condition + ') %>',
-              await promptTemplateContext(transaction, entryEnv),
-              {
-                when: promptTemplateEntryLabel(entry) + '.if',
-              }
-            )
-          ).trim() === 'true';
-      } catch (_) {
-        allowed = false;
-      }
-    if (!allowed) continue;
+  for (var entry of entries) {
+    var entryEnv = Object.assign({}, env, { world_info: entry, generateBuffer: String(buffer == null ? '' : buffer) }),
+      condition = promptTemplateDecoratorValue(entry, 'if');
+    if (
+      condition &&
+      !(await promptTemplateConditionHolds(entry, condition, promptTemplateContext(transaction, entryEnv)))
+    )
+      continue;
     var context = await promptTemplateContext(transaction, entryEnv),
       value = await promptTemplateEval(
         promptTemplateApplyRegex(
@@ -3024,12 +2948,7 @@ async function promptTemplateEvalEntries(transaction, kind, env, index, content,
         { when: promptTemplateEntryLabel(entry) }
       );
     if (value != null) output += value;
-    if (
-      !transaction.activated.some(function (row) {
-        return promptTemplateWorldEntryKey(row) === promptTemplateWorldEntryKey(entry);
-      })
-    )
-      transaction.activated.push(cloneData(entry));
+    promptTemplateRecordActivated(transaction, entry);
   }
   if (transaction.contextPromise)
     await promptTemplateContext(transaction, Object.assign({}, env, { world_info: undefined }));
@@ -3080,6 +2999,41 @@ async function promptTemplatePrepareGeneration(char, session, messageId, env, st
     throw error;
   }
 }
+// One chat message: its [GENERATE:i:BEFORE] output is prepended to every text part, each part is evaluated raw and
+// followed by its [GENERATE:i:AFTER] output. Returns the generation buffer with this message added.
+async function promptTemplateGenerateMessage(transaction, row, env, collect) {
+  var before = _promptTemplateFeatures.generate_loader
+      ? await promptTemplateEvalEntries(transaction, 'before', env, '', collect)
+      : '',
+    content = row.content,
+    context = await promptTemplateContext(transaction, env),
+    multipart = Array.isArray(content),
+    parts = [];
+  for (var part of multipart ? content : [content]) {
+    if (multipart && (!part || part.type !== 'text')) {
+      parts.push(part);
+      continue;
+    }
+    var text = multipart ? part.text : part,
+      prompt =
+        _promptTemplateFeatures.generate && _promptTemplateFeatures.raw_message_evaluation
+          ? await promptTemplateEval(
+              promptTemplateApplyRegex(transaction, context, text, 'generate', { role: row.role }),
+              context,
+              { when: 'generate.' + env.message_id }
+            )
+          : multipart
+            ? String(text || '')
+            : String(text == null ? '' : text),
+      after = _promptTemplateFeatures.generate_loader
+        ? await promptTemplateEvalEntries(transaction, 'after', env, prompt, collect + before + prompt)
+        : '';
+    parts.push(multipart ? Object.assign({}, part, { text: before + prompt + after }) : before + prompt + after);
+    collect += before + prompt + after;
+  }
+  row.content = multipart ? parts : parts[0];
+  return collect;
+}
 async function promptTemplateProcessGenerationMessages(run, messages) {
   var transaction = run && run.transaction;
   if (!transaction) return messages;
@@ -3087,7 +3041,6 @@ async function promptTemplateProcessGenerationMessages(run, messages) {
     await promptTemplateCommit(transaction);
     return messages;
   }
-  var injectionsReleased = false;
   if (!transaction.preview) promptTemplateDeactivateRegex({ basic: true });
   try {
     var out = (Array.isArray(messages) ? messages : []).map(function (row) {
@@ -3095,72 +3048,22 @@ async function promptTemplateProcessGenerationMessages(run, messages) {
       }),
       globalEnv = { runType: 'generate', generateData: { chat: out } },
       overallBefore = _promptTemplateFeatures.generate_loader
-        ? await promptTemplateEvalEntries(transaction, 'generate_before', globalEnv, undefined, '', '')
+        ? await promptTemplateEvalEntries(transaction, 'generate_before', globalEnv, '', '')
         : '',
       collect = overallBefore;
-    for (var i = 0; i < out.length; i++) {
-      var row = out[i],
-        env = { runType: 'generate', message_id: i, role: row.role, generateData: { chat: out } },
-        before = _promptTemplateFeatures.generate_loader
-          ? await promptTemplateEvalEntries(transaction, 'before', env, i, '', collect)
-          : '',
-        content = row.content,
-        regexContext = await promptTemplateContext(transaction, env);
-      if (Array.isArray(content)) {
-        var parts = [];
-        for (var partIndex = 0; partIndex < content.length; partIndex++) {
-          var part = content[partIndex];
-          if (!part || part.type !== 'text') {
-            parts.push(part);
-            continue;
-          }
-          var prompt =
-              _promptTemplateFeatures.generate && _promptTemplateFeatures.raw_message_evaluation
-                ? await promptTemplateEval(
-                    promptTemplateApplyRegex(transaction, regexContext, part.text, 'generate', { role: row.role }),
-                    regexContext,
-                    {
-                      when: 'generate.' + i,
-                    }
-                  )
-                : String(part.text || ''),
-            after = _promptTemplateFeatures.generate_loader
-              ? await promptTemplateEvalEntries(transaction, 'after', env, i, prompt, collect + before + prompt)
-              : '';
-          parts.push(Object.assign({}, part, { text: before + prompt + after }));
-          collect += before + prompt + after;
-        }
-        content = parts;
-      } else {
-        var promptText =
-            _promptTemplateFeatures.generate && _promptTemplateFeatures.raw_message_evaluation
-              ? await promptTemplateEval(
-                  promptTemplateApplyRegex(transaction, regexContext, content, 'generate', { role: row.role }),
-                  regexContext,
-                  { when: 'generate.' + i }
-                )
-              : String(content == null ? '' : content),
-          afterText = _promptTemplateFeatures.generate_loader
-            ? await promptTemplateEvalEntries(transaction, 'after', env, i, promptText, collect + before + promptText)
-            : '';
-        content = before + promptText + afterText;
-        collect += content;
-      }
-      row.content = content;
-    }
+    for (var i = 0; i < out.length; i++)
+      collect = await promptTemplateGenerateMessage(
+        transaction,
+        out[i],
+        { runType: 'generate', message_id: i, role: out[i].role, generateData: { chat: out } },
+        collect
+      );
     await promptTemplateContext(
       transaction,
       Object.assign({}, globalEnv, { message_id: undefined, role: undefined, world_info: undefined })
     );
     var overallAfter = _promptTemplateFeatures.generate_loader
-      ? await promptTemplateEvalEntries(
-          transaction,
-          'generate_after',
-          globalEnv,
-          undefined,
-          collect,
-          overallBefore + collect
-        )
+      ? await promptTemplateEvalEntries(transaction, 'generate_after', globalEnv, collect, overallBefore + collect)
       : '';
     if (overallBefore && out.length) out[0].content = promptTemplateWrapContent(out[0].content, overallBefore, '');
     if (overallAfter && out.length)
@@ -3175,44 +3078,55 @@ async function promptTemplateProcessGenerationMessages(run, messages) {
       else row.content = promptTemplateApplyInjected(transaction, row.content);
     });
     promptTemplateDeactivateInjections(transaction);
-    if (!transaction.preview) promptTemplateDeactivateRegex({ generate: true, basic: true });
-    if (!transaction.preview) promptTemplateUpdateStatistics(transaction, collect, 'send');
-    injectionsReleased = true;
+    if (!transaction.preview) {
+      promptTemplateDeactivateRegex({ generate: true, basic: true });
+      promptTemplateUpdateStatistics(transaction, collect, 'send');
+    }
     await promptTemplateCommit(transaction);
     return out;
   } catch (error) {
-    if (!injectionsReleased) promptTemplateDeactivateInjections(transaction);
+    // Injections already released by the success path stay released.
+    promptTemplateDeactivateInjections(transaction);
     if (!transaction.preview) promptTemplateDeactivateRegex({ generate: true, basic: true });
     await promptTemplateCommit(transaction);
     throw error;
   }
 }
 
+function promptTemplateRenderEnv(session, message, index, role) {
+  return {
+    runType: 'render',
+    message_id: index,
+    swipe_id: Math.max(0, Number(message && message.swipeId) || 0),
+    is_last: index === session.msgs.length - 1,
+    is_user: role === 'user',
+    is_system: role === 'system',
+    name: String((message && message.name) || ''),
+  };
+}
+function promptTemplateHasHtmlRegex(flags) {
+  return Array.from(_promptTemplateRegexes.message.values()).some(function (rule) {
+    return promptTemplateRegexMatches(rule, 'message', flags);
+  });
+}
 async function promptTemplateEvaluateRender(text, role, char, message, options) {
   if (isRisuCharacter(char)) return String(text == null ? '' : text);
   var current = promptTemplateCurrent(),
     session = current.char && String(current.char.id) === String(char && char.id) ? current.session : null;
   if (!session) return '';
-  var index = session.msgs.indexOf(message),
+  var renderState = options && options.renderState,
+    index = session.msgs.indexOf(message),
     transaction = promptTemplateCreateTransaction(char, session, index < 0 ? session.msgs.length - 1 : index, {
       runType: 'render',
     });
   transaction.renderRevision = _promptTemplateRegexRevision;
-  if (options && options.renderState) options.renderState.transaction = transaction;
+  if (renderState) renderState.transaction = transaction;
   promptTemplateBindSignal(transaction, options && options.signal);
   try {
     await promptTemplatePrepareEntries(transaction);
-    var env = {
-        runType: 'render',
-        message_id: index,
-        swipe_id: Math.max(0, Number(message && message.swipeId) || 0),
-        is_last: index === session.msgs.length - 1,
-        is_user: role === 'user',
-        is_system: role === 'system',
-        name: String((message && message.name) || ''),
-      },
+    var env = promptTemplateRenderEnv(session, message, index, role),
       before = _promptTemplateFeatures.render_loader
-        ? await promptTemplateEvalEntries(transaction, 'render_before', env, undefined, '', '')
+        ? await promptTemplateEvalEntries(transaction, 'render_before', env, '', '')
         : '',
       context = await promptTemplateContext(transaction, env),
       regexFlags = {
@@ -3223,21 +3137,20 @@ async function promptTemplateEvaluateRender(text, role, char, message, options) 
       },
       value = _promptTemplateFeatures.render
         ? await promptTemplateEval(
-            promptTemplateApplyRegex(transaction, context, text, 'message', Object.assign({ before: true }, regexFlags)),
+            promptTemplateApplyRegex(
+              transaction,
+              context,
+              text,
+              'message',
+              Object.assign({ before: true }, regexFlags)
+            ),
             context,
-            {
-              when: 'render.' + index,
-            }
+            { when: 'render.' + index }
           )
-        : String(text || '');
-    var htmlFlags = Object.assign({ html: true }, regexFlags),
-      renderState = options && options.renderState;
-    if (
-      renderState &&
-      Array.from(_promptTemplateRegexes.message.values()).some(function (row) {
-        return promptTemplateRegexMatches(row, 'message', htmlFlags);
-      })
-    ) {
+        : String(text || ''),
+      htmlFlags = Object.assign({ html: true }, regexFlags);
+    // HTML-phase rules run later on the rendered markup (promptTemplateDisplayHtml), which also adds RENDER:AFTER.
+    if (renderState && promptTemplateHasHtmlRegex(htmlFlags)) {
       Object.assign(renderState, {
         transaction: transaction,
         context: context,
@@ -3250,7 +3163,7 @@ async function promptTemplateEvaluateRender(text, role, char, message, options) 
       return value;
     }
     var after = _promptTemplateFeatures.render_loader
-      ? await promptTemplateEvalEntries(transaction, 'render_after', env, undefined, value, '')
+      ? await promptTemplateEvalEntries(transaction, 'render_after', env, value, '')
       : '';
     await promptTemplateCommit(transaction);
     return before + value + after;
@@ -3258,7 +3171,7 @@ async function promptTemplateEvaluateRender(text, role, char, message, options) 
     await promptTemplateCommit(transaction);
     throw error;
   } finally {
-    if (options && options.renderState) options.renderState.revision = transaction.renderRevision;
+    if (renderState) renderState.revision = transaction.renderRevision;
   }
 }
 function promptTemplateRenderKey(source, role, message) {
@@ -3270,7 +3183,7 @@ function promptTemplateRenderKey(source, role, message) {
 // chat, persona and character bindings take effect immediately.
 function promptTemplateBookHasRender(category) {
   var entries = Array.isArray(category && category.entries) ? category.entries : [],
-    revision = typeof _worldBookRevision === 'number' ? _worldBookRevision : 0,
+    revision = _worldBookRevision,
     row = _promptTemplateRenderBooks.get(category);
   if (!row || row.revision !== revision || row.entries !== entries) {
     row = {
@@ -3288,12 +3201,23 @@ function promptTemplateBookHasRender(category) {
 function promptTemplateHasRenderEntries(char) {
   return !!(
     char &&
-    typeof effectiveWBCategorySources === 'function' &&
     effectiveWBCategorySources(char.id).some(function (row) {
       return row.category && typeof row.category === 'object' && promptTemplateBookHasRender(row.category);
     })
   );
 }
+function promptTemplateRenderReady(options) {
+  if (!options || options.notifyRender !== false) renderChat();
+}
+// Each distinct failure is announced once per page.
+function promptTemplateRenderFailed(error) {
+  var notice = String((error && error.message) || error);
+  if (_promptTemplateRenderNotice.has(notice)) return;
+  _promptTemplateRenderNotice.add(notice);
+  if (typeof toast === 'function') toast('EJS 模板求值失败：' + notice, 'err');
+}
+// Display rendering is asynchronous: the first call starts the evaluation and shows nothing, and the finished
+// value appears on the re-render that completion requests.
 function promptTemplateDisplayText(text, role, char, message, options) {
   var source = String(text == null ? '' : text);
   if (isRisuCharacter(char)) return source;
@@ -3304,43 +3228,32 @@ function promptTemplateDisplayText(text, role, char, message, options) {
   var hasRender = promptTemplateHasRenderEntries(char);
   if (!hasTemplate && !hasRender && !_promptTemplateRegexes.message.size) return source;
   if ((options && options.streamPreview) || !message) return '';
-  var cache = message && typeof message === 'object' ? _promptTemplateRenderCache.get(message) : null;
-  if (!cache) {
-    cache = new Map();
-    if (message && typeof message === 'object') _promptTemplateRenderCache.set(message, cache);
-  }
-  var key = promptTemplateRenderKey(source, role, message),
+  var cache = _promptTemplateRenderCache.get(message) || new Map(),
+    key = promptTemplateRenderKey(source, role, message),
     row = cache.get(key);
-  if (row && row.revision !== _promptTemplateRegexRevision) row = null;
-  if (row && row.state === 'ready') return row.value;
-  if (row && row.state === 'error') return '';
-  if (!row) {
-    row = { state: 'pending', value: '', revision: _promptTemplateRegexRevision, renderState: {} };
-    cache.set(key, row);
-    row.promise = promptTemplateEvaluateRender(
-      source,
-      role,
-      char,
-      message,
-      Object.assign({}, options, { renderState: row.renderState })
-    )
-      .then(function (value) {
-        if (row.renderState.transaction && row.renderState.transaction.cancelled) return;
-        row.state = 'ready';
-        row.value = value;
-        row.revision = row.renderState.revision;
-        if ((!options || options.notifyRender !== false) && typeof renderChat === 'function') renderChat();
-      })
-      .catch(function (error) {
-        row.state = 'error';
-        if (row.renderState.transaction && row.renderState.transaction.cancelled) return;
-        var notice = String((error && error.message) || error);
-        if (!_promptTemplateRenderNotice.has(notice)) {
-          _promptTemplateRenderNotice.add(notice);
-          if (typeof toast === 'function') toast('EJS 模板求值失败：' + notice, 'err');
-        }
-      });
-  }
+  if (typeof message === 'object') _promptTemplateRenderCache.set(message, cache);
+  if (row && row.revision === _promptTemplateRegexRevision) return row.state === 'error' ? '' : row.value;
+  row = { state: 'pending', value: '', revision: _promptTemplateRegexRevision, renderState: {} };
+  cache.set(key, row);
+  row.promise = promptTemplateEvaluateRender(
+    source,
+    role,
+    char,
+    message,
+    Object.assign({}, options, { renderState: row.renderState })
+  )
+    .then(function (value) {
+      if (row.renderState.transaction && row.renderState.transaction.cancelled) return;
+      row.state = 'ready';
+      row.value = value;
+      row.revision = row.renderState.revision;
+      promptTemplateRenderReady(options);
+    })
+    .catch(function (error) {
+      row.state = 'error';
+      if (row.renderState.transaction && row.renderState.transaction.cancelled) return;
+      promptTemplateRenderFailed(error);
+    });
   return row.value;
 }
 function promptTemplateDisplayHtml(html, source, role, char, message, options) {
@@ -3356,13 +3269,7 @@ function promptTemplateDisplayHtml(html, source, role, char, message, options) {
     textKey = promptTemplateRenderKey(String(source == null ? '' : source), role, message),
     textRow = cache && cache.get(textKey),
     state = textRow && textRow.renderState;
-  if (!state || !state.transaction || !state.flags) return html;
-  if (
-    !Array.from(_promptTemplateRegexes.message.values()).some(function (rule) {
-      return promptTemplateRegexMatches(rule, 'message', state.flags);
-    })
-  )
-    return html;
+  if (!state || !state.transaction || !state.flags || !promptTemplateHasHtmlRegex(state.flags)) return html;
   if (textRow.state !== 'ready' || textRow.revision !== _promptTemplateRegexRevision) return '';
   var key = 'html|' + textKey + '|' + html,
     row = cache.get(key);
@@ -3377,7 +3284,7 @@ function promptTemplateDisplayHtml(html, source, role, char, message, options) {
           { when: 'render.html.' + state.index }
         ),
         after = _promptTemplateFeatures.render_loader
-          ? await promptTemplateEvalEntries(state.transaction, 'render_after', state.env, undefined, value, '')
+          ? await promptTemplateEvalEntries(state.transaction, 'render_after', state.env, value, '')
           : '';
       await promptTemplateSaveTransaction(state.transaction, false);
       if (state.transaction.cancelled) return;
@@ -3385,17 +3292,13 @@ function promptTemplateDisplayHtml(html, source, role, char, message, options) {
       row.state = 'ready';
       row.revision = state.transaction.renderRevision;
       textRow.revision = state.transaction.renderRevision;
-      if ((!options || options.notifyRender !== false) && typeof renderChat === 'function') renderChat();
+      promptTemplateRenderReady(options);
     })
     .catch(async function (error) {
       row.state = 'error';
       if (state.transaction.cancelled) return;
       await promptTemplateSaveTransaction(state.transaction, false);
-      var notice = String((error && error.message) || error);
-      if (!_promptTemplateRenderNotice.has(notice)) {
-        _promptTemplateRenderNotice.add(notice);
-        if (typeof toast === 'function') toast('EJS 模板求值失败：' + notice, 'err');
-      }
+      promptTemplateRenderFailed(error);
     });
   state.htmlPromise = row.promise;
   return row.value;
@@ -3509,7 +3412,7 @@ async function promptTemplateRefreshWorldInfo() {
   var current = promptTemplateCurrent();
   if (current.char && isRisuCharacter(current.char)) {
     promptTemplateSelectRegexOwner(current.char, current.session);
-    if (typeof renderChat === 'function') renderChat();
+    renderChat();
     return true;
   }
   if (current.char && current.session) {
@@ -3520,63 +3423,49 @@ async function promptTemplateRefreshWorldInfo() {
     await promptTemplatePrepareEntries(transaction);
     await promptTemplateCommit(transaction);
   }
-  if (current.char && typeof renderChat === 'function') renderChat();
+  if (current.char) renderChat();
   return true;
 }
 
+// Upstream feature switches a card may set; each also answers to its *_enabled name.
+var PROMPT_TEMPLATE_FEATURE_SWITCHES = [
+  'generate',
+  'generate_loader',
+  'render',
+  'render_loader',
+  'preload_worldinfo',
+  'raw_message_evaluation',
+];
+// Settings this host fixes; a card may restate them but not change them.
+var PROMPT_TEMPLATE_FIXED_FEATURES = {
+  with_context_disabled: false,
+  debug_enabled: false,
+  autosave_enabled: false,
+  code_blocks_enabled: true,
+  filter_message_enabled: true,
+  inject_loader: false,
+  inject_loader_enabled: false,
+  invert_enabled: true,
+  depth_limit: -1,
+  compile_workers: false,
+  sandbox: false,
+};
 function promptTemplateFeatureSnapshot() {
-  return Object.assign({}, _promptTemplateFeatures, {
-    generate_enabled: _promptTemplateFeatures.generate,
-    generate_loader_enabled: _promptTemplateFeatures.generate_loader,
-    render_enabled: _promptTemplateFeatures.render,
-    render_loader_enabled: _promptTemplateFeatures.render_loader,
-    preload_worldinfo_enabled: _promptTemplateFeatures.preload_worldinfo,
-    raw_message_evaluation_enabled: _promptTemplateFeatures.raw_message_evaluation,
-    with_context_disabled: false,
-    debug_enabled: false,
-    autosave_enabled: false,
-    code_blocks_enabled: true,
-    filter_message_enabled: true,
-    inject_loader_enabled: false,
-    invert_enabled: true,
-    depth_limit: -1,
-    compile_workers: false,
-    sandbox: false,
+  var snapshot = Object.assign({}, _promptTemplateFeatures);
+  PROMPT_TEMPLATE_FEATURE_SWITCHES.forEach(function (name) {
+    snapshot[name + '_enabled'] = _promptTemplateFeatures[name];
   });
+  return Object.assign(snapshot, PROMPT_TEMPLATE_FIXED_FEATURES);
 }
 function promptTemplateSetFeatures(value) {
   value = objectRecord(value) || {};
-  var aliases = {
-      enabled: 'enabled',
-      generate: 'generate',
-      generate_enabled: 'generate',
-      generate_loader: 'generate_loader',
-      generate_loader_enabled: 'generate_loader',
-      render: 'render',
-      render_enabled: 'render',
-      render_loader: 'render_loader',
-      render_loader_enabled: 'render_loader',
-      preload_worldinfo: 'preload_worldinfo',
-      preload_worldinfo_enabled: 'preload_worldinfo',
-      raw_message_evaluation: 'raw_message_evaluation',
-      raw_message_evaluation_enabled: 'raw_message_evaluation',
-      preload_only: 'preload_only',
-    },
+  var aliases = { enabled: 'enabled', preload_only: 'preload_only' },
     required = { enabled: true, generate: true, raw_message_evaluation: true },
-    fixed = {
-      with_context_disabled: false,
-      debug_enabled: false,
-      autosave_enabled: false,
-      code_blocks_enabled: true,
-      filter_message_enabled: true,
-      inject_loader: false,
-      inject_loader_enabled: false,
-      invert_enabled: true,
-      depth_limit: -1,
-      compile_workers: false,
-      sandbox: false,
-    },
+    fixed = PROMPT_TEMPLATE_FIXED_FEATURES,
     unsupported = { code_editor: true, cache_enabled: true, cache_size: true, cache_hasher: true };
+  PROMPT_TEMPLATE_FEATURE_SWITCHES.forEach(function (name) {
+    aliases[name] = aliases[name + '_enabled'] = name;
+  });
   Object.keys(value).forEach(function (key) {
     if (aliases[key]) {
       var target = aliases[key];
@@ -3640,13 +3529,12 @@ var EjsTemplate = {
   setFeatures: promptTemplateSetFeatures,
   allVariables: function (messageId, swipeId) {
     var current = promptTemplateCurrent();
-    if (current.char && current.session) {
-      var transaction = promptTemplateCreateTransaction(current.char, current.session, messageId, {}, swipeId),
-        key = String(current.char.id || '') + '|' + String(current.session.id || '');
-      transaction.initial = cloneData(_promptTemplateInitialByOwner.get(key) || {});
-      return promptTemplateVariablesView(transaction);
-    }
-    return {};
+    if (!current.char || !current.session) return {};
+    var transaction = promptTemplateCreateTransaction(current.char, current.session, messageId, {}, swipeId);
+    transaction.initial = cloneData(
+      _promptTemplateInitialByOwner.get(promptTemplateOwnerKey(current.char, current.session)) || {}
+    );
+    return promptTemplateVariablesView(transaction);
   },
   saveVariables: async function (context) {
     var transaction = context && _promptTemplatePublicTransactions.get(context);
@@ -3691,13 +3579,8 @@ if (typeof stscriptAddCommand === 'function') {
     name: 'ejs',
     namedArgumentList: [{ name: 'ctx' }, { name: 'block' }],
     callback: async function (args, value) {
-      var char = typeof stscriptChar === 'function' ? stscriptChar() : promptTemplateCurrent().char,
-        session =
-          typeof stscriptSess === 'function'
-            ? stscriptSess()
-            : char && typeof getActiveSession === 'function'
-              ? getActiveSession(char.id)
-              : null,
+      var char = stscriptChar(),
+        session = stscriptSess(),
         extra = args && args.ctx ? promptTemplateParseJSON(args.ctx) || {} : {},
         context = await promptTemplatePrepareContextFor(
           char,

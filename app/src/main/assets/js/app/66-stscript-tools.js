@@ -25,7 +25,9 @@ stscriptAddCommand({
       if (Array.isArray(parsed)) return value;
       if ((parsed !== null && typeof parsed === 'object') || stscriptIsFalse(args.stringify))
         return JSON.stringify([parsed]);
-    } catch (_) {}
+    } catch {
+      // Not JSON: wrap the raw text below.
+    }
     return JSON.stringify([value]);
   },
 });
@@ -42,7 +44,9 @@ stscriptAddCommand({
         var first = parsed[0];
         return first == null ? '' : typeof first === 'object' ? JSON.stringify(first) : String(first);
       }
-    } catch (_) {}
+    } catch {
+      // Not a JSON array: return the raw value below.
+    }
     return value;
   },
 });
@@ -78,7 +82,7 @@ stscriptAddCommand({
     var parsed;
     try {
       parsed = JSON.parse(stscriptJoin(value));
-    } catch (_) {
+    } catch {
       return stscriptJoin(value);
     }
     if (Array.isArray(parsed)) parsed.sort(stscriptValueCompare);
@@ -102,7 +106,9 @@ stscriptAddCommand({
       parts;
     try {
       parts = JSON.parse(text);
-    } catch (_) {}
+    } catch {
+      // Not JSON: keep the fallback value.
+    }
     if (!Array.isArray(parts)) parts = text.split(' ');
     var numbers = parts
       .filter(function (item) {
@@ -215,7 +221,7 @@ stscriptAddCommand({
     if (!text || !args.list) return '';
     try {
       list = JSON.parse(stscriptResolveValue(args.list, args));
-    } catch (_) {
+    } catch {
       return '';
     }
     if (!Array.isArray(list)) return '';
@@ -294,7 +300,7 @@ stscriptAddCommand({
     try {
       if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('unavailable');
       return await navigator.clipboard.readText();
-    } catch (_) {
+    } catch {
       toast('当前环境不能读取剪贴板，请手动粘贴');
       return '';
     }

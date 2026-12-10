@@ -1,22 +1,65 @@
 // ===== Generation state and controls =====
-let abortController = null,
-  _generationState = 'idle',
-  _activeViewportState = null,
+/** @typedef {'idle' | 'preparing' | 'streaming' | 'stopping' | 'committing'} GenerationState */
+/** @typedef {'new' | 'swipe' | 'appendSwipe' | 'continue' | 'regenerate' | 'impersonate' | 'quiet'} GenerationTargetMode */
+/**
+ * What a generation writes to. Entries and later stages add fields of their own; these are the ones read here.
+ * @typedef {object} GenerationTarget
+ * @property {string} charId
+ * @property {string} sessionId
+ * @property {GenerationTargetMode} [mode]
+ * @property {number} [messageSeq] Seq of the assistant message a revision aims at.
+ * @property {number} [messageIndex] Where that message currently sits, refreshed on every lookup.
+ * @property {number} [epoch]
+ * @property {boolean} [quickReplyPreventAuto]
+ * @property {boolean} [presetAfterAiQueued]
+ * @property {boolean} [postCommitWarningShown]
+ * @property {Promise<unknown>} [postCommitTask]
+ * @property {AbortController} [commitWaitController]
+ */
+/** @typedef {{ session: AppChatSession }} GenerationTargetOwner */
+/**
+ * The chat viewport a generation holds; 68-generation-commit.js fills and releases it.
+ * @typedef {object} GenerationViewportState
+ * @property {HTMLElement} [ct]
+ * @property {boolean} [followBottom]
+ * @property {number} [scrollTop]
+ * @property {number} [writtenTop]
+ * @property {boolean} [userIntent]
+ * @property {number} [userScrolls]
+ * @property {number} [epoch]
+ * @property {string} [charId]
+ * @property {string} [sessionId]
+ * @property {boolean} [released]
+ * @property {(() => void) | null} [onScroll]
+ * @property {((event: Event) => void) | null} [onIntent]
+ */
+/** @typedef {{ charId: string, sessionId: string, viewportContextId?: number }} GenerationStreamTarget */
+
+let /** @type {AbortController | null} */ abortController = null,
+  /** @type {GenerationState} */ _generationState = 'idle',
+  /** @type {GenerationViewportState | null} */ _activeViewportState = null,
   _generationStatusLabel = '正在生成',
   _streamPaintEpoch = 0,
-  _activeStreamRepaint = null,
-  _activeStreamTarget = null,
+  /** @type {(() => boolean) | null} */ _activeStreamRepaint = null,
+  /** @type {GenerationStreamTarget | null} */ _activeStreamTarget = null,
   _generationActiveSince = 0,
   _generationStallSeconds = 0;
 // 流式回复这么久没收到新数据就在状态条提示可以停止；只提示不中断：可能是连接半开，也可能是模型还在思考。
 const GENERATION_STALL_NOTICE_MS = 60000;
+/** @type {GenerationTarget | null} */
 let generationTarget = null;
+/** @type {WeakMap<GenerationTarget, GenerationTargetOwner>} */
 let _generationTargetOwnership = new WeakMap();
 var _generationEpochCounter = 0,
-  _generationSessionEpochs = new WeakMap(),
-  _generationFinishedEpochs = new WeakMap();
+  /** @type {WeakMap<AppChatSession, number>} */ _generationSessionEpochs = new WeakMap(),
+  /** @type {WeakMap<AppChatSession, number>} */ _generationFinishedEpochs = new WeakMap();
 // Allocate only after the preceding writeback queue drained. While preparing waits,
 // that older queue still owns its epoch and may finish its legitimate writes.
+/**
+ * @param {GenerationTarget} target
+ * @param {AppChatSession} session
+ * @returns {number}
+ */
 function activateGenerationEpoch(target, session) {
   if (!target.epoch || _generationFinishedEpochs.get(session) === target.epoch) {
     speechGenerationStarted(target);
@@ -30,37 +73,59 @@ function activateGenerationEpoch(target, session) {
   _generationSessionEpochs.set(session, target.epoch);
   return target.epoch;
 }
+/**
+ * @param {GenerationTarget | null} target
+ * @param {AppChatSession | null | undefined} session
+ * @param {AbortSignal | null} [signal]
+ * @returns {boolean}
+ */
 function generationTargetStillLive(target, session, signal) {
   return !!(
     target &&
     session &&
     generationSessionForTarget(target) === session &&
-    D.currentCharId === target.charId &&
+    // A session was found, so the data is loaded.
+    /** @type {AppData} */ (D).currentCharId === target.charId &&
     getActiveSession(target.charId) === session &&
     _generationSessionEpochs.get(session) === target.epoch &&
     !(signal && signal.aborted)
   );
 }
 // 生成目标（或带 charId 的草稿）所属的角色；已被删除时为 null。
+/**
+ * @param {{ charId: string } | null} target
+ * @returns {AppCharacter | null}
+ */
 function generationTargetCharacter(target) {
   return (
     (target &&
-      D.characters.find(function (c) {
+      // Targets and drafts exist only after bootstrap loaded the data.
+      /** @type {AppData} */ (D).characters.find(function (c) {
         return c.id === target.charId;
       })) ||
     null
   );
 }
+/**
+ * @param {{ charId: string, sessionId: string } | null} target
+ * @returns {AppChatSession | null | undefined}
+ */
 function generationSessionForTarget(target) {
   var box = target && typeof D === 'object' && D && D.chats && D.chats[target.charId];
   return box && Array.isArray(box.sessions)
     ? box.sessions.find(function (sess) {
-        return sess && sess.id === target.sessionId;
+        // A box is only found for a target.
+        return sess && sess.id === /** @type {{ sessionId: string }} */ (target).sessionId;
       })
     : null;
 }
 // 重新生成、新候选与续写瞄准的是一条助手消息，身份是它的 seq。生成期间卡片脚本和 Risu 触发器可以插入、
 // 删除消息，入口时的下标随时会指向别的消息，所以每一步都按 seq 重新定位，并把当前下标写回 messageIndex。
+/**
+ * @param {GenerationTarget} target
+ * @param {AppChatSession | null | undefined} session
+ * @returns {number}
+ */
 function generationTargetMessageIndex(target, session) {
   var seq = Number(target && target.messageSeq) || 0,
     msgs = session && Array.isArray(session.msgs) ? session.msgs : [],
@@ -73,6 +138,11 @@ function generationTargetMessageIndex(target, session) {
   target.messageIndex = index;
   return index;
 }
+/**
+ * @param {GenerationTarget} target
+ * @param {AppChatSession} session
+ * @returns {AppChatMessage}
+ */
 function resolveGenerationTargetMessage(target, session) {
   var index = generationTargetMessageIndex(target, session);
   if (index < 0)
@@ -81,11 +151,17 @@ function resolveGenerationTargetMessage(target, session) {
 }
 // 数据库读取失败时界面只是只读展示本地快照，任何写入都会在排空时被拒绝；生成必须在开始前挡住，
 // 否则回复要等到保存阶段才回滚。
+/** @returns {boolean} */
 function blockGenerationDuringStorageReadOnly() {
   if (!_storageHealth.readOnlyFallback) return false;
   toast('数据库未能读取，当前只读展示本地恢复快照；请先在顶部横幅确认恢复写入', 'err');
   return true;
 }
+/**
+ * @param {GenerationTarget} target
+ * @param {AppChatSession | null} [sess]
+ * @returns {GenerationTarget}
+ */
 function bindGenerationTargetOwnership(target, sess) {
   if (!target || typeof target !== 'object') return target;
   var existing = _generationTargetOwnership.get(target);
@@ -95,6 +171,11 @@ function bindGenerationTargetOwnership(target, sess) {
   _generationTargetOwnership.set(target, { session: sess });
   return target;
 }
+/**
+ * @param {GenerationTarget} target
+ * @param {GenerationTarget} parent
+ * @returns {GenerationTarget}
+ */
 function inheritGenerationTargetOwnership(target, parent) {
   if (!target || !parent) return target;
   var owner = _generationTargetOwnership.get(parent);
@@ -102,14 +183,20 @@ function inheritGenerationTargetOwnership(target, parent) {
   target.epoch = parent.epoch;
   return target;
 }
+/** @returns {Error & { code?: string }} */
 function generationTargetOwnershipError() {
-  var error = new Error('对话已切换，旧生成结果未保存');
+  var error = /** @type {Error & { code?: string }} */ (new Error('对话已切换，旧生成结果未保存'));
   error.name = 'AbortError';
   error.code = 'generation_session_replaced';
   return error;
 }
 // Script writeback may rebuild or edit chat messages within the same generation.
 // Only a different live session retires that run.
+/**
+ * @param {GenerationTarget} target
+ * @param {AppChatSession | null} [sess]
+ * @returns {AppChatSession}
+ */
 function assertGenerationTargetOwnership(target, sess) {
   bindGenerationTargetOwnership(target, sess);
   var owner = _generationTargetOwnership.get(target),
@@ -118,26 +205,39 @@ function assertGenerationTargetOwnership(target, sess) {
     throw generationTargetOwnershipError();
   return currentSession;
 }
+/**
+ * @param {GenerationTarget} target
+ * @param {AppChatSession | null} [sess]
+ * @returns {() => void}
+ */
 function beginGenerationSessionOperation(target, sess) {
   assertGenerationTargetOwnership(target, sess);
   return function () {};
 }
+/**
+ * @param {GenerationTarget} target
+ * @param {AppChatSession} sess
+ * @returns {() => void}
+ */
 function beginGenerationSessionCommit(target, sess) {
   assertGenerationTargetOwnership(target, sess);
   if (!target.epoch) activateGenerationEpoch(target, sess);
   var controller = new AbortController(),
-    release = registerTransientRequestController(controller);
+    // Registration refuses only a controller without a signal.
+    release = /** @type {() => void} */ (registerTransientRequestController(controller));
   target.commitWaitController = controller;
   return function () {
     release();
     if (target.commitWaitController === controller) delete target.commitWaitController;
   };
 }
+/** @param {string} [text] */
 function setGenerationStatusLabel(text) {
   _generationStatusLabel = text || '正在生成';
   var el = $('generation-status-text');
   if (el) el.textContent = _generationState === 'idle' ? '' : _generationStatusLabel;
 }
+/** @returns {string} */
 function generationStatusText() {
   if (_generationState === 'idle') return '';
   if (_generationState === 'stopping') return '正在停止';
@@ -145,6 +245,7 @@ function generationStatusText() {
   return _generationStallSeconds ? '已 ' + _generationStallSeconds + ' 秒没收到数据，可点停止' : _generationStatusLabel;
 }
 // 流式读取记下的空闲时长；只在 streaming 状态下显示，状态一变就收起。
+/** @param {number} idleMs */
 function noteGenerationStall(idleMs) {
   var seconds =
     _generationState === 'streaming' && idleMs >= GENERATION_STALL_NOTICE_MS ? Math.floor(idleMs / 1000) : 0;
@@ -157,7 +258,7 @@ function noteGenerationStall(idleMs) {
 // 保存阶段只有登记在册的临时请求可以释放，所以按钮在有可释放项时保持可用，其余时候禁用，
 // 避免给出点了没有任何效果的停止入口。
 function renderComposerActionButton() {
-  var btn = $('composer-action-btn');
+  var btn = /** @type {HTMLButtonElement | null} */ ($('composer-action-btn'));
   if (!btn) return;
   var active = _generationState !== 'idle' || transientRequestsReleasable(),
     stopping = _generationState === 'stopping',
@@ -184,6 +285,7 @@ function renderComposerActionButton() {
 // card writes per instance, so it must never overlap them: it waits while this holds and catches up when the last one
 // settles.
 var _generationDispatchesCardEvents = false;
+/** @returns {boolean} */
 function cardEventGenerationActive() {
   if (_generationState !== 'idle' && _generationDispatchesCardEvents) return true;
   if (_cardFrontendGenerations.size) return true;
@@ -199,6 +301,10 @@ function noteCardEventGenerationSettled() {
   if (!cardEventGenerationActive()) resumePresetRoundPreview();
 }
 // `options.helper` marks a request that never reaches card scripts (translation), so it holds nothing off.
+/**
+ * @param {GenerationState} state
+ * @param {{ helper?: boolean }} [options]
+ */
 function setGenerationState(state, options) {
   if (state === 'preparing') cancelExpressionClassification();
   var previous = _generationState,
@@ -227,7 +333,8 @@ function setGenerationState(state, options) {
   if (status) status.textContent = generationStatusText();
   syncGenerationStatusBar();
   noteGenerationStateForStreamIndicator(_generationState);
-  $('user-input').disabled = active;
+  // A static element of index.html.
+  /** @type {HTMLTextAreaElement} */ ($('user-input')).disabled = active;
   syncBranchReturnUndoButtons();
   syncChatHeaderTyping();
   if (settledCardEvents) noteCardEventGenerationSettled();
@@ -244,7 +351,9 @@ function syncGenerationStatusBar() {
 }
 // Transient and structured requests (memory summary, auxiliary tasks) own their own controllers,
 // so the single global one cannot release them; keep them here so a stop can reach them.
+/** @type {Map<AbortController, number>} */
 var _transientRequestControllers = new Map();
+/** @returns {boolean} */
 function generationWorkPending() {
   return (
     _generationState !== 'idle' ||
@@ -254,9 +363,14 @@ function generationWorkPending() {
     _risuExecutions.size > 0
   );
 }
+/** @returns {boolean} */
 function transientRequestsReleasable() {
   return !!(_transientRequestControllers && _transientRequestControllers.size);
 }
+/**
+ * @param {AbortController} controller
+ * @returns {(() => void) | null} Releases this registration; null when nothing was registered.
+ */
 function registerTransientRequestController(controller) {
   if (!controller || !controller.signal) return null;
   _transientRequestControllers.set(controller, (_transientRequestControllers.get(controller) || 0) + 1);
@@ -271,6 +385,7 @@ function registerTransientRequestController(controller) {
     renderComposerActionButton();
   };
 }
+/** @returns {number} */
 function abortTransientRequestControllers() {
   var aborted = 0;
   Array.from(_transientRequestControllers.keys()).forEach(function (controller) {
@@ -279,7 +394,9 @@ function abortTransientRequestControllers() {
     aborted++;
     try {
       controller.abort();
-    } catch (_) {}
+    } catch {
+      // Best-effort teardown: the target may already be closed.
+    }
   });
   renderComposerActionButton();
   return aborted;
@@ -300,6 +417,11 @@ function handleComposerAction() {
 }
 // `silent` is for a call that already identified itself as a script whose run is gone: it is refused
 // like any other, but nobody is at the screen waiting for it, so only the return value reports it.
+/**
+ * @param {string} [action]
+ * @param {boolean} [silent]
+ * @returns {boolean}
+ */
 function blockDuringGeneration(action, silent) {
   if (_generationState === 'idle') return false;
   if (!silent) toast('正在生成内容，请先停止再' + (action || '操作'), 'info');

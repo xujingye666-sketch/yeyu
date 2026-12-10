@@ -104,7 +104,7 @@ async function setFixture() {
     const branch = {id: 'branch', parentSessionId: parent.id, branchPointSeq: 1, lastMergedSeq: 1, nextMessageSeq: 4, forkAnchorVersion: 3, branchPointHash: branchReturnMessageHash(parent.msgs[0]), parentTailOrdinarySeqAtFork: tail.seq, parentTailOrdinaryHashAtFork: tail.hash, parentOrdinaryStateHashAtFork: branchReturnOrdinaryStateHash(parent), msgs: [{seq: 1, role: 'user', content: '共同起点'}, {seq: 2, role: 'user', content: '支线调查'}, {seq: 3, role: 'assistant', content: '支线结果'}], memoryStore: makeEmptyMemoryStore()};
     const delta = branchReturnDeltaMessages(branch, 1);
     window.requestStructuredJson = async (prompt, input, options) => { window.__personaBranchRequest = {prompt, input: JSON.parse(input), options}; return {returnBrief: '合成支线摘要'}; };
-    await requestBranchReturnPackage(boundChar, parent, branch, delta, delta, {signal: {aborted: false}}, 'completed_side_story');
+    await requestBranchReturnPackage({char: boundChar, parent, branch, summaryDelta: delta, fullDelta: delta, controller: {signal: {aborted: false}}, mode: 'completed_side_story'});
     return {
       boundRequest: requestFragment(boundMessages),
       defaultRequest: requestFragment(defaultMessages),

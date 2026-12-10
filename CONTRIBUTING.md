@@ -17,6 +17,7 @@ npm ci
 
 ```bash
 npm run lint
+npm run typecheck
 python tools/qa/check_project.py
 python tools/qa/check_assets.py
 ./gradlew :app:assembleDebug

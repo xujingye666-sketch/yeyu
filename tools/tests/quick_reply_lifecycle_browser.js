@@ -150,7 +150,7 @@ let server;
 
     // Both real storage boundaries must fail: IndexedDB alone can fall back to the recovery snapshot.
     async function rejectSessionSave(work) {
-      const persistedBefore = (await YeyuRepository.load()).data;
+      const persistedBefore = (await YeyuRepository.readAll()).data;
       const originalPut = IDBObjectStore.prototype.put, originalSetItem = Storage.prototype.setItem;
       let primaryFailures = 0, recoveryFailures = 0;
       try {
@@ -174,7 +174,7 @@ let server;
         Storage.prototype.setItem = originalSetItem;
       }
       check.ok(primaryFailures > 0 && recoveryFailures > 0, 'both storage faults must be exercised');
-      check.deepStrictEqual((await YeyuRepository.load()).data, persistedBefore, 'failed save must leave all persisted master data intact');
+      check.deepStrictEqual((await YeyuRepository.readAll()).data, persistedBefore, 'failed save must leave all persisted master data intact');
       check.ok(D.chats[char.id] === box && getActiveSession(char.id) === session, 'failed save must preserve the active session owner');
       check.strictEqual(JSON.stringify(session.msgs), messagesBefore, 'failed save must preserve existing messages');
       return {primaryFailures, recoveryFailures};
@@ -193,7 +193,7 @@ let server;
     check.ok(message, 'the library refresh needs an existing message to project');
     message.yeyuMvu = {version: 1, activeIndex: 0, candidates: [{variables: {refreshFaultProbe: true}}]};
     await saveData('sessions', {urgent: true});
-    const committedBefore = (await YeyuRepository.load()).data;
+    const committedBefore = (await YeyuRepository.readAll()).data;
     const originalPut = IDBObjectStore.prototype.put, originalClone = window.structuredClone;
     let committed = false, refreshFailures = 0;
     try {
@@ -216,7 +216,7 @@ let server;
     check.ok(committed && refreshFailures === 1, 'refresh fault must occur once after a real sessions commit');
     check.deepStrictEqual(session.stscriptVars, {keep: '1', saved: 'yes'}, 'refresh failure must retain committed variables');
     committedBefore.chats[char.id].sessions.find(row => row.id === session.id).stscriptVars.saved = 'yes';
-    check.deepStrictEqual((await YeyuRepository.load()).data, committedBefore, 'refresh failure must retain the persisted write and all previous data');
+    check.deepStrictEqual((await YeyuRepository.readAll()).data, committedBefore, 'refresh failure must retain the persisted write and all previous data');
     return {variables, binding, committed, refreshFailures};
   });
 

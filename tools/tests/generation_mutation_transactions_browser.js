@@ -96,7 +96,7 @@ let server,browser;
       if(!risuTriggers)await until(()=>(live=Array.from(_cardFrontendLive.values()).find(row=>row.owner&&row.owner.messageSeq===1)),'opening card frame missing');
       return {char,session,live,bySeq:seq=>session.msgs.find(row=>row.seq===seq)};
     }
-    async function persisted(char,session){const data=(await YeyuRepository.load()).data;return JSON.stringify(data.chats[char.id].sessions.find(row=>row.id===session.id).msgs.map(row=>[row.seq,row.role,row.content,row.swipes]))===JSON.stringify(session.msgs.map(row=>[row.seq,row.role,row.content,row.swipes]));}
+    async function persisted(char,session){const data=(await YeyuRepository.readAll()).data;return JSON.stringify(data.chats[char.id].sessions.find(row=>row.id===session.id).msgs.map(row=>[row.seq,row.role,row.content,row.swipes]))===JSON.stringify(session.msgs.map(row=>[row.seq,row.role,row.content,row.swipes]));}
     const card='<div>live<script>window.cardReady=true;<\/script></div>',insertAtStart=live=>hostWriteCreateChatMessages(live,{messages:[{role:'system',message:'脚本插入'}],option:{insert_at:0}});
     try {
       for(const mode of ['regenerate','swipe']) {

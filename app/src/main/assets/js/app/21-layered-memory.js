@@ -142,24 +142,36 @@ function memoryV5ComposeHistorySummary(outline, detail) {
   return MEMORY_V5_SUMMARY_OUTLINE_PREFIX + outline + MEMORY_V5_SUMMARY_DETAIL_PREFIX + detail;
 }
 function memoryV5NormalizeHistorySummary(row, sessionId) {
-  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
-  var raw = memoryV5Text(row.text || row.history_summary || row.summary, 16000),
-    outline = memoryV5Text(row.outlineText || row.history_outline, MEMORY_V5_OUTLINE_TEXT_MAX_CHARS),
-    detail = memoryV5Text(row.detailText || row.recent_history_summary, MEMORY_V5_DETAIL_TEXT_MAX_CHARS),
-    start = Math.max(1, Number(row.sourceStartSeq || row.startSeq) || 0),
-    end = Math.max(start, Number(row.sourceEndSeq || row.endSeq) || 0);
-  if (!detail && !outline) detail = raw;
-  if (!raw) raw = memoryV5ComposeHistorySummary(outline, detail);
-  if (!raw || !start || !end) return null;
-  var hash = memoryV5SafeId(row.sourceHash) || 'range_' + start + '_' + end,
-    lifecycle =
-      Number(row.lifecycleVersion) === MEMORY_SUMMARY_LIFECYCLE_VERSION ? MEMORY_SUMMARY_LIFECYCLE_VERSION : 1,
-    rounds = memoryV5Number(
+  // A summary's text in its layers, each filled from the others: a legacy single text becomes the recent
+  // layer, and the combined text is composed from the layers when the row has none.
+  function memoryV5SummaryLayers(row) {
+    var raw = memoryV5Text(row.text || row.history_summary || row.summary, 16000),
+      outline = memoryV5Text(row.outlineText || row.history_outline, MEMORY_V5_OUTLINE_TEXT_MAX_CHARS),
+      detail = memoryV5Text(row.detailText || row.recent_history_summary, MEMORY_V5_DETAIL_TEXT_MAX_CHARS);
+    if (!detail && !outline) detail = raw;
+    if (!raw) raw = memoryV5ComposeHistorySummary(outline, detail);
+    return { raw: raw, outline: outline, detail: detail };
+  }
+  // A summary from before the current lifecycle has already used up its recent-detail rounds.
+  function memoryV5SummaryRounds(row) {
+    var current = Number(row.lifecycleVersion) === MEMORY_SUMMARY_LIFECYCLE_VERSION;
+    return memoryV5Number(
       row.lifecycleRounds,
       1,
       MEMORY_SUMMARY_DETAIL_ROUNDS,
-      lifecycle === MEMORY_SUMMARY_LIFECYCLE_VERSION ? 1 : MEMORY_SUMMARY_DETAIL_ROUNDS
-    ),
+      current ? 1 : MEMORY_SUMMARY_DETAIL_ROUNDS
+    );
+  }
+  if (!isObjectRecord(row)) return null;
+  var layers = memoryV5SummaryLayers(row),
+    raw = layers.raw,
+    outline = layers.outline,
+    detail = layers.detail,
+    start = Math.max(1, Number(row.sourceStartSeq || row.startSeq) || 0),
+    end = Math.max(start, Number(row.sourceEndSeq || row.endSeq) || 0);
+  if (!raw || !start || !end) return null;
+  var hash = memoryV5SafeId(row.sourceHash) || 'range_' + start + '_' + end,
+    rounds = memoryV5SummaryRounds(row),
     detailStart = Math.max(start, Math.min(end, Number(row.detailStartSeq) || start)),
     outlineEnd = Math.max(0, Math.min(end, Number(row.outlineEndSeq) || 0));
   return {
@@ -250,55 +262,79 @@ function memoryV5DurableCandidate(row) {
   return !!(row && memoryV5Number(row.importance, 1, 5, 3) >= 3 && !memoryV5VolatileLongTerm(row));
 }
 function memoryV5NormalizeLongTerm(row, sessionId, range) {
-  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  // The chat range an entry was drawn from: its own fields, else the batch range it arrived with.
+  function memoryV5EntrySpan(row, range) {
+    var start = Math.max(1, Number(row.sourceStartSeq) || (range && range.start) || 0);
+    return { start: start, end: Math.max(start, Number(row.sourceEndSeq) || (range && range.end) || start) };
+  }
+  function memoryV5EntryStatus(row) {
+    var rawStatus = String(row.status || ''),
+      status = rawStatus === 'resolved' ? 'archived' : rawStatus;
+    if (MEMORY_V5_STATUSES.indexOf(status) < 0) status = row.active === false ? 'archived' : 'active';
+    return status;
+  }
+  function memoryV5EntrySource(row, range, span) {
+    return {
+      startSeq: span.start,
+      endSeq: span.end,
+      sourceHash: memoryV5SafeId(row.sourceHash) || (range && range.hash) || '',
+    };
+  }
+  // An entry's origin and final status. A summarised entry that only records a passing state (money,
+  // inventory, where someone stands) goes stale on arrival unless the user wrote or keeps it.
+  function memoryV5EntryLifecycle(row, status, type, content, sourceHash) {
+    var origin = String(row.origin || '');
+    if (!['summary', 'manual', 'legacy'].includes(origin)) origin = sourceHash ? 'summary' : 'legacy';
+    var staleReason = String(row.staleReason || '');
+    if (
+      status === 'active' &&
+      origin !== 'manual' &&
+      row.userMaintained !== true &&
+      memoryV5VolatileLongTerm({ type: type, content: content })
+    ) {
+      status = 'stale';
+      staleReason = 'volatile_snapshot';
+    }
+    return { status: status, origin: origin, staleReason: staleReason };
+  }
+  // Model output spells it story_time; a stored storyTime, even an empty one, wins.
+  function memoryV5EntryStoryTime(row) {
+    var value = Object.prototype.hasOwnProperty.call(row, 'storyTime') ? row.storyTime : row.story_time;
+    return typeof value === 'string' ? memoryV5Text(value, 160) : '';
+  }
+  if (!isObjectRecord(row)) return null;
   var type = String(row.type || row.category || ''),
     content = memoryV5Text(row.content || row.text, 2400),
     subject = memoryV5Text(row.subject, 160),
     object = memoryV5Text(row.object, 160),
-    rawStoryTime = Object.prototype.hasOwnProperty.call(row, 'storyTime') ? row.storyTime : row.story_time,
-    storyTime = typeof rawStoryTime === 'string' ? memoryV5Text(rawStoryTime, 160) : '';
+    storyTime = memoryV5EntryStoryTime(row);
   if (MEMORY_V5_TYPES.indexOf(type) < 0 || !content) return null;
-  var start = Math.max(1, Number(row.sourceStartSeq) || (range && range.start) || 0),
-    end = Math.max(start, Number(row.sourceEndSeq) || (range && range.end) || start),
+  var span = memoryV5EntrySpan(row, range),
+    start = span.start,
+    end = span.end,
     now = Date.now(),
     semantic = memoryV5SemanticKey({ type: type, subject: subject, object: object, content: content }),
-    rawStatus = String(row.status || ''),
-    status = rawStatus === 'resolved' ? 'archived' : rawStatus;
-  if (MEMORY_V5_STATUSES.indexOf(status) < 0) status = row.active === false ? 'archived' : 'active';
-  var evidence = Array.isArray(row.evidenceRanges) ? row.evidenceRanges : [],
-    primary = {
-      startSeq: start,
-      endSeq: end,
-      sourceHash: memoryV5SafeId(row.sourceHash) || (range && range.hash) || '',
-    },
-    origin = String(row.origin || '');
-  if (!['summary', 'manual', 'legacy'].includes(origin)) origin = primary.sourceHash ? 'summary' : 'legacy';
-  var staleReason = String(row.staleReason || '');
-  if (
-    status === 'active' &&
-    origin !== 'manual' &&
-    row.userMaintained !== true &&
-    memoryV5VolatileLongTerm({ type: type, content: content })
-  ) {
-    status = 'stale';
-    staleReason = 'volatile_snapshot';
-  }
-  evidence = memoryV5UniqueEvidence(
-    [primary].concat(evidence).map(function (item) {
-      item = item && typeof item === 'object' ? item : {};
-      var a = Math.max(1, Number(item.startSeq || item.sourceStartSeq) || start),
-        b = Math.max(a, Number(item.endSeq || item.sourceEndSeq) || a),
-        hash = memoryV5SafeId(item.sourceHash) || '';
-      return { startSeq: a, endSeq: b, sourceHash: hash };
-    })
-  );
+    initialStatus = memoryV5EntryStatus(row),
+    evidenceRows = Array.isArray(row.evidenceRanges) ? row.evidenceRanges : [],
+    primary = memoryV5EntrySource(row, range, span),
+    lifecycle = memoryV5EntryLifecycle(row, initialStatus, type, content, primary.sourceHash),
+    status = lifecycle.status,
+    evidence = memoryV5UniqueEvidence(
+      [primary].concat(evidenceRows).map(function (item) {
+        item = item && typeof item === 'object' ? item : {};
+        var a = Math.max(1, Number(item.startSeq || item.sourceStartSeq) || start),
+          b = Math.max(a, Number(item.endSeq || item.sourceEndSeq) || a),
+          hash = memoryV5SafeId(item.sourceHash) || '';
+        return { startSeq: a, endSeq: b, sourceHash: hash };
+      })
+    );
   var normalized = {
     id: memoryV5SafeId(row.id) || 'memory_' + memoryV5FNV(semantic),
     type: type,
     content: content,
     subject: subject,
     object: object,
-    origin: origin,
+    origin: lifecycle.origin,
     sourceSessionId: String(row.sourceSessionId || sessionId || ''),
     sourceStartSeq: start,
     sourceEndSeq: end,
@@ -307,7 +343,7 @@ function memoryV5NormalizeLongTerm(row, sessionId, range) {
     updatedAt: Math.max(0, Number(row.updatedAt) || now),
     active: status === 'active',
     status: status,
-    staleReason: staleReason,
+    staleReason: lifecycle.staleReason,
     confidence: memoryV5Decimal(row.confidence, 0, 1, 0.75),
     importance: memoryV5Number(row.importance, 1, 5, 3),
     lastConfirmedSeq: Math.max(end, Number(row.lastConfirmedSeq) || 0),
@@ -598,29 +634,55 @@ function memoryV5CandidateDocuments(index, vector) {
     })
     .filter(Boolean);
 }
+function memoryV5StoryTimeTag(row) {
+  return row.storyTime ? ' [剧内时间：' + row.storyTime + ']' : '';
+}
+// The prompt block for retrieved entries; empty when nothing was retrieved.
+function memoryV5RetrievalText(rows) {
+  var typeNames = { character_fact: '人物事实', relationship_change: '关系变化', key_event: '关键事件' };
+  if (!rows.length) return '';
+  return (
+    '[相关辅助记忆]\n' +
+    rows
+      .map(function (row) {
+        return '- [' + (typeNames[row.type] || '记忆') + ']' + memoryV5StoryTimeTag(row) + ' ' + row.content;
+      })
+      .join('\n')
+  );
+}
+// Maximal marginal relevance: each pick trades its score against its likeness to the picks before it.
+function memoryV5MmrRerank(results, limit) {
+  var reranked = [],
+    remaining = results.slice(),
+    cap = Math.max(1, Number(limit) || 24);
+  while (remaining.length && reranked.length < cap) {
+    var bestAt = 0,
+      bestValue = -Infinity;
+    remaining.forEach(function (item, at) {
+      var redundancy = reranked.reduce(function (max, chosen) {
+          return Math.max(max, memoryV5DocumentCosine(item.doc, chosen.doc));
+        }, 0),
+        value = MEMORY_RETRIEVAL_MMR_LAMBDA * item.score - (1 - MEMORY_RETRIEVAL_MMR_LAMBDA) * redundancy;
+      if (value > bestValue + 1e-12) {
+        bestValue = value;
+        bestAt = at;
+      }
+    });
+    reranked.push(remaining.splice(bestAt, 1)[0]);
+  }
+  return reranked;
+}
+function memoryV5CompareEntryPriority(a, b) {
+  return (
+    Number(b.importance) - Number(a.importance) ||
+    Number(b.lastConfirmedSeq) - Number(a.lastConfirmedSeq) ||
+    String(a.id).localeCompare(String(b.id))
+  );
+}
 function memoryV5RetrieveDetailed(store, query, tokenBudget, limit, vectorScores) {
-  var render = function (rows) {
-      var typeNames = { character_fact: '人物事实', relationship_change: '关系变化', key_event: '关键事件' };
-      if (!rows.length) return '';
-      return (
-        '[相关辅助记忆]\n' +
-        rows
-          .map(function (row) {
-            return (
-              '- [' +
-              (typeNames[row.type] || '记忆') +
-              ']' +
-              (row.storyTime ? ' [剧内时间：' + row.storyTime + ']' : '') +
-              ' ' +
-              row.content
-            );
-          })
-          .join('\n')
-      );
-    },
-    tokensFor = function (rows) {
+  var tokensFor = function (rows) {
       return rows.reduce(function (total, row) {
-        var time = row.storyTime ? ' [剧内时间：' + row.storyTime + ']' : '',
+        var time = memoryV5StoryTimeTag(row),
           cost =
             typeof estTokens === 'function'
               ? estTokens(row.content) + estTokens(time)
@@ -671,32 +733,10 @@ function memoryV5RetrieveDetailed(store, query, tokenBudget, limit, vectorScores
     results.push({ row: row, doc: doc, score: Number(score.toFixed(8)), semantic: semantic });
   });
   results.sort(function (a, b) {
-    return (
-      b.score - a.score ||
-      Number(b.row.importance) - Number(a.row.importance) ||
-      Number(b.row.lastConfirmedSeq) - Number(a.row.lastConfirmedSeq) ||
-      String(a.row.id).localeCompare(String(b.row.id))
-    );
+    return b.score - a.score || memoryV5CompareEntryPriority(a.row, b.row);
   });
-  var reranked = [],
-    remaining = results.slice(),
-    cap = Math.max(1, Number(limit) || 24);
-  while (remaining.length && reranked.length < cap) {
-    var bestAt = 0,
-      bestValue = -Infinity;
-    remaining.forEach(function (item, at) {
-      var redundancy = reranked.reduce(function (max, chosen) {
-          return Math.max(max, memoryV5DocumentCosine(item.doc, chosen.doc));
-        }, 0),
-        value = MEMORY_RETRIEVAL_MMR_LAMBDA * item.score - (1 - MEMORY_RETRIEVAL_MMR_LAMBDA) * redundancy;
-      if (value > bestValue + 1e-12) {
-        bestValue = value;
-        bestAt = at;
-      }
-    });
-    reranked.push(remaining.splice(bestAt, 1)[0]);
-  }
-  var budget = Math.max(0, Number(tokenBudget) || 0),
+  var reranked = memoryV5MmrRerank(results, limit),
+    budget = Math.max(0, Number(tokenBudget) || 0),
     selected = [];
   // 预算为 0 表示不限，重排结果全部加入；正数按原有先到先得的填充规则。
   if (budget <= 0)
@@ -713,7 +753,7 @@ function memoryV5RetrieveDetailed(store, query, tokenBudget, limit, vectorScores
     });
   return {
     rows: selected,
-    text: render(selected),
+    text: memoryV5RetrievalText(selected),
     fingerprint:
       'retrieval_' +
       memoryV5FNV(
@@ -882,21 +922,25 @@ async function memoryV5AutoSummaryTriggerState(char, sess, plan, count, options)
         }),
         tokens = Number(built && built.usedTokens);
       return Number.isFinite(tokens) ? Math.max(0, tokens) : null;
-    } catch (_) {
+    } catch {
       return null;
     }
+  }
+  // The prompt size the provider reported for this conversation's last request, read after any estimate.
+  function measuredTokens(limit) {
+    var usage = D.settings && D.settings.lastRequestUsage,
+      usageMatches = !!(
+        usage &&
+        String(usage.charId || '') === String((char && char.id) || '') &&
+        String(usage.sessionId || '') === String((sess && sess.id) || '')
+      );
+    return limit && usageMatches ? Math.max(0, Number(usage.contextPrompt) || 0) : 0;
   }
   count = memoryV5SummaryFrequency(count == null ? D.settings.autoSummaryEvery : count);
   var limit = Math.max(0, parseInt(D.settings.maxContextTokens) || 0),
     countReached = !!(plan && plan.uncompressedCount >= count),
     estimated = limit ? await estimatedContextTokens((sess && sess.msgs) || []) : null,
-    usage = D.settings && D.settings.lastRequestUsage,
-    usageMatches = !!(
-      usage &&
-      String(usage.charId || '') === String((char && char.id) || '') &&
-      String(usage.sessionId || '') === String((sess && sess.id) || '')
-    ),
-    measured = limit && usageMatches ? Math.max(0, Number(usage.contextPrompt) || 0) : 0,
+    measured = measuredTokens(limit),
     current = Math.max(measured, estimated == null ? 0 : estimated),
     tokenReached = limit > 0 && current >= limit,
     fixedFloor = 0,
@@ -1188,35 +1232,17 @@ async function memoryV5ResolveLifecycleOperations(store, entries, controller) {
     return a.candidateIndex - b.candidateIndex;
   });
 }
-async function requestMemoryBatchForSession(char, targetSession, source, sourceName, controller, requestOptions) {
-  requestOptions = requestOptions || {};
-  // Resolve ranges against the live message identities, then freeze the hash and serialized input
-  // before the first await. Cloned branch-return messages cannot resolve their history anchors.
-  var historySeqs = source.map(function (row) {
-      return memoryV5MessageHistorySeq(targetSession, row);
-    }),
-    historyStart = Math.min.apply(Math, historySeqs),
-    historyEnd = Math.max.apply(Math, historySeqs),
-    sourceSeqs = source.map(function (row) {
-      return Math.max(0, Number(row && row.seq) || 0);
-    }),
-    evidenceStart = Math.min.apply(Math, sourceSeqs),
-    evidenceEnd = Math.max.apply(Math, sourceSeqs),
-    // Normalize the request snapshot without changing live memory before validation.
-    store = ensureSessionMemoryStore({ id: targetSession.id, memoryStore: copyJsonData(targetSession.memoryStore) }),
-    previous = memoryV5ActiveSummary(store),
-    hash = memoryV5SourceHash(source),
-    rotate = !!(previous && previous.detailText && Number(previous.lifecycleRounds) >= MEMORY_SUMMARY_DETAIL_ROUNDS),
-    existing = (store.longTermEntries || [])
+// Everything a summary request is built from, fixed before its first await: ranges resolved against the
+// live message identities (cloned branch-return messages cannot resolve their history anchors), a
+// normalized copy of the store that leaves live memory alone until validation, the source hash, and the
+// serialized input.
+function memoryV5BatchRequest(char, targetSession, source) {
+  // The active entries a summary request shows the model, most important first.
+  function memoryV5PromptLongTermEntries(store) {
+    return (store.longTermEntries || [])
       .filter(memoryV5EntryActive)
       .filter(memoryV5DurableCandidate)
-      .sort(function (a, b) {
-        return (
-          Number(b.importance) - Number(a.importance) ||
-          Number(b.lastConfirmedSeq) - Number(a.lastConfirmedSeq) ||
-          String(a.id).localeCompare(String(b.id))
-        );
-      })
+      .sort(memoryV5CompareEntryPriority)
       .slice(0, 64)
       .map(function (row) {
         var value = {
@@ -1230,7 +1256,23 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
         if (row.storyTime) value.story_time = row.storyTime;
         return value;
       });
-  var cardGlossary = typeof characterNameGlossary === 'function' ? characterNameGlossary(char) : '',
+  }
+  var historySeqs = source.map(function (row) {
+      return memoryV5MessageHistorySeq(targetSession, row);
+    }),
+    historyStart = Math.min.apply(Math, historySeqs),
+    historyEnd = Math.max.apply(Math, historySeqs),
+    sourceSeqs = source.map(function (row) {
+      return Math.max(0, Number(row && row.seq) || 0);
+    }),
+    evidenceStart = Math.min.apply(Math, sourceSeqs),
+    evidenceEnd = Math.max.apply(Math, sourceSeqs),
+    store = ensureSessionMemoryStore({ id: targetSession.id, memoryStore: copyJsonData(targetSession.memoryStore) }),
+    previous = memoryV5ActiveSummary(store),
+    hash = memoryV5SourceHash(source),
+    rotate = !!(previous && previous.detailText && Number(previous.lifecycleRounds) >= MEMORY_SUMMARY_DETAIL_ROUNDS),
+    existing = memoryV5PromptLongTermEntries(store),
+    cardGlossary = typeof characterNameGlossary === 'function' ? characterNameGlossary(char) : '',
     bookGlossary =
       typeof worldBookNameGlossaryForMessages === 'function'
         ? worldBookNameGlossaryForMessages(source, char && char.id, 48)
@@ -1272,9 +1314,87 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
       new_messages: memoryV5SerializedRows(source, char),
     };
   if (glossary) inputPayload.name_glossary = glossary;
-  var input = JSON.stringify(inputPayload),
+  return {
+    historyStart: historyStart,
+    historyEnd: historyEnd,
+    evidenceStart: evidenceStart,
+    evidenceEnd: evidenceEnd,
+    store: store,
+    previous: previous,
+    hash: hash,
+    rotate: rotate,
+    input: JSON.stringify(inputPayload),
+  };
+}
+async function requestMemoryBatchForSession(char, targetSession, source, sourceName, controller, requestOptions) {
+  // The model's two summary layers, each capped at its limit (recording what was cut). A rotation ages the
+  // previous recent layer into the outline when the model left the outline out; an outline that existed,
+  // or that a rotation needs, may not come back empty.
+  function memoryV5AcceptedSummaryLayers(payload, previous, rotate, truncatedLayers) {
+    var previousOutline = memoryV5Text(previous && previous.outlineText, MEMORY_V5_OUTLINE_TEXT_MAX_CHARS),
+      acceptedOutline =
+        typeof payload.history_outline === 'string'
+          ? memoryV5SummaryLayerText(
+              payload.history_outline,
+              MEMORY_V5_OUTLINE_TEXT_MAX_CHARS,
+              '久远剧情概览',
+              truncatedLayers
+            )
+          : null;
+    if ((previousOutline || rotate) && acceptedOutline !== null && !acceptedOutline)
+      throw new Error('历史摘要结果缺少应保留的久远剧情概览');
+    var outline = acceptedOutline === null ? previousOutline : acceptedOutline,
+      hasRecentSummary = typeof payload.recent_history_summary === 'string',
+      detail = memoryV5SummaryLayerText(
+        hasRecentSummary
+          ? payload.recent_history_summary
+          : payload.history_summary || payload.summary || payload.stage_summary,
+        hasRecentSummary ? MEMORY_V5_MODEL_DETAIL_MAX_CHARS : 16000,
+        '近期较早剧情',
+        truncatedLayers
+      );
+    if (!detail) throw new Error('历史摘要结果缺少有效 recent_history_summary');
+    if (rotate && typeof payload.history_outline !== 'string')
+      outline = memoryV5SummaryLayerText(
+        [previous && previous.outlineText, previous && previous.detailText].filter(Boolean).join(' '),
+        MEMORY_V5_OUTLINE_TEXT_MAX_CHARS,
+        '久远剧情概览',
+        truncatedLayers
+      );
+    return { outline: outline, detail: detail };
+  }
+  // The summary that replaces the previous one: it keeps the previous start, and a rotation restarts the
+  // recent layer at this batch.
+  function memoryV5NextHistorySummary(request, layers, session) {
+    var previous = request.previous,
+      rotate = request.rotate;
+    return memoryV5NormalizeHistorySummary(
+      {
+        sourceSessionId: session.id,
+        sourceStartSeq: previous ? previous.sourceStartSeq : request.historyStart,
+        sourceEndSeq: request.historyEnd,
+        sourceHash: request.hash,
+        outlineText: layers.outline,
+        detailText: layers.detail,
+        outlineEndSeq: rotate ? Number(previous.sourceEndSeq) || 0 : Number(previous && previous.outlineEndSeq) || 0,
+        detailStartSeq: rotate
+          ? request.historyStart
+          : Number(previous && previous.detailStartSeq) || request.historyStart,
+        lifecycleVersion: MEMORY_SUMMARY_LIFECYCLE_VERSION,
+        lifecycleRounds: rotate
+          ? 1
+          : Math.min(MEMORY_SUMMARY_DETAIL_ROUNDS, (Number(previous && previous.lifecycleRounds) || 0) + 1),
+        createdAt: (previous && previous.createdAt) || Date.now(),
+        updatedAt: Date.now(),
+      },
+      session.id
+    );
+  }
+  requestOptions = requestOptions || {};
+  var request = memoryV5BatchRequest(char, targetSession, source),
+    previous = request.previous,
     prompt = settingsPromptText('memorySummaryPrompt');
-  var payload = await requestStructuredJson(prompt, input, {
+  var payload = await requestStructuredJson(prompt, request.input, {
     controller: controller,
     route: 'memorySummary',
     schema: memoryV5SummaryPayloadValid,
@@ -1287,68 +1407,20 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
   )
     throw new Error('已取消');
   var truncatedLayers = [],
-    previousOutline = memoryV5Text(previous && previous.outlineText, MEMORY_V5_OUTLINE_TEXT_MAX_CHARS),
-    acceptedOutline =
-      typeof payload.history_outline === 'string'
-        ? memoryV5SummaryLayerText(
-            payload.history_outline,
-            MEMORY_V5_OUTLINE_TEXT_MAX_CHARS,
-            '久远剧情概览',
-            truncatedLayers
-          )
-        : null;
-  if ((previousOutline || rotate) && acceptedOutline !== null && !acceptedOutline)
-    throw new Error('历史摘要结果缺少应保留的久远剧情概览');
-  var outline = acceptedOutline === null ? previousOutline : acceptedOutline,
-    detail =
-      typeof payload.recent_history_summary === 'string'
-        ? memoryV5SummaryLayerText(
-            payload.recent_history_summary,
-            MEMORY_V5_MODEL_DETAIL_MAX_CHARS,
-            '近期较早剧情',
-            truncatedLayers
-          )
-        : memoryV5SummaryLayerText(
-            payload.history_summary || payload.summary || payload.stage_summary,
-            16000,
-            '近期较早剧情',
-            truncatedLayers
-          );
-  if (!detail) throw new Error('历史摘要结果缺少有效 recent_history_summary');
-  if (rotate && typeof payload.history_outline !== 'string')
-    outline = memoryV5SummaryLayerText(
-      [previous && previous.outlineText, previous && previous.detailText].filter(Boolean).join(' '),
-      MEMORY_V5_OUTLINE_TEXT_MAX_CHARS,
-      '久远剧情概览',
-      truncatedLayers
-    );
-  var summary = memoryV5NormalizeHistorySummary(
-    {
-      sourceSessionId: targetSession.id,
-      sourceStartSeq: previous ? previous.sourceStartSeq : historyStart,
-      sourceEndSeq: historyEnd,
-      sourceHash: hash,
-      outlineText: outline,
-      detailText: detail,
-      outlineEndSeq: rotate ? Number(previous.sourceEndSeq) || 0 : Number(previous && previous.outlineEndSeq) || 0,
-      detailStartSeq: rotate ? historyStart : Number(previous && previous.detailStartSeq) || historyStart,
-      lifecycleVersion: MEMORY_SUMMARY_LIFECYCLE_VERSION,
-      lifecycleRounds: rotate
-        ? 1
-        : Math.min(MEMORY_SUMMARY_DETAIL_ROUNDS, (Number(previous && previous.lifecycleRounds) || 0) + 1),
-      createdAt: (previous && previous.createdAt) || Date.now(),
-      updatedAt: Date.now(),
-    },
-    targetSession.id
-  );
+    layers = memoryV5AcceptedSummaryLayers(payload, previous, request.rotate, truncatedLayers),
+    summary = memoryV5NextHistorySummary(request, layers, targetSession);
   if (!summary) throw new Error('历史摘要结果缺少有效分层内容');
   var entries = (payload.long_term_entries || [])
       .map(function (row) {
         row = Object.assign({}, row, { origin: 'summary', userMaintained: false });
-        return memoryV5NormalizeLongTerm(row, targetSession.id, { start: evidenceStart, end: evidenceEnd, hash: hash });
+        return memoryV5NormalizeLongTerm(row, targetSession.id, {
+          start: request.evidenceStart,
+          end: request.evidenceEnd,
+          hash: request.hash,
+        });
       })
       .filter(memoryV5DurableCandidate),
-    operations = await memoryV5ResolveLifecycleOperations(store, entries, controller);
+    operations = await memoryV5ResolveLifecycleOperations(request.store, entries, controller);
   return {
     historySummary: summary,
     entries: entries,
@@ -1733,7 +1805,10 @@ async function confirmMemoryReview() {
   }
   if (outcome.invalid) return false;
   if (!outcome.committed) {
-    toast('写入失败，摘要和辅助记忆未改变：' + String((outcome.error && outcome.error.message) || outcome.error), 'err');
+    toast(
+      '写入失败，摘要和辅助记忆未改变：' + String((outcome.error && outcome.error.message) || outcome.error),
+      'err'
+    );
     return false;
   }
   if (_pendingMemoryReview === review) _pendingMemoryReview = null;
@@ -1743,6 +1818,20 @@ async function confirmMemoryReview() {
   return true;
 }
 async function summarizeMessagesToMemory(char, source, forceToast, baseIndex, sessionId, options) {
+  function stale() {
+    if (forceToast) toast('总结期间这段对话已改变，本次摘要没有写入', 'info');
+    return { processed: false, stale: true };
+  }
+  // `describe` reads the error text lazily: only for a failure toast, then for the result, so an error
+  // without readable text throws at the same step it always has.
+  function failed(cancelled, describe) {
+    if (forceToast)
+      toast(
+        cancelled ? '已取消，原摘要和聊天未改变' : '总结失败，原摘要和聊天未改变：' + describe(),
+        cancelled ? 'info' : 'err'
+      );
+    return { processed: false, cancelled: cancelled, error: describe() };
+  }
   options = options || {};
   var current = function () {
     return !(options.signal && options.signal.aborted) && (typeof options.current !== 'function' || options.current());
@@ -1781,54 +1870,45 @@ async function summarizeMessagesToMemory(char, source, forceToast, baseIndex, se
     // 等待期间源消息被删改、排除，或已有另一份摘要落库，这份批次就不能再写入。
     var review = memoryReviewFromBatch(char, sess, requestedSource, batch);
     // 走预览的路径先交回批次，由调用方在进度弹窗关闭后打开预览；确认前不动 store。
-    if (options.review) {
-      if (memoryReviewSourceChanged(review, sess)) {
-        if (forceToast) toast('总结期间这段对话已改变，本次摘要没有写入', 'info');
-        return { processed: false, stale: true };
-      }
-      return { processed: false, pending: true, review: review };
-    }
+    if (options.review)
+      return memoryReviewSourceChanged(review, sess) ? stale() : { processed: false, pending: true, review: review };
     var outcome = await commitMemoryBatchForSession(sess, review, batch, {
       // A late cancellation must not restore an old snapshot over a newer generation.
       isCancelled: isCancelled,
     });
-    if (outcome.stale) {
-      if (forceToast) toast('总结期间这段对话已改变，本次摘要没有写入', 'info');
-      return { processed: false, stale: true };
-    }
-    if (!outcome.committed) {
-      var saveCancelled = outcome.cancelled === true;
-      if (forceToast)
-        toast(
-          saveCancelled
-            ? '已取消，原摘要和聊天未改变'
-            : '总结失败，原摘要和聊天未改变：' + String((outcome.error && outcome.error.message) || outcome.error),
-          saveCancelled ? 'info' : 'err'
-        );
-      return {
-        processed: false,
-        cancelled: saveCancelled,
-        error: String((outcome.error && outcome.error.message) || outcome.error),
-      };
-    }
+    if (outcome.stale) return stale();
+    if (!outcome.committed)
+      return failed(outcome.cancelled === true, function () {
+        return String((outcome.error && outcome.error.message) || outcome.error);
+      });
     if (forceToast) toast('已更新较早对话摘要', 'ok');
     return { processed: true, added: batch.entries.length, batch: batch };
   } catch (error) {
-    var cancelled = isCancelled(error);
-    if (forceToast)
-      toast(
-        cancelled ? '已取消，原摘要和聊天未改变' : '总结失败，原摘要和聊天未改变：' + String(error.message || error),
-        cancelled ? 'info' : 'err'
-      );
-    return { processed: false, cancelled: cancelled, error: String(error.message || error) };
+    return failed(isCancelled(error), function () {
+      return String(error.message || error);
+    });
   } finally {
     if (options.signal) options.signal.removeEventListener('abort', cancel);
     delete _memorySummaryLocks[key];
   }
 }
 async function runAutoMemorySummary(char, sessionId, options) {
+  function stopped() {
+    return (options.signal && options.signal.aborted) || (options.current && !options.current());
+  }
+  // 进度弹窗关闭后再打开预览，两个弹窗不叠在一起；等待确认期间不算整理任务进行中。
+  function settle(result, sess) {
+    if (result && result.review) return openMemoryReview(result.review);
+    if (result && result.processed) {
+      refreshMemoryViewsForSession(char, sess);
+      toast('较早对话已整理', 'ok');
+      return true;
+    }
+    if (result && result.error && !result.cancelled) toast('总结失败，原摘要和聊天未改变：' + result.error, 'err');
+    return false;
+  }
   options = options || {};
-  if ((options.signal && options.signal.aborted) || (options.current && !options.current())) return false;
+  if (stopped()) return false;
   if (!char || D.settings.useMemory === false || _memoryJobActive) return false;
   // 上一批还等着确认时不再生成新批次；用户丢弃后，下一次回复提交重新按阈值判断。
   if (memoryReviewPendingFor(char.id, sessionId)) return false;
@@ -1838,7 +1918,7 @@ async function runAutoMemorySummary(char, sessionId, options) {
     plan = memoryV5CompressionPlan(sess, count),
     trigger = await memoryV5AutoSummaryTriggerState(char, sess, plan, count, options),
     noticeKey = [char.id, sess.id, trigger.limit].join(':');
-  if ((options.signal && options.signal.aborted) || (options.current && !options.current())) return false;
+  if (stopped()) return false;
   if (!plan || plan.source.length < 2 || (!trigger.countReached && !trigger.tokenReached)) return false;
   if (trigger.tokenBlocked) {
     if (!_memoryV5TokenBlockNotices[noticeKey]) {
@@ -1866,16 +1946,7 @@ async function runAutoMemorySummary(char, sessionId, options) {
     _memoryJobController = null;
     hideMemoryJob();
   }
-  if ((options.signal && options.signal.aborted) || (options.current && !options.current())) return false;
-  // 进度弹窗关闭后再打开预览，两个弹窗不叠在一起；等待确认期间不算整理任务进行中。
-  if (result && result.review) return openMemoryReview(result.review);
-  if (result && result.processed) {
-    refreshMemoryViewsForSession(char, sess);
-    toast('较早对话已整理', 'ok');
-    return true;
-  }
-  if (result && result.error && !result.cancelled) toast('总结失败，原摘要和聊天未改变：' + result.error, 'err');
-  return false;
+  return stopped() ? false : settle(result, sess);
 }
 async function manualMemorySummary() {
   if (_generationState !== 'idle' || _memoryJobActive) {
@@ -1981,7 +2052,10 @@ function rollbackMemoryDependencies(charId, sess, messages) {
     var seq = Number(message && message.seq);
     if (!(seq > 0)) return;
     ownSeq = Math.min(ownSeq, seq);
-    historySeq = Math.min(historySeq, memoryV5IsOrdinaryMessage(message) ? memoryV5MessageHistorySeq(sess, message) : seq);
+    historySeq = Math.min(
+      historySeq,
+      memoryV5IsOrdinaryMessage(message) ? memoryV5MessageHistorySeq(sess, message) : seq
+    );
   });
   return rollbackMemoryFromSeq(charId, sess, historySeq, ownSeq);
 }
@@ -2126,7 +2200,7 @@ function memoryV5TimeLabel(value) {
       minute: '2-digit',
       hour12: false,
     });
-  } catch (_) {
+  } catch {
     return new Date(time).toLocaleString();
   }
 }

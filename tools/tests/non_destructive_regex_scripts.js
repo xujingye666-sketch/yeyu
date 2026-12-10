@@ -36,7 +36,7 @@ let server;
   await page.locator('#regex-script-name').fill('B 改名');
   await page.getByRole('button', {name: '保存脚本'}).click();
   await page.waitForFunction(() => !document.getElementById('regex-script-editor-modal').classList.contains('open'));
-  const renamed = await page.evaluate(async () => (await window.YeyuRepository.load()).data.settings.regexScripts);
+  const renamed = await page.evaluate(async () => (await window.YeyuRepository.readAll()).data.settings.regexScripts);
   assert.deepStrictEqual(renamed.map(row => row.id), ['a', 'b', 'c'], '仅改名不得改变正则脚本的执行顺序');
   assert.strictEqual(renamed[1].name, 'B 改名', '改名必须持久化到原位置');
   await page.evaluate(() => openRegexScriptEditor('global', '', 'b'));
@@ -44,7 +44,7 @@ let server;
   await page.getByRole('button', {name: '保存脚本'}).click();
   await page.waitForFunction(() => !document.getElementById('regex-script-editor-modal').classList.contains('open'));
   const moved = await page.evaluate(async () => {
-    const saved = (await window.YeyuRepository.load()).data;
+    const saved = (await window.YeyuRepository.readAll()).data;
     return {global: saved.settings.regexScripts.map(row => row.id), character: saved.characters[0].regexScripts.map(row => row.id)};
   });
   assert.deepStrictEqual(moved.global, ['a', 'c'], '改归属后脚本必须离开持久化全局列表');
@@ -53,7 +53,7 @@ let server;
   async function savedCharacterScripts() {
     return page.evaluate(async () => {
       await flushPendingSave();
-      return (await window.YeyuRepository.load()).data.characters.find(row => row.id === 'regex_char').regexScripts;
+      return (await window.YeyuRepository.readAll()).data.characters.find(row => row.id === 'regex_char').regexScripts;
     });
   }
 
@@ -385,7 +385,7 @@ let server;
   assert.strictEqual(officialOrder.absentGroup, '<a><b>',
     '未参与匹配的捕获组必须代入空字符串');
 
-  const execution = await page.evaluate(async cardFixture => {
+  const execution = await page.evaluate(async () => {
     const char = getChar();
     const session = getActiveSession(char.id);
     const storedBefore = session.msgs.map(message => message.content);
@@ -404,7 +404,7 @@ let server;
       sendCounts,
       sendCountValues: Object.values(sendCounts)
     };
-  }, fixture);
+  });
   // Every script that ran did so once, in one dialect, in the send phase.
   assert(Object.keys(execution.sendCounts).length > 0, '发送环节必须真实执行了脚本');
   assert(execution.sendCountValues.every(count => count === 1), '同一脚本在一次发送预热中不得执行多于一次：' + JSON.stringify(execution.sendCounts));

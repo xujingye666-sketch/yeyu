@@ -320,7 +320,7 @@ stscriptAddCommand({
     var parsed;
     try {
       parsed = JSON.parse(raw);
-    } catch (_) {
+    } catch {
       throw new Error('停止字符串必须是 JSON 字符串数组');
     }
     if (!Array.isArray(parsed)) throw new Error('停止字符串必须是 JSON 字符串数组');
@@ -365,7 +365,7 @@ function stscriptPromptArgumentList(value) {
   try {
     var parsed = JSON.parse(String(value));
     return Array.isArray(parsed) ? parsed.map(String) : [String(value)];
-  } catch (_) {
+  } catch {
     return [String(value)];
   }
 }
@@ -691,7 +691,7 @@ function stscriptPromptFilterExecutor(filter, abortController) {
       } else run.abortController = abortController || run.abortController;
       var result = await run.execute();
       return stscriptIsTrue(result.pipe);
-    } catch (_) {
+    } catch {
       return false;
     }
   };
@@ -700,7 +700,7 @@ function stscriptPromptFilterExecutor(filter, abortController) {
 function stscriptPromptFilterForRow(row) {
   try {
     return stscriptPromptFilterExecutor(row.filterText);
-  } catch (_) {
+  } catch {
     return function () {
       return true;
     };
@@ -1234,7 +1234,9 @@ stscriptAddCommand({
     if (args.stop) {
       try {
         stop = JSON.parse(String(args.stop));
-      } catch (_) {}
+      } catch {
+        // Not JSON: keep the fallback value.
+      }
       if (!Array.isArray(stop)) stop = [];
     }
     var result = await stscriptCompletion(args, messages, {

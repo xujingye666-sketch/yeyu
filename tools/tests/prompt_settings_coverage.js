@@ -127,7 +127,7 @@ let server;
   assert.deepStrictEqual(consoleErrors, [], `控制台错误：${consoleErrors.join('\n')}`);
 
   const providerDraft = await page.evaluate(async () => {
-    const storedSettings = async () => (await YeyuRepository.load()).data.settings;
+    const storedSettings = async () => (await YeyuRepository.readAll()).data.settings;
     const storedProvider = async id => (await storedSettings()).providers.find(row => row.id === id);
     closeModal('settings-modal');
     D = defaults();
@@ -446,7 +446,7 @@ let server;
   await page.locator('#s-reasoning-template-select').selectOption('tag-b',{force:true});
   assert.strictEqual(await page.evaluate(()=>D.settings.activeReasoningTemplateId),'tag-a');
   await page.evaluate(()=>saveSettings());
-  assert.deepStrictEqual(await page.evaluate(async()=>[D.settings,(await YeyuRepository.load()).data.settings].map(settings=>settings.activeReasoningTemplateId+':'+settings.providers.find(p=>p.id==='editor-provider').apiKeys[0].futureField.keep)),['tag-b:true','tag-b:true'],'保存设置必须保留密钥上的未知字段');
+  assert.deepStrictEqual(await page.evaluate(async()=>[D.settings,(await YeyuRepository.readAll()).data.settings].map(settings=>settings.activeReasoningTemplateId+':'+settings.providers.find(p=>p.id==='editor-provider').apiKeys[0].futureField.keep)),['tag-b:true','tag-b:true'],'保存设置必须保留密钥上的未知字段');
   await page.evaluate(()=>{switchAppPage('presets');switchCompletionPresetTab('utility');});
   await page.locator('#pm-system-prompt-select').selectOption('system-test',{force:true});
   assert.strictEqual(await page.evaluate(()=>D.settings.systemPromptEnabled),false);
@@ -487,7 +487,7 @@ let server;
   });
   assert.deepStrictEqual(profileManager,{renamedInPlace:true,deletedFallsBackToOff:true,deletedTemplateFallsBack:true,resetToDefault:true});
   const draftLifecycle = await page.evaluate(async()=>{
-    const stored = async()=> (await YeyuRepository.load()).data.settings;
+    const stored = async()=> (await YeyuRepository.readAll()).data.settings;
     const baseline = JSON.stringify(await stored());
     const input = window.appInput;
     const save = window.saveData;

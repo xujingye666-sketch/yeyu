@@ -1,10 +1,80 @@
+// Embedding requests and cosine retrieval over cached vectors.
+/**
+ * Embedding settings as stored; normalizedConfig cleans them into a VectorConfig.
+ * @typedef {{apiUrl?: unknown, apiKey?: unknown, model?: unknown, dimensions?: unknown}} VectorConfigInput
+ */
+/**
+ * An OpenAI-compatible embeddings route.
+ * @typedef {Object} VectorConfig
+ * @property {string} apiUrl  Without a trailing slash.
+ * @property {string} apiKey
+ * @property {string} model
+ * @property {number} dimensions  0 leaves the size to the model.
+ */
+/** @typedef {{id?: unknown, vector?: number[] | null}} VectorCandidate */
+/** @typedef {{limit?: number, minScore?: number}} VectorMatchOptions */
+/**
+ * @typedef {Object} VectorMatch
+ * @property {string} id
+ * @property {number} score
+ */
+/**
+ * @typedef {Object} VectorRequestOptions
+ * @property {typeof fetch} [fetch]
+ * @property {AbortController | null} [controller]
+ * @property {number} [timeoutMs]
+ */
+/**
+ * A row of the embeddings response body.
+ * @typedef {{index?: unknown, embedding?: unknown} | null} VectorEmbeddingRow
+ */
+/**
+ * Where prepareRetrieval keeps vectors between runs.
+ * @typedef {Object} VectorCache
+ * @property {(keys: string[]) => Promise<RepoVectorRecord[]>} [getMany]
+ * @property {(records: RepoVectorRecord[]) => Promise<unknown>} [putMany]
+ */
+/**
+ * A retrieval group: its own query text (else options.query) and how many matches it takes.
+ * @typedef {VectorMatchOptions & {query?: string | null}} VectorGroup
+ */
+/**
+ * @typedef {Object} VectorPrepareFields
+ * @property {string} [query]
+ * @property {VectorConfigInput} [config]
+ * @property {Record<string, VectorGroup>} [groups]
+ * @property {({id?: unknown, group?: unknown, text?: unknown} | null)[]} [candidates]
+ * @property {VectorCache} [cache]
+ */
+/** @typedef {VectorRequestOptions & VectorPrepareFields} VectorPrepareOptions */
+/**
+ * @typedef {Object} VectorRetrieval
+ * @property {Record<string, VectorMatch[]>} hits  Matches of each group.
+ * @property {string} fingerprint  Changes with the route, the query texts or the hits.
+ * @property {string} routeIdentity
+ */
+/**
+ * @typedef {Object} VectorApi
+ * @property {(value: VectorConfigInput | null | undefined) => VectorConfig} normalizedConfig
+ * @property {(left: number[] | null | undefined, right: number[] | null | undefined) => number} cosineSimilarity
+ * @property {(queryVector: number[] | null | undefined, candidates: (VectorCandidate | null)[] | null | undefined, options?: VectorMatchOptions) => VectorMatch[]} topMatches
+ * @property {(config: VectorConfig) => string} routeIdentity
+ * @property {(text: unknown, config: VectorConfig) => string} vectorCacheKey
+ * @property {(texts: string[], config: VectorConfig, options?: VectorRequestOptions) => Promise<number[][]>} requestEmbeddings
+ * @property {(options?: VectorPrepareOptions) => Promise<VectorRetrieval>} prepareRetrieval
+ */
 (function (g) {
   'use strict';
+  /**
+   * @param {unknown} value
+   * @returns {number[] | null}
+   */
   function normalizedVector(value) {
     if (!Array.isArray(value) || !value.length) return null;
     var result = value.map(Number);
     return result.every(Number.isFinite) ? result : null;
   }
+  /** @type {VectorApi['cosineSimilarity']} */
   function cosineSimilarity(left, right) {
     left = normalizedVector(left);
     right = normalizedVector(right);
@@ -20,6 +90,7 @@
     if (!leftNorm || !rightNorm) return 0;
     return Math.max(-1, Math.min(1, dot / Math.sqrt(leftNorm * rightNorm)));
   }
+  /** @type {VectorApi['topMatches']} */
   function topMatches(queryVector, candidates, options) {
     options = options || {};
     var limit = Math.max(0, Math.floor(Number(options.limit) || 0)),
@@ -45,6 +116,7 @@
         return { id: row.id, score: Number(row.score.toFixed(8)) };
       });
   }
+  /** @type {VectorApi['normalizedConfig']} */
   function normalizedConfig(value) {
     value = value && typeof value === 'object' ? value : {};
     var dimensions = Number(value.dimensions);
@@ -57,13 +129,16 @@
       dimensions: Number.isInteger(dimensions) && dimensions > 0 ? dimensions : 0,
     };
   }
+  /** @type {VectorApi['routeIdentity']} */
   function routeIdentity(config) {
     config = normalizedConfig(config);
     return JSON.stringify([config.apiUrl, config.model, config.dimensions || 'default']);
   }
+  /** @type {VectorApi['vectorCacheKey']} */
   function vectorCacheKey(text, config) {
     return 'vector_v2:' + JSON.stringify([routeIdentity(config), String(text == null ? '' : text)]);
   }
+  /** @type {VectorApi['requestEmbeddings']} */
   async function requestEmbeddings(texts, config, options) {
     config = normalizedConfig(config);
     options = options || {};
@@ -73,11 +148,12 @@
     var controller = options.controller || (typeof g.AbortController === 'function' ? new g.AbortController() : null),
       timer = 0,
       timeoutMs = Math.max(0, Number(options.timeoutMs) || 0),
+      /** @type {{model: string, input: string[], dimensions?: number}} */
       body = { model: config.model, input: texts };
     if (config.dimensions) body.dimensions = config.dimensions;
     if (controller && timeoutMs && typeof g.setTimeout === 'function')
       timer = g.setTimeout(function () {
-        controller.abort();
+        /** @type {AbortController} */ (controller).abort();
       }, timeoutMs);
     try {
       var response = await fetcher(config.apiUrl + '/embeddings', {
@@ -90,7 +166,10 @@
         var detail = '';
         try {
           detail = String(await response.text());
-        } catch (_) {}
+        } catch {
+          // Body unreadable: report the status alone.
+        }
+        /** @type {Error & {status?: number}} */
         var error = new Error(
           '嵌入接口返回错误' +
             (response && response.status ? ' ' + response.status : '') +
@@ -99,13 +178,21 @@
         error.status = Number(response && response.status) || 0;
         throw error;
       }
+      // The JSON body of the embeddings response.
+      /** @type {OpenRecord} */
       var payload = await response.json(),
+        /** @type {VectorEmbeddingRow[]} */
         rows = Array.isArray(payload && payload.data) ? payload.data : [],
+        /** @type {number[][]} */
         ordered = new Array(texts.length),
+        /** @type {boolean[]} */
         assigned = new Array(texts.length).fill(false),
         invalid = false;
       rows.forEach(function (row, index) {
-        var at = Number.isInteger(Number(row && row.index)) ? Number(row.index) : index,
+        // A row without an index, or with a null one, takes its position; a row that is not an object fails
+        // the vector check below.
+        var stated = row && typeof row === 'object' && row.index != null ? Number(row.index) : Number.NaN,
+          at = Number.isInteger(stated) ? stated : index,
           vector = normalizedVector(row && row.embedding);
         if (at < 0 || at >= ordered.length || assigned[at] || !vector) {
           invalid = true;
@@ -136,13 +223,16 @@
     }
   }
   var EMBEDDING_BATCH_SIZE = 64;
+  /** @type {VectorApi['prepareRetrieval']} */
   async function prepareRetrieval(options) {
     // Each group may carry its own query text; groups without one share options.query.
     // Only groups with a non-empty query are embedded, and identical query texts are embedded once.
     options = options || {};
     var query = String(options.query || '').trim(),
       config = normalizedConfig(options.config),
+      /** @type {Record<string, VectorGroup>} */
       groups = options.groups && typeof options.groups === 'object' ? options.groups : {},
+      /** @type {(group: string) => string} */
       queryFor = function (group) {
         var row = groups[group] || {};
         return String(row.query == null ? query : row.query).trim();
@@ -161,7 +251,9 @@
         .filter(function (row) {
           return row.id && row.text && activeGroups.indexOf(row.group) >= 0;
         }),
+      /** @type {string[]} */
       queryTexts = [],
+      /** @type {Record<string, number>} */
       queryAt = Object.create(null);
     activeGroups.forEach(function (group) {
       var text = queryFor(group);
@@ -179,6 +271,7 @@
         return vectorCacheKey(text, config);
       }),
       // Repeated candidates and candidates equal to the query share one cached vector per key.
+      /** @type {Record<string, string>} */
       textByKey = Object.create(null),
       uniqueKeys = keys.filter(function (key, index) {
         if (key in textByKey) return false;
@@ -187,6 +280,7 @@
       }),
       cache = options.cache || {},
       stored = typeof cache.getMany === 'function' ? await cache.getMany(uniqueKeys) : [],
+      /** @type {Record<string, number[]>} */
       byKey = Object.create(null);
     (Array.isArray(stored) ? stored : []).forEach(function (row) {
       var vector = normalizedVector(row && row.vector);
@@ -216,6 +310,7 @@
         });
       if (typeof cache.putMany === 'function') await cache.putMany(records);
     }
+    /** @type {Record<string, VectorMatch[]>} */
     var hits = {};
     Object.keys(groups).forEach(function (group) {
       if (activeGroups.indexOf(group) < 0) {

@@ -73,7 +73,7 @@ async function openPage() {
           request.onerror = () => reject(request.error);
         }),
         new Promise((resolve, reject) => {
-          const request = tx.objectStore('sessions').get('all');
+          const request = tx.objectStore('sessions').get('index');
           request.onsuccess = () => resolve(request.result);
           request.onerror = () => reject(request.error);
         }),
@@ -98,7 +98,7 @@ async function openPage() {
       missingError,
       unchanged: JSON.stringify(before) === JSON.stringify(after),
       characterCount: after[0].length,
-      sessionCount: after[1]['char-integrity'].sessions.length,
+      sessionCount: after[1].boxes['char-integrity'].sessions.length,
     };
   }, makeData());
   assert.strictEqual(repositoryResult.freshIsNull, true, '全新空库必须仍可按首次启动处理');
@@ -136,7 +136,7 @@ async function openPage() {
     clearCharacterBackground();
     await saveCharacter();
     await flushPendingSave();
-    const loaded = await YeyuRepository.load();
+    const loaded = await YeyuRepository.readAll();
     const stored = loaded.data.characters[0];
     const inspection = await YeyuRepository.inspect(loaded.data);
     const avatarData = await loadStoredMediaDataUrl(stored, 'avatar_image');
@@ -180,7 +180,7 @@ async function openPage() {
     await editCharacter(char.id);
     await saveCharacter();
     await flushPendingSave();
-    const loaded = (await YeyuRepository.load()).data.characters[0];
+    const loaded = (await YeyuRepository.readAll()).data.characters[0];
     const unchanged = expected === JSON.stringify({ scriptsEnabled: loaded.scriptsEnabled, regexScripts: loaded.regexScripts, rawCard: loaded.rawCard, futureField: loaded.futureField });
     await editCharacter(char.id);
     const before = D.characters[0], beforeJson = JSON.stringify(before), originalSave = saveData;
@@ -194,7 +194,7 @@ async function openPage() {
     clearCharacterAvatar();
     await saveCharacter();
     await flushPendingSave();
-    const cleared = (await YeyuRepository.load()).data.characters[0];
+    const cleared = (await YeyuRepository.readAll()).data.characters[0];
     const avatarCleared = !cleared.avatar_image && !(cleared._media && cleared._media.avatar_image) && !(cleared._mediaBlobs && cleared._mediaBlobs.avatar_image);
     const replacement = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAusB9Y9ZK1sAAAAASUVORK5CYII=';
     await editCharacter(char.id);
@@ -202,7 +202,7 @@ async function openPage() {
     $('temp-bg-data').value = replacement;
     await saveCharacter();
     await flushPendingSave();
-    const replaced = (await YeyuRepository.load()).data.characters[0];
+    const replaced = (await YeyuRepository.readAll()).data.characters[0];
     const replacedBoth = await loadStoredMediaDataUrl(replaced, 'avatar_image') === replacement && await loadStoredMediaDataUrl(replaced, 'background_image') === replacement;
     return { unchanged, rollback, avatarCleared, replacedBoth };
   });

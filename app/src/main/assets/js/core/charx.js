@@ -1,14 +1,60 @@
+// CHARX (Risu character archive) reading: a minimal ZIP reader and the assets card.json declares.
+/**
+ * A ZIP central directory entry.
+ * @typedef {Object} CharxEntry
+ * @property {number} flags
+ * @property {number} method
+ * @property {number} crc
+ * @property {number} size
+ * @property {number} compressedSize
+ * @property {number} offset  Of the local header, from the archive start.
+ * @property {string} name
+ * @property {string | null} path  Normalized; null when it is empty or leaves the archive.
+ */
+/**
+ * @typedef {Object} CharxArchive
+ * @property {CharxEntry[]} entries
+ * @property {(entry: CharxEntry | null | undefined) => Promise<Uint8Array<ArrayBuffer> | null>} read  Null without an entry.
+ */
+/**
+ * A media asset card.json declares; readAsset sets `mediaHash`.
+ * @typedef {Object} CharxAsset
+ * @property {number} index  Position in card.data.assets.
+ * @property {string} path
+ * @property {string} ext
+ * @property {string} type
+ * @property {string} name
+ * @property {string} uri
+ * @property {string} [mediaHash]
+ */
+/**
+ * @typedef {Object} CharxCard
+ * @property {OpenRecord} card  card.json as stored.
+ * @property {CharxAsset[]} assets  The assets that are not icons.
+ * @property {CharxAsset | null} icon
+ * @property {(asset: CharxAsset | null | undefined) => Promise<Uint8Array<ArrayBuffer> | null>} readAsset
+ * @property {() => Promise<Uint8Array<ArrayBuffer> | null>} readModule
+ */
+/**
+ * @typedef {Object} CharxApi
+ * @property {(input: Uint8Array<ArrayBuffer> | ArrayBuffer) => Promise<CharxCard>} parse
+ * @property {(input: Uint8Array<ArrayBuffer> | ArrayBuffer, format?: string) => Promise<CharxArchive>} openArchive
+ * @property {(value: unknown) => string | null} normalizePath
+ * @property {(bytes: Uint8Array) => number} crc32
+ */
 (function (root) {
   'use strict';
   var crcTable = Uint32Array.from({ length: 256 }, function (_, value) {
     for (var bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
     return value >>> 0;
   });
+  /** @type {CharxApi['crc32']} */
   function crc32(bytes) {
     var value = 0xffffffff;
     for (var byte of bytes) value = (value >>> 8) ^ crcTable[(value ^ byte) & 255];
     return (value ^ 0xffffffff) >>> 0;
   }
+  /** @type {CharxApi['normalizePath']} */
   function normalizePath(value) {
     var path = String(value || '')
         .replace(/\\/g, '/')
@@ -22,28 +68,40 @@
     }
     return parts.join('/') || null;
   }
+  /**
+   * @param {unknown} uri
+   * @returns {string | null}
+   */
   function embeddedPath(uri) {
     var match = String(uri || '')
       .trim()
       .match(/^(?:embeded:\/\/|embedded:\/\/|__asset:)(.*)$/i);
     return match ? normalizePath(match[1]) : null;
   }
+  /** @type {CharxApi['openArchive']} */
   async function openArchive(input, format) {
     format = format || 'CHARX';
     var bytes = input instanceof Uint8Array ? input : new Uint8Array(input),
       view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    /**
+     * @param {number} offset
+     * @param {number} size
+     */
     function check(offset, size) {
       if (!Number.isSafeInteger(offset) || offset < 0 || offset + size > bytes.length)
         throw new Error(format + ' ZIP 数据不完整');
     }
+    /** @param {number} offset */
     function u16(offset) {
       check(offset, 2);
       return view.getUint16(offset, true);
     }
+    /** @param {number} offset */
     function u32(offset) {
       check(offset, 4);
       return view.getUint32(offset, true);
     }
+    /** @param {number} offset */
     function u64(offset) {
       var result = u32(offset) + u32(offset + 4) * 4294967296;
       if (!Number.isSafeInteger(result)) throw new Error(format + ' ZIP 长度超出可读取范围');
@@ -86,6 +144,7 @@
     }
     var base = directoryEnd - directorySize - directoryOffset,
       cursor = base + directoryOffset,
+      /** @type {CharxEntry[]} */
       entries = [];
     check(cursor, directorySize);
     for (var i = 0; i < count; i++) {
@@ -94,14 +153,15 @@
         extraSize = u16(cursor + 30),
         commentSize = u16(cursor + 32);
       check(cursor, 46 + nameSize + extraSize + commentSize);
-      var entry = {
+      // name and path are set below.
+      var entry = /** @type {CharxEntry} */ ({
         flags: u16(cursor + 8),
         method: u16(cursor + 10),
         crc: u32(cursor + 16),
         size: u32(cursor + 24),
         compressedSize: u32(cursor + 20),
         offset: u32(cursor + 42),
-      };
+      });
       var nameBytes = bytes.subarray(cursor + 46, cursor + 46 + nameSize);
       if (
         !(entry.flags & 0x800) &&
@@ -112,7 +172,7 @@
         throw new Error(format + ' 文件名不是 UTF-8，请用 UTF-8 重新打包后导入');
       try {
         entry.name = new TextDecoder('utf-8', { fatal: true }).decode(nameBytes);
-      } catch (_) {
+      } catch {
         throw new Error(format + ' 文件名不是 UTF-8，请用 UTF-8 重新打包后导入');
       }
       if (u16(cursor + 34)) throw new Error(format + ' 不支持分卷 ZIP，请合并后重新导入');
@@ -124,7 +184,7 @@
           position = extra + 4;
         if (position + length > extraEnd) throw new Error(format + ' ZIP 扩展目录损坏');
         if (tag === 1) {
-          for (var key of ['size', 'compressedSize', 'offset']) {
+          for (var key of /** @type {const} */ (['size', 'compressedSize', 'offset'])) {
             if (entry[key] === 0xffffffff) {
               if (position + 8 > extra + 4 + length) throw new Error(format + ' ZIP64 文件长度缺失');
               entry[key] = u64(position);
@@ -139,6 +199,7 @@
       cursor += 46 + nameSize + extraSize + commentSize;
     }
     if (cursor !== directoryEnd || base < 0) throw new Error(format + ' ZIP 目录长度不符');
+    /** @type {CharxArchive['read']} */
     async function read(entry) {
       if (!entry) return null;
       if (entry.flags & 1) throw new Error(format + ' 文件已加密，请解密后重新导入');
@@ -151,14 +212,16 @@
       if (start + entry.compressedSize > base + directoryOffset) throw new Error(format + ' ZIP 文件内容越界');
       var content = bytes.subarray(start, start + entry.compressedSize);
       if (entry.method === 8) {
+        /** @type {DecompressionStream} */
         var decompressor;
         try {
           decompressor = new DecompressionStream('deflate-raw');
-        } catch (_) {
+        } catch {
           throw new Error('当前 WebView 不支持 ' + format + ' 解压，请更新 WebView 后重试');
         }
         var reader = new Blob([content]).stream().pipeThrough(decompressor).getReader(),
           length = 0,
+          /** @type {Uint8Array[]} */
           chunks = [];
         try {
           while (true) {
@@ -189,21 +252,29 @@
   // ({{audio::}}, {{bgm::}}, {{video::}}) resolve them by name, as they already do for module assets.
   var IMAGE_EXTENSION = /^(png|jpe?g|webp|gif|apng|avif|bmp|jfif)$/,
     MEDIA_EXTENSION = /^(png|jpe?g|webp|gif|apng|avif|bmp|jfif|mp3|wav|ogg|mp4|webm|m4v|m4p|avi)$/;
+  /** @type {CharxApi['parse']} */
   async function parse(input) {
     var archive = await openArchive(input),
       cardEntry = archive.entries
         .filter(function (entry) {
           return entry.path && entry.path.split('/').pop() === 'card.json' && !entry.path.startsWith('__MACOSX/');
         })
+        // Only entries with a path pass the filter.
         .sort(function (a, b) {
-          return a.path.split('/').length - b.path.split('/').length;
+          return /** @type {string} */ (a.path).split('/').length - /** @type {string} */ (b.path).split('/').length;
         })[0];
     if (!cardEntry) throw new Error('CHARX 内没有 card.json');
-    var card = JSON.parse(new TextDecoder().decode(await archive.read(cardEntry)));
+    // read returns null only without an entry.
+    /** @type {OpenRecord | null} */
+    var card = JSON.parse(new TextDecoder().decode(/** @type {Uint8Array} */ (await archive.read(cardEntry))));
     if (!card || card.spec === undefined) throw new Error('CHARX card.json 缺少 spec 字段');
     // A folder compressed as a whole puts card.json under that folder. Declared paths are looked up at
     // the archive root first (the CHARX layout ST also reads), then beside card.json.
-    var cardDirectory = cardEntry.path.split('/').slice(0, -1).join('/');
+    var cardDirectory = /** @type {string} */ (cardEntry.path).split('/').slice(0, -1).join('/');
+    /**
+     * @param {string} path
+     * @returns {CharxEntry | null}
+     */
     function findEntry(path) {
       var candidates = cardDirectory ? [path, normalizePath(cardDirectory + '/' + path)] : [path];
       for (var candidate of candidates) {
@@ -216,35 +287,38 @@
       }
       return null;
     }
-    var assets = (Array.isArray(card.data && card.data.assets) ? card.data.assets : [])
-      .map(function (asset, index) {
-        if (!asset) return null;
-        var path = embeddedPath(asset.uri),
-          ext = String(asset.ext || '')
-            .trim()
-            .toLowerCase()
-            .replace(/^\./, '');
-        if (!ext && path) {
-          // ST derives the fallback with path.extname, which reports no extension for a dotfile such
-          // as `assets/.png`; the leading dot there is the whole name, not a type.
-          var base = path.split('/').pop(),
-            dot = base.lastIndexOf('.');
-          if (dot > 0) ext = base.slice(dot + 1).toLowerCase();
-        }
-        return path
-          ? {
-              index: index,
-              path: path,
-              ext: ext,
-              type: String(asset.type || '').toLowerCase(),
-              name: String(asset.name || ''),
-              uri: String(asset.uri || ''),
-            }
-          : null;
-      })
-      .filter(function (asset) {
-        return asset && MEDIA_EXTENSION.test(asset.ext);
-      });
+    // The filter drops the nulls.
+    var assets = /** @type {CharxAsset[]} */ (
+      (Array.isArray(card.data && card.data.assets) ? card.data.assets : [])
+        .map(function (/** @type {OpenRecord | null} */ asset, /** @type {number} */ index) {
+          if (!asset) return null;
+          var path = embeddedPath(asset.uri),
+            ext = String(asset.ext || '')
+              .trim()
+              .toLowerCase()
+              .replace(/^\./, '');
+          if (!ext && path) {
+            // ST derives the fallback with path.extname, which reports no extension for a dotfile such
+            // as `assets/.png`; the leading dot there is the whole name, not a type.
+            var base = /** @type {string} */ (path.split('/').pop()),
+              dot = base.lastIndexOf('.');
+            if (dot > 0) ext = base.slice(dot + 1).toLowerCase();
+          }
+          return path
+            ? {
+                index: index,
+                path: path,
+                ext: ext,
+                type: String(asset.type || '').toLowerCase(),
+                name: String(asset.name || ''),
+                uri: String(asset.uri || ''),
+              }
+            : null;
+        })
+        .filter(function (/** @type {CharxAsset | null} */ asset) {
+          return asset && MEDIA_EXTENSION.test(asset.ext);
+        })
+    );
     var icons = assets.filter(function (asset) {
         return asset.type === 'icon' && IMAGE_EXTENSION.test(asset.ext);
       }),
@@ -255,6 +329,7 @@
     var selected = assets.filter(function (asset) {
       return asset.type !== 'icon' && asset.type !== 'user_icon';
     });
+    /** @type {CharxCard['readAsset']} */
     async function readAsset(asset) {
       if (!asset) return null;
       var entry = findEntry(asset.path);

@@ -199,7 +199,7 @@ function parseWheelSchemePalette(content) {
   var data;
   try {
     data = JSON.parse(String(content || '').trim());
-  } catch (_) {
+  } catch {
     throw new Error('模型没有返回可用的配色 JSON');
   }
   if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.colors))
@@ -420,7 +420,9 @@ async function deleteWheelScheme(id) {
   var title = '这个转盘方案';
   try {
     title = '“' + normalizedWheelScheme(item).title + '”';
-  } catch (_) {}
+  } catch {
+    // Malformed scheme: keep the generic title.
+  }
   if (!(await appConfirm('删除' + title + '？它的当前对局与人物志也会一并删除。', '删除转盘方案', '删除')))
     return false;
   var rows = wheelSchemeList(),
@@ -435,7 +437,7 @@ async function deleteWheelScheme(id) {
   rows.splice(index, 1);
   try {
     await saveData('wheels', { urgent: true });
-  } catch (error) {
+  } catch {
     rows.splice(index, 0, item);
     renderWheelSchemeLibrary();
     toast('删除失败，方案和进度均已保留', 'err');
@@ -469,7 +471,7 @@ async function saveWheelSchemeManager() {
   D.settings.assistantPromptOverrides = next.assistantPromptOverrides;
   try {
     await saveData('meta', { urgent: true });
-  } catch (error) {
+  } catch {
     D.settings.wheelSchemeMaxTokens = before.limit;
     D.settings.assistantPromptOverrides = before.overrides;
     toast('转盘设置保存失败，请重试', 'err');

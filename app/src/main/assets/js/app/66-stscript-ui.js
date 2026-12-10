@@ -247,7 +247,7 @@ async function scriptLoaderFinish(id, stop) {
 async function scriptLoaderCallback(closure) {
   try {
     await closure.getCopy().execute();
-  } catch (_) {
+  } catch {
     toast('加载提示的回调执行失败');
   }
 }

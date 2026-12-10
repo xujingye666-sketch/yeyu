@@ -46,7 +46,7 @@ let browser, server;
     document.getElementById('edit-msg-content').value = raw + '\n编辑保留';
     const edited = await saveEditMessage();
     await flushPendingSave();
-    const stored = (await YeyuRepository.load()).data.chats[char.id].sessions[0].msgs.find(msg => msg.seq === reply.seq);
+    const stored = (await YeyuRepository.readAll()).data.chats[char.id].sessions[0].msgs.find(msg => msg.seq === reply.seq);
     const remainingDrafts = await YeyuRepository.loadStreamDrafts();
     return {sent, edited, before, stored: stored.content, display, translated, drafts: remainingDrafts.drafts.length};
   }, raw);
@@ -204,7 +204,7 @@ let browser, server;
       window.fetch=async(url,options)=>{request={url,model:JSON.parse(options.body).model};
         return {ok:true,status:200,json:async()=>({choices:[{message:{content:'翻译后的正文。'},finish_reason:'stop'}]})};};
       try { await translateMessage(0); } finally { window.fetch=realFetch; }
-      const disk=(await YeyuRepository.load()).data.chats[char.id].sessions.find(row=>row.id===session.id).msgs[0];
+      const disk=(await YeyuRepository.readAll()).data.chats[char.id].sessions.find(row=>row.id===session.id).msgs[0];
       return {kept, restored, concurrent:session.msgs.includes(extra) && box.sessions.includes(session) && session.msgs[0]===message,
         success:{content:message.content,original:message.original_content,marked:message.translated,disk:disk.content,state:_generationState,request}};
     } finally {fetchCompatibleCompletion=realCompletion;saveData=realSave;}
@@ -218,7 +218,7 @@ let browser, server;
     $('user-input').value='SAVED_BEFORE_SCRIPT_FAILURE';
     const sent=await doSendMessage('SAVED_BEFORE_SCRIPT_FAILURE');
     presetTaskCall=original;
-    const persisted=(await YeyuRepository.load()).data.chats[char.id].sessions.find(row=>row.id===session.id);
+    const persisted=(await YeyuRepository.readAll()).data.chats[char.id].sessions.find(row=>row.id===session.id);
     return {sent,boxIdentity:D.chats[char.id]===box,sessionIdentity:getActiveSession(char.id)===session,
       memory:session.msgs.at(-1).content,disk:persisted.msgs.at(-1).content,input:$('user-input').value};
   });
@@ -233,7 +233,7 @@ let browser, server;
     box.sessions.push(session);box.activeSid=session.id;
     await commitGeneratedResponse({charId:char.id,sessionId:session.id,mode:'continue',messageIndex:0,messageSeq:1},addition,
       {continuedBase:before,finishReason:'stop'});
-    const disk=(await YeyuRepository.load()).data.chats[char.id].sessions.find(row=>row.id===session.id);
+    const disk=(await YeyuRepository.readAll()).data.chats[char.id].sessions.find(row=>row.id===session.id);
     return {expected:before+addition,memory:message.content,disk:disk.msgs[0].content};
   });
   assert.strictEqual(rawContinuation.memory,rawContinuation.expected);

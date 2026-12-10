@@ -152,7 +152,7 @@ async function speechFetchAudio(request, signal) {
     var result;
     try {
       result = await response.json();
-    } catch (_) {
+    } catch {
       throw new Error('语音服务返回的内容不是有效 JSON');
     }
     if (!result || typeof result !== 'object') throw new Error('语音服务未返回音频对象');
@@ -231,7 +231,7 @@ async function toggleAutoSpeech() {
   refreshSpeechUi();
   try {
     await saveData('meta');
-  } catch (_) {
+  } catch {
     settings.auto = before;
     refreshSpeechUi();
     toast('自动朗读开关保存失败', 'err');
@@ -260,7 +260,7 @@ function speechVisibleText(root) {
     if (node.tagName === 'IFRAME') {
       try {
         return node.contentDocument && node.contentDocument.body ? visit(node.contentDocument.body) : '';
-      } catch (_) {
+      } catch {
         return '';
       }
     }
@@ -430,7 +430,7 @@ async function speechWaitForFrames(index) {
           frame.contentDocument.URL !== 'about:blank'
         )
           return;
-      } catch (_) {
+      } catch {
         return;
       }
       return new Promise(function (resolve) {

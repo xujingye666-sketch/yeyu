@@ -15,7 +15,7 @@ function generationInterruptionLabel(meta) {
   }
   return label;
 }
-function generationMetaHtml(meta, message) {
+function generationMetaHtml(meta) {
   var rows = [],
     safe = function (value) {
       return esc(String(value || ''));
@@ -249,20 +249,25 @@ function toggleMessageActions(i, event) {
   if (target && target.closest && target.closest(MESSAGE_TAP_CONTROL_SELECTOR)) return;
   var row = document.querySelector('.msg[data-msg-idx="' + i + '"]');
   if (!row) return;
-  // Keep the tapped message fixed; the viewport anchor may be inside the toolbar being removed.
+  // Measure around every layout change; the viewport anchor can be inside a closing toolbar.
   var host = $('chat-messages'),
-    rowTop = row.getBoundingClientRect().top;
+    rowTop = row.getBoundingClientRect().top,
+    bar = row.querySelector('.msg-actions');
   var open = !row.classList.contains('actions-open');
+  finishUiMotions(document, function (node) {
+    return node !== bar && node.matches('.msg-actions');
+  });
   document.querySelectorAll('.msg.actions-open').forEach(function (message) {
-    if (message !== row) {
-      finishUiMotions(message.querySelector('.msg-actions'));
-      message.classList.remove('actions-open');
-    }
+    if (message !== row) message.classList.remove('actions-open');
   });
   closeMessageMore();
-  row.classList.toggle('actions-open', open);
-  if (open) revealUiContent(row.querySelector('.msg-actions'), 0);
-  else finishUiMotions(row.querySelector('.msg-actions'));
+  if (open) {
+    row.classList.add('actions-open');
+    revealUiContent(bar, 'down');
+  } else
+    collapseUiContent(bar, function () {
+      row.classList.remove('actions-open');
+    });
   var moved = row.getBoundingClientRect().top - rowTop;
   if (host && Math.abs(moved) > 0.5) writeOwnedChatScrollTop(host, Math.max(0, host.scrollTop + moved));
 }
@@ -561,7 +566,7 @@ function messageHtml(char, m, i, messagePanelContext, depth, templateRenderConte
       messagePanelContext,
       i
     );
-  var generationHtml = generationMetaHtml(messageActiveGenerationMeta(m), m);
+  var generationHtml = generationMetaHtml(messageActiveGenerationMeta(m));
   return (
     '<div class="msg char" data-msg-idx="' +
     i +
@@ -759,7 +764,7 @@ function getCharName(id) {
 var _historyLoadedBySession = {};
 // How many messages a session shows before the reader asks for more. Purely a rendering budget:
 // memory compression never hides a message, it only marks where the summary takes over.
-var HISTORY_RENDER_WINDOW = 200,
+var HISTORY_RENDER_WINDOW = 30,
   HISTORY_LOAD_BATCH = 50,
   // Keeps a little context above a jump target so the target does not sit against the top edge.
   HISTORY_JUMP_CONTEXT = 5,
@@ -1752,7 +1757,9 @@ function captureChatReadingAnchor(forceVisual, outsideFrames) {
             root.querySelectorAll(chatReadingSelector).forEach(function (node) {
               consider(node, root, frame, index);
             });
-        } catch (_) {}
+        } catch {
+          // Cross-origin or torn-down frame: skip its contents.
+        }
       });
     if (inner) {
       chosen = {
@@ -1813,7 +1820,9 @@ function applyChatReadingAnchor(anchor) {
     frame = msg.querySelectorAll('iframe')[anchor.frameIndex];
     try {
       root = (frame && frame.contentDocument && frame.contentDocument.body) || msg;
-    } catch (_) {}
+    } catch {
+      // Cross-origin or torn-down frame: anchor to the message itself.
+    }
   }
   if (Array.isArray(anchor.path)) {
     var candidate = root;
@@ -1959,7 +1968,7 @@ function jumpToMessage(idx) {
   noteChatViewportUserIntent();
   try {
     el.scrollIntoView({ behavior: 'auto', block: 'center' });
-  } catch (e) {
+  } catch {
     el.scrollIntoView(true);
   }
   var cr = ct.getBoundingClientRect(),

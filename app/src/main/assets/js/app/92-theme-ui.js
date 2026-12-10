@@ -6,7 +6,6 @@ var _themeState = 'dark',
   _backgroundPalette = null,
   _backgroundFront = 'a',
   _backgroundAnalysisToken = 0,
-  _themeProgressTimer = null,
   _systemBarTimer = null,
   _currentPaletteSeeds = ['#5b5b5b', '#5b5b5b', '#5b5b5b'],
   _currentSemanticSourceColors = [],
@@ -28,7 +27,9 @@ function applyTheme(theme) {
       if (window.AndroidBridge && typeof AndroidBridge.setSystemBars === 'function') {
         try {
           AndroidBridge.setSystemBars(theme === 'light');
-        } catch (_) {}
+        } catch {
+          // Native bridge missing on this build: the call is optional.
+        }
       }
     },
     changed ? 180 : 0
@@ -37,7 +38,7 @@ function applyTheme(theme) {
 
 function applyConfiguredTheme() {
   var mode = (D && D.settings && D.settings.themeMode) || 'auto';
-  applyTheme(window.YeyuPure.resolveThemeMode(mode, _currentBackgroundMetrics, _themeState));
+  applyTheme(window.YeyuPure.resolveThemeMode(mode, _currentBackgroundMetrics));
   var named = ((D && D.settings && D.settings.backgroundThemes) || []).find(function (row) {
     return row.name === D.settings.activeBackgroundTheme;
   });
@@ -101,15 +102,8 @@ function setThemeProgress(show, text) {
     el.classList.toggle('show', !!show);
   }
 }
-function scheduleThemeProgress(token) {
-  clearTimeout(_themeProgressTimer);
-  _themeProgressTimer = setTimeout(function () {
-    if (token === _backgroundAnalysisToken) setThemeProgress(true);
-  }, 180);
-}
 function invalidateBackgroundThemeRequest() {
   _backgroundAnalysisToken++;
-  clearTimeout(_themeProgressTimer);
 }
 function isBackgroundThemeRequestCurrent(token, charId) {
   var current = typeof getChar === 'function' ? getChar() : null;
@@ -120,7 +114,6 @@ function commitBackgroundTheme(imgSrc, result, token, charId, done) {
     if (done) done();
     return;
   }
-  clearTimeout(_themeProgressTimer);
   var next = _backgroundFront === 'a' ? 'b' : 'a',
     front = $('bg-layer-' + _backgroundFront),
     back = $('bg-layer-' + next);
@@ -168,7 +161,6 @@ function markBackgroundPresence(present) {
 }
 function clearBackgroundThemeImmediately(token, charId) {
   if (!isBackgroundThemeRequestCurrent(token, charId)) return false;
-  clearTimeout(_themeProgressTimer);
   setThemeProgress(false);
   _currentBackgroundMetrics = null;
   _backgroundPalette = null;
@@ -180,12 +172,10 @@ function clearBackgroundThemeImmediately(token, charId) {
   });
   return true;
 }
-async function applyCharBackground(char, showLoading) {
+// Crossfades to the character's background and theme. Callers paint the chat without waiting for it.
+async function applyCharBackground(char) {
   var charId = (char && char.id) || '',
     token = ++_backgroundAnalysisToken;
-  clearTimeout(_themeProgressTimer);
-  if (showLoading) setThemeProgress(true, '正在适配角色主题');
-  else setThemeProgress(false);
   await cleanScriptBackgroundReferences();
   if (char) {
     await Promise.all([
@@ -226,7 +216,6 @@ async function applyCharBackground(char, showLoading) {
       );
       return;
     }
-    if (!showLoading) scheduleThemeProgress(token);
     var settled = false,
       analysisTimer = setTimeout(function () {
         if (settled) return;

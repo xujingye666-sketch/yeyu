@@ -491,7 +491,7 @@ function isValidApiBase(url) {
   try {
     var parsed = new URL(normalizeApiBase(url));
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.hostname;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -660,7 +660,7 @@ async function fetchProviderModelIds(provider, controller) {
       var json;
       try {
         json = JSON.parse(text);
-      } catch (_) {
+      } catch {
         throw new Error('接口返回的不是有效 JSON');
       }
       var rows = Array.isArray(json)

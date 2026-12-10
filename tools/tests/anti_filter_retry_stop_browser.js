@@ -1,7 +1,7 @@
 'use strict';
 
-// End-to-end checks on the loaded app for the empty default model, Gemini stop-hang recovery,
-// first-output timeout, 3x backoff retry, anti-filter context/output tool transport (OpenAI + Gemini,
+// End-to-end checks on the loaded app for the empty default model, Gemini stop-hang recovery, no deadline
+// before Gemini's first output, 3x backoff retry, anti-filter context/output tool transport (OpenAI + Gemini,
 // streaming + non-streaming), boundary marker stripping, and opt-in single auto-continuation on truncation.
 const {runStreamPage} = require('./helpers/stream-page');
 
@@ -76,60 +76,88 @@ runStreamPage(async scenario => {
     assert.ok(Date.now() - startedStop < 2000, '停止不得被挂起的流长期卡住');
   `);
 
-  await scenario('Gemini 首次无输出超时并进入自动重发，有思考则不超时', `
-    const {session, target} = await reset({visible: true});
-    Object.assign(D.settings.providers[0], {protocol: 'gemini', model: 'gemini-2.5-flash'});
-    const prevTimeout = GEMINI_FIRST_OUTPUT_TIMEOUT_MS;
+  await scenario('Gemini 原生主对话迟迟不出首包不超时重发，等待时停止立即取消', `
+    // Every long timer scheduled while the request waits fires before the response arrives, so a reply that
+    // starts after any such deadline must still be read on its single attempt.
+    const realSetTimeout = window.setTimeout, realClearTimeout = window.clearTimeout;
+    const longTimers = new Map();
+    window.setTimeout = function (fn, ms, ...rest) {
+      const id = realSetTimeout(fn, ms, ...rest);
+      if (typeof fn === 'function' && Number(ms) >= 20000) longTimers.set(id, () => fn(...rest));
+      return id;
+    };
+    window.clearTimeout = function (id) {
+      longTimers.delete(id);
+      return realClearTimeout(id);
+    };
+    const elapseLongTimers = () => {
+      const due = Array.from(longTimers);
+      longTimers.clear();
+      due.forEach(([id, run]) => { realClearTimeout(id); run(); });
+    };
+    // A response whose headers wait for the whole reply, honouring the request's abort signal.
+    const lateResponse = (streamOutput, onEnter) => {
+      let release = null;
+      const fetch = (_url, init) => {
+        onEnter();
+        return new Promise((resolve, reject) => {
+          const signal = init && init.signal;
+          if (signal) signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {once: true});
+          const parts = [{functionCall: {name: 'deliver_reply', args: {content: '迟到的整包正文'}}}];
+          release = () => resolve(streamOutput
+            ? body([sse({candidates: [{content: {parts}, finishReason: 'STOP'}]})])
+            : new Response(JSON.stringify({candidates: [{content: {parts}, finishReason: 'STOP'}]}), {headers: {'content-type': 'application/json'}}));
+        });
+      };
+      return {fetch, release: () => release()};
+    };
     const prevDelays = GENERATION_RETRY_DELAYS_MS;
-    GEMINI_FIRST_OUTPUT_TIMEOUT_MS = 80;
     GENERATION_RETRY_DELAYS_MS = [10, 20, 40];
     try {
-      let calls = 0;
-      window.fetch = async () => {
-        calls++;
-        if (calls === 1) {
-          return new Response(new ReadableStream({pull() { return new Promise(() => {}); }}), {
-            status: 200, headers: {'content-type': 'text/event-stream'},
-          });
-        }
-        return body([
-          sse({candidates: [{content: {parts: [{text: '先思考一下', thought: true}]}}]}),
-          sse({candidates: [{content: {parts: [{text: '超时重发后成功'}]}, finishReason: 'STOP'}]}),
-        ]);
-      };
-      setGenerationState('preparing');
-      await doAPICall({target});
-      assert.strictEqual(calls, 2, '首次无输出超时后必须自动重发');
-      assert.strictEqual(session.msgs[session.msgs.length - 1].content, '超时重发后成功');
+      for (const streamOutput of [true, false]) {
+        const {session, target} = await reset({visible: true});
+        D.settings.streamOutput = streamOutput;
+        Object.assign(D.settings.providers[0], {
+          protocol: 'gemini',
+          model: 'gemini-2.5-flash',
+          contextInToolDescription: true,
+          toolOutputChannel: true,
+        });
+        let calls = 0, entered = null;
+        const entering = new Promise(resolve => { entered = resolve; });
+        const late = lateResponse(streamOutput, () => { calls++; entered(); });
+        window.fetch = late.fetch;
+        setGenerationState('preparing');
+        const pending = doAPICall({target});
+        await entering;
+        await wait(20);
+        elapseLongTimers();
+        await wait(20);
+        late.release();
+        await pending;
+        assert.strictEqual(calls, 1, (streamOutput ? '流式' : '非流式') + '迟到的首包不得被超时掐断重发');
+        assert.strictEqual(session.msgs[session.msgs.length - 1].content, '迟到的整包正文');
+        assert.strictEqual(_generationState, 'idle');
+      }
 
-      // Receiving thought before timeout cancels the first-output timeout even if body text arrives later.
-      const {session: session2, target: target2} = await reset({visible: true});
-      Object.assign(D.settings.providers[0], {protocol: 'gemini', model: 'gemini-2.5-flash'});
-      let calls2 = 0;
-      window.fetch = async () => {
-        calls2++;
-        let step = 0;
-        return new Response(new ReadableStream({
-          async pull(controller) {
-            step++;
-            if (step === 1) {
-              controller.enqueue(sse({candidates: [{content: {parts: [{text: '思考中', thought: true}]}}]}));
-              return;
-            }
-            if (step === 2) {
-              await new Promise(r => setTimeout(r, 140));
-              controller.enqueue(sse({candidates: [{content: {parts: [{text: '慢吐正文'}]}, finishReason: 'STOP'}]}));
-              controller.close();
-            }
-          },
-        }), {status: 200, headers: {'content-type': 'text/event-stream'}});
-      };
-      setGenerationState('preparing');
-      await doAPICall({target: target2});
-      assert.strictEqual(calls2, 1, '已收到思考内容时不得因首次无输出超时而重发');
-      assert.strictEqual(session2.msgs[session2.msgs.length - 1].content, '慢吐正文');
+      const {session} = await reset({visible: true});
+      D.settings.streamOutput = true;
+      Object.assign(D.settings.providers[0], {protocol: 'gemini', model: 'gemini-2.5-flash', toolOutputChannel: true});
+      let stopCalls = 0, entered = null;
+      const entering = new Promise(resolve => { entered = resolve; });
+      window.fetch = lateResponse(true, () => { stopCalls++; entered(); }).fetch;
+      setGenerationState('idle');
+      session.msgs = [{role: 'user', seq: 1, content: '测试等待首包时停止', time: 1}];
+      const pending = regenerateLast();
+      await entering;
+      stopGeneration();
+      assert.strictEqual(await pending, false);
+      assert.strictEqual(stopCalls, 1, '停止后不得再发请求');
+      assert.strictEqual(_generationState, 'idle', '等待首包时停止必须回到 idle');
+      assert.strictEqual(document.getElementById('composer-action-btn').disabled, false, '停止后发送按钮必须恢复可点');
     } finally {
-      GEMINI_FIRST_OUTPUT_TIMEOUT_MS = prevTimeout;
+      window.setTimeout = realSetTimeout;
+      window.clearTimeout = realClearTimeout;
       GENERATION_RETRY_DELAYS_MS = prevDelays;
     }
   `);
@@ -880,7 +908,7 @@ runStreamPage(async scenario => {
       assert.strictEqual(error.autoSavedIncomplete, true, kind);
       const expectedContent = kind === 'whole-http-403' ? 'alpha' : 'alphabeta';
       await flushPendingSave();
-      const reloaded = (await YeyuRepository.load()).data.chats.c1.sessions[0];
+      const reloaded = (await YeyuRepository.readAll()).data.chats.c1.sessions[0];
       sanitizeLoadedAssistantMessages(reloaded);
       const persisted = reloaded.msgs.at(-1);
       for (const msg of [reply, persisted]) {

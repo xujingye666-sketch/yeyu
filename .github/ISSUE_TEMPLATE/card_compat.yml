@@ -12,7 +12,7 @@ body:
     id: yeyu_version
     attributes:
       label: 夜欲版本
-      placeholder: "例如：1.1.2"
+      placeholder: "例如：1.2.0"
     validations:
       required: true
 

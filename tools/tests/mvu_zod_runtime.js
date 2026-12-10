@@ -3,7 +3,7 @@
 const assert=require('assert'),fs=require('fs'),http=require('http'),path=require('path');
 const {loadPlaywright,listenOnBrowserSafePort}=require('./source');
 const {waitForAppReady}=require('./helpers/app-ready');
-const root=path.resolve(__dirname,'../..'),assets=path.join(root,'app/src/main/assets');
+const assets=require('./source').testAssetsRoot();
 let probeHits=0;
 
 function serve(req,res){

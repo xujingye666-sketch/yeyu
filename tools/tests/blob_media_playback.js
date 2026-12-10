@@ -51,7 +51,7 @@ let server;
     data.chats = {[char.id]:{sessions:[session], activeSid:session.id}};
     await YeyuRepository.save(data, {sections:['meta','characters','personas','worldbook','sessions','wheels']});
     releaseAllCardAssetObjectUrls();
-    const loaded = await YeyuRepository.load();
+    const loaded = await YeyuRepository.load({normalizeSession: sanitizeLoadedSession});
     D = sanitizeLoadedData(loaded.data);
     const reloaded = getChar();
     const before = reloaded.media_assets.map(asset => ({name:asset.name, mediaKey:asset.mediaKey, hasBlob:asset.blob instanceof Blob, hasDataUrl:!!asset.data_url}));
@@ -86,7 +86,7 @@ let server;
     };
   }, fixture);
 
-  assert.strictEqual(setup.schema, 4, 'IndexedDB schema 必须保持 v4');
+  assert.strictEqual(setup.schema, 5, 'IndexedDB schema 必须是 v5');
   assert.ok(setup.before.every(asset => asset.mediaKey && !asset.hasBlob && !asset.hasDataUrl), '重载后媒体资产应保持仅引用状态');
   assert.ok(setup.after.every(asset => asset.hasBlob && !asset.hasDataUrl), '图片、音频、视频的聊天水合必须统一返回 Blob');
   assert.match(setup.storedAudioPrefix, /^data:audio\/mpeg;base64,/, '媒体读取必须继续返回 data URL');

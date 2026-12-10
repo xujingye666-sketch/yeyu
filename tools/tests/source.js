@@ -16,9 +16,18 @@ const ASSET_MIME_TYPES = {
   '.woff2': 'font/woff2',
 };
 
+const SOURCE_ASSETS = path.resolve(__dirname, '../../app/src/main/assets');
+
+// YEYU_TEST_ASSETS swaps the source assets for a built tree, so the same tests cover what the APK ships.
+function testAssetsRoot() {
+  return process.env.YEYU_TEST_ASSETS ? path.resolve(process.env.YEYU_TEST_ASSETS) : SOURCE_ASSETS;
+}
+
 // Serves the app's assets directory over HTTP the way the packaged WebView sees it: no favicon
 // noise, only regular files inside the directory, and no caching unless a test counts loads across reloads.
 function createAssetServer(assets, {onRequest, cacheable = false} = {}) {
+  const swapped = path.resolve(assets) === SOURCE_ASSETS && testAssetsRoot() !== SOURCE_ASSETS;
+  if (swapped) assets = testAssetsRoot();
   const noStore = cacheable ? {} : {'Cache-Control': 'no-store'};
   return http.createServer((request, response) => {
     if (onRequest) onRequest(request);
@@ -30,6 +39,9 @@ function createAssetServer(assets, {onRequest, cacheable = false} = {}) {
     const file = path.resolve(assets, relative);
     const inside = path.relative(assets, file);
     if (inside.startsWith('..') || path.isAbsolute(inside) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      // A built tree that lacks a file the source tree serves would otherwise pass as a quiet 404.
+      if (swapped && fs.existsSync(path.resolve(SOURCE_ASSETS, relative)))
+        process.nextTick(() => { throw new Error(`打包资源缺少源码中存在的文件：${relative}`); });
       response.writeHead(404, noStore).end();
       return;
     }
@@ -171,7 +183,9 @@ function releasePlaywrightProfile(lockPath, token) {
   try {
     const owner = JSON.parse(fs.readFileSync(lockPath, "utf8"));
     if (owner.token === token) fs.rmSync(lockPath, { force: true });
-  } catch (_) {}
+  } catch {
+    // Lock already gone or unreadable: nothing to release.
+  }
 }
 
 function recoverStalePlaywrightProfileLock(lockPath) {
@@ -182,14 +196,14 @@ function recoverStalePlaywrightProfileLock(lockPath) {
     if (error && error.code === "ENOENT") return true;
     try {
       if (Date.now() - fs.statSync(lockPath).mtimeMs < 5000) return false;
-    } catch (_) {
+    } catch {
       return false;
     }
   }
   try {
     fs.rmSync(lockPath, { force: true });
     return true;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -327,6 +341,51 @@ function watchPageErrors(page) {
   });
 }
 
+// The headless shell's inspector (V8 15.1) holds the promise an evaluation awaits only weakly, even after it
+// settles: a garbage collection in the microtasks between its fulfilment and the reply drops the reply, and the
+// test sees "Resulting promise was garbage collected" for a page function that finished. Page work queued just
+// before the function returned (a preview rebuild, a save) runs in exactly those microtasks. So an awaited
+// result settles from a message task of its own, where only the reply's microtasks follow. Fixed upstream by
+// V8 5177b10891 ("hold on to promises"); a function source this cannot wrap as an expression runs as given.
+// Playwright names a failed call after the library method nearest the caller, so Page.evaluate is wrapped on its
+// prototype and child frames each on the frame itself, leaving the main frame's evaluate that Page.evaluate calls
+// untouched.
+const WRAPPABLE_PAGE_FUNCTION = /^(?:async\s*)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/;
+
+function settlingPageFunction(pageFunction) {
+  const source = typeof pageFunction === "function" ? String(pageFunction).trim() : "";
+  if (!WRAPPABLE_PAGE_FUNCTION.test(source)) return pageFunction;
+  const wrapped = () => {};
+  wrapped.toString = () => `(arg) => {
+    const value = (${source})(arg);
+    if (!value || typeof value !== "object" || typeof value.then !== "function") return value;
+    const later = (settle) => (outcome) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => { channel.port1.close(); settle(outcome); };
+      channel.port2.postMessage(null);
+    };
+    return new Promise((resolve, reject) => value.then(later(resolve), later(reject)));
+  }`;
+  return wrapped;
+}
+
+function settleAsyncEvaluationsInOwnTask(target) {
+  const evaluate = target.evaluate;
+  if (evaluate.settlesInOwnTask) return;
+  target.evaluate = function (pageFunction, ...rest) {
+    return evaluate.call(this, settlingPageFunction(pageFunction), ...rest);
+  };
+  target.evaluate.settlesInOwnTask = true;
+}
+
+function applyGatePagePolicy(page) {
+  watchPageErrors(page);
+  settleAsyncEvaluationsInOwnTask(Object.getPrototypeOf(page));
+  // A page reported with child frames already attached announces them before the page itself.
+  page.frames().filter((frame) => frame !== page.mainFrame()).forEach(settleAsyncEvaluationsInOwnTask);
+  page.on("frameattached", settleAsyncEvaluationsInOwnTask);
+}
+
 // Permanent tests run in the phone the app ships to: a context that does not choose otherwise is a touch
 // device with mobile viewport semantics, sized like the reference phone when it names no viewport.
 // Any uncaught page exception or unhandled rejection fails the test unless the test declares it with
@@ -336,7 +395,7 @@ function withGateBrowserPolicy(browser) {
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (options) => {
     const context = await newContext(phoneContextOptions(options));
-    context.on("page", watchPageErrors);
+    context.on("page", applyGatePagePolicy);
     return context;
   };
   return browser;
@@ -430,6 +489,7 @@ async function selectAppOption(page, selector, value) {
 }
 
 module.exports = {
+  testAssetsRoot,
   createAssetServer, selectAppOption, expectPageError, extractFunctionSource, listenOnBrowserSafePort,
   loadAppModulesContext, loadPlaywright, readAppSource,
 };

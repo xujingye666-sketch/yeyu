@@ -375,7 +375,7 @@ let server, browser;
   });
   const nestedFlags = async () => page.evaluate(async () => {
     const char = getChar(), session = getActiveSession(char.id);
-    const stored = (await YeyuRepository.load()).data.chats[char.id].sessions.find((row) => row.id === session.id);
+    const stored = (await YeyuRepository.readAll()).data.chats[char.id].sessions.find((row) => row.id === session.id);
     const flags = (vars) => Object.keys(vars || {}).filter((key) => key.startsWith('$__internal_')).sort();
     return { live: flags(session.risu.scriptstate), stored: flags(stored.risu.scriptstate), messages: session.msgs.length };
   });

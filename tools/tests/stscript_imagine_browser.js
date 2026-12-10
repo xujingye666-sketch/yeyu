@@ -253,7 +253,7 @@ function lastImage() {
   await page.evaluate(() => { stopGeneration(); window.__heldSave(); });
   assert.doesNotMatch(await page.evaluate(() => window.__imagineRun), /^data:/, '保存期间停止后 /imagine 不返回图片');
   assert.strictEqual((await msgs(page)).length, rowsBeforeSaveStop, '保存期间停止不留图片消息');
-  assert.strictEqual(await page.evaluate(async id => (await YeyuRepository.load()).data.chats[id].sessions[0].msgs.length, CHAR_ID),
+  assert.strictEqual(await page.evaluate(async id => (await YeyuRepository.readAll()).data.chats[id].sessions[0].msgs.length, CHAR_ID),
     rowsBeforeSaveStop, '撤回同样写入数据库');
 
   // 6. quiet=true 与 /sd 别名：不建消息、不留图，只返回 data URL；width/height 映射为最近画幅，model 覆盖来源模型。

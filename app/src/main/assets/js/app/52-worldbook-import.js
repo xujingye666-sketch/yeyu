@@ -510,10 +510,12 @@ function renderWBImportPreview() {
         importUnsupportedItemsHtml(worldBookImportUnsupportedItems(group, name))
       ) +
       importContentModeHtml(
-        'wb-import-mode',
-        index,
-        pendingWorldBookImportMode(group, audit),
-        'setPendingWorldBookImportMode',
+        {
+          name: 'wb-import-mode',
+          index: index,
+          mode: pendingWorldBookImportMode(group, audit),
+          handler: 'setPendingWorldBookImportMode',
+        },
         '为分类名、条目名和触发词补充中文，结果全部准备好后才保存',
         '不调用 AI，分类名、条目名、关键词、正文、别名和其他内容保持原样'
       ) +
@@ -613,19 +615,13 @@ async function confirmWBImport() {
       activeId = before.activeCategoryId,
       total = 0,
       blank = 0,
-      unsupported = 0,
       unsupportedItems = [],
-      recognized = 0,
       aiCount = 0,
-      directCount = 0,
-      requests = 0;
+      directCount = 0;
     attempts.forEach(function (attempt) {
       var built = buildStandaloneWorldBookCategory(attempt.group, attempt.mode, categories);
       blank += built.blank;
-      unsupported += built.unsupported;
       unsupportedItems = unsupportedItems.concat(built.unsupportedItems || []);
-      recognized += built.recognized;
-      requests += Number(attempt.report && attempt.report.requests) || 0;
       if (!built.imported) return;
       categories.push(built.category);
       if (

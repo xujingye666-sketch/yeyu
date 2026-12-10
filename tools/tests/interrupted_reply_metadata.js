@@ -35,7 +35,7 @@ runStreamPage(async scenario => {
     setGenerationState('idle');
     const stored = async () => {
       await flushPendingSave();
-      const copy = (await YeyuRepository.load()).data.chats.c1.sessions[0];
+      const copy = (await YeyuRepository.readAll()).data.chats.c1.sessions[0];
       sanitizeLoadedAssistantMessages(copy);
       return copy;
     };
@@ -71,7 +71,7 @@ runStreamPage(async scenario => {
       session.msgs.push({role: 'user', content: '拦截测试', seq: session.nextMessageSeq++});
       await commitGeneratedResponse({charId: 'c1', sessionId: 's1', mode: 'new'}, '被拦截前的半截正文', {finishReason, deferMemorySummary: true});
       await flushPendingSave();
-      const copy = (await YeyuRepository.load()).data.chats.c1.sessions[0];
+      const copy = (await YeyuRepository.readAll()).data.chats.c1.sessions[0];
       sanitizeLoadedAssistantMessages(copy);
       const meta = copy.msgs[copy.msgs.length - 1].generationMeta;
       results.push([finishReason, meta && meta.providerStopReason, !!meta && generationMetaHtml(meta).includes('供应商中途拦截（' + shown + '），回复可能不完整')]);

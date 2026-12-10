@@ -13,8 +13,8 @@ body:
     id: yeyu_version
     attributes:
       label: 夜欲版本
-      description: 在侧栏底部或「关于」页查看，例如 1.1.2
-      placeholder: "例如：1.1.2（GitHub Release 下载）"
+      description: 在侧栏底部或「关于」页查看，例如 1.2.0
+      placeholder: "例如：1.2.0（GitHub Release 下载）"
     validations:
       required: true
 

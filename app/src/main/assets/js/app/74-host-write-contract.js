@@ -28,6 +28,22 @@ function hostWriteMerge(base, patch, arrayMode) {
   });
   return out;
 }
+// The record at path below root, or null; `create` first replaces every missing or non-record step with {}.
+function hostWriteRecordAt(root, path, create) {
+  var node = root;
+  path.forEach(function (key) {
+    if (create && !objectRecord(node[key])) node[key] = {};
+    node = node && node[key];
+  });
+  return objectRecord(node);
+}
+function hostWriteArrayAt(owner, key, create) {
+  if (create && !Array.isArray(owner[key])) owner[key] = [];
+  return Array.isArray(owner[key]) ? owner[key] : [];
+}
+function hostWriteMessageRole(value, fallback) {
+  return ['system', 'user', 'assistant'].includes(String(value)) ? String(value) : fallback;
+}
 function hostWriteCharacter(value, current) {
   if (!D || !Array.isArray(D.characters)) return null;
   if (value == null || value === '' || value === 'current') return current || null;
@@ -39,7 +55,7 @@ function hostWriteCharacter(value, current) {
         (String(row.id || '') === wanted ||
           String(row.id || '') + '.png' === wanted ||
           String(row.name || '') === wanted ||
-          (typeof canonicalCharacterName === 'function' && String(canonicalCharacterName(row)) === wanted))
+          String(canonicalCharacterName(row)) === wanted)
       );
     }) || null
   );
@@ -76,36 +92,26 @@ function hostWriteContainerVariables(container, create) {
   if (container.variables && create && !objectRecord(container.variables[1])) container.variables[1] = {};
   return container.variables && objectRecord(container.variables[1]);
 }
-function hostWritePresetRaw(name, create) {
-  var wanted = String(name || 'in_use');
-  if (wanted === 'in_use')
-    return objectRecord(create ? completionPresetHostWritableRaw(wanted) : activeCompletionPresetRaw());
-  var row = typeof presetNamedRow === 'function' ? presetNamedRow(wanted) : null;
-  return row && objectRecord(row.preset);
-}
 function hostWritePresetExtensions(name, create) {
-  var raw = hostWritePresetRaw(name, create);
-  if (!raw) return null;
-  if (create && !objectRecord(raw.extensions)) raw.extensions = {};
-  return objectRecord(raw.extensions);
+  var wanted = String(name || 'in_use'),
+    row = wanted === 'in_use' ? null : presetNamedRow(wanted),
+    raw =
+      wanted === 'in_use'
+        ? objectRecord(create ? completionPresetHostWritableRaw(wanted) : activeCompletionPresetRaw())
+        : row && objectRecord(row.preset);
+  return raw ? hostWriteRecordAt(raw, ['extensions'], create) : null;
 }
 
 // Message variables are an official view of the active MVU candidate. Arbitrary helper keys live
 // on that candidate too, so stat_data and helper data never diverge into parallel message stores.
 function hostWriteMessageCandidates(message, char, create) {
   if (!message) return [];
-  var choices =
-      typeof mvuCandidateTexts === 'function'
-        ? mvuCandidateTexts(message)
-        : {
-            texts: Array.isArray(message.swipes) ? message.swipes : [String(message.content || '')],
-            active: Math.max(0, Number(message.swipeId) || 0),
-          },
+  var choices = mvuCandidateTexts(message),
     envelope = objectRecord(message.yeyuMvu);
   if (!envelope && create) {
     envelope = {
-      version: typeof MVU_STATE_VERSION !== 'undefined' ? MVU_STATE_VERSION : 1,
-      schemaSignature: typeof mvuSchemaScriptSignature === 'function' ? mvuSchemaScriptSignature(char) : 'resident',
+      version: MVU_STATE_VERSION,
+      schemaSignature: mvuSchemaScriptSignature(char),
       activeIndex: choices.active,
       candidates: [],
     };
@@ -118,30 +124,29 @@ function hostWriteMessageCandidates(message, char, create) {
   }
   if (create)
     for (var index = envelope.candidates.length; index < choices.texts.length; index++)
-      envelope.candidates.push({
-        sourceHash: typeof mvuHash === 'function' ? mvuHash(choices.texts[index]) : '',
-        state: {},
-        error: '',
-        updates: 0,
-      });
+      envelope.candidates.push({ sourceHash: mvuHash(choices.texts[index]), state: {}, error: '', updates: 0 });
   return envelope.candidates;
 }
+// Message data key -> MVU candidate field; the rest of the data lives in candidate.variables.
+var HOST_WRITE_MESSAGE_DATA_FIELDS = [
+  ['stat_data', 'state'],
+  ['schema', 'schema'],
+  ['display_data', 'display'],
+  ['delta_data', 'delta'],
+];
 function cardFrontendHostMessageData(message, swipeIndex, char) {
   var candidates = hostWriteMessageCandidates(message, char, false),
     index =
-      swipeIndex == null
-        ? messageActiveSwipeIndex(message || {})
-        : Math.max(0, Math.floor(Number(swipeIndex) || 0)),
+      swipeIndex == null ? messageActiveSwipeIndex(message || {}) : Math.max(0, Math.floor(Number(swipeIndex) || 0)),
     candidate = objectRecord(candidates[index]);
   if (!candidate) return {};
   var data = objectRecord(candidate.variables) ? cloneData(candidate.variables) : {};
-  ['stat_data', 'schema', 'display_data', 'delta_data'].forEach(function (key) {
+  HOST_WRITE_MESSAGE_DATA_FIELDS.forEach(function ([key]) {
     delete data[key];
   });
-  if (objectRecord(candidate.state)) data.stat_data = cloneData(candidate.state);
-  if (objectRecord(candidate.schema)) data.schema = cloneData(candidate.schema);
-  if (objectRecord(candidate.display)) data.display_data = cloneData(candidate.display);
-  if (objectRecord(candidate.delta)) data.delta_data = cloneData(candidate.delta);
+  HOST_WRITE_MESSAGE_DATA_FIELDS.forEach(function ([key, field]) {
+    if (objectRecord(candidate[field])) data[key] = cloneData(candidate[field]);
+  });
   return data;
 }
 function hostWriteSetMessageData(message, swipeIndex, value, char) {
@@ -151,25 +156,21 @@ function hostWriteSetMessageData(message, swipeIndex, value, char) {
   var candidate = objectRecord(candidates[index]) || {},
     data = cloneData(objectRecord(value) || {});
   candidates[index] = candidate;
-  ['stat_data', 'schema', 'display_data', 'delta_data'].forEach(function (key) {
+  HOST_WRITE_MESSAGE_DATA_FIELDS.forEach(function ([key]) {
     delete data[key];
   });
   candidate.variables = data;
-  if (objectRecord(value && value.stat_data)) candidate.state = cloneData(value.stat_data);
-  else delete candidate.state;
-  if (objectRecord(value && value.schema)) candidate.schema = cloneData(value.schema);
-  else delete candidate.schema;
-  if (objectRecord(value && value.display_data)) candidate.display = cloneData(value.display_data);
-  else delete candidate.display;
-  if (objectRecord(value && value.delta_data)) candidate.delta = cloneData(value.delta_data);
-  else delete candidate.delta;
+  HOST_WRITE_MESSAGE_DATA_FIELDS.forEach(function ([key, field]) {
+    if (objectRecord(value && value[key])) candidate[field] = cloneData(value[key]);
+    else delete candidate[field];
+  });
   return candidate;
 }
 // 夜欲图片（message.images / swipeImages）在脚本视图里只读投影进该候选的 extra.media，投影项带 yeyu_image_id；
 // 写回 extra 时剔除这些项，所以原样写回或写 media: [] 都不会把投影存进 extra，也删不掉夜欲图片。
 function hostWriteImageExtraView(message, swipeIndex, extra) {
-  var entries = typeof messageCandidateImages === 'function' ? messageCandidateImages(message, swipeIndex) : [];
-  if (!entries.length || typeof storedImageMediaView !== 'function') return extra;
+  var entries = messageCandidateImages(message, swipeIndex);
+  if (!entries.length) return extra;
   extra.media = (Array.isArray(extra.media) ? extra.media : []).concat(storedImageMediaView(entries));
   return extra;
 }
@@ -192,16 +193,13 @@ function hostWriteMessageInfo(message, swipeIndex) {
     index,
     cloneData(
       objectRecord(rows[index]) ||
-        (index === messageActiveSwipeIndex(message || {}) &&
-          objectRecord(message && message.extra)) ||
+        (index === messageActiveSwipeIndex(message || {}) && objectRecord(message && message.extra)) ||
         {}
     )
   );
 }
 function hostWriteMessageRow(char, message, index, includeSwipes) {
-  var role = ['system', 'user', 'assistant'].includes(String((message && message.role) || ''))
-      ? String(message.role)
-      : 'assistant',
+  var role = hostWriteMessageRole(message && message.role, 'assistant'),
     swipes =
       Array.isArray(message && message.swipes) && message.swipes.length
         ? message.swipes.map(String)
@@ -209,44 +207,24 @@ function hostWriteMessageRow(char, message, index, includeSwipes) {
     active = Math.min(swipes.length - 1, messageActiveSwipeIndex(message || {})),
     name =
       String((message && message.name) || '') ||
-      (role === 'user'
-        ? typeof displayName === 'function'
-          ? displayName('user')
-          : 'User'
-        : role === 'system'
-          ? 'system'
-          : typeof canonicalCharacterName === 'function'
-            ? canonicalCharacterName(char)
-            : String((char && char.name) || ''));
-  var data = swipes.map(function (_, swipe) {
+      (role === 'user' ? displayName('user') : role === 'system' ? 'system' : canonicalCharacterName(char)),
+    data = swipes.map(function (_, swipe) {
       return cardFrontendHostMessageData(message, swipe, char);
     }),
     info = swipes.map(function (_, swipe) {
       return hostWriteMessageInfo(message, swipe);
-    });
+    }),
+    row = { message_id: index, name: name, role: role, is_hidden: message && message.hidden === true };
   if (includeSwipes)
-    return {
-      message_id: index,
-      name: name,
-      role: role,
-      is_hidden: message && message.hidden === true,
-      swipe_id: active,
-      swipes: swipes,
-      swipes_data: data,
-      swipes_info: info,
-    };
-  return {
-    message_id: index,
-    name: name,
-    role: role,
-    is_hidden: message && message.hidden === true,
+    return Object.assign(row, { swipe_id: active, swipes: swipes, swipes_data: data, swipes_info: info });
+  return Object.assign(row, {
     message: swipes[active],
     data: data[active] || {},
     extra: info[active] || {},
     swipe_id: active,
     swipes: swipes,
     swipes_data: data,
-  };
+  });
 }
 function hostWriteNormalizeIndex(value, length, allowEnd) {
   if (value === 'end') return length;
@@ -272,11 +250,7 @@ function hostWriteMessageIndexes(range, length) {
   if (!match) return [];
   var from = hostWriteNormalizeIndex(match[1], length, false),
     to = hostWriteNormalizeIndex(match[2], length, false);
-  if (from > to) {
-    var swap = from;
-    from = to;
-    to = swap;
-  }
+  if (from > to) [from, to] = [to, from];
   for (var at = from; at <= to; at++) values.push(at);
   return values;
 }
@@ -287,19 +261,10 @@ function hostWriteGetChatMessages(char, session, args) {
     rows = session && Array.isArray(session.msgs) ? session.msgs : [];
   if (!['all', 'system', 'assistant', 'user'].includes(role) || !['all', 'hidden', 'unhidden'].includes(hide))
     return [];
-  var range = args && args.range;
-  if (typeof replaceCharacterMacros === 'function') {
-    var state = typeof createCharacterMacroState === 'function' ? createCharacterMacroState() : {};
-    if (typeof bindCharacterMacroSession === 'function')
-      state = bindCharacterMacroSession(state, session, { commit: false });
-    state.messages = rows;
-    range = replaceCharacterMacros(
-      String(range == null ? '' : range),
-      char,
-      typeof displayName === 'function' ? displayName('user') : '用户',
-      state
-    );
-  }
+  var range = args && args.range,
+    state = bindCharacterMacroSession(createCharacterMacroState(), session, { commit: false });
+  state.messages = rows;
+  range = replaceCharacterMacros(String(range == null ? '' : range), char, displayName('user'), state);
   return hostWriteMessageIndexes(range, rows.length)
     .map(function (index) {
       return hostWriteMessageRow(char, rows[index], index, option.include_swipes === true);
@@ -314,93 +279,92 @@ function hostWriteMessageExtra(message, value) {
     extra.media = cloneData(message.extra.media);
   return extra;
 }
+// TavernHelper setChatMessages patches are compact (message/data, plus extra) or, without those, swipe
+// patches that rewrite the whole candidate table.
 function hostWriteApplyMessagePatch(message, patch, char) {
   if (hostWriteOwn(patch, 'name')) message.name = String(patch.name || '');
-  if (hostWriteOwn(patch, 'role'))
-    message.role = ['system', 'user', 'assistant'].includes(String(patch.role)) ? String(patch.role) : message.role;
+  if (hostWriteOwn(patch, 'role')) message.role = hostWriteMessageRole(patch.role, message.role);
   if (hostWriteOwn(patch, 'is_hidden')) message.hidden = patch.is_hidden === true;
-  var current = messageActiveSwipeIndex(message),
-    compact = hostWriteOwn(patch, 'message') || hostWriteOwn(patch, 'data');
-  if (hostWriteOwn(patch, 'message')) {
+  var current = messageActiveSwipeIndex(message);
+  if (!hostWriteOwn(patch, 'message') && !hostWriteOwn(patch, 'data')) {
     if (
-      String(patch.message == null ? '' : patch.message) !== messageUntranslatedContent(message) &&
-      typeof invalidateMessageImageCandidate === 'function'
+      ['swipe_id', 'swipes', 'swipes_data', 'swipes_info'].some(function (key) {
+        return hostWriteOwn(patch, key);
+      })
     )
-      invalidateMessageImageCandidate(message, current);
-    message.content = String(patch.message == null ? '' : patch.message);
+      hostWriteApplySwipePatch(message, patch, char, current);
+    return;
+  }
+  if (hostWriteOwn(patch, 'message')) {
+    var text = String(patch.message == null ? '' : patch.message);
+    if (text !== messageUntranslatedContent(message)) invalidateMessageImageCandidate(message, current);
+    message.content = text;
     if (Array.isArray(message.swipes) && current < message.swipes.length) message.swipes[current] = message.content;
   }
   if (hostWriteOwn(patch, 'data')) hostWriteSetMessageData(message, current, patch.data, char);
-  if (compact && hostWriteOwn(patch, 'extra')) {
+  if (hostWriteOwn(patch, 'extra')) {
     message.extra = hostWriteMessageExtra(message, patch.extra);
     if (!Array.isArray(message.tavernHelperSwipeInfo)) message.tavernHelperSwipeInfo = [];
     message.tavernHelperSwipeInfo[current] = cloneData(message.extra);
   }
-  var hasSwipe =
-    !compact &&
-    ['swipe_id', 'swipes', 'swipes_data', 'swipes_info'].some(function (key) {
-      return hostWriteOwn(patch, key);
-    });
-  if (hasSwipe) {
-    var explicitSwipes = Array.isArray(patch.swipes),
-      max = Math.max(
-        1,
-        explicitSwipes ? patch.swipes.length : Array.isArray(message.swipes) ? message.swipes.length : 0,
-        Array.isArray(patch.swipes_data) ? patch.swipes_data.length : 0,
-        Array.isArray(patch.swipes_info) ? patch.swipes_info.length : 0
-      ),
-      next = Math.max(
-        0,
-        Math.min(max - 1, Math.floor(Number(hostWriteOwn(patch, 'swipe_id') ? patch.swipe_id : current)) || 0)
-      );
-    // Moving the selection off a translated candidate reverts it like messageSwipeSetActive does, so the
-    // candidate left behind keeps its original and a later 恢复原文 cannot copy it onto the new one.
-    // Openings are reverted by hostWriteSyncOpeningSelection, which knows their openingIndex fallback.
-    if (next !== current && message.opening !== true) messageRevertTranslation(message);
-    messageSwipeStashActive(message);
-    var oldSwipes =
-        Array.isArray(message.swipes) && message.swipes.length
-          ? message.swipes.slice()
-          : [String(message.content || '')],
-      oldData = oldSwipes.map(function (_, i) {
-        return cardFrontendHostMessageData(message, i, char);
-      }),
-      oldInfo = oldSwipes.map(function (_, i) {
-        return hostWriteMessageInfo(message, i);
-      }),
-      swipes = [],
-      data = [],
-      info = [];
-    for (var i = 0; i < max; i++) {
-      swipes[i] = String(Array.isArray(patch.swipes) && patch.swipes[i] != null ? patch.swipes[i] : oldSwipes[i] || '');
-      data[i] = cloneData(
-        Array.isArray(patch.swipes_data) && patch.swipes_data[i] != null ? patch.swipes_data[i] : oldData[i] || {}
-      );
-      info[i] = hostWriteMessageExtra(
-        message,
-        Array.isArray(patch.swipes_info) && patch.swipes_info[i] != null ? patch.swipes_info[i] : oldInfo[i] || {}
-      );
-    }
-    current = next;
-    if (explicitSwipes && typeof resetMessageImageCandidateIdentities === 'function')
-      resetMessageImageCandidateIdentities(message);
-    message.swipes = swipes;
-    message.swipeId = current;
-    message.content = swipes[current];
-    message.tavernHelperSwipeInfo = info;
-    message.extra = cloneData(info[current]);
-    data.forEach(function (value, index) {
-      hostWriteSetMessageData(message, index, value, char);
-    });
-    if (message.yeyuMvu) {
-      message.yeyuMvu.activeIndex = current;
-      if (Array.isArray(message.yeyuMvu.candidates)) message.yeyuMvu.candidates.length = max;
-    }
-    if (Array.isArray(message.swipeGenerationMeta)) message.swipeGenerationMeta.length = max;
-    message.swipeReasoning.length = max;
-    if (Array.isArray(message.swipeImages)) message.swipeImages.length = max;
-    messageSwipeRestoreActive(message);
+}
+// Every column the patch carries replaces the candidates it names; the other slots keep the old candidate.
+function hostWriteApplySwipePatch(message, patch, char, current) {
+  var explicitSwipes = Array.isArray(patch.swipes),
+    lengthOf = function (list) {
+      return Array.isArray(list) ? list.length : 0;
+    },
+    max = Math.max(
+      1,
+      explicitSwipes ? patch.swipes.length : lengthOf(message.swipes),
+      lengthOf(patch.swipes_data),
+      lengthOf(patch.swipes_info)
+    ),
+    next = Math.max(
+      0,
+      Math.min(max - 1, Math.floor(Number(hostWriteOwn(patch, 'swipe_id') ? patch.swipe_id : current)) || 0)
+    );
+  // Moving the selection off a translated candidate reverts it like messageSwipeSetActive does, so the
+  // candidate left behind keeps its original and restoring that text cannot overwrite the new one.
+  // Openings are reverted by hostWriteSyncOpeningSelection, which knows their openingIndex fallback.
+  if (next !== current && message.opening !== true) messageRevertTranslation(message);
+  messageSwipeStashActive(message);
+  var oldSwipes =
+      Array.isArray(message.swipes) && message.swipes.length ? message.swipes.slice() : [String(message.content || '')],
+    oldData = oldSwipes.map(function (_, i) {
+      return cardFrontendHostMessageData(message, i, char);
+    }),
+    oldInfo = oldSwipes.map(function (_, i) {
+      return hostWriteMessageInfo(message, i);
+    }),
+    column = function (key, old, fallback, i) {
+      return Array.isArray(patch[key]) && patch[key][i] != null ? patch[key][i] : old[i] || fallback;
+    },
+    swipes = [],
+    data = [],
+    info = [];
+  for (var i = 0; i < max; i++) {
+    swipes[i] = String(column('swipes', oldSwipes, '', i));
+    data[i] = cloneData(column('swipes_data', oldData, {}, i));
+    info[i] = hostWriteMessageExtra(message, column('swipes_info', oldInfo, {}, i));
   }
+  if (explicitSwipes) resetMessageImageCandidateIdentities(message);
+  message.swipes = swipes;
+  message.swipeId = next;
+  message.content = swipes[next];
+  message.tavernHelperSwipeInfo = info;
+  message.extra = cloneData(info[next]);
+  data.forEach(function (value, index) {
+    hostWriteSetMessageData(message, index, value, char);
+  });
+  if (message.yeyuMvu) {
+    message.yeyuMvu.activeIndex = next;
+    if (Array.isArray(message.yeyuMvu.candidates)) message.yeyuMvu.candidates.length = max;
+  }
+  if (Array.isArray(message.swipeGenerationMeta)) message.swipeGenerationMeta.length = max;
+  message.swipeReasoning.length = max;
+  if (Array.isArray(message.swipeImages)) message.swipeImages.length = max;
+  messageSwipeRestoreActive(message);
 }
 async function hostWriteMessageTransaction(live, start, refresh, mutate, lifecycle) {
   var context = cardFrontendRequireCurrent(live),
@@ -413,31 +377,29 @@ async function hostWriteMessageTransaction(live, start, refresh, mutate, lifecyc
     rollbackMemoryAroundRewrite(char.id, session, oldRows, function () {
       mutate(char, session, mutation);
     });
-    if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts(char.id, affected, true, session.id);
+    invalidateCacheContexts(char.id, affected, true, session.id);
     await refreshMessageMutation(char, session, mutation);
-    if (typeof saveData === 'function') await saveData('sessions', refresh === 'all' ? { urgent: true } : undefined);
+    await saveData('sessions', refresh === 'all' ? { urgent: true } : undefined);
   } catch (error) {
     mutation.rollback();
-    if (typeof clearMvuSessionRuntime === 'function') clearMvuSessionRuntime(char.id, session.id);
+    clearMvuSessionRuntime(char.id, session.id);
     throw new Error('脚本消息写入失败，原对话已恢复：' + String((error && error.message) || error));
   }
-  if (typeof markStreamDraftsStaleForSession === 'function')
-    try {
-      await markStreamDraftsStaleForSession(char.id, session.id, 'base_changed');
-    } catch (error) {
-      console.warn('流式草稿失效标记失败', error);
-    }
+  try {
+    await markStreamDraftsStaleForSession(char.id, session.id, 'base_changed');
+  } catch (error) {
+    console.warn('流式草稿失效标记失败', error);
+  }
   if (getChar() !== char || getActiveSession(char.id) !== session) return;
-  if (refresh !== 'none' && typeof renderChat === 'function') {
-    if (typeof releaseCardFrontendsForMessageRender === 'function')
-      releaseCardFrontendsForMessageRender(
-        char,
-        refresh === 'all' ? 0 : affected,
-        refresh === 'all' ? null : lifecycle && lifecycle.refreshMessageIndexes
-      );
+  if (refresh !== 'none') {
+    releaseCardFrontendsForMessageRender(
+      char,
+      refresh === 'all' ? 0 : affected,
+      refresh === 'all' ? null : lifecycle && lifecycle.refreshMessageIndexes
+    );
     renderChat();
-  } else if (typeof refreshCardScriptLibraryContext === 'function') refreshCardScriptLibraryContext(char, session);
-  if (typeof updateTokensBar === 'function') updateTokensBar(char);
+  } else refreshCardScriptLibraryContext(char, session);
+  updateTokensBar(char);
   if (lifecycle && typeof lifecycle.afterRender === 'function') await lifecycle.afterRender();
 }
 function hostWriteIsOpeningCandidateHandoff(session, args) {
@@ -537,9 +499,7 @@ function hostWriteSetChatMessage(live, args) {
         ? messageActiveSwipeIndex(message)
         : Math.max(0, Math.floor(Number(option.swipe_id) || 0)),
     fields =
-      typeof (args && args.message) === 'string'
-        ? { message: args.message }
-        : objectRecord(args && args.message) || {},
+      typeof (args && args.message) === 'string' ? { message: args.message } : objectRecord(args && args.message) || {},
     refresh = String(option.refresh || 'display_and_render_current');
   return hostWriteMessageTransaction(
     live,
@@ -551,19 +511,15 @@ function hostWriteSetChatMessage(live, args) {
       messageSwipeAdoptReasoning(message);
       var translation = hostWriteOpeningTranslation(message),
         active = messageActiveSwipeIndex(message),
-        previousActive = active,
-        selectionChanged = refresh !== 'none' && swipe !== previousActive;
+        selectionChanged = refresh !== 'none' && swipe !== active;
       if (selectionChanged && message.opening !== true) messageRevertTranslation(message);
       var swipes = Array.isArray(message.swipes) ? message.swipes : [String(message.content || '')];
       while (swipes.length <= swipe) swipes.push('');
       message.swipes = swipes;
       if (hostWriteOwn(fields, 'message')) {
-        if (
-          String(fields.message == null ? '' : fields.message) !== swipes[swipe] &&
-          typeof invalidateMessageImageCandidate === 'function'
-        )
-          invalidateMessageImageCandidate(message, swipe);
-        swipes[swipe] = String(fields.message == null ? '' : fields.message);
+        var text = String(fields.message == null ? '' : fields.message);
+        if (text !== swipes[swipe]) invalidateMessageImageCandidate(message, swipe);
+        swipes[swipe] = text;
       }
       if (hostWriteOwn(fields, 'data')) hostWriteSetMessageData(message, swipe, fields.data, char);
       if (refresh !== 'none') {
@@ -599,18 +555,18 @@ function hostWriteCreateChatMessages(live, args) {
     function (char, session, mutation) {
       var created = incoming.map(function (value, offset) {
         var row = objectRecord(value) || {},
-          role = ['system', 'assistant', 'user'].includes(String(row.role)) ? String(row.role) : 'assistant',
+          role = hostWriteMessageRole(row.role, 'assistant'),
           message = {
             role: role,
             content: String(row.message == null ? '' : row.message),
             time: Date.now(),
-            seq: typeof allocateMessageSeq === 'function' ? allocateMessageSeq(session) : Date.now(),
+            seq: allocateMessageSeq(session),
             hidden: row.is_hidden === true,
           };
         if (hostWriteOwn(row, 'name')) message.name = String(row.name || '');
         if (objectRecord(row.extra)) message.extra = hostWriteWithoutImageMedia(cloneData(row.extra));
         if (objectRecord(row.data)) hostWriteSetMessageData(message, 0, row.data, char);
-        if (typeof markMessageMacroEffects === 'function') markMessageMacroEffects(char, message);
+        markMessageMacroEffects(char, message);
         createdEvents.push({ role: role, index: index + offset });
         return message;
       });
@@ -651,12 +607,11 @@ function hostWriteDeleteChatMessages(live, args) {
       })
       .sort(function (a, b) {
         return a - b;
-      }),
-    start = indexes.length ? indexes[0] : 0;
+      });
   if (!indexes.length) return Promise.resolve();
   return hostWriteMessageTransaction(
     live,
-    start,
+    indexes[0],
     String((args && args.option && args.option.refresh) || 'affected'),
     function (_, session, mutation) {
       for (var at = indexes.length - 1; at >= 0; at--) mutation.splice(session.msgs, indexes[at], 1);
@@ -690,124 +645,123 @@ function hostWriteVariableContext(live) {
   if (!char || !session) throw new Error('当前没有可编辑的角色或聊天');
   return { char: char, session: session };
 }
+function hostWriteReplaceContainerVariables(target, value) {
+  var vars = hostWriteContainerVariables(target.container, true);
+  Object.keys(vars).forEach(function (key) {
+    delete vars[key];
+  });
+  Object.assign(vars, value);
+}
+function hostWriteLatestVisibleMessageIndex(rows) {
+  for (var index = rows.length - 1; index >= 0; index--) if (rows[index] && rows[index].hidden !== true) return index;
+  return -1;
+}
+// Each scope's `target` finds the record it reads (creating it when asked), the data section that persists
+// it and whether it is shared beyond the current chat; `replace` installs a whole new value there.
+var HOST_WRITE_VARIABLE_SCOPES = {
+  global: {
+    target: (option, context, create) => ({
+      value: hostWriteRecordAt(D.settings, ['stscript', 'globalVars'], create),
+      section: 'meta',
+      shared: true,
+    }),
+    replace: (target, value) => (D.settings.stscript.globalVars = value),
+  },
+  chat: {
+    target: (option, context, create) => ({
+      value: hostWriteRecordAt(context.session, ['stscriptVars'], create),
+      section: 'sessions',
+    }),
+    replace: (target, value) => (target.session.stscriptVars = value),
+  },
+  character: {
+    target: (option, context, create) => {
+      var owner = hostWriteCharacter(option.name, context.char);
+      if (!owner) throw new Error("未找到角色 '" + String(option.name || 'current') + "'");
+      var container = hostWriteExtensionContainer(hostWriteRecordAt(owner, ['extensions'], create), create);
+      return { value: hostWriteContainerVariables(container, create), section: 'characters', container: container };
+    },
+    replace: (target, value) => hostWriteReplaceContainerVariables(target, value),
+  },
+  preset: {
+    target: (option, context, create) => {
+      var presetName = String(option.name || 'in_use'),
+        extensions = hostWritePresetExtensions(presetName, create);
+      if (!extensions) throw new Error("预设 '" + presetName + "' 不存在");
+      var container = hostWriteExtensionContainer(extensions, create);
+      return {
+        value: hostWriteContainerVariables(container, create),
+        section: 'meta',
+        shared: true,
+        presetName: presetName,
+        container: container,
+      };
+    },
+    replace: (target, value) => hostWriteReplaceContainerVariables(target, value),
+  },
+  extension: {
+    target: (option, context, create) => {
+      var id = String(option.extension_id || '');
+      if (!id) throw new Error('extension 变量缺少 extension_id');
+      return {
+        value: hostWriteRecordAt(D.settings, ['tavernHelperExtensionSettings', id], create),
+        section: 'meta',
+        shared: true,
+        extensionId: id,
+      };
+    },
+    replace: (target, value) => (D.settings.tavernHelperExtensionSettings[target.extensionId] = value),
+  },
+  message: {
+    target: (option, context) => {
+      var rows = context.session.msgs,
+        index =
+          option.message_id == null || option.message_id === 'latest'
+            ? hostWriteLatestVisibleMessageIndex(rows)
+            : hostWriteMessageTargetIndex(option.message_id, rows.length),
+        message = index == null || index < 0 ? null : rows[index];
+      if (!message) throw new Error('找不到消息 ' + String(option.message_id));
+      var swipe = option.swipe_id == null ? messageActiveSwipeIndex(message) : Math.floor(Number(option.swipe_id) || 0);
+      if (swipe < 0) swipe = (Array.isArray(message.swipes) ? message.swipes.length : 1) + swipe;
+      swipe = Math.max(0, swipe);
+      return {
+        value: cardFrontendHostMessageData(message, swipe, context.char),
+        section: 'sessions',
+        message: message,
+        swipe: swipe,
+        index: index,
+      };
+    },
+    replace: (target, value) => hostWriteSetMessageData(target.message, target.swipe, value, target.char),
+  },
+  script: {
+    target: (option, context) => {
+      var script = hostWriteFindScript(context.char, String(option.script_id || ''), String(option.script_scope || ''));
+      if (!script) return { section: '', missing: true };
+      return {
+        value: objectRecord(script.node.data),
+        section: script.section,
+        shared: script.scope !== 'character',
+        script: script,
+      };
+    },
+    replace: (target, value) => {
+      if (target.script) target.script.node.data = value;
+    },
+  },
+};
 function hostWriteVariableTarget(live, option, create) {
   option = objectRecord(option) || { type: 'chat' };
   var context = hostWriteVariableContext(live),
-    char = context.char,
-    session = context.session,
-    type = String(option.type || 'chat'),
-    owner,
-    container,
-    message,
-    index,
-    candidate;
-  if (type === 'global') {
-    if (!objectRecord(D.settings.stscript)) {
-      if (!create) return { type: type, value: {}, section: 'meta' };
-      D.settings.stscript = {};
-    }
-    if (create && !objectRecord(D.settings.stscript.globalVars)) D.settings.stscript.globalVars = {};
-    return { type: type, value: objectRecord(D.settings.stscript.globalVars) || {}, section: 'meta' };
-  }
-  if (type === 'chat') {
-    if (create && !objectRecord(session.stscriptVars)) session.stscriptVars = {};
-    return { type: type, value: objectRecord(session.stscriptVars) || {}, section: 'sessions' };
-  }
-  if (type === 'character') {
-    owner = hostWriteCharacter(option.name, char);
-    if (!owner) throw new Error("未找到角色 '" + String(option.name || 'current') + "'");
-    if (!objectRecord(owner.extensions)) {
-      if (!create) return { type: type, value: {}, section: 'characters', owner: owner };
-      owner.extensions = {};
-    }
-    container = hostWriteExtensionContainer(owner.extensions, create);
-    return {
-      type: type,
-      value: hostWriteContainerVariables(container, create) || {},
-      section: 'characters',
-      owner: owner,
-      container: container,
-    };
-  }
-  if (type === 'preset') {
-    var presetName = String(option.name || 'in_use'),
-      extensions = hostWritePresetExtensions(presetName, create);
-    if (!extensions) throw new Error("预设 '" + presetName + "' 不存在");
-    container = hostWriteExtensionContainer(extensions, create);
-    return {
-      type: type,
-      value: hostWriteContainerVariables(container, create) || {},
-      section: 'meta',
-      presetName: presetName,
-      container: container,
-    };
-  }
-  if (type === 'extension') {
-    var id = String(option.extension_id || '');
-    if (!id) throw new Error('extension 变量缺少 extension_id');
-    if (create && !objectRecord(D.settings.tavernHelperExtensionSettings))
-      D.settings.tavernHelperExtensionSettings = {};
-    if (create && !objectRecord(D.settings.tavernHelperExtensionSettings[id]))
-      D.settings.tavernHelperExtensionSettings[id] = {};
-    return {
-      type: type,
-      value:
-        objectRecord(D.settings.tavernHelperExtensionSettings && D.settings.tavernHelperExtensionSettings[id]) || {},
-      section: 'meta',
-      extensionId: id,
-    };
-  }
-  if (type === 'message') {
-    if (option.message_id == null || option.message_id === 'latest') {
-      index = -1;
-      for (var latest = session.msgs.length - 1; latest >= 0; latest--)
-        if (session.msgs[latest] && session.msgs[latest].hidden !== true) {
-          index = latest;
-          break;
-        }
-    } else index = hostWriteMessageTargetIndex(option.message_id, session.msgs.length);
-    message = index == null || index < 0 ? null : session.msgs[index];
-    if (!message) throw new Error('找不到消息 ' + String(option.message_id));
-    var swipe =
-        option.swipe_id == null
-          ? messageActiveSwipeIndex(message)
-          : Math.floor(Number(option.swipe_id) || 0),
-      swipeLength = Array.isArray(message.swipes) ? message.swipes.length : 1;
-    if (swipe < 0) swipe = swipeLength + swipe;
-    swipe = Math.max(0, swipe);
-    return {
-      type: type,
-      value: cardFrontendHostMessageData(message, swipe, char),
-      section: 'sessions',
-      message: message,
-      swipe: swipe,
-      index: index,
-    };
-  }
-  if (type === 'script') {
-    var script = hostWriteFindScript(char, String(option.script_id || ''), String(option.script_scope || ''));
-    if (!script) return { type: type, value: {}, section: '', missing: true };
-    return { type: type, value: objectRecord(script.node.data) || {}, section: script.section, script: script };
-  }
-  throw new Error('不支持的变量作用域：' + type);
-}
-function hostWriteAssignVariableTarget(target, value) {
-  value = cloneData(objectRecord(value) || {});
-  if (target.type === 'global') D.settings.stscript.globalVars = value;
-  else if (target.type === 'chat') target.session.stscriptVars = value;
-  else if (target.type === 'character' || target.type === 'preset') {
-    var vars = hostWriteContainerVariables(target.container, true);
-    Object.keys(vars).forEach(function (key) {
-      delete vars[key];
-    });
-    Object.assign(vars, value);
-  } else if (target.type === 'extension') D.settings.tavernHelperExtensionSettings[target.extensionId] = value;
-  else if (target.type === 'message') hostWriteSetMessageData(target.message, target.swipe, value, target.char);
-  else if (target.type === 'script' && target.script) target.script.node.data = value;
+    type = String(option.type || 'chat');
+  if (!hostWriteOwn(HOST_WRITE_VARIABLE_SCOPES, type)) throw new Error('不支持的变量作用域：' + type);
+  var target = HOST_WRITE_VARIABLE_SCOPES[type].target(option, context, create);
+  target.type = type;
+  target.value = target.value || {};
+  return target;
 }
 function hostWriteGetVariables(live, option) {
-  var target = hostWriteVariableTarget(live, option, false);
-  return cloneData(target.value || {});
+  return cloneData(hostWriteVariableTarget(live, option, false).value);
 }
 function hostWriteIsMvuDataReady(session) {
   var rows = Array.isArray(session && session.msgs) ? session.msgs : [];
@@ -828,43 +782,34 @@ function hostWriteReplaceVariables(live, value, option) {
   target.live = live;
   target.char = context.char;
   target.session = context.session;
-  hostWriteAssignVariableTarget(target, value);
-  if (target.type === 'message' && typeof _mvuRuntime !== 'undefined') {
+  HOST_WRITE_VARIABLE_SCOPES[target.type].replace(target, cloneData(objectRecord(value) || {}));
+  if (target.type === 'message') {
     var runtime = _mvuRuntime[String(context.char.id || '') + '|' + String(context.session.id || '')],
       candidate = hostWriteMessageCandidates(target.message, context.char, false)[target.swipe];
     if (runtime && target.index === context.session.msgs.length - 1)
       runtime.state = cloneData(objectRecord(candidate && candidate.state) || {});
-    if (typeof renderMvuRuntimeStatus === 'function') renderMvuRuntimeStatus(context.char, context.session);
+    renderMvuRuntimeStatus(context.char, context.session);
   }
-  var globalScope =
-      target.type === 'global' ||
-      target.type === 'preset' ||
-      target.type === 'extension' ||
-      (target.type === 'script' && target.script && target.script.scope !== 'character'),
-    cacheChanged =
-      typeof invalidateCacheContexts === 'function' &&
-      (globalScope
-        ? invalidateCacheContexts()
-        : invalidateCacheContexts(
-            context.char.id,
-            target.type === 'message' ? target.index : 0,
-            true,
-            context.session.id
-          )),
+  var cacheChanged = target.shared
+      ? invalidateCacheContexts()
+      : invalidateCacheContexts(
+          context.char.id,
+          target.type === 'message' ? target.index : 0,
+          true,
+          context.session.id
+        ),
     sections = target.section ? [target.section] : [];
   if (cacheChanged && !sections.includes('sessions')) sections.push('sessions');
-  if (target.type === 'preset' && typeof completionPresetSaveHostWriteDebounced === 'function') {
+  if (target.type === 'preset') {
+    // The preset itself saves through its debounced preset writer; only the cache reset saves here.
     completionPresetSaveHostWriteDebounced(target.presetName);
-    if (sections.includes('sessions') && typeof saveData === 'function')
-      Promise.resolve(saveData('sessions')).catch(function (error) {
-        cardFrontendSettingsSaveFailed(error, live);
-      });
-  } else if (sections.length && typeof saveData === 'function')
+    sections = cacheChanged ? ['sessions'] : [];
+  }
+  if (sections.length)
     Promise.resolve(saveData(sections.length === 1 ? sections[0] : sections)).catch(function (error) {
-      cardFrontendSettingsSaveFailed(error, live);
+      cardFrontendSettingsSaveFailed(error);
     });
-  if (typeof refreshCardScriptLibraryContext === 'function')
-    refreshCardScriptLibraryContext(context.char, context.session, target.type !== 'message');
+  refreshCardScriptLibraryContext(context.char, context.session, target.type !== 'message');
 }
 function hostWriteGetAllVariables(live, option) {
   var context = cardFrontendRequireCurrent(live),
@@ -915,109 +860,87 @@ function hostWriteWorldbookNames() {
     })
     .filter(Boolean);
 }
+function hostWriteRequireWorldbooks(names, message) {
+  var known = new Set(hostWriteWorldbookNames()),
+    missing = names.filter(function (name) {
+      return !known.has(name);
+    });
+  if (missing.length) throw new Error(message + missing.join('、'));
+}
+// Public lorebook setting -> [worldBookSettings() field, stored D.worldBook field]; a setting
+// worldBookSettings() does not resolve is read as a stored flag.
+var HOST_WRITE_LOREBOOK_SETTINGS = {
+  scan_depth: ['scanDepth', 'scan_depth'],
+  context_percentage: ['budgetPercent', 'budget_percent'],
+  budget_cap: ['budgetCap', 'token_budget'],
+  min_activations: ['minActivations', 'min_activations'],
+  max_depth: ['minActivationsDepthMax', 'min_activations_depth_max'],
+  max_recursion_steps: ['maxRecursionSteps', 'max_recursion_steps'],
+  insertion_strategy: ['insertionStrategy', 'insertion_strategy'],
+  include_names: ['includeNames', 'include_names'],
+  recursive: ['recursive', 'recursive'],
+  case_sensitive: ['caseSensitive', 'case_sensitive'],
+  match_whole_words: ['matchWholeWords', 'match_whole_words'],
+  use_group_scoring: ['useGroupScoring', 'use_group_scoring'],
+  overflow_alert: [null, 'overflow_alert'],
+};
 function hostWriteLorebookSettings() {
   var wb = D.worldBook || {},
-    resolved =
-      typeof worldBookSettings === 'function'
-        ? worldBookSettings()
-        : {
-            scanDepth: 20,
-            budgetPercent: 0,
-            budgetCap: 0,
-            minActivations: 0,
-            minActivationsDepthMax: 0,
-            maxRecursionSteps: 0,
-            insertionStrategy: 'character_first',
-            includeNames: true,
-            recursive: false,
-            caseSensitive: false,
-            matchWholeWords: false,
-            useGroupScoring: false,
-          };
-  return {
-    selected_global_lorebooks: (wb.globalCategoryIds || [])
-      .map(function (id) {
-        var row = hostWriteWorldbookCategories().find(function (cat) {
-          return String((cat && cat.id) || '') === String(id);
-        });
-        return row && String(row.name || '');
-      })
-      .filter(Boolean),
-    scan_depth: resolved.scanDepth,
-    context_percentage: resolved.budgetPercent,
-    budget_cap: resolved.budgetCap,
-    min_activations: resolved.minActivations,
-    max_depth: resolved.minActivationsDepthMax,
-    max_recursion_steps: resolved.maxRecursionSteps,
-    insertion_strategy: resolved.insertionStrategy,
-    include_names: resolved.includeNames,
-    recursive: resolved.recursive,
-    case_sensitive: resolved.caseSensitive,
-    match_whole_words: resolved.matchWholeWords,
-    use_group_scoring: resolved.useGroupScoring,
-    overflow_alert: wb.overflow_alert === true,
-  };
+    resolved = worldBookSettings(),
+    out = {
+      selected_global_lorebooks: (wb.globalCategoryIds || [])
+        .map(function (id) {
+          var row = hostWriteWorldbookCategories().find(function (cat) {
+            return String((cat && cat.id) || '') === String(id);
+          });
+          return row && String(row.name || '');
+        })
+        .filter(Boolean),
+    };
+  Object.keys(HOST_WRITE_LOREBOOK_SETTINGS).forEach(function (key) {
+    var field = HOST_WRITE_LOREBOOK_SETTINGS[key];
+    out[key] = field[0] ? resolved[field[0]] : wb[field[1]] === true;
+  });
+  return out;
 }
 function hostWriteSetLorebookSettings(live, value) {
   var patch = objectRecord(value) || {},
     wb = D.worldBook || {},
-    names = hostWriteWorldbookNames(),
     journal = createMutationJournal(),
+    written = Object.keys(HOST_WRITE_LOREBOOK_SETTINGS).filter(function (key) {
+      return hostWriteOwn(patch, key);
+    }),
     selectedIds = null;
   if (hostWriteOwn(patch, 'selected_global_lorebooks')) {
-    var selected = Array.isArray(patch.selected_global_lorebooks) ? patch.selected_global_lorebooks.map(String) : [],
-      missing = selected.filter(function (name) {
-        return names.indexOf(name) < 0;
-      });
-    if (missing.length) throw new Error('未找到要全局启用的世界书：' + missing.join('、'));
+    var selected = Array.isArray(patch.selected_global_lorebooks) ? patch.selected_global_lorebooks.map(String) : [];
+    hostWriteRequireWorldbooks(selected, '未找到要全局启用的世界书：');
     selectedIds = selected.map(function (name) {
       return hostWriteWorldbookCategory(name, true).id;
     });
   }
-  var map = {
-    scan_depth: 'scan_depth',
-    context_percentage: 'budget_percent',
-    budget_cap: 'token_budget',
-    min_activations: 'min_activations',
-    max_depth: 'min_activations_depth_max',
-    max_recursion_steps: 'max_recursion_steps',
-    insertion_strategy: 'insertion_strategy',
-    include_names: 'include_names',
-    recursive: 'recursive',
-    case_sensitive: 'case_sensitive',
-    match_whole_words: 'match_whole_words',
-    use_group_scoring: 'use_group_scoring',
-    overflow_alert: 'overflow_alert',
-  };
-  var fields = Object.keys(map)
-    .filter(function (key) {
-      return hostWriteOwn(patch, key);
-    })
-    .map(function (key) {
-      return map[key];
-    });
+  var fields = written.map(function (key) {
+    return HOST_WRITE_LOREBOOK_SETTINGS[key][1];
+  });
   if (selectedIds) fields.push('globalCategoryIds');
   journal.capture(wb, fields, true);
   if (selectedIds) {
     if (!Array.isArray(wb.globalCategoryIds)) wb.globalCategoryIds = [];
     journal.splice(wb.globalCategoryIds, 0, wb.globalCategoryIds.length, selectedIds);
   }
-  Object.keys(map).forEach(function (key) {
-    if (hostWriteOwn(patch, key)) wb[map[key]] = cloneData(patch[key]);
+  written.forEach(function (key) {
+    wb[HOST_WRITE_LOREBOOK_SETTINGS[key][1]] = cloneData(patch[key]);
   });
   journal.seal();
-  var sessionsChanged = typeof invalidateCacheContexts === 'function' && invalidateCacheContexts();
-  if (typeof saveData === 'function') {
-    var saveFailed = function (error) {
+  var sessionsChanged = invalidateCacheContexts(),
+    saveFailed = function (error) {
       journal.rollback();
-      if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts();
-      cardFrontendSettingsSaveFailed(error, live);
+      invalidateCacheContexts();
+      cardFrontendSettingsSaveFailed(error);
     };
-    try {
-      Promise.resolve(saveData(sessionsChanged ? ['worldbook', 'sessions'] : 'worldbook')).catch(saveFailed);
-    } catch (error) {
-      saveFailed(error);
-    }
+  try {
+    Promise.resolve(saveData(sessionsChanged ? ['worldbook', 'sessions'] : 'worldbook')).catch(saveFailed);
+  } catch (error) {
+    saveFailed(error);
   }
 }
 async function hostWriteRebindGlobalWorldbooks(names) {
@@ -1040,7 +963,7 @@ async function hostWriteRebindGlobalWorldbooks(names) {
     })
   );
   journal.seal();
-  var sessionsChanged = typeof invalidateCacheContexts === 'function' && invalidateCacheContexts();
+  var sessionsChanged = invalidateCacheContexts();
   try {
     await saveData(sessionsChanged ? ['worldbook', 'sessions'] : 'worldbook');
   } catch (error) {
@@ -1070,15 +993,11 @@ async function hostWriteSetCharLorebooks(live, value, targetChar) {
   var context = cardFrontendRequireCurrent(live),
     char = targetChar || context.char,
     patch = objectRecord(value) || {},
-    names = hostWriteWorldbookNames(),
     wanted = [];
   if (hostWriteOwn(patch, 'primary') && patch.primary) wanted.push(String(patch.primary));
   if (hostWriteOwn(patch, 'additional'))
     wanted = wanted.concat((Array.isArray(patch.additional) ? patch.additional : []).map(String));
-  var missing = wanted.filter(function (name) {
-    return names.indexOf(name) < 0;
-  });
-  if (missing.length) throw new Error('未找到要绑定的世界书：' + missing.join('、'));
+  hostWriteRequireWorldbooks(wanted, '未找到要绑定的世界书：');
   var journal = createMutationJournal();
   try {
     if (!objectRecord(char.extensions)) {
@@ -1109,7 +1028,7 @@ async function hostWriteSetCharLorebooks(live, value, targetChar) {
       });
     }
     journal.seal();
-    var sessionsChanged = typeof invalidateCacheContexts === 'function' && invalidateCacheContexts(char.id, 0, true);
+    var sessionsChanged = invalidateCacheContexts(char.id, 0, true);
     await saveData(sessionsChanged ? ['characters', 'worldbook', 'sessions'] : ['characters', 'worldbook']);
   } catch (error) {
     journal.rollback();
@@ -1131,7 +1050,7 @@ async function hostWriteSetChatLorebook(live, name) {
     session.tavernHelperChatLorebook = String(name);
   }
   journal.seal();
-  if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts(context.char.id, 0, true, session.id);
+  invalidateCacheContexts(context.char.id, 0, true, session.id);
   try {
     await saveData('sessions');
   } catch (error) {
@@ -1180,7 +1099,7 @@ async function hostWriteCreateWorldbook(name, entries, replace, option) {
   if (existing && !replace) return false;
   var journal = createMutationJournal(),
     category = existing || {
-      id: 'cat_' + (typeof uid === 'function' ? uid() : Date.now().toString(36)),
+      id: 'cat_' + uid(),
       name: wanted,
       color: '#8b5cf6',
       entries: [],
@@ -1215,7 +1134,7 @@ async function hostWriteCreateWorldbook(name, entries, replace, option) {
         journal
       );
     journal.seal();
-    var sessionsChanged = typeof invalidateCacheContexts === 'function' && invalidateCacheContexts();
+    var sessionsChanged = invalidateCacheContexts();
     await saveData(sessionsChanged ? ['worldbook', 'sessions'] : 'worldbook');
   } catch (error) {
     journal.rollback();
@@ -1250,6 +1169,8 @@ async function hostWriteRenameWorldbook(oldName, newName) {
   var duplicate = hostWriteWorldbookCategory(wanted, false);
   if (duplicate && duplicate !== category) throw new Error("世界书名称 '" + wanted + "' 已存在");
   if (wanted === String(category.name || '')) return false;
+  // Conversation lorebook bindings follow the name, so every conversation is read first.
+  await ensureAllChatBoxes();
   var journal = createMutationJournal(),
     previous = String(category.name || '');
   try {
@@ -1257,7 +1178,7 @@ async function hostWriteRenameWorldbook(oldName, newName) {
     category.name = wanted;
     hostWriteWorldbookBindings(previous, wanted, journal);
     journal.seal();
-    if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts();
+    invalidateCacheContexts();
     await saveData(['worldbook', 'characters', 'sessions', 'personas']);
   } catch (error) {
     journal.rollback();
@@ -1298,46 +1219,58 @@ async function hostWriteReplaceLorebook(name, entries) {
     throw error;
   }
 }
-function cardFrontendWorldbookToLorebook(value, index) {
-  var row = objectRecord(value) || {},
-    strategy = objectRecord(row.strategy) || {},
-    secondary = objectRecord(strategy.keys_secondary) || {},
-    position = objectRecord(row.position) || {},
-    order = Number(position.order == null ? 100 : position.order),
-    recursion = objectRecord(row.recursion) || {},
-    effect = objectRecord(row.effect) || {};
+// The worldbook position object as the lorebook position, depth and order fields; an at_depth entry
+// carries its role in the lorebook position name.
+function hostWriteLorebookPosition(value) {
+  var position = objectRecord(value) || {},
+    type = String(position.type || 'at_depth'),
+    order = Number(position.order == null ? 100 : position.order);
   return {
-    uid: Number(row.uid),
-    display_index: index,
-    comment: String(row.name || ''),
-    enabled: row.enabled !== false,
-    type: String(strategy.type || 'constant'),
-    position:
-      String(position.type || 'at_depth') === 'at_depth'
-        ? 'at_depth_as_' + String(position.role || 'system')
-        : String(position.type || 'at_depth'),
+    position: type === 'at_depth' ? 'at_depth_as_' + String(position.role || 'system') : type,
     depth: position.depth == null ? 4 : Math.max(0, Number(position.depth) || 0),
     order: Number.isFinite(order) ? order : 100,
-    probability: Number(row.probability == null ? 100 : row.probability),
-    keys: (strategy.keys || []).map(String),
-    logic: String(secondary.logic || 'and_any'),
-    filters: (secondary.keys || []).map(String),
-    scan_depth: strategy.scan_depth == null ? 'same_as_global' : strategy.scan_depth,
-    case_sensitive: row.caseSensitive == null ? 'same_as_global' : row.caseSensitive,
-    match_whole_words: row.matchWholeWords == null ? 'same_as_global' : row.matchWholeWords,
-    use_group_scoring: row.useGroupScoring == null ? 'same_as_global' : row.useGroupScoring,
-    automation_id: row.automationId || null,
-    exclude_recursion: recursion.prevent_incoming === true,
-    prevent_recursion: recursion.prevent_outgoing === true,
-    delay_until_recursion: recursion.delay_until || false,
-    content: String(row.content || ''),
-    group: String(row.group || ''),
-    group_prioritized: row.groupOverride === true,
-    group_weight: Number(row.groupWeight) || 100,
-    sticky: effect.sticky || null,
-    cooldown: effect.cooldown || null,
-    delay: effect.delay || null,
   };
+}
+// `row` is the official worldbook entry record hostWriteWorldbookStoredEntry hands in.
+function cardFrontendWorldbookToLorebook(row, index) {
+  var strategy = objectRecord(row.strategy) || {},
+    secondary = objectRecord(strategy.keys_secondary) || {},
+    recursion = objectRecord(row.recursion) || {},
+    effect = objectRecord(row.effect) || {},
+    orGlobal = function (setting) {
+      return setting == null ? 'same_as_global' : setting;
+    };
+  return Object.assign(
+    {
+      uid: Number(row.uid),
+      display_index: index,
+      comment: String(row.name || ''),
+      enabled: row.enabled !== false,
+      type: String(strategy.type || 'constant'),
+    },
+    hostWriteLorebookPosition(row.position),
+    {
+      probability: Number(row.probability == null ? 100 : row.probability),
+      keys: (strategy.keys || []).map(String),
+      logic: String(secondary.logic || 'and_any'),
+      filters: (secondary.keys || []).map(String),
+      scan_depth: orGlobal(strategy.scan_depth),
+      case_sensitive: orGlobal(row.caseSensitive),
+      match_whole_words: orGlobal(row.matchWholeWords),
+      use_group_scoring: orGlobal(row.useGroupScoring),
+      automation_id: row.automationId || null,
+      exclude_recursion: recursion.prevent_incoming === true,
+      prevent_recursion: recursion.prevent_outgoing === true,
+      delay_until_recursion: recursion.delay_until || false,
+      content: String(row.content || ''),
+      group: String(row.group || ''),
+      group_prioritized: row.groupOverride === true,
+      group_weight: Number(row.groupWeight) || 100,
+      sticky: effect.sticky || null,
+      cooldown: effect.cooldown || null,
+      delay: effect.delay || null,
+    }
+  );
 }
 function hostWriteWorldbookStoredEntry(value, existing, index) {
   var official = objectRecord(value) || {},
@@ -1372,15 +1305,17 @@ function hostWriteRenderWorldbook(option) {
   var mode = String((option && option.render) || 'debounced');
   if (mode === 'none') return;
   var render = function () {
-    if (typeof scheduleWBRenderPrewarm === 'function') scheduleWBRenderPrewarm();
-    if (typeof renderWBAll === 'function') renderWBAll();
-    if (typeof renderWBSidebar === 'function') renderWBSidebar();
-    if (typeof updateChatUI === 'function') updateChatUI();
+    scheduleWBRenderPrewarm();
+    renderWBAll();
+    renderWBSidebar();
+    updateChatUI();
   };
   if (mode === 'immediate') render();
   else setTimeout(render, 0);
 }
 async function hostWriteDeleteWorldbook(name) {
+  if (!hostWriteWorldbookCategory(name, false)) return false;
+  await ensureAllChatBoxes();
   var category = hostWriteWorldbookCategory(name, false);
   if (!category) return false;
   var journal = createMutationJournal();
@@ -1395,7 +1330,7 @@ async function hostWriteDeleteWorldbook(name) {
     if (String(D.worldBook.activeCategoryId || '') === String(category.id))
       D.worldBook.activeCategoryId = (D.worldBook.categories[0] && D.worldBook.categories[0].id) || '';
     journal.seal();
-    if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts();
+    invalidateCacheContexts();
     await saveData(['worldbook', 'characters', 'sessions', 'personas']);
   } catch (error) {
     journal.rollback();
@@ -1408,11 +1343,7 @@ async function hostWriteGetOrCreateChatLorebook(live, name) {
   var context = cardFrontendRequireCurrent(live),
     existing = hostWriteChatLorebook(context.session);
   if (existing) return existing;
-  var fallback = ('Chat Book ' + String(context.session.id || ''))
-      .replace(/[^a-z0-9 -]/gi, '_')
-      .replace(/_{2,}/g, '_')
-      .slice(0, 64),
-    wanted = hostWriteUniqueStscriptWorldbookName(name, fallback);
+  var wanted = hostWriteUniqueStscriptWorldbookName(name, 'Chat Book ' + String(context.session.id || ''));
   await hostWriteCreateWorldbook(wanted, [], false);
   await hostWriteSetChatLorebook(live, wanted);
   return wanted;
@@ -1469,14 +1400,7 @@ function hostWriteStscriptWorldbookEntry(file, uid) {
     return String(item.uid) === String(uid);
   });
   if (!row) return null;
-  return {
-    category: category,
-    row: row,
-    official:
-      typeof cardFrontendSillyTavernWorldInfoEntry === 'function'
-        ? cardFrontendSillyTavernWorldInfoEntry(row, category)
-        : cloneData(row.entry),
-  };
+  return { category: category, row: row, official: cardFrontendSillyTavernWorldInfoEntry(row, category) };
 }
 function hostWriteStscriptParseArray(value) {
   var text = String(value == null ? '' : value).trim();
@@ -1484,7 +1408,9 @@ function hostWriteStscriptParseArray(value) {
   try {
     var parsed = JSON.parse(text);
     if (Array.isArray(parsed)) return parsed.map(String);
-  } catch (_) {}
+  } catch {
+    // Not JSON: keep the fallback value.
+  }
   return text
     .split(',')
     .map(function (item) {
@@ -1492,11 +1418,23 @@ function hostWriteStscriptParseArray(value) {
     })
     .filter(Boolean);
 }
-function hostWriteStscriptBool(value) {
-  return typeof stscriptIsTrue === 'function'
-    ? stscriptIsTrue(value)
-    : ['true', 'on', 'yes', '1'].includes(String(value).trim().toLowerCase());
-}
+// How /setentryfield reads its text for each field type; a number field that does not parse stores 0.
+var HOST_WRITE_STSCRIPT_FIELD_PARSERS = {
+  array: (text) => hostWriteStscriptParseArray(text),
+  'filter-array': (text) => hostWriteStscriptParseArray(text),
+  boolean: (text) => stscriptIsTrue(text),
+  'filter-boolean': (text) => stscriptIsTrue(text),
+  disabled: (text) => !stscriptIsTrue(text),
+  number: (text) => {
+    var number = Number(text);
+    return Number.isFinite(number) ? number : 0;
+  },
+  'nullable-number': (text) => (text.trim() === '' ? null : HOST_WRITE_STSCRIPT_FIELD_PARSERS.number(text)),
+  'nullable-boolean': (text) => (text.trim() === '' ? null : stscriptIsTrue(text)),
+  position: (text) => Number(text),
+  role: (text) => Number(text),
+  string: (text) => text,
+};
 function hostWriteGetStscriptWorldbookField(file, uid, field) {
   var target = hostWriteStscriptWorldbookEntry(file, uid),
     definition = HOST_WRITE_STSCRIPT_WORLD_FIELDS[String(field || 'content')];
@@ -1522,51 +1460,18 @@ async function hostWriteSetStscriptWorldbookField(file, uid, field, value) {
   if (!target || !definition) return false;
   var entry = target.row.stored,
     journal = createMutationJournal(),
-    text = String(value == null ? '' : value),
-    next;
+    text = String(value == null ? '' : value);
   journal.capture(entry);
-  if (definition.type === 'array' || definition.type === 'filter-array') next = hostWriteStscriptParseArray(text);
-  else if (definition.type === 'boolean' || definition.type === 'filter-boolean') next = hostWriteStscriptBool(text);
-  else if (definition.type === 'disabled') next = !hostWriteStscriptBool(text);
-  else if (definition.type === 'number') next = Number(text);
-  else if (definition.type === 'nullable-number') next = text.trim() === '' ? null : Number(text);
-  else if (definition.type === 'nullable-boolean') next = text.trim() === '' ? null : hostWriteStscriptBool(text);
-  else if (definition.type === 'position') {
-    next = Number(text);
-    entry.sourcePosition = next;
-    entry.position =
-      {
-        0: 'before_char',
-        1: 'after_char',
-        2: 'an_top',
-        3: 'an_bottom',
-        4: 'at_depth',
-        5: 'em_top',
-        6: 'em_bottom',
-        7: 'outlet',
-      }[next] || 'before_char';
-  } else if (definition.type === 'role') {
-    next = Number(text);
-    entry.role = next === 1 ? 'user' : next === 2 ? 'assistant' : 'system';
-  } else next = text;
-  if (
-    (definition.type === 'number' || definition.type === 'nullable-number') &&
-    next !== null &&
-    !Number.isFinite(next)
-  )
-    next = 0;
+  var next = (HOST_WRITE_STSCRIPT_FIELD_PARSERS[definition.type] || HOST_WRITE_STSCRIPT_FIELD_PARSERS.string)(text);
   if (definition.type.indexOf('filter-') === 0) {
     if (!objectRecord(entry.characterFilter)) entry.characterFilter = { names: [], tags: [], isExclude: false };
     entry.characterFilter[definition.stored] = next;
-  } else if (definition.type === 'disabled') entry.enabled = next;
-  else if (definition.type !== 'position' && definition.type !== 'role') entry[definition.stored] = next;
+  } else if (definition.type === 'role') entry.role = next === 1 ? 'user' : next === 2 ? 'assistant' : 'system';
+  else entry[definition.stored] = next;
+  if (definition.type === 'position') entry.position = WB_POSITION_BY_INDEX[next] || 'before_char';
   if (!objectRecord(entry._raw)) entry._raw = {};
   entry._raw[String(field || 'content')] = cloneData(definition.type === 'disabled' ? !entry.enabled : next);
-  try {
-    await cardFrontendPersistLorebook(target.category, journal);
-  } catch (error) {
-    throw error;
-  }
+  await cardFrontendPersistLorebook(target.category, journal);
   return true;
 }
 async function hostWriteCreateStscriptWorldbookEntry(file, key, content) {
@@ -1604,10 +1509,18 @@ async function hostWriteCreateStscriptWorldbookEntry(file, key, content) {
   await cardFrontendPersistLorebook(category, journal);
   return String(newUid);
 }
+// An explicit name must be free; otherwise the fallback label becomes a free slug like 'Chat Book 12'.
 function hostWriteUniqueStscriptWorldbookName(proposed, fallback) {
   var explicit = proposed !== undefined && proposed !== null,
-    wanted = String(explicit ? proposed : fallback || '').trim();
-  if (!wanted) wanted = 'Lorebook_' + (typeof uid === 'function' ? uid() : Date.now().toString(36));
+    wanted = String(
+      explicit
+        ? proposed
+        : fallback
+            .replace(/[^a-z0-9 -]/gi, '_')
+            .replace(/_{2,}/g, '_')
+            .slice(0, 64)
+    ).trim();
+  if (!wanted) wanted = 'Lorebook_' + uid();
   if (explicit && hostWriteWorldbookCategory(wanted, false)) throw new Error("世界书名称 '" + wanted + "' 已存在");
   var base = wanted,
     suffix = 2;
@@ -1616,18 +1529,12 @@ function hostWriteUniqueStscriptWorldbookName(proposed, fallback) {
 }
 async function hostWriteGetOrCreatePersonaLorebook(live, name, create) {
   var context = cardFrontendRequireCurrent(live),
-    persona = typeof getActivePersona === 'function' ? getActivePersona(context.char.id) : null;
+    persona = getActivePersona(context.char.id);
   if (!persona) return '';
   var existing = String(persona.lorebook || '');
   if (existing) return existing;
   if (!create) return '';
-  var wanted = hostWriteUniqueStscriptWorldbookName(
-      name,
-      ('Persona Book ' + String(persona.name || ''))
-        .replace(/[^a-z0-9 -]/gi, '_')
-        .replace(/_{2,}/g, '_')
-        .slice(0, 64)
-    ),
+  var wanted = hostWriteUniqueStscriptWorldbookName(name, 'Persona Book ' + String(persona.name || '')),
     before = persona.lorebook;
   await hostWriteCreateWorldbook(wanted, [], false);
   persona.lorebook = wanted;
@@ -1665,13 +1572,7 @@ async function hostWriteGetOrCreateCharLorebooks(live, identifier, type, name, c
   type = lookup.type;
   if (!char) return '';
   if (create && !books.length) {
-    var wanted = hostWriteUniqueStscriptWorldbookName(
-      name,
-      ('Character Book ' + String(char.name || ''))
-        .replace(/[^a-z0-9 -]/gi, '_')
-        .replace(/_{2,}/g, '_')
-        .slice(0, 64)
-    );
+    var wanted = hostWriteUniqueStscriptWorldbookName(name, 'Character Book ' + String(char.name || ''));
     await hostWriteCreateWorldbook(wanted, [], false);
     var patch = type === 'additional' ? { additional: [wanted] } : { primary: wanted };
     await hostWriteSetCharLorebooks(live, patch, char);
@@ -1692,7 +1593,7 @@ async function hostWriteSetStscriptGlobalWorldbooks(names, state, silent) {
         return String((row && row.name) || '').toLowerCase() === lower;
       });
       if (!category) {
-        if (!silent && typeof toast === 'function') toast('未找到世界书：' + lower, 'err');
+        if (!silent) toast('未找到世界书：' + lower, 'err');
         return;
       }
       var name = String(category.name || ''),
@@ -1737,11 +1638,8 @@ async function hostWriteSetStscriptVectorValue(name, value) {
     sections.push('worldbook');
   }
   journal.seal();
-  var sessionsChanged = typeof invalidateCacheContexts === 'function' && invalidateCacheContexts();
+  var sessionsChanged = invalidateCacheContexts();
   if (sessionsChanged) sections.push('sessions');
-  sections = sections.filter(function (item, index, rows) {
-    return rows.indexOf(item) === index;
-  });
   try {
     await saveData(sections.length === 1 ? sections[0] : sections, { urgent: true });
   } catch (error) {
@@ -1758,17 +1656,15 @@ function hostWriteComparableName(value) {
 }
 function hostWriteFindStscriptRegex(name, char) {
   var wanted = hostWriteComparableName(name);
-  return (typeof effectiveRegexScriptRows === 'function' ? effectiveRegexScriptRows(char) : []).find(function (row) {
-    var normalized =
-      typeof normalizeRegexScriptRecord === 'function' ? normalizeRegexScriptRecord(row.script) : row.script;
+  return effectiveRegexScriptRows(char).find(function (row) {
+    var normalized = normalizeRegexScriptRecord(row.script);
     return hostWriteComparableName(normalized && normalized.name) === wanted;
   });
 }
 function hostWriteStscriptRegexState(name, char) {
   var row = hostWriteFindStscriptRegex(name, char);
   if (!row) return null;
-  var normalized =
-    typeof normalizeRegexScriptRecord === 'function' ? normalizeRegexScriptRecord(row.script) : row.script;
+  var normalized = normalizeRegexScriptRecord(row.script);
   return normalized && normalized.enabled !== false;
 }
 async function hostWriteToggleStscriptRegex(name, state, char) {
@@ -1778,75 +1674,67 @@ async function hostWriteToggleStscriptRegex(name, state, char) {
     journal = createMutationJournal(),
     current = hostWriteStscriptRegexState(name, char),
     enabled = state === 'toggle' ? !current : state === 'on',
-    section = row.scope === 'character' ? 'characters' : 'meta';
+    section = regexScriptSection(row.scope),
+    syncPreset = function () {
+      if (row.scope === 'preset') completionPresetSyncHostWrite('in_use');
+    };
   journal.capture(script, ['enabled', 'disabled'], true);
   if (hostWriteOwn(script, 'enabled') || !hostWriteOwn(script, 'disabled')) script.enabled = enabled;
   else script.disabled = !enabled;
   journal.seal();
   try {
-    if (row.scope === 'preset' && typeof completionPresetSyncHostWrite === 'function')
-      completionPresetSyncHostWrite('in_use');
+    syncPreset();
     var sessionsChanged =
-      typeof invalidateCacheContexts === 'function' &&
-      (row.scope === 'character' ? invalidateCacheContexts(char && char.id, 0, true) : invalidateCacheContexts());
+      row.scope === 'character' ? invalidateCacheContexts(char && char.id, 0, true) : invalidateCacheContexts();
     await saveData(sessionsChanged ? [section, 'sessions'] : section, { urgent: true });
   } catch (error) {
     journal.rollback();
-    if (row.scope === 'preset' && typeof completionPresetSyncHostWrite === 'function')
-      completionPresetSyncHostWrite('in_use');
+    syncPreset();
     throw error;
   }
-  if (typeof invalidateRegexScriptRuntimeCache === 'function') invalidateRegexScriptRuntimeCache();
-  if (typeof invalidateCardScriptDisplayCache === 'function') invalidateCardScriptDisplayCache(char);
-  if (typeof renderChat === 'function') renderChat();
-  var normalized = typeof normalizeRegexScriptRecord === 'function' ? normalizeRegexScriptRecord(script) : script;
+  hostWriteRefreshRegexDisplay(char);
+  var normalized = normalizeRegexScriptRecord(script);
   return String((normalized && normalized.name) || name);
 }
 async function hostWriteSelectStscriptRegexPreset(name) {
   var wanted = String(name == null ? '' : name).trim();
   if (!wanted) {
-    var selected = typeof regexPresetSelected === 'function' ? regexPresetSelected() : null;
+    var selected = regexPresetSelected();
     return String((selected && selected.id) || '');
   }
-  if (typeof regexPresetApply !== 'function') return '';
-  return regexPresetApply(wanted, typeof getChar === 'function' ? getChar() : null);
+  return regexPresetApply(wanted, getChar());
 }
 
 function hostWriteScriptTree(scope, char, create) {
   if (scope === 'global') {
-    var settings = objectRecord(D.settings.tavernHelperExtensionSettings);
-    if (!settings) {
-      if (!create) return { rows: [], section: 'meta' };
-      settings = D.settings.tavernHelperExtensionSettings = {};
-    }
-    if (create && !objectRecord(settings.tavern_helper)) settings.tavern_helper = {};
-    if (create && !objectRecord(settings.tavern_helper.script)) settings.tavern_helper.script = {};
-    if (create && !Array.isArray(settings.tavern_helper.script.scripts)) settings.tavern_helper.script.scripts = [];
-    return {
-      rows:
-        settings.tavern_helper && settings.tavern_helper.script && Array.isArray(settings.tavern_helper.script.scripts)
-          ? settings.tavern_helper.script.scripts
-          : [],
-      section: 'meta',
-    };
+    var script = hostWriteRecordAt(D.settings, ['tavernHelperExtensionSettings', 'tavern_helper', 'script'], create);
+    return { rows: script ? hostWriteArrayAt(script, 'scripts', create) : [], section: 'meta' };
   }
-  if (scope === 'preset') {
-    var extensions = hostWritePresetExtensions('in_use', create),
-      presetScripts =
-        extensions && typeof cardScriptTavernHelperContainer === 'function'
-          ? cardScriptTavernHelperContainer(extensions, create)
-          : null;
-    return { rows: (presetScripts && presetScripts.rows) || [], section: 'meta', presetName: 'in_use' };
-  }
-  if (scope === 'character') {
-    if (create && !objectRecord(char.extensions)) char.extensions = {};
-    var charScripts =
-      typeof cardScriptTavernHelperContainer === 'function'
-        ? cardScriptTavernHelperContainer(char.extensions, create)
-        : null;
-    return { rows: (charScripts && charScripts.rows) || [], section: 'characters' };
-  }
-  throw new Error('脚本树作用域无效：' + scope);
+  if (scope !== 'preset' && scope !== 'character') throw new Error('脚本树作用域无效：' + scope);
+  if (scope === 'character' && create && !objectRecord(char.extensions)) char.extensions = {};
+  var container = cardScriptTavernHelperContainer(
+    scope === 'preset' ? hostWritePresetExtensions('in_use', create) : char.extensions,
+    create
+  );
+  return { rows: (container && container.rows) || [], section: scope === 'preset' ? 'meta' : 'characters' };
+}
+// Visit scripts in global, preset, character order, with the index within each flattened tree.
+function hostWriteForEachScriptRecord(char, scope, visit) {
+  ['global', 'preset', 'character'].forEach(function (type) {
+    if (scope && scope !== type) return;
+    var tree = hostWriteScriptTree(type, char, false);
+    hostWriteFlattenScripts(tree.rows, type, tree.section, []).forEach(function (record, index) {
+      visit(record, index, type);
+    });
+  });
+}
+function hostWriteScriptButtonRows(buttons) {
+  return (Array.isArray(buttons) ? buttons : []).map(function (item) {
+    var copy = objectRecord(item) ? cloneData(item) : { name: String(item || '') };
+    copy.name = String(copy.name || '');
+    copy.visible = copy.visible !== false;
+    return copy;
+  });
 }
 function hostWriteNormalizeScriptNode(value) {
   var outer = objectRecord(value) || {},
@@ -1855,7 +1743,7 @@ function hostWriteNormalizeScriptNode(value) {
     type = String(row.type || 'script') === 'folder' ? 'folder' : 'script',
     result = cloneData(row);
   result.type = type;
-  result.id = String(result.id || (typeof uid === 'function' ? uid() : Date.now().toString(36)));
+  result.id = String(result.id || uid());
   result.name = String(result.name || '');
   result.enabled = result.enabled === true;
   if (type === 'folder')
@@ -1865,15 +1753,7 @@ function hostWriteNormalizeScriptNode(value) {
     result.info = String(result.info || '');
     result.data = objectRecord(result.data) ? result.data : {};
     var button = objectRecord(result.button) || {};
-    result.button = {
-      enabled: button.enabled !== false,
-      buttons: (Array.isArray(button.buttons) ? button.buttons : []).map(function (item) {
-        var copy = objectRecord(item) ? cloneData(item) : { name: String(item || '') };
-        copy.name = String(copy.name || '');
-        copy.visible = copy.visible !== false;
-        return copy;
-      }),
-    };
+    result.button = { enabled: button.enabled !== false, buttons: hostWriteScriptButtonRows(button.buttons) };
     result.export_with = objectRecord(result.export_with) ? result.export_with : { data: true, button: true };
   }
   if (!wrapped) return result;
@@ -1883,39 +1763,31 @@ function hostWriteNormalizeScriptNode(value) {
 }
 function hostWriteFindScript(char, id, scope) {
   var matches = [];
-  ['global', 'preset', 'character'].forEach(function (type) {
-    if (scope && scope !== type) return;
-    var tree = hostWriteScriptTree(type, char, false);
-    hostWriteFlattenScripts(tree.rows, type, tree.section, matches);
-  });
-  matches = matches.filter(function (row) {
-    return String((row.node && row.node.id) || '') === String(id || '');
+  hostWriteForEachScriptRecord(char, scope, function (row) {
+    if (String((row.node && row.node.id) || '') === String(id || '')) matches.push(row);
   });
   if (matches.length > 1) throw new Error("脚本 id '" + String(id || '') + "' 不唯一");
   return matches[0] || null;
 }
 function cardFrontendAllScriptRows(char) {
   var rows = [];
-  ['global', 'preset', 'character'].forEach(function (scope) {
-    var tree = hostWriteScriptTree(scope, char, false);
-    hostWriteFlattenScripts(tree.rows, scope, tree.section, []).forEach(function (record, index) {
-      var normalized = hostWriteNormalizeScriptNode(record.node),
-        node = hostWriteScriptPayload(normalized);
-      if (!node || node.type !== 'script') return;
-      rows.push({
-        id: node.id,
-        name: node.name,
-        type: 'script',
-        enabled: node.enabled === true,
-        content: node.content,
-        data: cloneData(node.data),
-        button: cloneData(node.button),
-        info: node.info,
-        scope: scope,
-        source: scope + '.tavern_helper.scripts',
-        index: index,
-        raw: cloneData(record.stored),
-      });
+  hostWriteForEachScriptRecord(char, '', function (record, index, scope) {
+    var normalized = hostWriteNormalizeScriptNode(record.node),
+      node = hostWriteScriptPayload(normalized);
+    if (!node || node.type !== 'script') return;
+    rows.push({
+      id: node.id,
+      name: node.name,
+      type: 'script',
+      enabled: node.enabled === true,
+      content: node.content,
+      data: cloneData(node.data),
+      button: cloneData(node.button),
+      info: node.info,
+      scope: scope,
+      source: scope + '.tavern_helper.scripts',
+      index: index,
+      raw: cloneData(record.stored),
     });
   });
   return rows;
@@ -1940,48 +1812,56 @@ function hostWriteReplaceScriptRows(rows, entries, journal) {
   );
 }
 function hostWriteSaveScript(live, section, scope, journal) {
+  var syncPreset = function () {
+      if (scope === 'preset') completionPresetSyncHostWrite('in_use');
+    },
+    char;
   journal.seal();
-  if (scope === 'preset' && typeof completionPresetSyncHostWrite === 'function')
-    completionPresetSyncHostWrite('in_use');
-  var char = cardFrontendCharacter(live);
-  if (section && typeof saveData === 'function')
+  syncPreset();
+  char = cardFrontendCharacter(live);
+  if (section)
     Promise.resolve()
       .then(function () {
         return saveData(section);
       })
       .catch(function (error) {
         journal.rollback();
-        if (scope === 'preset' && typeof completionPresetSyncHostWrite === 'function')
-          completionPresetSyncHostWrite('in_use');
-        if (char && typeof invalidateCardScriptStack === 'function') invalidateCardScriptStack(char);
-        if (char && typeof syncCardScriptLibrary === 'function') syncCardScriptLibrary(char);
-        cardFrontendSettingsSaveFailed(error, live);
+        syncPreset();
+        if (char) {
+          invalidateCardScriptStack(char);
+          syncCardScriptLibrary(char);
+        }
+        cardFrontendSettingsSaveFailed(error);
       });
-  if (char && typeof invalidateCardScriptStack === 'function') invalidateCardScriptStack(char);
+  if (char) invalidateCardScriptStack(char);
 }
-function hostWriteScriptButtons(live, args, replaceInfo) {
-  var char = cardFrontendRequireCurrent(live).char,
-    script = hostWriteFindScript(char, String((args && args.scriptId) || ''), String((args && args.scope) || ''));
-  if (!script) return replaceInfo ? '' : [];
-  var journal = createMutationJournal();
-  if (replaceInfo) {
-    if (hostWriteOwn(args, 'value')) {
-      journal.capture(script.node, ['info'], true);
-      script.node.info = String(args.value || '');
-      hostWriteSaveScript(live, script.section, script.scope, journal);
-    }
-    return String(script.node.info || '');
+function hostWriteCallScript(live, args) {
+  return hostWriteFindScript(
+    cardFrontendRequireCurrent(live).char,
+    String((args && args.scriptId) || ''),
+    String((args && args.scope) || '')
+  );
+}
+function hostWriteScriptInfo(live, args) {
+  var script = hostWriteCallScript(live, args);
+  if (!script) return '';
+  if (hostWriteOwn(args, 'value')) {
+    var journal = createMutationJournal();
+    journal.capture(script.node, ['info'], true);
+    script.node.info = String(args.value || '');
+    hostWriteSaveScript(live, script.section, script.scope, journal);
   }
+  return String(script.node.info || '');
+}
+function hostWriteScriptButtons(live, args) {
+  var script = hostWriteCallScript(live, args);
+  if (!script) return [];
   if (hostWriteOwn(args, 'buttons')) {
+    var journal = createMutationJournal();
     journal.capture(script.node, ['button'], true);
     var button = objectRecord(script.node.button) || { enabled: true };
     journal.capture(button, ['buttons'], true);
-    button.buttons = (Array.isArray(args.buttons) ? args.buttons : []).map(function (row) {
-      var copy = objectRecord(row) ? cloneData(row) : { name: String(row || '') };
-      copy.name = String(copy.name || '');
-      copy.visible = copy.visible !== false;
-      return copy;
-    });
+    button.buttons = hostWriteScriptButtonRows(args.buttons);
     script.node.button = button;
     hostWriteSaveScript(live, script.section, script.scope, journal);
   }
@@ -1991,24 +1871,21 @@ function hostWriteScriptButtons(live, args, replaceInfo) {
 }
 function hostWriteAllEnabledButtons(char) {
   var out = {};
-  ['global', 'preset', 'character'].forEach(function (scope) {
-    var tree = hostWriteScriptTree(scope, char, false);
-    hostWriteFlattenScripts(tree.rows, scope, tree.section, []).forEach(function (record) {
-      var node = record.node,
-        buttons = objectRecord(node.button);
-      if (node.enabled !== true || !buttons || buttons.enabled === false) return;
-      var rows = (buttons.buttons || [])
-        .filter(function (button) {
-          return button && button.visible !== false;
-        })
-        .map(function (button) {
-          return {
-            button_id: String(node.id || '') + '_' + hostWriteStringHash(String(button.name || '')),
-            button_name: String(button.name || ''),
-          };
-        });
-      if (rows.length) out[String(node.id || '')] = rows;
-    });
+  hostWriteForEachScriptRecord(char, '', function (record) {
+    var node = record.node,
+      buttons = objectRecord(node.button);
+    if (node.enabled !== true || !buttons || buttons.enabled === false) return;
+    var rows = (buttons.buttons || [])
+      .filter(function (button) {
+        return button && button.visible !== false;
+      })
+      .map(function (button) {
+        return {
+          button_id: String(node.id || '') + '_' + hostWriteStringHash(String(button.name || '')),
+          button_name: String(button.name || ''),
+        };
+      });
+    if (rows.length) out[String(node.id || '')] = rows;
   });
   return out;
 }
@@ -2016,45 +1893,27 @@ function hostWriteAllEnabledButtons(char) {
 function hostWriteRegexRaw(option, char, create) {
   option = objectRecord(option) || {};
   var type = String(option.type || '');
-  if (!type) {
-    return null;
-  }
-  if (type === 'global') {
-    if (create && !Array.isArray(D.settings.regexScripts)) D.settings.regexScripts = [];
-    return {
-      rows: Array.isArray(D.settings.regexScripts) ? D.settings.regexScripts : [],
-      section: 'meta',
-      type: type,
-      viewer: char,
-    };
-  }
+  if (!type) return null;
+  if (type === 'global')
+    return { rows: hostWriteArrayAt(D.settings, 'regexScripts', create), section: 'meta', type: type, viewer: char };
   if (type === 'character') {
     var owner = hostWriteCharacter(option.name, char);
     if (!owner) throw new Error("未能找到角色 '" + String(option.name || 'current') + "'");
-    if (create && !Array.isArray(owner.regexScripts)) owner.regexScripts = [];
-    return {
-      rows: Array.isArray(owner.regexScripts) ? owner.regexScripts : [],
-      section: 'characters',
-      type: type,
-      owner: owner,
-    };
+    return { rows: hostWriteArrayAt(owner, 'regexScripts', create), section: 'characters', type: type, owner: owner };
   }
-  if (type === 'preset') {
-    var name = String(option.name || 'in_use'),
-      extensions = hostWritePresetExtensions(name, create);
-    if (!extensions) {
-      if (create) throw new Error("预设 '" + name + "' 不存在");
-      return { missing: true, rows: [], section: '', type: type };
-    }
-    if (create && !Array.isArray(extensions.regex_scripts)) extensions.regex_scripts = [];
-    return {
-      rows: Array.isArray(extensions.regex_scripts) ? extensions.regex_scripts : [],
-      section: 'meta',
-      type: type,
-      extensions: extensions,
-    };
+  if (type !== 'preset') throw new Error('Regex 作用域无效：' + type);
+  var name = String(option.name || 'in_use'),
+    extensions = hostWritePresetExtensions(name, create);
+  if (!extensions) {
+    if (create) throw new Error("预设 '" + name + "' 不存在");
+    return { missing: true, rows: [], section: '', type: type };
   }
-  throw new Error('Regex 作用域无效：' + type);
+  return {
+    rows: hostWriteArrayAt(extensions, 'regex_scripts', create),
+    section: 'meta',
+    type: type,
+    extensions: extensions,
+  };
 }
 // Deliberate deviation chosen by the user: a card sees the user's global rows plus the rows its
 // own character's scripts wrote, and what it writes to the global table belongs to that character.
@@ -2067,60 +1926,37 @@ function hostWriteRegexVisibleRows(store) {
 function hostWriteRegexStoredRaw(value) {
   var row = objectRecord(value) || {},
     normalized = hostWriteOwn(row, 'raw') && hostWriteOwn(row, 'targetUser') && hostWriteOwn(row, 'applyDisplay');
-  return normalized && typeof exportRegexScriptRecord === 'function' ? exportRegexScriptRecord(row) : cloneData(row);
+  return normalized ? exportRegexScriptRecord(row) : cloneData(row);
 }
 function hostWriteRegexOfficial(raw) {
   var exported = hostWriteRegexStoredRaw(raw),
-    official;
-  if (typeof presetRegexToHelper === 'function') official = presetRegexToHelper(exported);
-  else {
-    var normalized = typeof normalizeRegexScriptRecord === 'function' ? normalizeRegexScriptRecord(raw) : raw;
-    official = {
-      id: String(normalized.id || ''),
-      script_name: String(normalized.name || ''),
-      enabled: normalized.enabled !== false,
-      find_regex: String(normalized.findRegex || ''),
-      trim_strings: cloneData(normalized.trimStrings || []),
-      replace_string: String(normalized.replaceString || ''),
-      source: {
-        user_input: normalized.targetUser === true,
-        ai_output: normalized.targetAssistant === true,
-        slash_command: false,
-        world_info: normalized.targetWorldBook === true,
-        reasoning: false,
-      },
-      destination: { display: normalized.applyDisplay === true, prompt: normalized.applySend === true },
-      run_on_edit: normalized.runOnEdit === true,
-      min_depth: normalized.minDepth == null ? null : normalized.minDepth,
-      max_depth: normalized.maxDepth == null ? null : normalized.maxDepth,
+    official = presetRegexToHelper(exported),
+    rawKnown = {
+      id: 1,
+      scriptName: 1,
+      disabled: 1,
+      runOnEdit: 1,
+      findRegex: 1,
+      trimStrings: 1,
+      replaceString: 1,
+      placement: 1,
+      substituteRegex: 1,
+      minDepth: 1,
+      maxDepth: 1,
+      markdownOnly: 1,
+      promptOnly: 1,
+      name: 1,
+      find: 1,
+      replacement: 1,
+      targetUser: 1,
+      targetAssistant: 1,
+      targetWorldBook: 1,
+      applyDisplay: 1,
+      applySend: 1,
+      enabled: 1,
+      imported: 1,
+      raw: 1,
     };
-  }
-  var rawKnown = {
-    id: 1,
-    scriptName: 1,
-    disabled: 1,
-    runOnEdit: 1,
-    findRegex: 1,
-    trimStrings: 1,
-    replaceString: 1,
-    placement: 1,
-    substituteRegex: 1,
-    minDepth: 1,
-    maxDepth: 1,
-    markdownOnly: 1,
-    promptOnly: 1,
-    name: 1,
-    find: 1,
-    replacement: 1,
-    targetUser: 1,
-    targetAssistant: 1,
-    targetWorldBook: 1,
-    applyDisplay: 1,
-    applySend: 1,
-    enabled: 1,
-    imported: 1,
-    raw: 1,
-  };
   Object.keys(objectRecord(exported) || {}).forEach(function (key) {
     if (!rawKnown[key] && hostWriteSafeKey(key)) official[key] = cloneData(exported[key]);
   });
@@ -2136,18 +1972,14 @@ function hostWriteGetRegexes(live, option) {
     scope = String(legacy.scope || 'all'),
     state = String(legacy.enable_state || 'all'),
     rows = [];
-  if (scope === 'all' || scope === 'global')
-    rows = rows.concat(
-      hostWriteRegexVisibleRows(hostWriteRegexRaw({ type: 'global' }, char, false)).map(function (row) {
-        return Object.assign(hostWriteRegexOfficial(row), { scope: 'global' });
-      })
-    );
-  if (scope === 'all' || scope === 'character')
-    rows = rows.concat(
-      hostWriteRegexRaw({ type: 'character' }, char, false).rows.map(function (row) {
-        return Object.assign(hostWriteRegexOfficial(row), { scope: 'character' });
-      })
-    );
+  ['global', 'character'].forEach(function (type) {
+    if (scope === 'all' || scope === type)
+      rows = rows.concat(
+        hostWriteRegexVisibleRows(hostWriteRegexRaw({ type: type }, char, false)).map(function (row) {
+          return Object.assign(hostWriteRegexOfficial(row), { scope: type });
+        })
+      );
+  });
   if (!['all', 'global', 'character'].includes(scope) || !['all', 'enabled', 'disabled'].includes(state))
     throw new Error('Regex 旧式筛选参数无效');
   return state === 'all'
@@ -2161,8 +1993,8 @@ function hostWriteRegexPlacement(source) {
 }
 function hostWriteRegexSourceAllows(source, placement) {
   var raw = hostWriteRegexStoredRaw(source),
-    values = typeof regexScriptPlacementValues === 'function' ? regexScriptPlacementValues(raw && raw.placement) : [],
-    normalized = typeof normalizeRegexScriptRecord === 'function' ? normalizeRegexScriptRecord(source) : source;
+    values = regexScriptPlacementValues(raw && raw.placement),
+    normalized = normalizeRegexScriptRecord(source);
   if (values.length) return values.includes(placement);
   if (placement === 1) return normalized.targetUser === true;
   if (placement === 2) return normalized.targetAssistant === true;
@@ -2170,32 +2002,26 @@ function hostWriteRegexSourceAllows(source, placement) {
   return false;
 }
 function hostWriteRegexDestinationAllows(source, destination) {
-  var markdown =
-      typeof regexScriptOfficialPhaseFlag === 'function'
-        ? regexScriptOfficialPhaseFlag(source, 'markdownOnly')
-        : source && source.markdownOnly === true,
-    prompt =
-      typeof regexScriptOfficialPhaseFlag === 'function'
-        ? regexScriptOfficialPhaseFlag(source, 'promptOnly')
-        : source && source.promptOnly === true;
+  var markdown = regexScriptOfficialPhaseFlag(source, 'markdownOnly'),
+    prompt = regexScriptOfficialPhaseFlag(source, 'promptOnly');
   if (destination === 'display') return markdown;
   if (destination === 'prompt') return prompt;
   return !markdown && !prompt;
 }
 function hostWriteRegexMacroState(char, session, depth) {
-  var state =
-    typeof bindCharacterMacroSession === 'function'
-      ? bindCharacterMacroSession(createCharacterMacroState(), session, { commit: false })
-      : createCharacterMacroState();
+  var state = bindCharacterMacroSession(createCharacterMacroState(), session, { commit: false });
   state.messages = session && Array.isArray(session.msgs) ? session.msgs : [];
   state.messageId =
     typeof depth === 'number' ? Math.max(0, state.messages.length - depth - 1) : Math.max(0, state.messages.length - 1);
   state.lastMessageId = state.messageId;
-  state.input = typeof $ === 'function' && $('user-input') ? $('user-input').value : '';
+  state.input = $('user-input') ? $('user-input').value : '';
   return state;
 }
-function hostWriteRegexReplaceSync(text, source, char, currentState, overrideState, overrideChar) {
-  var plan = regexScriptPlan(source),
+// `macros` holds the context's character and macro state and the character_name override's pair; the
+// override expands the capture-group trims, the context expands the replacement.
+function hostWriteRegexReplaceSync(text, source, macros) {
+  var char = macros.char,
+    plan = regexScriptPlan(source),
     script = plan.script,
     find = script.substituteRegex ? regexScriptFindSource(script, char) : script.findRegex,
     safety = regexScriptSafety(find);
@@ -2213,11 +2039,16 @@ function hostWriteRegexReplaceSync(text, source, char, currentState, overrideSta
               : undefined;
           if (value == null || value === '') return '';
           var trims = (script.trimStrings || []).map(function (trim) {
-            return replaceCharacterMacros(String(trim), overrideChar, regexScriptUserName(char), overrideState);
+            return replaceCharacterMacros(
+              String(trim),
+              macros.overrideChar,
+              regexScriptUserName(char),
+              macros.overrideState
+            );
           });
           return regexScriptFilterGroup(value, trims);
         });
-    return replaceCharacterMacros(replacement, char, regexScriptUserName(char), currentState);
+    return replaceCharacterMacros(replacement, char, regexScriptUserName(char), macros.state);
   });
 }
 function formatRegexedStringForContext(char, session, args) {
@@ -2227,12 +2058,12 @@ function formatRegexedStringForContext(char, session, args) {
     option = objectRecord(args && args.option) || {},
     placement = hostWriteRegexPlacement(source),
     depth = typeof option.depth === 'number' && Number.isFinite(option.depth) ? option.depth : undefined,
-    currentState = hostWriteRegexMacroState(char, session, depth),
-    overrideName = option.character_name == null ? '' : String(option.character_name),
-    overrideChar = overrideName
-      ? Object.assign({}, char, { name: overrideName, nickname: overrideName, localizedName: overrideName })
-      : char,
-    overrideState = hostWriteRegexMacroState(overrideChar, session, depth);
+    macros = { char: char, state: hostWriteRegexMacroState(char, session, depth) },
+    overrideName = option.character_name == null ? '' : String(option.character_name);
+  macros.overrideChar = overrideName
+    ? Object.assign({}, char, { name: overrideName, nickname: overrideName, localizedName: overrideName })
+    : char;
+  macros.overrideState = hostWriteRegexMacroState(macros.overrideChar, session, depth);
   if (placement !== undefined)
     effectiveRegexScriptRows(char).forEach(function (row) {
       if (row.scope === 'character' && !cardRegexesEnabled(char)) return;
@@ -2243,9 +2074,9 @@ function formatRegexedStringForContext(char, session, args) {
         return;
       var script = normalizeRegexScriptRecord(row.script);
       if (!regexScriptDepthAllows(script, depth)) return;
-      text = hostWriteRegexReplaceSync(text, row.script, char, currentState, overrideState, overrideChar);
+      text = hostWriteRegexReplaceSync(text, row.script, macros);
     });
-  text = replaceCharacterMacros(text, overrideChar, regexScriptUserName(char), overrideState);
+  text = replaceCharacterMacros(text, macros.overrideChar, regexScriptUserName(char), macros.overrideState);
   var role = {
       user_input: 'user',
       ai_output: 'assistant',
@@ -2255,11 +2086,7 @@ function formatRegexedStringForContext(char, session, args) {
     }[source],
     messageId =
       depth === undefined ? undefined : (session && Array.isArray(session.msgs) ? session.msgs.length : 0) - depth - 1;
-  return String(
-    typeof cardFrontendApplyMacroLikes === 'function'
-      ? cardFrontendApplyMacroLikes(text, { role: role, message_id: messageId })
-      : text
-  );
+  return String(cardFrontendApplyMacroLikes(text, { role: role, message_id: messageId }));
 }
 function hostWriteFormatRegexedString(live, args) {
   var context = cardFrontendRequireCurrent(live);
@@ -2272,19 +2099,16 @@ async function hostWriteReplaceRegexes(live, regexes, option, transaction) {
   if (!option || !option.type) {
     var scope = String((option && option.scope) || 'all');
     if (!['all', 'global', 'character'].includes(scope)) throw new Error('Regex 旧式替换作用域无效：' + scope);
-    var globals =
-        scope === 'global'
-          ? rows
-          : rows.filter(function (row) {
-              return String((row && row.scope) || '') === 'global';
-            }),
-      characters =
-        scope === 'character'
-          ? rows
-          : rows.filter(function (row) {
-              return String((row && row.scope) || '') !== 'global';
-            });
-    var combined = { journal: createMutationJournal(), stores: [] };
+    // 'all' sorts the rows by their own scope: global rows to the global table, the rest to the character.
+    var scoped = function (type) {
+        if (scope === type) return rows;
+        return rows.filter(function (row) {
+          return (String((row && row.scope) || '') === 'global') === (type === 'global');
+        });
+      },
+      globals = scoped('global'),
+      characters = scoped('character'),
+      combined = { journal: createMutationJournal(), stores: [] };
     try {
       if (scope === 'all' || scope === 'global')
         await hostWriteReplaceRegexes(live, globals, { type: 'global' }, combined);
@@ -2311,7 +2135,7 @@ async function hostWriteReplaceRegexes(live, regexes, option, transaction) {
     if (!String(copy.script_name || '')) copy.script_name = '未命名-' + String(copy.id || '');
     var existing = existingById[String(copy.id || '')],
       base = existing ? hostWriteRegexStoredRaw(existing) : {},
-      raw = typeof presetRegexToRaw === 'function' ? presetRegexToRaw(copy) : copy,
+      raw = presetRegexToRaw(copy),
       known = {
         id: 1,
         script_name: 1,
@@ -2363,10 +2187,14 @@ async function hostWriteReplaceRegexes(live, regexes, option, transaction) {
   if (!transaction) await hostWritePersistRegexes(char, pending);
 }
 function hostWriteSyncRegexPresets(pending) {
-  if (typeof completionPresetSyncHostWrite !== 'function') return;
   pending.stores.forEach(function (entry) {
     if (entry.store.type === 'preset') completionPresetSyncHostWrite(entry.name);
   });
+}
+function hostWriteRefreshRegexDisplay(char) {
+  invalidateRegexScriptRuntimeCache();
+  invalidateCardScriptDisplayCache(char);
+  renderChat();
 }
 async function hostWritePersistRegexes(char, pending) {
   hostWriteSyncRegexPresets(pending);
@@ -2375,10 +2203,9 @@ async function hostWritePersistRegexes(char, pending) {
     var store = entry.store;
     sections.add(store.section);
     if (
-      typeof invalidateCacheContexts === 'function' &&
-      (store.type === 'character'
+      store.type === 'character'
         ? invalidateCacheContexts(store.owner && store.owner.id, 0, true)
-        : invalidateCacheContexts())
+        : invalidateCacheContexts()
     )
       sections.add('sessions');
   });
@@ -2389,153 +2216,128 @@ async function hostWritePersistRegexes(char, pending) {
     hostWriteSyncRegexPresets(pending);
     throw error;
   }
-  if (typeof invalidateRegexScriptRuntimeCache === 'function') invalidateRegexScriptRuntimeCache();
-  if (typeof invalidateCardScriptDisplayCache === 'function') invalidateCardScriptDisplayCache(char);
-  if (typeof renderChat === 'function') renderChat();
+  hostWriteRefreshRegexDisplay(char);
+}
+function hostWriteReplaceScriptTrees(live, args, char) {
+  var scope = String((args && args.option && args.option.type) || ''),
+    journal = createMutationJournal();
+  if (scope === 'preset') completionPresetCaptureDefaultExtensions(journal);
+  var tree = hostWriteScriptTree(scope, char, true);
+  hostWriteReplaceScriptRows(
+    tree.rows,
+    (Array.isArray(args && args.trees) ? args.trees : []).map(hostWriteNormalizeScriptNode),
+    journal
+  );
+  hostWriteSaveScript(live, tree.section, scope, journal);
+  Promise.resolve().then(function () {
+    syncCardScriptLibrary(char);
+  });
+}
+function hostWriteBookRows(name) {
+  return cardFrontendWorldbookRows(hostWriteWorldbookCategory(name, true));
 }
 
+// Calls answered before the current-chat check, in the order they claim names.
+var HOST_WRITE_FACADE_CALLS = {
+  facadeSetPrompt: (live, args) => hostFacadeSetPrompt(live, args.args),
+  facadeVariable: (live, args) => hostFacadeVariable(live, args),
+  facadeUpdateMetadata: (live, args) => hostFacadeUpdateMetadata(live, args.value, args.reset),
+  facadeValue: (live, args) => hostFacadeValue(live, args.key),
+  facadeAction: (live, args) => hostFacadeAction(live, args.name, args.args),
+  mvuCall: (live, args) => hostMvuCall(live, args.name, args.args),
+};
+// TavernHelper calls on the current chat; the lorebook names are TavernHelper's older aliases.
+var HOST_WRITE_CALLS = {
+  getChatMessages: (live, args, context) => hostWriteGetChatMessages(context.char, context.session, args),
+  isMvuDataReady: (live, args, context) => hostWriteIsMvuDataReady(context.session),
+  setChatMessages: (live, args) => hostWriteSetChatMessages(live, args),
+  setChatMessage: (live, args) => hostWriteSetChatMessage(live, args),
+  createChatMessages: (live, args) => hostWriteCreateChatMessages(live, args),
+  deleteChatMessages: (live, args) => hostWriteDeleteChatMessages(live, args),
+  rotateChatMessages: (live, args) => hostWriteRotateChatMessages(live, args),
+  getVariables: (live, args) => hostWriteGetVariables(live, args && args.option),
+  getAllVariables: (live, args) => hostWriteGetAllVariables(live, (args && args.option) || {}),
+  replaceVariables: (live, args) => hostWriteReplaceVariables(live, args && args.value, args && args.option),
+  getLorebookSettings: () => hostWriteLorebookSettings(),
+  setLorebookSettings: (live, args) => hostWriteSetLorebookSettings(live, args && args.value),
+  getLorebooks: () => hostWriteWorldbookNames(),
+  getWorldbookNames: () => hostWriteWorldbookNames(),
+  getGlobalWorldbookNames: () => hostWriteLorebookSettings().selected_global_lorebooks,
+  rebindGlobalWorldbooks: (live, args) => hostWriteRebindGlobalWorldbooks(args && args.names),
+  getCharLorebooks: (live, args, context) => HOST_WRITE_CALLS.getCharWorldbookNames(live, args, context),
+  getCharWorldbookNames: (live, args, context) => {
+    var owner = hostWriteCharacter(args && args.name, context.char);
+    if (!owner && args && args.name !== 'current') throw new Error("未找到角色 '" + String(args && args.name) + "'");
+    return hostWriteCharLorebooks(owner || context.char);
+  },
+  getCurrentCharPrimaryLorebook: (live, args, context) => hostWriteCharLorebooks(context.char).primary,
+  setCurrentCharLorebooks: (live, args) => hostWriteSetCharLorebooks(live, args && args.value),
+  rebindCharWorldbooks: (live, args) => hostWriteSetCharLorebooks(live, args && args.value),
+  getChatLorebook: (live, args, context) => hostWriteChatLorebook(context.session),
+  getChatWorldbookName: (live, args, context) => hostWriteChatLorebook(context.session),
+  setChatLorebook: (live, args) => hostWriteSetChatLorebook(live, args && args.name),
+  rebindChatWorldbook: (live, args) => hostWriteSetChatLorebook(live, args && args.name),
+  getOrCreateChatLorebook: (live, args) => hostWriteGetOrCreateChatLorebook(live, args && args.name),
+  getOrCreateChatWorldbook: (live, args) => hostWriteGetOrCreateChatLorebook(live, args && args.name),
+  createLorebook: (live, args) => hostWriteCreateWorldbook(args && args.name, [], false),
+  deleteLorebook: (live, args) => hostWriteDeleteWorldbook(args && args.name),
+  deleteWorldbook: (live, args) => hostWriteDeleteWorldbook(args && args.name),
+  createWorldbook: (live, args) =>
+    hostWriteCreateWorldbook(args && args.name, args && args.entries, false, args && args.option),
+  createOrReplaceWorldbook: (live, args) =>
+    hostWriteCreateWorldbook(args && args.name, args && args.entries, true, args && args.option),
+  getWorldbook: (live, args) => hostWriteBookRows(args && args.name).map(cardFrontendWorldbookEntry),
+  getLorebookEntries: (live, args) =>
+    cardFrontendLorebookFilter(
+      hostWriteBookRows(args && args.name).map(cardFrontendLorebookEntry),
+      args && args.option
+    ),
+  replaceWorldbook: (live, args) =>
+    hostWriteCreateWorldbook(args && args.name, args && args.entries, true, args && args.option).then(() => undefined),
+  updateWorldbookWith: (live, args) =>
+    Promise.resolve(args && args.entries).then((entries) =>
+      hostWriteCreateWorldbook(args && args.name, entries, true, args && args.option).then(() =>
+        hostWriteBookRows(args && args.name).map(cardFrontendWorldbookEntry)
+      )
+    ),
+  replaceLorebookEntries: (live, args) => hostWriteReplaceLorebook(args && args.name, args && args.entries),
+  updateLorebookEntriesWith: (live, args) =>
+    hostWriteReplaceLorebook(args && args.name, args && args.entries).then(() =>
+      hostWriteBookRows(args && args.name).map(cardFrontendLorebookEntry)
+    ),
+  createLorebookEntries: (live, args) => cardFrontendWriteLorebook('createLorebookEntries', args),
+  setLorebookEntries: (live, args) => cardFrontendWriteLorebook('setLorebookEntries', args),
+  deleteLorebookEntries: (live, args) => cardFrontendWriteLorebook('deleteLorebookEntries', args),
+  getScriptTrees: (live, args, context) =>
+    cloneData(hostWriteScriptTree(String((args && args.option && args.option.type) || ''), context.char, false).rows),
+  replaceScriptTrees: (live, args, context) => hostWriteReplaceScriptTrees(live, args, context.char),
+  getScriptButtons: (live, args) => hostWriteScriptButtons(live, args),
+  replaceScriptButtons: (live, args) => {
+    hostWriteScriptButtons(live, args);
+  },
+  getScriptInfo: (live, args) => hostWriteScriptInfo(live, args),
+  replaceScriptInfo: (live, args) => hostWriteScriptInfo(live, args),
+  getAllEnabledScriptButtons: (live, args, context) => hostWriteAllEnabledButtons(context.char),
+  getTavernRegexes: (live, args) => hostWriteGetRegexes(live, args && args.option),
+  isCharacterTavernRegexesEnabled: (live, args, context) => cardRegexesEnabled(context.char),
+  replaceTavernRegexes: (live, args) => hostWriteReplaceRegexes(live, args && args.regexes, args && args.option),
+  formatAsTavernRegexedString: (live, args) => hostWriteFormatRegexedString(live, args),
+};
 function cardFrontendHostWriteCall(live, name, args) {
-  if (name === 'facadeSetPrompt') return { handled: true, value: hostFacadeSetPrompt(live, args.args) };
-  if (name === 'facadeVariable') return { handled: true, value: hostFacadeVariable(live, args) };
-  if (name === 'facadeUpdateMetadata')
-    return { handled: true, value: hostFacadeUpdateMetadata(live, args.value, args.reset) };
-  if (name === 'facadeValue') return { handled: true, value: hostFacadeValue(live, args.key) };
-  if (name === 'facadeAction') return { handled: true, value: hostFacadeAction(live, args.name, args.args) };
-  if (name === 'mvuCall') return { handled: true, value: hostMvuCall(live, args.name, args.args) };
-  if (typeof hostDisplayCall === 'function') {
-    var displayed = hostDisplayCall(live, name, args);
-    if (displayed) return displayed;
-  }
+  if (typeof name === 'string' && hostWriteOwn(HOST_WRITE_FACADE_CALLS, name))
+    return { handled: true, value: HOST_WRITE_FACADE_CALLS[name](live, args) };
+  var displayed = hostDisplayCall(live, name, args);
+  if (displayed) return displayed;
   if (name === 'registerVariableSchema')
     return { handled: true, value: hostVariableRegisterSchema(live, args.schema, args.type) };
-  if (typeof hostPromptCall === 'function') {
-    var prompt = hostPromptCall(live, name, args);
-    if (prompt) return prompt;
-  }
-  if (typeof hostImportCall === 'function') {
-    var imported = hostImportCall(live, name, args);
-    if (imported) return imported;
-  }
-  if (typeof hostEntityCall === 'function') {
-    var entity = hostEntityCall(live, name, args);
-    if (entity) return entity;
-  }
-  var context = cardFrontendRequireCurrent(live),
-    char = context.char,
-    session = context.session,
-    handled = function (value) {
-      return { handled: true, value: value };
-    };
-  if (name === 'getChatMessages') return handled(hostWriteGetChatMessages(char, session, args));
-  if (name === 'isMvuDataReady') return handled(hostWriteIsMvuDataReady(session));
-  if (name === 'setChatMessages') return handled(hostWriteSetChatMessages(live, args));
-  if (name === 'setChatMessage') {
-    // Only selecting an existing opening candidate needs the greeting scope; that one case is
-    // declined here for cardFrontendSelectOpeningMessage in 73-card-frontend.js. Plain text edits
-    // and every other opening write stay on the generic host write.
-    if (hostWriteIsOpeningCandidateHandoff(session, args)) return null;
-    return handled(hostWriteSetChatMessage(live, args));
-  }
-  if (name === 'createChatMessages') return handled(hostWriteCreateChatMessages(live, args));
-  if (name === 'deleteChatMessages') return handled(hostWriteDeleteChatMessages(live, args));
-  if (name === 'rotateChatMessages') return handled(hostWriteRotateChatMessages(live, args));
-  if (name === 'getVariables') return handled(hostWriteGetVariables(live, args && args.option));
-  if (name === 'getAllVariables') return handled(hostWriteGetAllVariables(live, (args && args.option) || {}));
-  if (name === 'replaceVariables')
-    return handled(hostWriteReplaceVariables(live, args && args.value, args && args.option));
-  if (name === 'getLorebookSettings') return handled(hostWriteLorebookSettings());
-  if (name === 'setLorebookSettings') return handled(hostWriteSetLorebookSettings(live, args && args.value));
-  if (name === 'getLorebooks' || name === 'getWorldbookNames') return handled(hostWriteWorldbookNames());
-  if (name === 'getGlobalWorldbookNames') return handled(hostWriteLorebookSettings().selected_global_lorebooks);
-  if (name === 'rebindGlobalWorldbooks') return handled(hostWriteRebindGlobalWorldbooks(args && args.names));
-  if (name === 'getCharLorebooks' || name === 'getCharWorldbookNames') {
-    var owner = hostWriteCharacter(args && args.name, char);
-    if (!owner && args && args.name !== 'current') throw new Error("未找到角色 '" + String(args && args.name) + "'");
-    return handled(hostWriteCharLorebooks(owner || char));
-  }
-  if (name === 'getCurrentCharPrimaryLorebook') return handled(hostWriteCharLorebooks(char).primary);
-  if (name === 'setCurrentCharLorebooks' || name === 'rebindCharWorldbooks')
-    return handled(hostWriteSetCharLorebooks(live, args && args.value));
-  if (name === 'getChatLorebook' || name === 'getChatWorldbookName') return handled(hostWriteChatLorebook(session));
-  if (name === 'setChatLorebook' || name === 'rebindChatWorldbook')
-    return handled(hostWriteSetChatLorebook(live, args && args.name));
-  if (name === 'getOrCreateChatLorebook' || name === 'getOrCreateChatWorldbook')
-    return handled(hostWriteGetOrCreateChatLorebook(live, args && args.name));
-  if (name === 'createLorebook') return handled(hostWriteCreateWorldbook(args && args.name, [], false));
-  if (name === 'deleteLorebook' || name === 'deleteWorldbook')
-    return handled(hostWriteDeleteWorldbook(args && args.name));
-  if (name === 'createWorldbook')
-    return handled(hostWriteCreateWorldbook(args && args.name, args && args.entries, false, args && args.option));
-  if (name === 'createOrReplaceWorldbook')
-    return handled(hostWriteCreateWorldbook(args && args.name, args && args.entries, true, args && args.option));
-  if (name === 'getWorldbook' || name === 'getLorebookEntries') {
-    var category = hostWriteWorldbookCategory(args && args.name, true),
-      mapped = cardFrontendWorldbookRows(category).map(
-        name === 'getWorldbook' ? cardFrontendWorldbookEntry : cardFrontendLorebookEntry
-      );
-    return handled(name === 'getLorebookEntries' ? cardFrontendLorebookFilter(mapped, args && args.option) : mapped);
-  }
-  if (name === 'replaceWorldbook')
-    return handled(
-      hostWriteCreateWorldbook(args && args.name, args && args.entries, true, args && args.option).then(function () {
-        return;
-      })
-    );
-  if (name === 'updateWorldbookWith')
-    return handled(
-      Promise.resolve(args && args.entries).then(function (entries) {
-        return hostWriteCreateWorldbook(args && args.name, entries, true, args && args.option).then(function () {
-          return cardFrontendWorldbookRows(hostWriteWorldbookCategory(args && args.name, true)).map(
-            cardFrontendWorldbookEntry
-          );
-        });
-      })
-    );
-  if (name === 'replaceLorebookEntries')
-    return handled(hostWriteReplaceLorebook(args && args.name, args && args.entries));
-  if (name === 'updateLorebookEntriesWith')
-    return handled(
-      hostWriteReplaceLorebook(args && args.name, args && args.entries).then(function () {
-        return cardFrontendWorldbookRows(hostWriteWorldbookCategory(args && args.name, true)).map(
-          cardFrontendLorebookEntry
-        );
-      })
-    );
-  if (name === 'createLorebookEntries' || name === 'setLorebookEntries' || name === 'deleteLorebookEntries')
-    return handled(cardFrontendWriteLorebook(name, args));
-  if (name === 'getScriptTrees')
-    return handled(
-      cloneData(hostWriteScriptTree(String((args && args.option && args.option.type) || ''), char, false).rows)
-    );
-  if (name === 'replaceScriptTrees') {
-    var scope = String((args && args.option && args.option.type) || ''),
-      journal = createMutationJournal();
-    if (scope === 'preset') completionPresetCaptureDefaultExtensions(journal);
-    var tree = hostWriteScriptTree(scope, char, true);
-    hostWriteReplaceScriptRows(
-      tree.rows,
-      (Array.isArray(args && args.trees) ? args.trees : []).map(hostWriteNormalizeScriptNode),
-      journal
-    );
-    hostWriteSaveScript(live, tree.section, scope, journal);
-    if (typeof syncCardScriptLibrary === 'function')
-      Promise.resolve().then(function () {
-        syncCardScriptLibrary(char);
-      });
-    return handled();
-  }
-  if (name === 'getScriptButtons') return handled(hostWriteScriptButtons(live, args, false));
-  if (name === 'replaceScriptButtons') {
-    hostWriteScriptButtons(live, args, false);
-    return handled();
-  }
-  if (name === 'getScriptInfo') return handled(hostWriteScriptButtons(live, args, true));
-  if (name === 'replaceScriptInfo') return handled(hostWriteScriptButtons(live, args, true));
-  if (name === 'getAllEnabledScriptButtons') return handled(hostWriteAllEnabledButtons(char));
-  if (name === 'getTavernRegexes') return handled(hostWriteGetRegexes(live, args && args.option));
-  if (name === 'isCharacterTavernRegexesEnabled') return handled(cardRegexesEnabled(char));
-  if (name === 'replaceTavernRegexes')
-    return handled(hostWriteReplaceRegexes(live, args && args.regexes, args && args.option));
-  if (name === 'formatAsTavernRegexedString') return handled(hostWriteFormatRegexedString(live, args));
-  return null;
+  var delegated =
+    hostPromptCall(live, name, args) || hostImportCall(live, name, args) || hostEntityCall(live, name, args);
+  if (delegated) return delegated;
+  var context = cardFrontendRequireCurrent(live);
+  // Only selecting an existing opening candidate needs the greeting scope; that one case is declined
+  // here for cardFrontendSelectOpeningMessage in 73-card-frontend.js. Plain text edits and every other
+  // opening write stay on the generic host write.
+  if (name === 'setChatMessage' && hostWriteIsOpeningCandidateHandoff(context.session, args)) return null;
+  if (typeof name !== 'string' || !hostWriteOwn(HOST_WRITE_CALLS, name)) return null;
+  return { handled: true, value: HOST_WRITE_CALLS[name](live, args, context) };
 }

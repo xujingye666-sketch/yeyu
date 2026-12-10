@@ -289,7 +289,9 @@ function dataBankAttachmentUrls(owners) {
   return urls;
 }
 // 角色或对话删除后，附件的片段向量只在全局、任一角色或对话都不再引用该附件时删除；复制角色和支线会共用 url。
-function dataBankForgetAttachments(urls) {
+async function dataBankForgetAttachments(urls) {
+  // An attachment stays indexed while any conversation still names it, read or not.
+  await ensureAllChatBoxes();
   var owners = [D.settings].concat(D.characters || []);
   Object.keys(D.chats || {}).forEach(function (charId) {
     owners = owners.concat((D.chats[charId] && D.chats[charId].sessions) || []);
@@ -333,7 +335,7 @@ async function dataBankWithController(options, action) {
     else if (parent && typeof parent.offAbort === 'function') parent.offAbort(cancel);
   }
 }
-async function dataBankIngestRows(context, source, settings, config, controller, check, options) {
+async function dataBankIngestRows(context, source, settings, config, controller, check) {
   var files = dataBankRows(context, source, false),
     candidates = [];
   function fresh() {
@@ -425,7 +427,7 @@ async function dataBankSearch(context, source, query, options) {
   return dataBankWithController(options, async function (controller, check) {
     var settings = dataBankSettings(),
       config = normalizeEmbeddingSettings(D.settings),
-      ingested = await dataBankIngestRows(context, source, settings, config, controller, check, options),
+      ingested = await dataBankIngestRows(context, source, settings, config, controller, check),
       queryKey = YeyuVectorRetrieval.vectorCacheKey(query, config),
       cached = await YeyuRepository.loadVectorCache([queryKey]),
       vector = cached.length ? cached[0].vector : null;

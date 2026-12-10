@@ -89,7 +89,7 @@ function grokAccountFromToken(token) {
       claims = JSON.parse(new TextDecoder().decode(bytes));
     // Display metadata only, never an authorization decision. The token was returned by the pinned issuer.
     return String(claims.email || claims.preferred_username || claims.name || claims.sub || '').slice(0, 200);
-  } catch (_) {
+  } catch {
     return '';
   }
 }
@@ -112,7 +112,7 @@ async function saveGrokSubscriptionAuth(auth, epoch) {
   else delete D.settings.grokSubscriptionAuth;
   try {
     await saveData(['meta'], { urgent: true });
-  } catch (_) {
+  } catch {
     // A rotated refresh token must not be replaced with the invalid old token after a disk failure.
     throw new Error('Grok 登录状态未能保存到本机，请恢复存储后重试。');
   }
@@ -262,7 +262,9 @@ async function grokSubscriptionFailure(response) {
   try {
     text = await response.text();
     json = JSON.parse(text) || {};
-  } catch (_) {}
+  } catch {
+    // Not JSON: keep the fallback value.
+  }
   if (!json || typeof json !== 'object') json = {};
   var details = json.error && typeof json.error === 'object' ? json.error : json;
   var exhausted = /quota|resource_exhausted|usage.?limit|weekly.?limit|spending.?limit/i.test(

@@ -11,6 +11,9 @@ var BRANCH_RETURN_COVERED_UNDO_MESSAGE = '这段支线经历已经整理进较�
 var _branchReturnCommitLocks = Object.create(null),
   _branchReturnExpanded = Object.create(null);
 
+function branchReturnErrorText(error) {
+  return String(error.message || error);
+}
 function branchReturnIsOrdinaryMessage(msg) {
   return typeof memoryV5IsOrdinaryMessage === 'function'
     ? memoryV5IsOrdinaryMessage(msg)
@@ -190,96 +193,114 @@ function inheritBranchSessionContext(parent, branch) {
   branch.storyDirection = direction;
   StoryDirection.reconcile(branch, branch.msgs);
 }
-async function createBranchAtMessage(messageIndex, options) {
-  options = options || {};
-  var char = getChar();
-  if (!char) return;
-  // `options` doubles as the call source: `/branch-create` and `/checkpoint-create` hand over the
-  // post-commit tail they run inside, so the tail's own scripts are not refused as user actions and
-  // a tail whose run is already gone is refused without bothering the user.
-  var branchSession = getActiveSession(char.id),
-    silentSource =
-      typeof generationPostCommitSilentReject === 'function' &&
-      generationPostCommitSilentReject(branchSession, options);
-  if (_generationState !== 'idle' || _memoryJobActive) {
-    if (!silentSource) toast('请先停止当前处理再创建支线', 'info');
-    return;
+var createBranchAtMessage = (function () {
+  // The message at `idx` of the active session when a branch can start there; false after telling the user why not.
+  function forkPoint(parent, idx) {
+    if (!parent || !Number.isInteger(idx) || idx < 0 || idx >= parent.msgs.length) {
+      toast('分支点消息不存在', 'err');
+      return false;
+    }
+    ensureMessageSequences(parent);
+    var point = parent.msgs[idx];
+    if (!branchReturnIsOrdinaryMessage(point)) {
+      toast('只能从普通用户或角色消息创建支线', 'info');
+      return false;
+    }
+    var blocked = branchReturnCreateBlockedReason(parent, point);
+    if (blocked) {
+      toast(blocked, 'info');
+      return false;
+    }
+    return point;
   }
-  if (
-    typeof blockDuringGenerationOrPostCommit === 'function' &&
-    blockDuringGenerationOrPostCommit('创建支线', branchSession, options)
-  )
-    return;
-  var box = getSessions(char.id),
-    parent = getActiveSession(char.id),
-    idx = Number(messageIndex);
-  if (!parent || !Number.isInteger(idx) || idx < 0 || idx >= parent.msgs.length) {
-    toast('分支点消息不存在', 'err');
-    return;
+  // Builds the branch with its fork anchors and puts it into the box, switching to it unless asked not to.
+  // Every change is recorded in the sealed journal of the returned fork, so a failed save rolls it back.
+  function stageFork(box, parent, idx, point, options) {
+    var pointSeq = Number(point.seq) || 0,
+      tail = branchReturnCurrentTail(parent),
+      branch = createBlankSession(String(options.name || '').trim() || nextBranchName(box, parent)),
+      mutation = createMutationJournal(),
+      fork = { branch: branch, mutation: mutation, switchTo: options.switchTo !== false };
+    branch.msgs = copyJsonData(parent.msgs.slice(0, idx + 1));
+    ensureMessageSequences(branch);
+    branch.memoryStore = memoryStoreAtBranchPoint(parent, pointSeq);
+    branch.parentSessionId = parent.id;
+    branch.rootSessionId = parent.rootSessionId || parent.id;
+    branch.branchPointSeq = pointSeq;
+    branch.branchPointIndex = idx;
+    branch.lastMergedSeq = pointSeq;
+    branch.forkAnchorVersion = 3;
+    branch.branchPointHash = branchReturnMessageHash(point);
+    branch.parentTailOrdinarySeqAtFork = tail.seq;
+    branch.parentTailOrdinaryHashAtFork = tail.hash;
+    branch.parentOrdinaryStateHashAtFork = branchReturnOrdinaryStateHash(parent);
+    branch.greetingChosen = true;
+    // Risu starts from its current complete chat state, while messages, memory and round ownership
+    // remain bounded by the fork. Derived caches and frame/function registrations stay on their owner.
+    inheritBranchSessionContext(parent, branch);
+    mutation.capture(box, ['activeSid'], true);
+    mutation.capture(point, ['checkpointSessionId', 'checkpointName'], true);
+    if (options.checkpoint === true) {
+      branch.checkpoint = true;
+      point.checkpointSessionId = branch.id;
+      point.checkpointName = branch.name;
+    }
+    mutation.splice(box.sessions, box.sessions.length, 0, [branch]);
+    if (fork.switchTo) {
+      if (typeof rememberCurrentChatPosition === 'function') rememberCurrentChatPosition();
+      if (typeof cancelGenerationPostCommit === 'function') cancelGenerationPostCommit(parent);
+      if (typeof releaseRisuExecutionSession === 'function') releaseRisuExecutionSession(parent);
+      box.activeSid = branch.id;
+      adoptChatViewportReading('create-branch');
+    }
+    delete _historyLoadedBySession[branch.id];
+    mutation.seal();
+    return fork;
   }
-  ensureMessageSequences(parent);
-  var point = parent.msgs[idx];
-  if (!branchReturnIsOrdinaryMessage(point)) {
-    toast('只能从普通用户或角色消息创建支线', 'info');
-    return;
-  }
-  var blocked = branchReturnCreateBlockedReason(parent, point);
-  if (blocked) {
-    toast(blocked, 'info');
-    return;
-  }
-  var pointSeq = Number(point.seq) || 0,
-    tail = branchReturnCurrentTail(parent),
-    branch = createBlankSession(String(options.name || '').trim() || nextBranchName(box, parent)),
-    mutation = createMutationJournal(),
-    switchToBranch = options.switchTo !== false;
-  branch.msgs = copyJsonData(parent.msgs.slice(0, idx + 1));
-  ensureMessageSequences(branch);
-  branch.memoryStore = memoryStoreAtBranchPoint(parent, pointSeq);
-  branch.parentSessionId = parent.id;
-  branch.rootSessionId = parent.rootSessionId || parent.id;
-  branch.branchPointSeq = pointSeq;
-  branch.branchPointIndex = idx;
-  branch.lastMergedSeq = pointSeq;
-  branch.forkAnchorVersion = 3;
-  branch.branchPointHash = branchReturnMessageHash(point);
-  branch.parentTailOrdinarySeqAtFork = tail.seq;
-  branch.parentTailOrdinaryHashAtFork = tail.hash;
-  branch.parentOrdinaryStateHashAtFork = branchReturnOrdinaryStateHash(parent);
-  branch.greetingChosen = true;
-  // Risu starts from its current complete chat state, while messages, memory and round ownership
-  // remain bounded by the fork. Derived caches and frame/function registrations stay on their owner.
-  inheritBranchSessionContext(parent, branch);
-  mutation.capture(box, ['activeSid'], true);
-  mutation.capture(point, ['checkpointSessionId', 'checkpointName'], true);
-  if (options.checkpoint === true) {
-    branch.checkpoint = true;
-    point.checkpointSessionId = branch.id;
-    point.checkpointName = branch.name;
-  }
-  mutation.splice(box.sessions, box.sessions.length, 0, [branch]);
-  if (switchToBranch) {
-    if (typeof rememberCurrentChatPosition === 'function') rememberCurrentChatPosition();
-    if (typeof cancelGenerationPostCommit === 'function') cancelGenerationPostCommit(parent);
-    if (typeof releaseRisuExecutionSession === 'function') releaseRisuExecutionSession(parent);
-    box.activeSid = branch.id;
-    adoptChatViewportReading('create-branch');
-  }
-  delete _historyLoadedBySession[branch.id];
-  mutation.seal();
-  try {
-    await saveData('sessions', { urgent: true });
-  } catch (error) {
-    mutation.rollback();
-    toast('创建支线保存失败，父对话未改变：' + error.message, 'err');
-    return '';
-  }
-  if (switchToBranch) {
-    if (await finishSessionSwitch(char, parent, branch)) scrollChatToBottomAfterRender();
-  } else renderSessions();
-  toast(options.checkpoint === true ? '已创建检查点' : '已创建独立支线', 'ok');
-  return branch.name;
-}
+  return async function createBranchAtMessage(messageIndex, options) {
+    options = options || {};
+    var char = getChar();
+    if (!char) return;
+    if (!chatBoxHeld(char.id)) {
+      await ensureChatBoxes([char.id]);
+      if (getChar() !== char) return;
+    }
+    // `options` doubles as the call source: `/branch-create` and `/checkpoint-create` hand over the
+    // post-commit tail they run inside, so the tail's own scripts are not refused as user actions and
+    // a tail whose run is already gone is refused without bothering the user.
+    var branchSession = getActiveSession(char.id),
+      silentSource =
+        typeof generationPostCommitSilentReject === 'function' &&
+        generationPostCommitSilentReject(branchSession, options);
+    if (_generationState !== 'idle' || _memoryJobActive) {
+      if (!silentSource) toast('请先停止当前处理再创建支线', 'info');
+      return;
+    }
+    if (
+      typeof blockDuringGenerationOrPostCommit === 'function' &&
+      blockDuringGenerationOrPostCommit('创建支线', branchSession, options)
+    )
+      return;
+    var box = getSessions(char.id),
+      parent = getActiveSession(char.id),
+      idx = Number(messageIndex),
+      point = forkPoint(parent, idx);
+    if (point === false) return;
+    var fork = stageFork(box, parent, idx, point, options);
+    try {
+      await saveData('sessions', { urgent: true });
+    } catch (error) {
+      fork.mutation.rollback();
+      toast('创建支线保存失败，父对话未改变：' + error.message, 'err');
+      return '';
+    }
+    if (fork.switchTo) {
+      if (await finishSessionSwitch(char, parent, fork.branch)) scrollChatToBottomAfterRender();
+    } else renderSessions();
+    toast(options.checkpoint === true ? '已创建检查点' : '已创建独立支线', 'ok');
+    return fork.branch.name;
+  };
+})();
 function isBranchReturnMessage(msg) {
   return !!(
     msg &&
@@ -353,7 +374,17 @@ function branchReturnPromptForPackage(charName, userName, mode) {
     '。'
   );
 }
-async function requestBranchReturnPackage(char, parent, branch, summaryDelta, fullDelta, controller, mode) {
+// `request` names the character, the parent and branch sessions, the branch messages to summarize
+// (`summaryDelta`), the whole delta whose last message continues the story (`fullDelta`), the abort
+// `controller` and the return `mode`.
+async function requestBranchReturnPackage(request) {
+  var char = request.char,
+    parent = request.parent,
+    branch = request.branch,
+    summaryDelta = request.summaryDelta,
+    fullDelta = request.fullDelta,
+    controller = request.controller,
+    mode = request.mode;
   branchReturnValidateAnchors(branch, parent);
   mode = branchReturnMode(mode);
   fullDelta = Array.isArray(fullDelta) && fullDelta.length ? fullDelta : summaryDelta;
@@ -394,7 +425,7 @@ function branchReturnPendingFresh(pending, branch, parent) {
   if (!pending || !branch || !parent) return false;
   try {
     branchReturnValidateAnchors(branch, parent);
-  } catch (_) {
+  } catch {
     return false;
   }
   var source = branchReturnDeltaMessages(
@@ -514,6 +545,10 @@ async function prepareBranchMerge(sessionId) {
   }
   var char = getChar();
   if (!char) return;
+  if (!chatBoxHeld(char.id)) {
+    await ensureChatBoxes([char.id]);
+    if (getChar() !== char) return;
+  }
   var box = getSessions(char.id),
     branch = box.sessions.find(function (sess) {
       return sess.id === sessionId;
@@ -530,7 +565,7 @@ async function prepareBranchMerge(sessionId) {
   try {
     branchReturnValidateAnchors(branch, parent);
   } catch (error) {
-    toast(String(error.message || error), 'err');
+    toast(branchReturnErrorText(error), 'err');
     return;
   }
   var after = Math.max(Number(branch.branchPointSeq) || 0, Number(branch.lastMergedSeq) || 0),
@@ -550,84 +585,65 @@ async function prepareBranchMerge(sessionId) {
     parentStateHash: branchReturnOrdinaryStateHash(parent),
   };
   $('branch-merge-summary').textContent =
-    '来源「' +
-    branch.name +
-    '」 · 本次有 ' +
-    delta.length +
-    ' 条支线消息。选择带回方式后先生成预览，确认无误再带回。';
+    '来源「' + branch.name + '」 · 本次有 ' + delta.length + ' 条支线消息。选择带回方式后先生成预览，确认无误再带回。';
   $('branch-merge-preview').innerHTML = branchReturnModeChoiceHtml(branch, '');
   setBranchMergeConfirmEnabled(false);
   closeSessionManager();
   openModal('branch-merge-modal');
 }
-async function chooseBranchReturnMode(mode) {
-  mode = branchReturnMode(mode);
-  var choice = _pendingBranchMergeChoice,
-    char =
-      choice &&
-      D.characters.find(function (row) {
-        return row.id === choice.charId;
-      }),
-    box = char && D.chats && D.chats[char.id],
-    branch =
-      box &&
-      box.sessions.find(function (row) {
-        return row.id === choice.branchSessionId;
-      }),
-    parent =
-      box &&
-      box.sessions.find(function (row) {
-        return row.id === choice.parentSessionId;
-      });
-  if (!choice || !char || !branch || !parent) return;
-  if (mode === 'continue_story' && !branchReturnCanContinueStory(branch)) {
-    toast('这条支线从父对话中途分出，无法直接接续；请改用“已完结支线”。', 'info');
-    return;
+var chooseBranchReturnMode = (function () {
+  // The character, branch and parent the pending choice names; null when any of them is gone.
+  function choiceTarget(choice) {
+    var char =
+        choice &&
+        D.characters.find(function (row) {
+          return row.id === choice.charId;
+        }),
+      box = char && D.chats && D.chats[char.id],
+      branch =
+        box &&
+        box.sessions.find(function (row) {
+          return row.id === choice.branchSessionId;
+        }),
+      parent =
+        box &&
+        box.sessions.find(function (row) {
+          return row.id === choice.parentSessionId;
+        });
+    return choice && char && branch && parent ? { choice: choice, char: char, branch: branch, parent: parent } : null;
   }
-  var after = Math.max(Number(branch.branchPointSeq) || 0, Number(branch.lastMergedSeq) || 0),
-    delta = branchReturnDeltaMessages(branch, after),
-    first = delta[0],
-    last = delta[delta.length - 1];
-  if (
-    !first ||
-    !last ||
-    Number(first.seq) !== choice.deltaStartSeq ||
-    Number(last.seq) !== choice.deltaEndSeq ||
-    branchReturnSourceHash(delta) !== choice.mergeSourceHash
-  ) {
-    toast('支线在选择期间发生变化，请重新开始', 'err');
-    cancelBranchMergePreview();
-    return;
+  // The branch messages not yet returned, while they are still the ones the choice was made on; null otherwise.
+  function choiceDelta(target) {
+    var branch = target.branch,
+      choice = target.choice,
+      after = Math.max(Number(branch.branchPointSeq) || 0, Number(branch.lastMergedSeq) || 0),
+      rows = branchReturnDeltaMessages(branch, after),
+      first = rows[0],
+      last = rows[rows.length - 1];
+    return first &&
+      last &&
+      Number(first.seq) === choice.deltaStartSeq &&
+      Number(last.seq) === choice.deltaEndSeq &&
+      branchReturnSourceHash(rows) === choice.mergeSourceHash
+      ? { rows: rows, first: first, last: last }
+      : null;
   }
-  var summaryDelta = mode === 'continue_story' ? delta.slice(0, -1) : delta,
-    _memoryTitle = mode === 'continue_story' ? '正在准备剧情接续' : '正在整理已完结支线';
-  setBranchMergeConfirmEnabled(false);
-  _memoryJobController = new AbortController();
-  showMemoryJob(_memoryTitle, '正在整理支线新增消息；取消后不会改变现有内容。');
-  try {
-    var persona = getActivePersona(char && char.id),
-      pack =
-        mode === 'continue_story' && !summaryDelta.length
-          ? {
-              returnBrief: BRANCH_RETURN_LOCAL_CONTINUATION,
-              lastMessage: branchReturnLastMessage(delta, char, (persona && persona.name) || '用户'),
-            }
-          : await requestBranchReturnPackage(char, parent, branch, summaryDelta, delta, _memoryJobController, mode);
-    branchReturnValidateAnchors(branch, parent);
+  // Makes the prepared return the pending preview and shows it; the confirm button then commits it.
+  function presentPreview(target, mode, delta, summaryDelta, pack) {
     var pending = {
-      charId: char.id,
-      branchSessionId: branch.id,
-      parentSessionId: parent.id,
+      charId: target.char.id,
+      branchSessionId: target.branch.id,
+      parentSessionId: target.parent.id,
       returnMode: mode,
-      throughSeq: Number(last.seq) || 0,
-      deltaStartSeq: Number(first.seq) || 0,
-      deltaEndSeq: Number(last.seq) || 0,
+      throughSeq: Number(delta.last.seq) || 0,
+      deltaStartSeq: Number(delta.first.seq) || 0,
+      deltaEndSeq: Number(delta.last.seq) || 0,
       originStartSeq: summaryDelta.length ? Number(summaryDelta[0].seq) || 0 : 0,
       originEndSeq: summaryDelta.length ? Number(summaryDelta[summaryDelta.length - 1].seq) || 0 : 0,
-      branchPointSeq: Number(branch.branchPointSeq) || 0,
+      branchPointSeq: Number(target.branch.branchPointSeq) || 0,
       sourceHash: summaryDelta.length ? branchReturnSourceHash(summaryDelta) : 'br3_empty',
-      mergeSourceHash: choice.mergeSourceHash,
-      parentStateHash: choice.parentStateHash,
+      mergeSourceHash: target.choice.mergeSourceHash,
+      parentStateHash: target.choice.parentStateHash,
       mergeId: 'branch_merge_' + uid(),
       package: pack,
     };
@@ -638,23 +654,67 @@ async function chooseBranchReturnMode(mode) {
       '已选择「' +
       (mode === 'continue_story' ? '延续剧情' : '已完结支线') +
       '」 · 支线新增 ' +
-      delta.length +
+      delta.rows.length +
       ' 条消息。';
     $('branch-merge-preview').innerHTML = branchReturnPreviewHtml(pending);
     setBranchMergeConfirmEnabled(true);
-  } catch (error) {
+  }
+  function reportFailure(error) {
     setBranchMergeConfirmEnabled(!!(_pendingBranchMergeChoice && _pendingBranchMergeChoice.returnMode));
     toast(
       _memoryJobController && _memoryJobController.signal.aborted
         ? '已取消支线回归，数据未改变'
-        : String(error.message || error),
+        : branchReturnErrorText(error),
       _memoryJobController && _memoryJobController.signal.aborted ? 'info' : 'err'
     );
-  } finally {
-    _memoryJobController = null;
-    if (_memoryJobActive) hideMemoryJob();
   }
-}
+  return async function chooseBranchReturnMode(mode) {
+    mode = branchReturnMode(mode);
+    var target = choiceTarget(_pendingBranchMergeChoice);
+    if (!target) return;
+    if (mode === 'continue_story' && !branchReturnCanContinueStory(target.branch)) {
+      toast('这条支线从父对话中途分出，无法直接接续；请改用“已完结支线”。', 'info');
+      return;
+    }
+    var delta = choiceDelta(target);
+    if (!delta) {
+      toast('支线在选择期间发生变化，请重新开始', 'err');
+      cancelBranchMergePreview();
+      return;
+    }
+    var char = target.char,
+      summaryDelta = mode === 'continue_story' ? delta.rows.slice(0, -1) : delta.rows,
+      _memoryTitle = mode === 'continue_story' ? '正在准备剧情接续' : '正在整理已完结支线';
+    setBranchMergeConfirmEnabled(false);
+    _memoryJobController = new AbortController();
+    showMemoryJob(_memoryTitle, '正在整理支线新增消息；取消后不会改变现有内容。');
+    try {
+      var persona = getActivePersona(char && char.id),
+        pack =
+          mode === 'continue_story' && !summaryDelta.length
+            ? {
+                returnBrief: BRANCH_RETURN_LOCAL_CONTINUATION,
+                lastMessage: branchReturnLastMessage(delta.rows, char, (persona && persona.name) || '用户'),
+              }
+            : await requestBranchReturnPackage({
+                char: char,
+                parent: target.parent,
+                branch: target.branch,
+                summaryDelta: summaryDelta,
+                fullDelta: delta.rows,
+                controller: _memoryJobController,
+                mode: mode,
+              });
+      branchReturnValidateAnchors(target.branch, target.parent);
+      presentPreview(target, mode, delta, summaryDelta, pack);
+    } catch (error) {
+      reportFailure(error);
+    } finally {
+      _memoryJobController = null;
+      if (_memoryJobActive) hideMemoryJob();
+    }
+  };
+})();
 function buildBranchReturnMessage(options) {
   var mode = branchReturnMode(options.returnMode),
     brief = branchReturnBaseBrief(options.returnBrief),
@@ -734,177 +794,235 @@ function branchReturnCompletedInsertIndex(parent, branchPointSeq) {
     at++;
   return at;
 }
-async function commitBranchReturn(pending) {
-  var charId = pending && pending.charId,
-    box = D.chats && D.chats[charId],
-    branch =
-      box &&
-      box.sessions &&
-      box.sessions.find(function (row) {
-        return row.id === pending.branchSessionId;
-      }),
-    parent =
-      box &&
-      box.sessions &&
-      box.sessions.find(function (row) {
-        return row.id === pending.parentSessionId;
-      });
-  if (!pending || !branch || !parent) throw new Error('父对话或来源支线不存在');
-  var mode = branchReturnMode(pending.returnMode),
-    expectsCopy = mode === 'continue_story',
-    lockKey = charId + ':' + parent.id;
-  if (_branchReturnCommitLocks[lockKey]) throw new Error('这次支线回归正在保存，请勿重复点击');
-  var existingCard = branchReturnFindCard(parent, pending.mergeId),
-    existingCopy = branchReturnFindCopy(parent, pending.mergeId),
-    existingComplete = existingCard && (expectsCopy ? !!existingCopy : !existingCopy);
-  if (
-    existingComplete &&
-    String(existingCard.mergeSourceHash || existingCard.sourceHash) ===
-      String(pending.mergeSourceHash || pending.sourceHash)
-  )
-    return { message: existingCard, copy: existingCopy || null, idempotent: true };
-  if (existingCard || existingCopy) throw new Error('该回归编号已被不完整数据占用，请重新分析');
-  if (!branchReturnPendingFresh(pending, branch, parent))
-    throw new Error(
-      branchReturnOrdinaryStateHash(parent) !== pending.parentStateHash
-        ? BRANCH_RETURN_DIVERGED_MESSAGE
-        : '支线在预览后发生变化，请重新分析'
-    );
-  _branchReturnCommitLocks[lockKey] = true;
-  var mergeFields = ['lastMergedSeq', 'lastMergeAt', 'lastMergeId', 'lastMergeParentStateHash'],
-    mergeBefore = {},
-    mergeWritten = {},
-    activeBefore = box.activeSid;
-  mergeFields.forEach(function (key) {
-    mergeBefore[key] = { present: Object.prototype.hasOwnProperty.call(branch, key), value: branch[key] };
-  });
-  try {
-    var previous = {
+var commitBranchReturn = (function () {
+  var MERGE_FIELDS = ['lastMergedSeq', 'lastMergeAt', 'lastMergeId', 'lastMergeParentStateHash'];
+  // The commit's working record: where the preview goes, then what this commit changed so far. Its rows
+  // start as own undefined fields, so a failure before they exist removes nothing.
+  function commitTarget(pending) {
+    var charId = pending && pending.charId,
+      box = D.chats && D.chats[charId],
+      branch =
+        box &&
+        box.sessions &&
+        box.sessions.find(function (row) {
+          return row.id === pending.branchSessionId;
+        }),
+      parent =
+        box &&
+        box.sessions &&
+        box.sessions.find(function (row) {
+          return row.id === pending.parentSessionId;
+        });
+    return { charId: charId, box: box, branch: branch, parent: parent, card: undefined, copy: undefined };
+  }
+  // The result of an earlier commit of this very preview, or null when it may be written now. A merge id
+  // that only part of a return carries, or a branch or parent that moved on since the preview, is refused.
+  function earlierCommit(pending, branch, parent, expectsCopy) {
+    var existingCard = branchReturnFindCard(parent, pending.mergeId),
+      existingCopy = branchReturnFindCopy(parent, pending.mergeId),
+      existingComplete = existingCard && (expectsCopy ? !!existingCopy : !existingCopy);
+    if (
+      existingComplete &&
+      String(existingCard.mergeSourceHash || existingCard.sourceHash) ===
+        String(pending.mergeSourceHash || pending.sourceHash)
+    )
+      return { message: existingCard, copy: existingCopy || null, idempotent: true };
+    if (existingCard || existingCopy) throw new Error('该回归编号已被不完整数据占用，请重新分析');
+    if (!branchReturnPendingFresh(pending, branch, parent))
+      throw new Error(
+        branchReturnOrdinaryStateHash(parent) !== pending.parentStateHash
+          ? BRANCH_RETURN_DIVERGED_MESSAGE
+          : '支线在预览后发生变化，请重新分析'
+      );
+    return null;
+  }
+  // Builds the return card, plus the copied last message when the story continues, and puts them into
+  // the parent. Each row is kept on the record as soon as it exists, so a failure can take it out again.
+  function insertReturn(tx) {
+    var pending = tx.pending,
+      branch = tx.branch,
+      parent = tx.parent,
+      previous = {
         lastMergedSeq: Number(branch.lastMergedSeq) || Number(branch.branchPointSeq) || 0,
         lastMergeAt: branch.lastMergeAt,
         lastMergeId: branch.lastMergeId,
         lastMergeParentStateHash: branch.lastMergeParentStateHash,
       },
-      cardSeq = allocateMessageSeq(parent),
-      card = buildBranchReturnMessage({
-        seq: cardSeq,
-        returnBrief: pending.package.returnBrief,
-        returnMode: mode,
-        mergeId: pending.mergeId,
-        originBranchSessionId: branch.id,
-        originParentSessionId: parent.id,
-        originStartSeq: pending.originStartSeq,
-        originEndSeq: pending.originEndSeq,
-        branchPointSeq: pending.branchPointSeq,
-        sourceHash: pending.sourceHash,
-        mergeSourceHash: pending.mergeSourceHash,
-      }),
-      copy = null,
-      insertAt = parent.msgs.length;
-    if (expectsCopy) {
+      cardSeq = allocateMessageSeq(parent);
+    tx.card = buildBranchReturnMessage({
+      seq: cardSeq,
+      returnBrief: pending.package.returnBrief,
+      returnMode: tx.mode,
+      mergeId: pending.mergeId,
+      originBranchSessionId: branch.id,
+      originParentSessionId: parent.id,
+      originStartSeq: pending.originStartSeq,
+      originEndSeq: pending.originEndSeq,
+      branchPointSeq: pending.branchPointSeq,
+      sourceHash: pending.sourceHash,
+      mergeSourceHash: pending.mergeSourceHash,
+    });
+    tx.copy = null;
+    tx.insertAt = parent.msgs.length;
+    if (tx.expectsCopy) {
       var copySeq = allocateMessageSeq(parent);
-      copy = branchReturnBuildCopy(pending.package.lastMessage, {
+      tx.copy = branchReturnBuildCopy(pending.package.lastMessage, {
         seq: copySeq,
         mergeId: pending.mergeId,
         originBranchSessionId: branch.id,
       });
-      card.copySeq = copySeq;
+      tx.card.copySeq = copySeq;
     } else {
-      insertAt = branchReturnCompletedInsertIndex(parent, pending.branchPointSeq);
-      if (insertAt < 0) throw new Error(BRANCH_RETURN_COVERED_RETURN_MESSAGE);
+      tx.insertAt = branchReturnCompletedInsertIndex(parent, pending.branchPointSeq);
+      if (tx.insertAt < 0) throw new Error(BRANCH_RETURN_COVERED_RETURN_MESSAGE);
     }
-    card.previousMerge = previous;
-    if (expectsCopy) {
-      parent.msgs.push(card);
-      parent.msgs.push(copy);
-    } else parent.msgs.splice(insertAt, 0, card);
-    branch.lastMergedSeq = pending.throughSeq;
+    tx.card.previousMerge = previous;
+    if (tx.expectsCopy) {
+      parent.msgs.push(tx.card);
+      parent.msgs.push(tx.copy);
+    } else parent.msgs.splice(tx.insertAt, 0, tx.card);
+  }
+  // Records the merge on the branch and makes the parent the active session; returns the session left.
+  function recordMerge(tx) {
+    var branch = tx.branch,
+      parent = tx.parent,
+      charId = tx.charId;
+    branch.lastMergedSeq = tx.pending.throughSeq;
     branch.lastMergeAt = Date.now();
-    branch.lastMergeId = pending.mergeId;
+    branch.lastMergeId = tx.pending.mergeId;
     branch.lastMergeParentStateHash = branchReturnOrdinaryStateHash(parent);
-    mergeFields.forEach(function (key) {
-      mergeWritten[key] = branch[key];
+    MERGE_FIELDS.forEach(function (key) {
+      tx.mergeWritten[key] = branch[key];
     });
     if (D.currentCharId === charId && typeof rememberCurrentChatPosition === 'function') rememberCurrentChatPosition();
-    var from = box.sessions.find(function (row) {
-      return row.id === activeBefore;
+    var from = tx.box.sessions.find(function (row) {
+      return row.id === tx.activeBefore;
     });
     if (from !== parent && typeof cancelGenerationPostCommit === 'function') cancelGenerationPostCommit(from);
     if (from && from !== parent && typeof releaseRisuExecutionSession === 'function') releaseRisuExecutionSession(from);
-    box.activeSid = parent.id;
+    tx.box.activeSid = parent.id;
     if (D.currentCharId === charId) adoptChatViewportReading('branch-return');
-    invalidateCacheContexts(charId, expectsCopy ? Math.max(0, parent.msgs.length - 2) : insertAt, true, parent.id);
-    await saveData('sessions', { urgent: true });
-    return { message: card, copy: copy, idempotent: false, from: from };
-  } catch (error) {
-    [card, copy].forEach(function (row) {
+    invalidateCacheContexts(
+      charId,
+      tx.expectsCopy ? Math.max(0, parent.msgs.length - 2) : tx.insertAt,
+      true,
+      parent.id
+    );
+    return from;
+  }
+  // Takes this commit's rows and merge fields out again; a field someone changed since is left as it is.
+  function discardReturn(tx) {
+    var parent = tx.parent,
+      branch = tx.branch;
+    [tx.card, tx.copy].forEach(function (row) {
       var index = row ? parent.msgs.indexOf(row) : -1;
       if (index >= 0) parent.msgs.splice(index, 1);
     });
-    mergeFields.forEach(function (key) {
-      if (!Object.prototype.hasOwnProperty.call(mergeWritten, key) || branch[key] !== mergeWritten[key]) return;
-      if (mergeBefore[key].present) branch[key] = mergeBefore[key].value;
+    MERGE_FIELDS.forEach(function (key) {
+      if (!Object.prototype.hasOwnProperty.call(tx.mergeWritten, key) || branch[key] !== tx.mergeWritten[key]) return;
+      if (tx.mergeBefore[key].present) branch[key] = tx.mergeBefore[key].value;
       else delete branch[key];
     });
-    if (box.activeSid === parent.id) box.activeSid = activeBefore;
-    invalidateCacheContexts(charId, 0, true, parent.id);
+    if (tx.box.activeSid === parent.id) tx.box.activeSid = tx.activeBefore;
+    invalidateCacheContexts(tx.charId, 0, true, parent.id);
+  }
+  return async function commitBranchReturn(pending) {
+    var tx = commitTarget(pending);
+    if (!pending || !tx.branch || !tx.parent) throw new Error('父对话或来源支线不存在');
+    var mode = branchReturnMode(pending.returnMode),
+      expectsCopy = mode === 'continue_story',
+      lockKey = tx.charId + ':' + tx.parent.id;
+    if (_branchReturnCommitLocks[lockKey]) throw new Error('这次支线回归正在保存，请勿重复点击');
+    var earlier = earlierCommit(pending, tx.branch, tx.parent, expectsCopy);
+    if (earlier) return earlier;
+    _branchReturnCommitLocks[lockKey] = true;
+    tx.pending = pending;
+    tx.mode = mode;
+    tx.expectsCopy = expectsCopy;
+    tx.mergeBefore = {};
+    tx.mergeWritten = {};
+    tx.activeBefore = tx.box.activeSid;
+    MERGE_FIELDS.forEach(function (key) {
+      tx.mergeBefore[key] = { present: Object.prototype.hasOwnProperty.call(tx.branch, key), value: tx.branch[key] };
+    });
     try {
+      insertReturn(tx);
+      var from = recordMerge(tx);
       await saveData('sessions', { urgent: true });
-      await flushPendingSave();
-    } catch (restoreError) {
-      error.restoreError = String(restoreError.message || restoreError);
-    }
-    throw error;
-  } finally {
-    delete _branchReturnCommitLocks[lockKey];
-  }
-}
-async function confirmBranchMerge() {
-  var pending = _pendingBranchMerge;
-  if (!pending) {
-    var choice = _pendingBranchMergeChoice;
-    if (choice && choice.returnMode) await chooseBranchReturnMode(choice.returnMode);
-    return;
-  }
-  var brief = $('branch-return-brief');
-  if (brief) pending.package.returnBrief = branchReturnText(brief.value, 1600);
-  if (!pending.package.returnBrief) {
-    toast('摘要不能为空', 'err');
-    return;
-  }
-  try {
-    var char = getChar(),
-      from = char && getActiveSession(char.id);
-    if (!char || char.id !== pending.charId) return;
-    if (typeof qrStopAndAwait === 'function') await qrStopAndAwait();
-    if (_pendingBranchMerge !== pending || getChar() !== char || getActiveSession(char.id) !== from) return;
-    var result = await commitBranchReturn(pending);
-    if (_pendingBranchMerge === pending) {
-      _pendingBranchMerge = null;
-      closeModal('branch-merge-modal');
-    }
-    var parent = findSession(pending.charId, pending.parentSessionId),
-      switched = await finishSessionSwitch(char, result.from || from, parent);
-    if (result.message && switched) {
-      var viewportTask = captureChatViewportTask($('chat-messages'));
-      setTimeout(function () {
-        if (!chatViewportTaskMatches(viewportTask)) return;
-        var parent = findSession(pending.charId, pending.parentSessionId),
-          index = parent && parent.msgs.indexOf(result.message);
-        if (index >= 0) jumpToMessage(index);
-      }, 80);
-    }
-    toast('支线经历已带回父对话', 'ok');
-    if (char && typeof runAutoMemorySummary === 'function')
+      return { message: tx.card, copy: tx.copy, idempotent: false, from: from };
+    } catch (error) {
+      discardReturn(tx);
       try {
-        await runAutoMemorySummary(char, pending.parentSessionId);
-      } catch (memoryError) {
-        toast('支线经历已带回；自动整理检查失败，原摘要保持不变：' + String(memoryError.message || memoryError), 'err');
+        await saveData('sessions', { urgent: true });
+        await flushPendingSave();
+      } catch (restoreError) {
+        error.restoreError = branchReturnErrorText(restoreError);
       }
-  } catch (error) {
-    toast((result ? '支线经历已写入，后续处理失败：' : '支线回归未写入：') + String(error.message || error), 'err');
+      throw error;
+    } finally {
+      delete _branchReturnCommitLocks[lockKey];
+    }
+  };
+})();
+var confirmBranchMerge = (function () {
+  // Takes the brief as edited in the preview; false, after telling the user, when it is empty.
+  function takeEditedBrief(pending) {
+    var brief = $('branch-return-brief');
+    if (brief) pending.package.returnBrief = branchReturnText(brief.value, 1600);
+    if (!pending.package.returnBrief) {
+      toast('摘要不能为空', 'err');
+      return false;
+    }
+    return true;
   }
-}
+  // Whether the preview, the character and its active session are still those the click started from.
+  function stillCurrent(pending, char, from) {
+    return _pendingBranchMerge === pending && getChar() === char && getActiveSession(char.id) === from;
+  }
+  // Brings the new return card into view once the parent has rendered, unless the reader moved on meanwhile.
+  function revealReturnCard(pending, result) {
+    var viewportTask = captureChatViewportTask($('chat-messages'));
+    setTimeout(function () {
+      if (!chatViewportTaskMatches(viewportTask)) return;
+      var parent = findSession(pending.charId, pending.parentSessionId),
+        index = parent && parent.msgs.indexOf(result.message);
+      if (index >= 0) jumpToMessage(index);
+    }, 80);
+  }
+  return async function confirmBranchMerge() {
+    var pending = _pendingBranchMerge;
+    if (!pending) {
+      var choice = _pendingBranchMergeChoice;
+      if (choice && choice.returnMode) await chooseBranchReturnMode(choice.returnMode);
+      return;
+    }
+    if (!takeEditedBrief(pending)) return;
+    try {
+      var char = getChar(),
+        from = char && getActiveSession(char.id);
+      if (!char || char.id !== pending.charId) return;
+      if (typeof qrStopAndAwait === 'function') await qrStopAndAwait();
+      if (!stillCurrent(pending, char, from)) return;
+      var result = await commitBranchReturn(pending);
+      if (_pendingBranchMerge === pending) {
+        _pendingBranchMerge = null;
+        closeModal('branch-merge-modal');
+      }
+      var parent = findSession(pending.charId, pending.parentSessionId),
+        switched = await finishSessionSwitch(char, result.from || from, parent);
+      if (result.message && switched) revealReturnCard(pending, result);
+      toast('支线经历已带回父对话', 'ok');
+      if (char && typeof runAutoMemorySummary === 'function')
+        try {
+          await runAutoMemorySummary(char, pending.parentSessionId);
+        } catch (memoryError) {
+          toast('支线经历已带回；自动整理检查失败，原摘要保持不变：' + branchReturnErrorText(memoryError), 'err');
+        }
+    } catch (error) {
+      toast((result ? '支线经历已写入，后续处理失败：' : '支线回归未写入：') + branchReturnErrorText(error), 'err');
+    }
+  };
+})();
 function branchReturnStateKey(parent, mergeId) {
   return String((parent && parent.id) || '') + '|' + String(mergeId || '');
 }
@@ -945,83 +1063,105 @@ function toggleBranchReturnSource(mergeId) {
 function branchReturnEyebrowHtml(icon, labelHtml) {
   return '<div class="branch-return-eyebrow">' + uiIcon(icon) + '<span>' + labelHtml + '</span></div>';
 }
-function branchReturnCardHtml(char, m, i) {
-  var box = char && getSessions(char.id),
-    parent = char && getActiveSession(char.id),
-    source =
-      box &&
-      box.sessions &&
-      box.sessions.find(function (sess) {
-        return sess.id === m.originBranchSessionId;
-      }),
-    sourceUnavailable = !m.reverted ? branchReturnSourceUnavailableReason(parent, m, source) : '',
-    key = branchReturnStateKey(parent, m.mergeId),
-    expanded = !!_branchReturnExpanded[key] && !sourceUnavailable,
-    messages = source && !sourceUnavailable ? branchReturnSourceMessages(source, m) : [],
-    count = messages.length,
-    sourceName = source ? source.name : '来源支线已不可用',
-    mode = branchReturnMode(m.returnMode),
-    undoBlocked = !m.reverted ? branchReturnUndoBlockedReason(parent, m) : '',
-    status = m.reverted
-      ? '<small>已撤销：' + esc(m.revertReason || '不再用于后续对话。') + '</small>'
-      : undoBlocked
-        ? '<small>已整理进较早对话摘要，不能再撤销。</small>'
-        : sourceUnavailable
-          ? '<small>' + esc(sourceUnavailable) + '</small>'
-          : '',
-    undoAvailable = !!(source && !m.reverted && !undoBlocked && !sourceUnavailable),
-    undoAttrs = undoAvailable ? ' data-undo-available' + (branchReturnUndoBusy() ? ' disabled' : '') : ' disabled',
-    disabledReason = undoBlocked || sourceUnavailable,
-    undoTitle = disabledReason ? ' title="' + escAttr(disabledReason) + '"' : '',
-    undoLabel = undoBlocked ? '已整理，无法撤销' : sourceUnavailable ? '来源支线已清空，无法撤销' : '撤销本次回归',
-    toggle = messages.length
-      ? '<button type="button" class="branch-return-action" onclick="toggleBranchReturnSource(' +
-        jsArg(m.mergeId) +
-        ')">' +
-        (expanded ? '收起支线原文' : '展开支线原文') +
-        '</button>'
-      : '',
-    sourceHtml =
-      expanded && messages.length
-        ? '<div class="branch-return-source-list">' +
-          messages
-            .map(function (row) {
-              return branchReturnReadOnlyMessageHtml(char, row);
-            })
-            .join('') +
-          '</div>'
-        : sourceUnavailable
-          ? '<small>来源支线已不可用。</small>'
-          : '';
-  return (
-    '<div class="msg-system branch-return-card' +
-    (m.reverted ? ' reverted' : '') +
-    '" data-msg-idx="' +
-    i +
-    '">' +
-    branchReturnEyebrowHtml(
-      'merge',
-      (mode === 'completed_side_story' ? '已完结支线' : '支线回归') + ' · ' + esc(sourceName)
-    ) +
-    '<p>' +
-    esc(branchReturnDisplayBrief(m)) +
-    '</p>' +
-    sourceHtml +
-    status +
-    '<div class="branch-return-actions"><span>' +
-    count +
-    ' 条摘要来源消息</span>' +
-    toggle +
-    '<button type="button" class="branch-return-action danger"' +
-    undoAttrs +
-    undoTitle +
-    ' onclick="undoBranchReturn(' +
-    jsArg(m.mergeId) +
-    ')">' +
-    undoLabel +
-    '</button></div></div>'
-  );
-}
+var branchReturnCardHtml = (function () {
+  // The card's source branch as the card can show it; it is unavailable once cleared or detached from the parent.
+  function sourceView(char, m) {
+    var box = char && getSessions(char.id),
+      parent = char && getActiveSession(char.id),
+      source =
+        box &&
+        box.sessions &&
+        box.sessions.find(function (sess) {
+          return sess.id === m.originBranchSessionId;
+        }),
+      sourceUnavailable = !m.reverted ? branchReturnSourceUnavailableReason(parent, m, source) : '',
+      key = branchReturnStateKey(parent, m.mergeId),
+      expanded = !!_branchReturnExpanded[key] && !sourceUnavailable,
+      messages = source && !sourceUnavailable ? branchReturnSourceMessages(source, m) : [];
+    return {
+      parent: parent,
+      source: source,
+      sourceUnavailable: sourceUnavailable,
+      expanded: expanded,
+      messages: messages,
+    };
+  }
+  // The status line and the undo button; both name why the return can no longer be undone.
+  function undoView(m, view) {
+    var sourceUnavailable = view.sourceUnavailable,
+      undoBlocked = !m.reverted ? branchReturnUndoBlockedReason(view.parent, m) : '',
+      status = m.reverted
+        ? '<small>已撤销：' + esc(m.revertReason || '不再用于后续对话。') + '</small>'
+        : undoBlocked
+          ? '<small>已整理进较早对话摘要，不能再撤销。</small>'
+          : sourceUnavailable
+            ? '<small>' + esc(sourceUnavailable) + '</small>'
+            : '',
+      undoAvailable = !!(view.source && !m.reverted && !undoBlocked && !sourceUnavailable),
+      undoAttrs = undoAvailable ? ' data-undo-available' + (branchReturnUndoBusy() ? ' disabled' : '') : ' disabled',
+      disabledReason = undoBlocked || sourceUnavailable;
+    return {
+      status: status,
+      attrs: undoAttrs + (disabledReason ? ' title="' + escAttr(disabledReason) + '"' : ''),
+      label: undoBlocked ? '已整理，无法撤销' : sourceUnavailable ? '来源支线已清空，无法撤销' : '撤销本次回归',
+    };
+  }
+  function sourceListHtml(char, view) {
+    if (view.expanded && view.messages.length)
+      return (
+        '<div class="branch-return-source-list">' +
+        view.messages
+          .map(function (row) {
+            return branchReturnReadOnlyMessageHtml(char, row);
+          })
+          .join('') +
+        '</div>'
+      );
+    return view.sourceUnavailable ? '<small>来源支线已不可用。</small>' : '';
+  }
+  return function branchReturnCardHtml(char, m, i) {
+    var view = sourceView(char, m),
+      count = view.messages.length,
+      sourceName = view.source ? view.source.name : '来源支线已不可用',
+      mode = branchReturnMode(m.returnMode),
+      undo = undoView(m, view),
+      toggle = view.messages.length
+        ? '<button type="button" class="branch-return-action" onclick="toggleBranchReturnSource(' +
+          jsArg(m.mergeId) +
+          ')">' +
+          (view.expanded ? '收起支线原文' : '展开支线原文') +
+          '</button>'
+        : '',
+      sourceHtml = sourceListHtml(char, view);
+    return (
+      '<div class="msg-system branch-return-card' +
+      (m.reverted ? ' reverted' : '') +
+      '" data-msg-idx="' +
+      i +
+      '">' +
+      branchReturnEyebrowHtml(
+        'merge',
+        (mode === 'completed_side_story' ? '已完结支线' : '支线回归') + ' · ' + esc(sourceName)
+      ) +
+      '<p>' +
+      esc(branchReturnDisplayBrief(m)) +
+      '</p>' +
+      sourceHtml +
+      undo.status +
+      '<div class="branch-return-actions"><span>' +
+      count +
+      ' 条摘要来源消息</span>' +
+      toggle +
+      '<button type="button" class="branch-return-action danger"' +
+      undo.attrs +
+      ' onclick="undoBranchReturn(' +
+      jsArg(m.mergeId) +
+      ')">' +
+      undo.label +
+      '</button></div></div>'
+    );
+  };
+})();
 // 撤销会回滚记忆并写入撤销标记，与生成提交、生成后的尾部任务和记忆整理都会交错，这些进行中时不可用；
 // 撤销自己保存期间同样不可用，连点的第二下不会把刚移走的回归卡当成记录不完整。
 var _branchReturnUndoRunning = false;
@@ -1034,108 +1174,97 @@ function syncBranchReturnUndoButtons() {
     button.disabled = busy;
   });
 }
-async function undoBranchReturn(mergeId) {
-  var char = getChar();
-  if (!char || _branchReturnUndoRunning) return;
-  if (branchReturnUndoBusy()) {
-    toast('请先停止当前处理再撤销支线回归', 'info');
-    return;
+var undoBranchReturn = (function () {
+  // The return the merge id names in the active session, with its source branch; null after telling the
+  // user why it cannot be undone.
+  function undoTarget(box, parent, mergeId) {
+    var card = branchReturnFindCard(parent, mergeId),
+      copy = branchReturnFindCopy(parent, mergeId),
+      expectsCopy = card && branchReturnMode(card.returnMode) === 'continue_story';
+    if (!card || (expectsCopy && !copy)) {
+      toast('本次回归记录不完整，未修改数据', 'err');
+      return null;
+    }
+    if (card.reverted || (copy && copy.reverted)) {
+      toast('这次支线回归已撤销', 'info');
+      return null;
+    }
+    var blocked = branchReturnUndoBlockedReason(parent, card);
+    if (blocked) {
+      toast(blocked, 'info');
+      return null;
+    }
+    var branch = box.sessions.find(function (sess) {
+        return sess.id === card.originBranchSessionId;
+      }),
+      sourceUnavailable = branchReturnSourceUnavailableReason(parent, card, branch);
+    if (sourceUnavailable) {
+      toast(sourceUnavailable, 'info');
+      return null;
+    }
+    return { card: card, copy: copy, branch: branch };
   }
-  if (blockDuringGenerationOrPostCommit('撤销支线回归', getActiveSession(char.id))) return;
-  var box = getSessions(char.id),
-    parent = getActiveSession(char.id),
-    card = branchReturnFindCard(parent, mergeId),
-    copy = branchReturnFindCopy(parent, mergeId),
-    expectsCopy = card && branchReturnMode(card.returnMode) === 'continue_story';
-  if (!card || (expectsCopy && !copy)) {
-    toast('本次回归记录不完整，未修改数据', 'err');
-    return;
-  }
-  if (card.reverted || (copy && copy.reverted)) {
-    toast('这次支线回归已撤销', 'info');
-    return;
-  }
-  var blocked = branchReturnUndoBlockedReason(parent, card);
-  if (blocked) {
-    toast(blocked, 'info');
-    return;
-  }
-  var branch = box.sessions.find(function (sess) {
-      return sess.id === card.originBranchSessionId;
-    }),
-    sourceUnavailable = branchReturnSourceUnavailableReason(parent, card, branch);
-  if (sourceUnavailable) {
-    toast(sourceUnavailable, 'info');
-    return;
-  }
-  var mutation = createMutationJournal(),
-    removedRows = [],
-    revertMessage = null,
-    mergeSeq = Math.max(Number(card.seq) || 0, Number(copy && copy.seq) || 0),
-    later = (parent.msgs || []).some(function (msg) {
+  // Whether the parent went on after the return, which then stays in place marked as undone.
+  function continuedAfter(parent, card, copy) {
+    var mergeSeq = Math.max(Number(card.seq) || 0, Number(copy && copy.seq) || 0);
+    return (parent.msgs || []).some(function (msg) {
       return (
         msg !== card &&
         msg !== copy &&
         Number(msg && msg.seq) > mergeSeq &&
         (branchReturnIsOrdinaryMessage(msg) || isBranchReturnMessage(msg) || isBranchReturnRevertMessage(msg))
       );
-    }),
-    rollbackSeq = Math.max(1, Number(card.branchPointSeq) || Number(card.seq) || 1);
-  mutation.capture(parent, ['memoryStore']);
-  mutation.capture(card, ['reverted', 'revertReason']);
-  mutation.capture(copy, ['reverted', 'excludeFromMemory']);
-  mutation.capture(branch, ['lastMergedSeq', 'lastMergeAt', 'lastMergeId', 'lastMergeParentStateHash']);
-  _branchReturnUndoRunning = true;
-  syncBranchReturnUndoButtons();
-  try {
-    rollbackMemoryAfterSeq(parent, rollbackSeq);
-    if (later) {
-      card.reverted = true;
-      card.revertReason = '已撤销，不再作为后续对话参考。';
-      if (copy) {
-        copy.reverted = true;
-        copy.excludeFromMemory = true;
-      }
-      var seq = allocateMessageSeq(parent);
-      revertMessage = {
-        seq: seq,
-        role: 'system',
-        kind: 'branch-return-revert',
-        content: '[支线回归已撤销]\n后续剧情保留，但本次回归不再作为对话参考。',
-        mergeId: mergeId,
-        excludeFromMemory: true,
-        excludeFromWorldBook: true,
-        excludeFromUsage: true,
-        createdAt: Date.now(),
-      };
-      parent.msgs.push(revertMessage);
-    } else {
-      [card, copy].forEach(function (message) {
-        var index = parent.msgs.indexOf(message);
-        if (index < 0) return;
-        removedRows.push({
-          message: message,
-          index: index,
-          previous: parent.msgs[index - 1],
-          next: parent.msgs[index + 1],
-        });
-        parent.msgs.splice(index, 1);
-      });
+    });
+  }
+  function markReverted(undo, parent, target, mergeId) {
+    target.card.reverted = true;
+    target.card.revertReason = '已撤销，不再作为后续对话参考。';
+    if (target.copy) {
+      target.copy.reverted = true;
+      target.copy.excludeFromMemory = true;
     }
-    var previous = card.previousMerge || {};
+    var seq = allocateMessageSeq(parent);
+    undo.revertMessage = {
+      seq: seq,
+      role: 'system',
+      kind: 'branch-return-revert',
+      content: '[支线回归已撤销]\n后续剧情保留，但本次回归不再作为对话参考。',
+      mergeId: mergeId,
+      excludeFromMemory: true,
+      excludeFromWorldBook: true,
+      excludeFromUsage: true,
+      createdAt: Date.now(),
+    };
+    parent.msgs.push(undo.revertMessage);
+  }
+  // Takes the card and copy out, remembering their neighbours so a failed save can put them back.
+  function removeReturn(undo, parent, target) {
+    [target.card, target.copy].forEach(function (message) {
+      var index = parent.msgs.indexOf(message);
+      if (index < 0) return;
+      undo.removedRows.push({
+        message: message,
+        index: index,
+        previous: parent.msgs[index - 1],
+        next: parent.msgs[index + 1],
+      });
+      parent.msgs.splice(index, 1);
+    });
+  }
+  function restorePreviousMerge(target) {
+    var branch = target.branch,
+      previous = target.card.previousMerge || {};
     branch.lastMergedSeq = Math.max(Number(branch.branchPointSeq) || 0, Number(previous.lastMergedSeq) || 0);
     ['lastMergeAt', 'lastMergeId', 'lastMergeParentStateHash'].forEach(function (key) {
       if (previous[key]) branch[key] = previous[key];
       else delete branch[key];
     });
-    invalidateCacheContexts(char.id, 0, true);
-    mutation.seal();
-    await saveData('sessions', { urgent: true });
-  } catch (error) {
-    mutation.rollback();
-    var index = revertMessage ? parent.msgs.indexOf(revertMessage) : -1;
+  }
+  // Undoes the row changes the journal does not track: the revert marker and the removed rows.
+  function restoreRows(undo, parent) {
+    var index = undo.revertMessage ? parent.msgs.indexOf(undo.revertMessage) : -1;
     if (index >= 0) parent.msgs.splice(index, 1);
-    removedRows.reverse().forEach(function (row) {
+    undo.removedRows.reverse().forEach(function (row) {
       if (parent.msgs.includes(row.message)) return;
       var next = parent.msgs.indexOf(row.next),
         previous = parent.msgs.indexOf(row.previous);
@@ -1145,18 +1274,57 @@ async function undoBranchReturn(mergeId) {
         row.message
       );
     });
-    toast('撤销保存失败，原状态已恢复：' + String(error.message || error), 'err');
-    return false;
-  } finally {
-    _branchReturnUndoRunning = false;
-    syncBranchReturnUndoButtons();
   }
-  renderChat();
-  renderSessions();
-  scheduleTokensBar(char);
-  toast(later ? '已撤销本次回归；后续剧情会保留' : '已移除本次回归', 'ok');
-  return true;
-}
+  return async function undoBranchReturn(mergeId) {
+    var char = getChar();
+    if (!char || _branchReturnUndoRunning) return;
+    if (!chatBoxHeld(char.id)) {
+      await ensureChatBoxes([char.id]);
+      if (getChar() !== char) return;
+    }
+    if (branchReturnUndoBusy()) {
+      toast('请先停止当前处理再撤销支线回归', 'info');
+      return;
+    }
+    if (blockDuringGenerationOrPostCommit('撤销支线回归', getActiveSession(char.id))) return;
+    var box = getSessions(char.id),
+      parent = getActiveSession(char.id),
+      target = undoTarget(box, parent, mergeId);
+    if (!target) return;
+    var card = target.card,
+      undo = { mutation: createMutationJournal(), removedRows: [], revertMessage: null },
+      later = continuedAfter(parent, card, target.copy),
+      rollbackSeq = Math.max(1, Number(card.branchPointSeq) || Number(card.seq) || 1);
+    undo.mutation.capture(parent, ['memoryStore']);
+    undo.mutation.capture(card, ['reverted', 'revertReason']);
+    undo.mutation.capture(target.copy, ['reverted', 'excludeFromMemory']);
+    undo.mutation.capture(target.branch, ['lastMergedSeq', 'lastMergeAt', 'lastMergeId', 'lastMergeParentStateHash']);
+    _branchReturnUndoRunning = true;
+    syncBranchReturnUndoButtons();
+    try {
+      rollbackMemoryAfterSeq(parent, rollbackSeq);
+      if (later) markReverted(undo, parent, target, mergeId);
+      else removeReturn(undo, parent, target);
+      restorePreviousMerge(target);
+      invalidateCacheContexts(char.id, 0, true);
+      undo.mutation.seal();
+      await saveData('sessions', { urgent: true });
+    } catch (error) {
+      undo.mutation.rollback();
+      restoreRows(undo, parent);
+      toast('撤销保存失败，原状态已恢复：' + branchReturnErrorText(error), 'err');
+      return false;
+    } finally {
+      _branchReturnUndoRunning = false;
+      syncBranchReturnUndoButtons();
+    }
+    renderChat();
+    renderSessions();
+    scheduleTokensBar(char);
+    toast(later ? '已撤销本次回归；后续剧情会保留' : '已移除本次回归', 'ok');
+    return true;
+  };
+})();
 function rollbackBranchMergesAfterSeq(charId, branch, seq) {
   var box = D.chats && D.chats[charId],
     parent =

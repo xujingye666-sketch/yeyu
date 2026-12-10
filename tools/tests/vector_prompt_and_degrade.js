@@ -96,6 +96,18 @@ let server;
 
   });
 
+  const malformedRows = await page.evaluate(async () => {
+    const config = {apiUrl: 'https://embedding.test/v1', apiKey: 'synthetic-key', model: 'embedding-3'};
+    const reply = data => ({fetch: async () => ({ok: true, json: async () => ({data})})});
+    const outcome = promise => promise.then(value => ({value}), error => ({error: error.constructor.name, message: error.message}));
+    return {
+      nullRow: await outcome(YeyuVectorRetrieval.requestEmbeddings(['a', 'b'], config, reply([null, {index: 1, embedding: [1]}]))),
+      nullIndex: await outcome(YeyuVectorRetrieval.requestEmbeddings(['a', 'b'], config, reply([{index: null, embedding: [1]}, {index: null, embedding: [2]}]))),
+    };
+  });
+  assert.deepStrictEqual(malformedRows.nullRow, {error: 'Error', message: '嵌入接口返回的数据不完整'}, '嵌入响应的空行必须按数据不完整报错，不得抛出 TypeError');
+  assert.deepStrictEqual(malformedRows.nullIndex, {value: [[1], [2]]}, '空 index 的行按出现顺序对应输入');
+
   assert.match(result.prompt, /港口的医生住在灯塔下/, '世界书语义命中必须进入发送 Prompt');
   assert.doesNotMatch(result.prompt, /沙漠商队经过绿洲/, '无关向量条目不得进入发送 Prompt');
   assert.match(result.prompt, /医生曾答应治疗船长/, '长记忆语义命中必须进入发送 Prompt');

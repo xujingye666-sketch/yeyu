@@ -96,7 +96,8 @@ async function openStreamPage() {
     let timer;
     try {
       await Promise.race([
-        page.evaluate(`(async () => {\n${streamHarness}\n${code}\n})()`),
+        // Passed as a function so the gate browser settles the scenario's promise in its own task (see source.js).
+        page.evaluate(source => (0, eval)(source), `(async () => {\n${streamHarness}\n${code}\n})()`),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('场景超过 30 秒未结束')), 30000); }),
       ]);
     } catch (error) {

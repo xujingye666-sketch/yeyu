@@ -1,5 +1,5 @@
 var _hostFacadePrompts = new Map();
-function hostPromptNormalize(value, options, facade) {
+function hostPromptNormalize(value, options) {
   if (!objectRecord(value)) throw new Error('注入条目必须是对象');
   var id =
       value.id == null ? (typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : uid()) : String(value.id),
@@ -26,7 +26,7 @@ function hostPromptNormalize(value, options, facade) {
 }
 function hostPromptSetFacade(live, value) {
   var context = cardFrontendRequireCurrent(live),
-    row = hostPromptNormalize(value, {}, true);
+    row = hostPromptNormalize(value, {});
   hostPromptCommit(context, live, [{ id: row.id, row: row, filter: value.filter, facade: true }]);
 }
 function hostPromptEntries(char, session) {
@@ -68,7 +68,7 @@ function hostPromptSave(session, before, next, live, rollback) {
       session.promptInjections = before;
       if (rollback) rollback();
     }
-    cardFrontendSettingsSaveFailed(error, live);
+    cardFrontendSettingsSaveFailed(error);
   });
   return task;
 }
@@ -126,7 +126,7 @@ function hostPromptCommit(context, live, updates) {
 }
 async function hostPromptCommandInject(char, session, value) {
   if (!char || !session) throw new Error('当前没有可用对话');
-  var row = hostPromptNormalize(value, { once: value && value.once === true }, false),
+  var row = hostPromptNormalize(value, { once: value && value.once === true }),
     filter = value && value.filter;
   await hostPromptCommit({ char: char, session: session }, null, [
     { id: row.id, row: row, filter: filter, script: true },
@@ -156,7 +156,7 @@ function hostPromptInject(live, prompts, options) {
   var context = cardFrontendRequireCurrent(live);
   if (!Array.isArray(prompts)) throw new Error('injectPrompts 需要注入条目数组');
   var updates = prompts.map(function (value) {
-    var row = hostPromptNormalize(value, options, false);
+    var row = hostPromptNormalize(value, options);
     return { id: row.id, row: row, filter: value.filter };
   });
   hostPromptCommit(context, live, updates);

@@ -405,6 +405,16 @@ let browser, server;
   for (const row of isolation)
     assert(row.started && row.responsive && row.active===0 && row.error===(row.action==='timeout'?'TimeoutError':'AbortError'), JSON.stringify(row));
 
+  const regexKeys = await page.evaluate(() =>
+    YeyuRisuLorebook.normalizeCharacterBook({
+      entries: [
+        { keys: [5], use_regex: true },
+        { keys: ['/a/'], use_regex: true },
+      ],
+    }).entries.map((entry) => entry.useRegex)
+  );
+  assert.deepStrictEqual(regexKeys, [false, true], 'a non-string first key turns regex matching off instead of throwing');
+
   assert.deepStrictEqual(errors, []);
   console.log(
     JSON.stringify({
@@ -415,6 +425,7 @@ let browser, server;
       prebuiltGlobalNote: true,
       postEverything: true,
       isGreetingCardSlot: true,
+      nonStringRegexKey: true,
       viewport: '450x974',
     })
   );

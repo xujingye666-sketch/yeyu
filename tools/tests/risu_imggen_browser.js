@@ -338,7 +338,7 @@ function between(text, from, to) {
   assert(!loadedKeys.includes('unreferenced-media'), '没被引用的 inlay 不读入：' + loadedKeys.join(','));
   assert(!(await shown(page)).text.includes(PLACEHOLDER), '重载后不显示占位');
   assert.strictEqual(await page.evaluate(() => runRisuManualTrigger('touch')), true);
-  const afterTouch = await page.evaluate(id => {
+  const afterTouch = await page.evaluate(() => {
     const session = getActiveSession('imggen-char');
     return risuMessageText(session.msgs.find(message => message.content.includes('a cat')));
   });

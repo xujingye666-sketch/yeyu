@@ -60,7 +60,9 @@ function renderHostVariableEditor() {
     context;
   try {
     context = hostWriteVariableContext(null);
-  } catch (_) {}
+  } catch {
+    // No active chat: the panel opens without variables.
+  }
   host.hidden = !context;
   if (host.hidden) {
     host.replaceChildren();

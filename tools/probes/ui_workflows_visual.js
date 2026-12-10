@@ -180,7 +180,7 @@ async function captureWheelGameStates() {
     await openVisualWheelGame(many,7); await capture(theme + '-wheel-active');
     await page.evaluate(() => toggleWheelSchemeStats()); await capture(theme + '-wheel-active-expanded');
     await openVisualWheelGame(huge,3); await page.evaluate(() => toggleWheelSchemeStats());
-    await page.evaluate(() => { const panel = document.getElementById('wheel-game-stats'); panel.scrollTop = panel.scrollHeight / 2; }); await capture(theme + '-wheel-120-expanded');
+    await page.evaluate(() => { const ledger = document.querySelector('#wheel-game-stats .wheel-game-ledger'); ledger.scrollTop = ledger.scrollHeight / 2; }); await capture(theme + '-wheel-120-expanded');
     await openVisualWheelGame(few,2); await capture(theme + '-wheel-few');
     await openVisualWheelGame(none,1); await capture(theme + '-wheel-no-stats');
     await openVisualWheelGame(ending,2,{pendingBiography:true});

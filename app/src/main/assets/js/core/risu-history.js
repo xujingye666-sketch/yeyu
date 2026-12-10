@@ -1,6 +1,56 @@
 // Preserve source macro spans through derived script edits; evaluation and alignment run in a Worker.
+/**
+ * One node of the CBS output trace (YeyuRisuCBS.evaluate with `outputTrace`).
+ * @typedef {Object} RisuHistoryTraceRow
+ * @property {string} source  The node's source text.
+ * @property {string} text  What the node rendered.
+ * @property {boolean} macro  False for literal text.
+ * @property {number} start  Of `source` in the evaluated text.
+ * @property {number} end
+ * @property {RisuHistoryTraceRow[]} children
+ */
+/**
+ * A stretch both texts share: `left` in the old text, `right` in the new one.
+ * @typedef {Object} RisuHistoryRun
+ * @property {number} left
+ * @property {number} right
+ * @property {number} length
+ */
+/**
+ * A trace node placed in rendered text: `start`/`end` in the rendered text, `sourceStart`/`sourceEnd`
+ * in the evaluated source.
+ * @typedef {Object} RisuHistorySpan
+ * @property {number} start
+ * @property {number} end
+ * @property {string} source
+ * @property {boolean} macro
+ * @property {number} parent  Id of the enclosing span; -1 at the top.
+ * @property {number} id  Index in the span list.
+ * @property {number} sourceStart
+ * @property {number} sourceEnd
+ * @property {number} children  How many child rows the trace node has.
+ */
+/**
+ * Replace `start`..`end` with `text`.
+ * @typedef {Object} RisuHistoryEdit
+ * @property {number} start
+ * @property {number} end
+ * @property {string} text
+ */
+/**
+ * @typedef {Object} RisuHistoryApi
+ * @property {(before: string, after: string, trace: RisuHistoryTraceRow[]) => string} retainTemplate
+ *   `after` with the macros of `before` that survived the edit put back as source.
+ * @property {(before: string, after: string, offset: number) => number} mapOffset
+ */
+/** @param {typeof globalThis} g */
 function installYeyuRisuHistory(g) {
   'use strict';
+  /**
+   * @param {string} before
+   * @param {string} after
+   * @returns {RisuHistoryRun[]}
+   */
   function equalRuns(before, after) {
     if (before === after) return [{ left: 0, right: 0, length: before.length }];
     let left = 0,
@@ -13,6 +63,15 @@ function installYeyuRisuHistory(g) {
     }
     return equals;
   }
+  /**
+   * Moves each span into `after`; spans not inside one shared stretch are dropped.
+   * @template {{ start: number, end: number }} T
+   * @param {string} before
+   * @param {string} after
+   * @param {T[]} spans
+   * @param {RisuHistoryRun[]} [runs]  equalRuns(before, after) when the caller has it.
+   * @returns {T[]}
+   */
   function remap(before, after, spans, runs) {
     const equals = runs || equalRuns(before, after);
     return spans.flatMap((span) => {
@@ -22,8 +81,16 @@ function installYeyuRisuHistory(g) {
         : [];
     });
   }
+  /** @type {RisuHistoryApi['retainTemplate']} */
   function retainedTemplate(before, after, trace) {
+    /** @type {RisuHistorySpan[]} */
     const nodes = [];
+    /**
+     * @param {RisuHistoryTraceRow[]} rows
+     * @param {string} actual  The text the rows rendered to.
+     * @param {number} offset  Of `actual` in `before`.
+     * @param {number} parent
+     */
     function visit(rows, actual, offset, parent) {
       const joined = rows.map((row) => row.text).join(''),
         runs = equalRuns(joined, actual);
@@ -52,6 +119,7 @@ function installYeyuRisuHistory(g) {
       }
     }
     visit(trace, before, 0, -1);
+    /** @type {RisuHistoryEdit[]} */
     const hunks = [];
     let oldOffset = 0,
       active;
@@ -76,6 +144,7 @@ function installYeyuRisuHistory(g) {
       const edits = hunks.filter((h) => h.end > block.start && h.start < block.end);
       if (!edits.length || edits.some((h) => h.start < block.start || h.end > block.end)) continue;
       const patches = [];
+      /** @type {Map<RisuHistorySpan, RisuHistoryEdit[]>} */
       const macroEdits = new Map();
       let safe = true;
       for (const edit of edits) {
@@ -100,7 +169,7 @@ function installYeyuRisuHistory(g) {
         }
         if (leaf.macro && leaf.source !== before.slice(leaf.start, leaf.end)) {
           if (!macroEdits.has(leaf)) macroEdits.set(leaf, []);
-          macroEdits.get(leaf).push(edit);
+          /** @type {RisuHistoryEdit[]} */ (macroEdits.get(leaf)).push(edit); // Set on the line above.
           continue;
         }
         patches.push({
@@ -121,6 +190,7 @@ function installYeyuRisuHistory(g) {
       let source = block.source;
       for (const patch of patches.sort((a, b) => b.start - a.start))
         source = source.slice(0, patch.start) + patch.text + source.slice(patch.end);
+      /** @param {number} pos */
       const shift = (pos) =>
         hunks.filter((h) => h.end <= pos).reduce((sum, h) => sum + h.text.length - (h.end - h.start), 0);
       retained.push({ ...block, source, start: block.start + shift(block.start), end: block.end + shift(block.end) });
@@ -128,6 +198,7 @@ function installYeyuRisuHistory(g) {
     retained.sort((a, b) => a.start - b.start || b.end - a.end || a.id - b.id);
     let out = '',
       at = 0;
+    /** @type {Set<number>} */
     const used = new Set();
     for (const span of retained) {
       if (/\{\{\s*(?:slot|tempvar|gettempvar)(?:::|:|\s)/i.test(span.source)) {
@@ -156,6 +227,7 @@ function installYeyuRisuHistory(g) {
     return out + after.slice(at);
   }
 
+  /** @type {RisuHistoryApi['mapOffset']} */
   function mapOffset(before, after, offset) {
     let left = 0,
       right = 0;

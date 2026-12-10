@@ -5,7 +5,7 @@
 const assert=require('assert'),fs=require('fs'),http=require('http'),path=require('path');
 const {loadPlaywright,listenOnBrowserSafePort}=require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
-const root=path.resolve(__dirname,'../..'),assets=path.join(root,'app/src/main/assets');
+const assets=require('./source').testAssetsRoot();
 
 function serveAssets(request,response){
   const relative=decodeURIComponent(String(request.url||'/').split('?')[0]).replace(/^\/+/, '')||'index.html',file=path.resolve(assets,relative),inside=path.relative(assets,file);
@@ -19,7 +19,6 @@ function remoteServer(routes){return http.createServer((request,response)=>{
   if(!route){response.writeHead(404,{'access-control-allow-origin':'*'});response.end();return;}
   response.writeHead(200,{'content-type':route.type,'access-control-allow-origin':'*','cache-control':'no-store'});response.end(route.body);
 });}
-function script(id,name,content){return{id,name,type:'script',enabled:true,content};}
 
 (async()=>{
   const appServer=http.createServer(serveAssets),sourceA=remoteServer({}),sourceB=remoteServer({});

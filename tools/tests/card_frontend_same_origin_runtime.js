@@ -80,7 +80,7 @@ const root=path.resolve(__dirname,'../..'),assets=path.join(root,'app/src/main/a
         });
         `);
       const owner=stscriptCurrentOwner();
-      window.__eventOuter=qrRunTop(async abort=>{
+      window.__eventOuter=qrRunTop(async ()=>{
         stscriptBeginRun({owner});
         try{
           await cardFrontendAwaitBroadcastEvent('same_origin_reentrant',[],{stscriptRun:_qrTop});

@@ -32,11 +32,6 @@ function presetTaskTokenizeSlash(text) {
   ];
   var FLOOR_TYPES = ['all', 'user', 'llm'];
 
-  function clone(value) {
-    if (value === undefined) return undefined;
-    if (typeof structuredClone === 'function') return structuredClone(value);
-    return JSON.parse(JSON.stringify(value));
-  }
   function object(value) {
     return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   }
@@ -302,7 +297,9 @@ function presetTaskTokenizeSlash(text) {
       run.listeners.forEach(function (remove) {
         try {
           remove();
-        } catch (_) {}
+        } catch {
+          // Best-effort teardown: the target may already be closed.
+        }
       });
       run.listeners.clear();
       run.timers.forEach(function (handle) {
@@ -342,7 +339,7 @@ function presetTaskTokenizeSlash(text) {
         commandName = String(parts[0] || '').toLowerCase();
       if (commandName === '/xbgenraw') return await xbgenraw(text, run, ctx);
       if (commandName === '/xbqte') return await executeNamed(parts.slice(1).join(' '), ctx);
-      if (commandName === '/xbset') return await commandSet(parts.slice(1), ctx);
+      if (commandName === '/xbset') return await commandSet(parts.slice(1));
       if (typeof executeSlash === 'function') return await executeSlash(text, ctx);
       if (typeof executeStscript === 'function')
         return await executeStscript(text, { source: 'preset-task', abortController: run.controller, scope: ctx });
@@ -457,7 +454,9 @@ function presetTaskTokenizeSlash(text) {
         previous.controller.abort('被新的任务运行替换');
         try {
           await previous.promise;
-        } catch (_) {}
+        } catch {
+          // The replaced run reports its own outcome; only its completion is awaited.
+        }
       }
       assertCurrent(cancelOptions);
       assertCurrent(extra);
@@ -570,7 +569,7 @@ function presetTaskTokenizeSlash(text) {
       if (!task) throw new Error('任务不存在：' + String(name || ''));
       return await runTask(task, extra, true, cancelOptions);
     }
-    async function commandSet(args, extra) {
+    async function commandSet(args) {
       assertEnabled();
       args = Array.isArray(args) ? args.slice() : presetTaskTokenizeSlash(args);
       var optionArgs = args.filter(function (value) {
@@ -890,7 +889,7 @@ function presetTaskDecode64(value) {
       return char.charCodeAt(0);
     });
     return new TextDecoder().decode(bytes);
-  } catch (_) {
+  } catch {
     return '';
   }
 }
@@ -911,7 +910,9 @@ function presetTaskCompositeMessages(value) {
         .filter(function (row) {
           return ['system', 'user', 'assistant'].includes(row.role);
         });
-  } catch (_) {}
+  } catch {
+    // Unparsable history: keep the empty default.
+  }
   var parts = [],
     buffer = '',
     depth = 0;
@@ -1033,7 +1034,9 @@ async function presetTaskGenerateRaw(commandOrConfig, context) {
             { type: 'xiaobaix_streaming_completed', payload: { sessionId: sessionId, finalText: state.text } },
             '*'
           );
-        } catch (_) {}
+        } catch {
+          // Courtesy message: a listener failure must not stop streaming.
+        }
         return state.text;
       },
       function (error) {

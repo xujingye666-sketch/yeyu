@@ -44,7 +44,7 @@ let browser, server;
     let checks = 0;
     const check = (condition, message) => { if (!condition) throw new Error(message); checks++; };
     const equal = (a, b, message) => check(JSON.stringify(a) === JSON.stringify(b), message);
-    const rejects = async (fn, message) => { let failed = false; try { await fn(); } catch (_) { failed = true; } check(failed, message); };
+    const rejects = async (fn, message) => { let failed = false; try { await fn(); } catch { failed = true; } check(failed, message); };
     const frame = _cardScriptLibraryLive.frame.contentWindow;
     const jqueryVersion = frame.jQuery?.fn.jquery || null;
     let h = frame.TavernHelper;
@@ -484,7 +484,7 @@ let browser, server;
     await h.replaceCharacter('current', {extensions: {tavern_helper: Object.assign({}, extension, {scripts: [{type: 'script', id: 'changed-owner', name: 'Changed owner', enabled: true, content: 'window.persistenceReady = true;'}]})}}, {render: 'immediate'});
     if (_cardScriptLibraryLive === old) throw new Error('script replacement did not retire old library');
     if (_hostFacadePrompts.size) throw new Error('script replacement retained facade prompts');
-    let rejected = false; try { h.getCharacterNames(); } catch (_) { rejected = true; }
+    let rejected = false; try { h.getCharacterNames(); } catch { rejected = true; }
     if (!rejected) throw new Error('replaced script owner remained writable');
     const live = _cardScriptLibraryLive, char = getChar(), session = getActiveSession(char.id);
     live.frame.contentWindow.SillyTavern.setExtensionPrompt('disable-owner', 'DISABLED_PROMPT', 1, 0, false, 0);

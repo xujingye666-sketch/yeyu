@@ -1,12 +1,93 @@
 /* global module */
 // The guarded CommonJS export is used by Node tests.
+/**
+ * A chat message in RisuAI's official shape.
+ * @typedef {Object} RisuCommandMessage
+ * @property {string} role  'user' or 'char'.
+ * @property {string} data
+ * @property {string} [chatId]
+ */
+/** @typedef {{command: string}} RisuCommandMeta */
+/**
+ * What sendAIprompt and runTrigger may return; its messages replace the chat and its flags are merged.
+ * @typedef {Object} RisuCommandHostResult
+ * @property {unknown} [messages]
+ * @property {{message?: unknown} | null} [chat]
+ * @property {unknown} [sendAIprompt]
+ * @property {unknown} [stopSending]
+ */
+/** @typedef {{actives: ({prompt?: unknown} | null)[]}} RisuCommandLoreResult */
+/**
+ * @template T
+ * @typedef {T | Promise<T>} RisuCommandAwaitable
+ */
+/**
+ * The host operations that commands call; a command whose operation is missing fails.
+ * @typedef {Object} RisuCommandHosts
+ * @property {(value: string, meta: RisuCommandMeta & {markdown?: boolean}) => unknown} [alert]
+ * @property {(value: string, meta: RisuCommandMeta) => unknown} [alertInput]
+ * @property {(values: unknown[], title: string, meta: RisuCommandMeta) => unknown} [alertSelect]
+ * @property {(value: string, meta: RisuCommandMeta) => unknown} [setInput]
+ * @property {(value: string) => unknown} [speak]
+ * @property {(value: string, meta: RisuCommandMeta & {index: number, clear: boolean, messages: RisuCommandMessage[]}) => RisuCommandAwaitable<RisuCommandHostResult | null | undefined>} [sendAIprompt]
+ * @property {(name: string | undefined, value: string) => unknown} [setVar]  The name is undefined without key=.
+ * @property {(name: string | undefined) => unknown} [getVar]
+ * @property {(meta: RisuCommandMeta & {signal: AbortSignal | undefined}) => RisuCommandAwaitable<RisuCommandLoreResult | null | undefined>} [testLorebook]
+ * @property {(name: string, meta: RisuCommandMeta & {signal: AbortSignal | undefined}) => RisuCommandAwaitable<RisuCommandHostResult | null | undefined>} [runTrigger]
+ */
+/**
+ * @typedef {Object} RisuCommandContextFields
+ * @property {RisuCommandMessage[]} [messages]  Read and written when getMessages/setMessages are absent.
+ * @property {() => RisuCommandMessage[]} [getMessages]
+ * @property {(rows: RisuCommandMessage[]) => void} [setMessages]
+ * @property {(value: string) => unknown} [render]
+ * @property {() => void} [assertLive]
+ * @property {() => unknown} [yieldControl]
+ * @property {AbortSignal} [signal]
+ * @property {unknown} [yieldEvery]  Commands between yields; 16 when not a positive number.
+ */
+/** @typedef {RisuCommandHosts & RisuCommandContextFields} RisuCommandContext */
+/**
+ * @typedef {Object} RisuCommandState
+ * @property {RisuCommandContext} context
+ * @property {AbortSignal | undefined} signal
+ * @property {number} yieldEvery
+ * @property {boolean} sendAIprompt
+ * @property {boolean} stopSending
+ */
+/**
+ * @typedef {Object} RisuCommandResult
+ * @property {boolean} ok  False when a command is unknown; pipe is then false.
+ * @property {string | false | undefined} pipe  Undefined after a final /trigger.
+ * @property {RisuCommandMessage[]} messages
+ * @property {boolean} sendAIprompt
+ * @property {boolean} stopSending
+ */
+/** @typedef {Error & {code: string, details: Record<string, unknown>}} RisuCommandError */
+/**
+ * @typedef {Object} RisuCommandApi
+ * @property {(text: string | null | undefined, context?: RisuCommandContext | null) => Promise<RisuCommandResult>} run
+ * @property {new (code: string, message: string, details?: Record<string, unknown>) => RisuCommandError} CommandError
+ * @property {{source: string, commands: readonly string[], unsupported: readonly string[], deferred: readonly string[], context: Readonly<Record<'messages' | 'variables' | 'ui' | 'actions' | 'optional', string>>, result: string, defaults: Readonly<{yieldEvery: number}>}} capabilities
+ */
+/**
+ * @param {object} root  The global object; TypeScript reads this file as a CommonJS module and types top-level this as
+ *   its exports.
+ * @param {() => RisuCommandApi} factory
+ */
 (function (root, factory) {
   var api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
-  if (root) root.YeyuRisuCommand = api;
+  if (root) /** @type {typeof globalThis} */ (root).YeyuRisuCommand = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  /**
+   * @constructor
+   * @param {string} code
+   * @param {string} message
+   * @param {Record<string, unknown>} [details]
+   */
   function CommandError(code, message, details) {
     this.name = 'CommandError';
     this.code = code;
@@ -17,6 +98,12 @@
   CommandError.prototype = Object.create(Error.prototype);
   CommandError.prototype.constructor = CommandError;
 
+  /**
+   * @param {string} code
+   * @param {string} message
+   * @param {Record<string, unknown>} [details]
+   * @returns {never}
+   */
   function fail(code, message, details) {
     throw new CommandError(code, message, details);
   }
@@ -27,11 +114,13 @@
     return error;
   }
 
+  /** @param {RisuCommandState} state */
   function assertLive(state) {
     if (state.signal && state.signal.aborted) throw abortError();
     if (typeof state.context.assertLive === 'function') state.context.assertLive();
   }
 
+  /** @param {RisuCommandState} state */
   async function yieldControl(state) {
     assertLive(state);
     if (typeof state.context.yieldControl === 'function') await state.context.yieldControl();
@@ -42,6 +131,13 @@
     assertLive(state);
   }
 
+  /**
+   * @template {keyof RisuCommandHosts} K
+   * @param {RisuCommandState} state
+   * @param {K} name
+   * @param {string} command
+   * @returns {NonNullable<RisuCommandHosts[K]>}
+   */
   function host(state, name, command) {
     var fn = state.context[name];
     if (typeof fn !== 'function')
@@ -49,14 +145,20 @@
         command: command,
         host: name,
       });
-    return fn.bind(state.context);
+    // bind keeps the signature of context[name]; TypeScript loses its link to K.
+    return /** @type {NonNullable<RisuCommandHosts[K]>} */ (fn.bind(state.context));
   }
 
+  /**
+   * @param {RisuCommandState} state
+   * @param {unknown} value
+   */
   async function render(state, value) {
     var fn = state.context.render;
     return String(typeof fn === 'function' ? await fn(String(value == null ? '' : value)) : value == null ? '' : value);
   }
 
+  /** @param {RisuCommandState} state */
   function messages(state) {
     var rows = typeof state.context.getMessages === 'function' ? state.context.getMessages() : state.context.messages;
     if (!Array.isArray(rows))
@@ -64,6 +166,10 @@
     return rows;
   }
 
+  /**
+   * @param {RisuCommandState} state
+   * @param {RisuCommandMessage[]} rows
+   */
   function setMessages(state, rows) {
     if (!Array.isArray(rows)) fail('RISU_COMMAND_INVALID_MESSAGES', 'Risu command messages must be an array');
     if (typeof state.context.setMessages === 'function') state.context.setMessages(rows);
@@ -71,6 +177,7 @@
     else fail('RISU_COMMAND_HOST_MISSING', 'Risu command host cannot write messages', { host: 'messages|setMessages' });
   }
 
+  /** @param {string | null | undefined} text */
   function splitCommands(text) {
     text = String(text == null ? '' : text);
     var result = [],
@@ -88,6 +195,10 @@
     return result;
   }
 
+  /**
+   * @param {string} command
+   * @param {string | undefined} pipe
+   */
   function parseCommand(command, pipe) {
     command = String(command == null ? '' : command);
     if (command.startsWith('/')) command = command.slice(1);
@@ -96,6 +207,7 @@
       }),
       commandName = sliced[0],
       argArray = [],
+      /** @type {Record<string, string | undefined>} */
       namedArg = {};
     for (var index = 1; index < sliced.length; index++) {
       if (sliced[index].includes('=')) {
@@ -107,6 +219,10 @@
     return { commandName: commandName, arg: arg, namedArg: namedArg };
   }
 
+  /**
+   * @param {RisuCommandState} state
+   * @param {RisuCommandHostResult | null | undefined} result
+   */
   function applyHostMessages(state, result) {
     if (!result || typeof result !== 'object') return;
     if (Array.isArray(result.messages)) setMessages(state, result.messages);
@@ -115,11 +231,17 @@
     if (result.stopSending === true) state.stopSending = true;
   }
 
-
+  /**
+   * @param {string} source
+   * @param {string | undefined} pipe
+   * @param {RisuCommandState} state
+   * @returns {Promise<string | false | undefined>}  False for an unknown command.
+   */
   async function processCommand(source, pipe, state) {
     assertLive(state);
     var parsed = parseCommand(source, pipe),
       commandName = parsed.commandName,
+      /** @type {string | undefined} */
       arg = parsed.arg,
       namedArg = parsed.namedArg;
     if (!arg) arg = pipe;
@@ -143,7 +265,9 @@
               return String(
                 (await host(state, 'alertSelect', commandName)(labels, '', { command: commandName })) ?? ''
               );
-          } catch (_) {}
+          } catch {
+            // Bad labels or a failed dialog leave the pipe unchanged.
+          }
         }
         return pipe;
       case 'setinput':
@@ -204,7 +328,9 @@
         try {
           var value = JSON.parse(arg);
           if (Array.isArray(value)) return value.length.toString();
-        } catch (_) {}
+        } catch {
+          // Not JSON: keep the fallback value.
+        }
         return pipe;
       case 'multisend': {
         var values = String(arg).split('|||'),
@@ -281,6 +407,7 @@
     }
   }
 
+  /** @type {RisuCommandApi['run']} */
   async function run(text, context) {
     context = context || {};
     var state = {
@@ -291,6 +418,7 @@
         stopSending: false,
       },
       commands = splitCommands(text),
+      /** @type {string | false | undefined} */
       pipe = '',
       ok = true;
     for (var index = 0; index < commands.length; index++) {

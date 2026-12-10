@@ -245,7 +245,7 @@ let server;
     persistedData.characters = [parsedAssetPng];
     persistedData.chats = {[parsedAssetPng.id]: {sessions:[], activeSid:null}};
     await YeyuRepository.save(persistedData, {sections:['meta','characters','personas','worldbook','sessions','wheels']});
-    const loadedState = await YeyuRepository.load();
+    const loadedState = await YeyuRepository.readAll();
     const reloadedAssetPng = loadedState.data.characters.find(character => character.id === parsedAssetPng.id);
     assert(reloadedAssetPng && reloadedAssetPng.media_assets.filter(asset => asset.kind === 'ccv3_asset' && asset.mediaKey).length === 2, 'IndexedDB 往返后必须保留两种关键词格式的内嵌资产引用');
     const persistedAsset = reloadedAssetPng.media_assets.find(asset => asset.kind === 'ccv3_asset' && asset.sourceUrl === 'https://example.com/embedded.webp');

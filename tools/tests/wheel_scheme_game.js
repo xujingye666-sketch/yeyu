@@ -38,7 +38,7 @@ async function spinAndConfirm(page) {
   await page.locator('#wheel-manager-save').click();
   await page.waitForFunction(() => !document.getElementById('wheel-manager-modal').classList.contains('open'));
   assert.deepStrictEqual(await page.evaluate(async () => {
-    const saved = (await YeyuRepository.load()).data;
+    const saved = (await YeyuRepository.readAll()).data;
     return {prompt:saved.settings.assistantPromptOverrides.wheelScheme.biography,limit:saved.settings.wheelSchemeMaxTokens};
   }),{prompt:'人物志定向验证正文',limit:12288},'人物志设置必须实际写入仓储');
   assert.deepStrictEqual(await page.evaluate(async () => {
@@ -73,7 +73,7 @@ async function spinAndConfirm(page) {
   await page.locator('#wheel-scheme-file').setInputFiles({name: 'semantic.wheel.json', mimeType: 'application/json', buffer: fixture});
   await page.waitForFunction(() => D.wheelSchemes.length === 1);
   const imported = await page.evaluate(async () => {
-    const item = (await YeyuRepository.load()).data.wheelSchemes[0];
+    const item = (await YeyuRepository.readAll()).data.wheelSchemes[0];
     return {paletteColors: item.paletteColors, document: item.document, autoHue: item.autoHue,
       modelInput: window.__wheelPaletteCalls[0].messages[1].content, model: window.__wheelPaletteCalls[0].model,
       calls: window.__wheelPaletteCalls.length};
@@ -404,7 +404,7 @@ async function spinAndConfirm(page) {
     await page.locator('#wheel-game-regenerate-biography').click();
     await page.waitForFunction(() => !_wheelSchemeBusy);
     assert.deepStrictEqual(await page.evaluate(async () => {
-      const memory = D.wheelSchemes[0].progress, saved = (await YeyuRepository.load()).data.wheelSchemes[0].progress;
+      const memory = D.wheelSchemes[0].progress, saved = (await YeyuRepository.readAll()).data.wheelSchemes[0].progress;
       return {memory: memory.biography, saved: saved.biography, pending: memory.pendingBiography,
         savedPending: saved.pendingBiography, error: !!memory.biographyError};
     }), {memory: firstBiography, saved: firstBiography, pending: true, savedPending: true, error: true},
@@ -425,7 +425,7 @@ async function spinAndConfirm(page) {
   await page.evaluate(() => window.__wheelLateRelease());
   await page.waitForFunction(() => !_wheelSchemeBusy);
   assert.deepStrictEqual(await page.evaluate(async () => {
-    const item = (await YeyuRepository.load()).data.wheelSchemes[0];
+    const item = (await YeyuRepository.readAll()).data.wheelSchemes[0];
     return {saved: item.progress.biography.includes('第二版人物志'),
       memory: D.wheelSchemes[0].progress.biography.includes('第二版人物志'),
       lateVisible: document.getElementById('wheel-game-feed').textContent.includes('取消后迟到的人物志')};
@@ -444,6 +444,36 @@ async function spinAndConfirm(page) {
   await page.locator('#wheel-scheme-file').setInputFiles({name: 'invalid.wheel.json', mimeType: 'application/json', buffer: Buffer.from('{"type":"wrong"}')});
   await page.waitForFunction(() => document.getElementById('wheel-scheme-import-status').textContent.includes('导入失败'));
   assert.strictEqual(await page.evaluate(() => JSON.stringify(D.wheelSchemes)), beforeInvalid, '无效方案不得改写既有方案或进度');
+
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const scheme = (fields, wheel) => Object.assign({type: 'meme-auto-wheel-config', version: 1, title: '边界方案',
+      wheels: [Object.assign({id: 'w', options: [{id: 'o'}]}, wheel)]}, fields);
+    const refusal = fields => { try { YeyuWheelScheme.normalizeScheme(scheme(fields)); return ''; } catch (error) { return error.constructor.name + ':' + error.message; } };
+    const capped = YeyuWheelScheme.normalizeScheme(scheme({description: '述'.repeat(300)}, {id: '轮'.repeat(300), name: '名'.repeat(300)}));
+    const keyed = YeyuWheelScheme.normalizeScheme(scheme({stats: [{id: 's', toString: 1, valueOf: 2, hasOwnProperty: 3}]}));
+    // References spelled out in full still reach the capped stat, wheel and fragment; a stat whose id is
+    // another's prefix, listed first, does not capture the longer id.
+    const L = 's'.repeat(300), W = 'w'.repeat(300), F = 'f'.repeat(300), P = 'p'.repeat(160), B = P + 'bbbbb';
+    const long = YeyuWheelScheme.normalizeScheme(scheme({start_wheel_id: W,
+      prompt_template: '{{stat:' + L + '}}|{{result:' + W + '}}|{{stat:d}}|{{check' + F + '}}|{{stat:' + B + '}}',
+      stats: [{id: P, initial: 1}, {id: B, initial: 100}, {id: L, initial: 1}, {id: 'd', derived_formula: L + ' * 3'}],
+      prompt_fragments: [{id: F, wheel_id: W, text: 'frag'}]}, {id: W, options: [{id: 'o', stat_effects: [{stat_id: L, delta: 2}]}]}));
+    const spun = YeyuWheelScheme.commitSpin(long, YeyuWheelScheme.createProgress(long, 0), 'o', 0).progress;
+    return {
+      idLength: capped.wheels[0].id.length, nameLength: capped.wheels[0].name.length,
+      longReferences: YeyuWheelScheme.resolvePrompt(long, spun, ''), descriptionLength: capped.description.length,
+      prototypeNamedFields: keyed.stats[0].id,
+      objectTitle: refusal({title: {toString: 1}}),
+      objectVersion: refusal({version: {toString: 1}}),
+      unsafeKey: refusal({stats: [JSON.parse('{"id":"s","__proto__":{}}')]}),
+    };
+  }), {
+    idLength: 240, nameLength: 240, longReferences: '3|o|9|frag|100', descriptionLength: 300,
+    prototypeNamedFields: 's',
+    objectTitle: 'Error:转盘方案缺少有效名称',
+    objectVersion: 'Error:暂不支持这个转盘方案版本，未导入任何内容',
+    unsafeKey: 'Error:转盘方案含有不安全字段，未导入任何内容',
+  }, '方案字段按上限截断，原型同名字段可导入，畸形对象与不安全字段按可读错误拒绝');
 
   console.log('wheel import, settings, progress, biography replacement, and reload preserve data');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {

@@ -9,8 +9,7 @@ const {waitForAppReady} = require('./helpers/app-ready');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 const {createViewportReadingHelpers} = require('./helpers/viewport');
 
-const root = path.resolve(process.env.YEYU_TEST_ROOT || path.resolve(__dirname, '../..'));
-const assets = path.join(root, 'app/src/main/assets');
+const assets = require('./source').testAssetsRoot();
 const MARKER = '【阅读位置】';
 const FILL = '夜色里走廊的灯还亮着，风从窗缝里挤进来。';
 const LONG_REDISPLAY = MARKER + FILL.repeat(60) + '\n[PANEL:1]\n' + FILL.repeat(50);

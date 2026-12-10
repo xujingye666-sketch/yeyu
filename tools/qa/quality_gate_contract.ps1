@@ -3,7 +3,7 @@ function Test-QualityGateTrackedPath {
     $normalized = ($Path.Replace("\", "/") -replace '^(?:\./)+', '')
     if ($normalized -match '^tools/probes/') { return $false }
     if ($normalized -match '^(?:app|tools|gradle)/') { return $true }
-    return $normalized -match '^(?:build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|package(?:-lock)?\.json|eslint\.config\.js)$'
+    return $normalized -match '^(?:build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|package(?:-lock)?\.json|eslint\.config\.js|eslint-suppressions\.json|tsconfig\.json)$'
 }
 
 # Formal releases are annotated tags: vX.Y.Z from 1.0.0 on, and the earlier vcNNN tags, which stay as

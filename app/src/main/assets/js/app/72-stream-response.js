@@ -189,7 +189,9 @@ function extractOutputChannelToolContent(toolCalls, outputToolName, toolNameSet)
       var parsed = null;
       try {
         parsed = JSON.parse(fn.arguments);
-      } catch (_) {}
+      } catch {
+        // Not JSON: keep the fallback value.
+      }
       if (parsed && typeof parsed === 'object') text = extractAntiFilterToolArgFromObject(parsed);
       else {
         var extracted = extractAntiFilterToolArgText(fn.arguments);
@@ -237,12 +239,23 @@ function looksLikeSSETransport(resp, rawResponse, sawSSEEvents) {
   return hasSSELine;
 }
 function completionErrorStatus(json) {
-  return [json.status, json.error?.status, json.error?.code].map(Number).find(function (value) {
-    return Number.isInteger(value) && value >= 100 && value <= 599;
-  }) || 0;
+  return (
+    [json.status, json.error?.status, json.error?.code].map(Number).find(function (value) {
+      return Number.isInteger(value) && value >= 100 && value <= 599;
+    }) || 0
+  );
 }
 function completionErrorFinishReason(error) {
   return String(error.stop_reason || error.candidate?.finishReason || '').toLowerCase();
+}
+// The reasoning a completion message or delta carries, taken from the first nonempty field.
+function completionReasoningPart(source) {
+  return (
+    completionContentPart(source.reasoning_content, true) ||
+    completionContentPart(source.reasoning, true) ||
+    completionContentPart(source.thinking, true) ||
+    ''
+  );
 }
 // What one streamed completion frame says, read the same way by the main-chat stream and the auxiliary
 // reader; each keeps its own termination rules, cleaning and result assembly.
@@ -258,7 +271,7 @@ function completionStreamFrame(json) {
     var body = '';
     try {
       body = JSON.stringify(json.error);
-    } catch (_) {
+    } catch {
       body = String(json.error || '');
     }
     var status = completionErrorStatus(json),
@@ -277,20 +290,14 @@ function completionStreamFrame(json) {
     finishReason: choice.finish_reason,
     refused: !!(delta.refusal || choice.message?.refusal),
     content: completionContentPart(delta.content, false) || '',
-    reasoning:
-      completionContentPart(delta.reasoning_content, true) ||
-      completionContentPart(delta.reasoning, true) ||
-      completionContentPart(delta.thinking, true) ||
-      '',
+    reasoning: completionReasoningPart(delta),
     delta: delta,
   };
 }
-function completionFromJsonResponse(json, options) {
-  options = options || {};
-  // Relays often answer quota, group or rate-limit failures with HTTP 200 and an error document; its
-  // own words are the only diagnosis the user gets, so it fails as a provider error, not an empty reply.
-  var error = json && typeof json === 'object' ? json.error : null;
-  if (error && !(Array.isArray(json.choices) && json.choices.length)) {
+var completionFromJsonResponse = (function () {
+  // Relays often answer quota, group or rate-limit failures with HTTP 200 and an error document; its own
+  // words are the only diagnosis the user gets, so it fails as a provider error, not an empty reply.
+  function completionErrorDocumentError(json, error) {
     var status = completionErrorStatus(json),
       detail = providerErrorMessage(json),
       providerError = new Error(
@@ -300,45 +307,58 @@ function completionFromJsonResponse(json, options) {
     providerError.finishReason = completionErrorFinishReason(error);
     if (status) providerError.status = status;
     providerError.responseText = JSON.stringify(json);
-    throw providerError;
+    return providerError;
   }
-  var choice = (json && json.choices && json.choices[0]) || {},
-    message = choice.message || choice.delta || {},
-    outputToolName = String(options.outputToolName || ''),
-    antiFilterToolSet = buildAntiFilterToolNameSet(outputToolName, options.antiFilterToolNames),
-    plainContent = completionContentPart(message.content, false) || '',
-    toolContent = extractOutputChannelToolContent(message.tool_calls, outputToolName, antiFilterToolSet),
-    content = mergeOutputChannelText(plainContent, toolContent),
-    reasoning =
-      completionContentPart(message.reasoning_content, true) ||
-      completionContentPart(message.reasoning, true) ||
-      completionContentPart(message.thinking, true) ||
-      '';
-  return {
-    content: sanitizeText(content),
-    reasoning: sanitizeText(reasoning),
-    reasoning_signature: completionReasoningSignature(message),
-    usage: (json && json.usage) || null,
-    finishReason: message.refusal
-      ? 'refusal'
-      : normalizeOutputChannelFinishReason(choice.finish_reason, antiFilterToolSet.size > 0),
-    sawAntiFilterToolCall: hasAntiFilterToolCall(message.tool_calls, antiFilterToolSet),
+  return function completionFromJsonResponse(json, options) {
+    options = options || {};
+    var error = json && typeof json === 'object' ? json.error : null;
+    if (error && !(Array.isArray(json.choices) && json.choices.length)) throw completionErrorDocumentError(json, error);
+    var choice = (json && json.choices && json.choices[0]) || {},
+      message = choice.message || choice.delta || {},
+      outputToolName = String(options.outputToolName || ''),
+      antiFilterToolSet = buildAntiFilterToolNameSet(outputToolName, options.antiFilterToolNames),
+      plainContent = completionContentPart(message.content, false) || '',
+      toolContent = extractOutputChannelToolContent(message.tool_calls, outputToolName, antiFilterToolSet),
+      content = mergeOutputChannelText(plainContent, toolContent),
+      reasoning = completionReasoningPart(message);
+    return {
+      content: sanitizeText(content),
+      reasoning: sanitizeText(reasoning),
+      reasoning_signature: completionReasoningSignature(message),
+      usage: (json && json.usage) || null,
+      finishReason: message.refusal
+        ? 'refusal'
+        : normalizeOutputChannelFinishReason(choice.finish_reason, antiFilterToolSet.size > 0),
+      sawAntiFilterToolCall: hasAntiFilterToolCall(message.tool_calls, antiFilterToolSet),
+    };
   };
-}
+})();
 
-function reconcileStreamNode(current, next) {
-  if (!current || !next) return current;
-  if (
-    current.nodeType === 1 &&
-    next.nodeType === 1 &&
-    current.classList &&
-    current.classList.contains('yeyu-card-media-missing') &&
+function streamNodeHasClass(node, name) {
+  return !!(node.classList && node.classList.contains(name));
+}
+// A card image that failed to load stands for the image of the same source that replaces it.
+function sameStreamMediaSource(failed, image) {
+  return (
+    String(failed.getAttribute('data-yeyu-src') || '') ===
+    String(image.getAttribute('data-yeyu-src') || image.getAttribute('src') || '')
+  );
+}
+function streamMissingMediaMatches(current, next) {
+  return (
+    streamNodeHasClass(current, 'yeyu-card-media-missing') &&
     next.tagName === 'IMG' &&
-    String(current.getAttribute('data-yeyu-src') || '') ===
-      String(next.getAttribute('data-yeyu-src') || next.getAttribute('src') || '')
-  )
-    return current;
-  if (current.nodeType !== next.nodeType || (current.nodeType === 1 && current.tagName !== next.tagName)) {
+    sameStreamMediaSource(current, next)
+  );
+}
+// A Risu display slot is identified by its message, role and part, not by its growing text.
+function sameStreamRisuSlot(current, next) {
+  return ['data-risu-message-index', 'data-risu-role', 'data-risu-display-part'].every(function (name) {
+    return current.getAttribute(name) === next.getAttribute(name);
+  });
+}
+var reconcileStreamNode = (function () {
+  function replaceStreamNode(current, next) {
     var replacement = next.cloneNode(true);
     current.replaceWith(replacement);
     return replacement;
@@ -348,104 +368,93 @@ function reconcileStreamNode(current, next) {
   // iframes unloads srcdoc in Android WebView. A new source for the same display
   // slot keeps the host and its frame too: the display pipeline then patches or
   // remounts that frame, and the old document stays on screen until it does.
-  if (
-    current.nodeType === 1 &&
-    current.classList &&
-    current.classList.contains('risu-display-host') &&
-    next.classList &&
-    next.classList.contains('risu-display-host')
-  ) {
+  function reconcileRisuDisplayHost(current, next) {
     var currentSource = current.querySelector('.risu-display-source'),
       nextSource = next.querySelector('.risu-display-source'),
       currentFallback = current.querySelector('.risu-display-fallback'),
       nextFallback = next.querySelector('.risu-display-fallback'),
-      sameIdentity = ['data-risu-message-index', 'data-risu-role', 'data-risu-display-part'].every(function (name) {
-        return current.getAttribute(name) === next.getAttribute(name);
-      });
-    if (sameIdentity && currentSource && nextSource && currentFallback && nextFallback) {
-      if (currentSource.textContent !== nextSource.textContent) {
-        currentSource.textContent = nextSource.textContent;
-        currentFallback.textContent = nextFallback.textContent;
-      }
-      return current;
+      sameIdentity = sameStreamRisuSlot(current, next);
+    if (!(sameIdentity && currentSource && nextSource && currentFallback && nextFallback))
+      return replaceStreamNode(current, next);
+    if (currentSource.textContent !== nextSource.textContent) {
+      currentSource.textContent = nextSource.textContent;
+      currentFallback.textContent = nextFallback.textContent;
     }
-    var rebuiltRisu = next.cloneNode(true);
-    current.replaceWith(rebuiltRisu);
-    return rebuiltRisu;
+    return current;
   }
   // A mounted card frontend owns its own subtree. Same key means the same sandbox stays alive;
   // a different key means the content changed and the whole placeholder is rebuilt.
-  if (
-    current.nodeType === 1 &&
-    current.classList &&
-    current.classList.contains('yeyu-card-frontend') &&
-    next.classList &&
-    next.classList.contains('yeyu-card-frontend')
-  ) {
+  function reconcileCardFrontendHost(current, next) {
     if (current.getAttribute('data-frontend-key') === next.getAttribute('data-frontend-key')) return current;
-    var rebuilt = next.cloneNode(true);
-    current.replaceWith(rebuilt);
-    return rebuilt;
+    return replaceStreamNode(current, next);
   }
-  if (current.nodeType === 3 || current.nodeType === 8) {
-    if (current.data !== next.data) current.data = next.data;
-    return current;
-  }
-  // An already-mounted image track owns its live scroll position; data-image-index is only for
-  // freshly inserted tracks whose scrollLeft starts at 0, so re-applying it would snap back swipes.
-  var keepTrackScroll =
-    current.nodeType === 1 &&
-    current.classList &&
-    current.classList.contains('message-image-track') &&
-    next.classList &&
-    next.classList.contains('message-image-track');
-  Array.from(current.attributes || []).forEach(function (attribute) {
-    if (!next.hasAttribute(attribute.name)) current.removeAttribute(attribute.name);
-  });
-  Array.from(next.attributes || []).forEach(function (attribute) {
-    if (keepTrackScroll && attribute.name === 'data-image-index') return;
-    if (current.getAttribute(attribute.name) !== attribute.value) current.setAttribute(attribute.name, attribute.value);
-  });
-  reconcileStreamChildren(current, next.childNodes);
-  return current;
-}
-function streamNodesCompatible(current, next) {
-  if (!current || !next || current.nodeType !== next.nodeType) return false;
-  if (
-    current.nodeType === 1 &&
-    current.classList &&
-    current.classList.contains('yeyu-card-media-missing') &&
-    next.tagName === 'IMG' &&
-    String(current.getAttribute('data-yeyu-src') || '') ===
-      String(next.getAttribute('data-yeyu-src') || next.getAttribute('src') || '')
-  )
-    return true;
-  if (current.nodeType === 3 || current.nodeType === 8) return true;
-  if (current.tagName !== next.tagName || current.className !== next.className) return false;
-  // Message shells have fixed roles. Their time label and action text may change
-  // while the embedded document stays identical; text similarity is not their identity.
-  if (current.matches('.msg-body, .msg-bubble, .msg-live-text, .stream-reasoning-slot, .stream-content-slot'))
-    return true;
-  if (current.classList.contains('message-image-slot'))
-    return current.getAttribute('data-message-image-seq') === next.getAttribute('data-message-image-seq');
-  if (current.classList.contains('message-images'))
-    return current.getAttribute('data-image-slide') === next.getAttribute('data-image-slide');
-  if (current.classList.contains('message-image-track')) return true;
-  if (current.classList.contains('yeyu-card-frontend'))
-    return current.getAttribute('data-frontend-key') === next.getAttribute('data-frontend-key');
-  // A Risu display slot is identified by its message, role and part, not by its growing text.
-  if (current.classList.contains('risu-display-host'))
-    return ['data-risu-message-index', 'data-risu-role', 'data-risu-display-part'].every(function (name) {
-      return current.getAttribute(name) === next.getAttribute(name);
+  function reconcileStreamAttributes(current, next) {
+    // An already-mounted image track owns its live scroll position; data-image-index is only for
+    // freshly inserted tracks whose scrollLeft starts at 0, so re-applying it would snap back swipes.
+    var keepTrackScroll =
+      current.nodeType === 1 &&
+      streamNodeHasClass(current, 'message-image-track') &&
+      streamNodeHasClass(next, 'message-image-track');
+    Array.from(current.attributes || []).forEach(function (attribute) {
+      if (!next.hasAttribute(attribute.name)) current.removeAttribute(attribute.name);
     });
-  if (current.tagName === 'IMG')
-    return (
-      current.getAttribute('src') === next.getAttribute('src') ||
-      current.getAttribute('alt') === next.getAttribute('alt')
-    );
-  if (current.querySelector && next.querySelector) {
-    // A display wrapper can gain or lose adjacent text/frontends while still
-    // containing the same live document. Its text content is not its identity.
+    Array.from(next.attributes || []).forEach(function (attribute) {
+      if (keepTrackScroll && attribute.name === 'data-image-index') return;
+      if (current.getAttribute(attribute.name) !== attribute.value)
+        current.setAttribute(attribute.name, attribute.value);
+    });
+  }
+  return function reconcileStreamNode(current, next) {
+    if (!current || !next) return current;
+    if (current.nodeType === 1 && next.nodeType === 1 && streamMissingMediaMatches(current, next)) return current;
+    if (current.nodeType !== next.nodeType || (current.nodeType === 1 && current.tagName !== next.tagName))
+      return replaceStreamNode(current, next);
+    if (
+      current.nodeType === 1 &&
+      streamNodeHasClass(current, 'risu-display-host') &&
+      streamNodeHasClass(next, 'risu-display-host')
+    )
+      return reconcileRisuDisplayHost(current, next);
+    if (
+      current.nodeType === 1 &&
+      streamNodeHasClass(current, 'yeyu-card-frontend') &&
+      streamNodeHasClass(next, 'yeyu-card-frontend')
+    )
+      return reconcileCardFrontendHost(current, next);
+    if (current.nodeType === 3 || current.nodeType === 8) {
+      if (current.data !== next.data) current.data = next.data;
+      return current;
+    }
+    reconcileStreamAttributes(current, next);
+    reconcileStreamChildren(current, next.childNodes);
+    return current;
+  };
+})();
+var streamNodesCompatible = (function () {
+  // Identity by role, for elements whose role decides it; null when the role says nothing.
+  function streamRoleIdentity(current, next) {
+    // Message shells have fixed roles. Their time label and action text may change
+    // while the embedded document stays identical; text similarity is not their identity.
+    if (current.matches('.msg-body, .msg-bubble, .msg-live-text, .stream-reasoning-slot, .stream-content-slot'))
+      return true;
+    if (current.classList.contains('message-image-slot'))
+      return current.getAttribute('data-message-image-seq') === next.getAttribute('data-message-image-seq');
+    if (current.classList.contains('message-images'))
+      return current.getAttribute('data-image-slide') === next.getAttribute('data-image-slide');
+    if (current.classList.contains('message-image-track')) return true;
+    if (current.classList.contains('yeyu-card-frontend'))
+      return current.getAttribute('data-frontend-key') === next.getAttribute('data-frontend-key');
+    if (current.classList.contains('risu-display-host')) return sameStreamRisuSlot(current, next);
+    if (current.tagName === 'IMG')
+      return (
+        current.getAttribute('src') === next.getAttribute('src') ||
+        current.getAttribute('alt') === next.getAttribute('alt')
+      );
+    return null;
+  }
+  // A display wrapper can gain or lose adjacent text/frontends while still
+  // containing the same live document. Its text content is not its identity.
+  function streamWrapperKeepsLiveContent(current, next) {
     var currentKeys = new Set(
       Array.from(current.querySelectorAll('.yeyu-card-frontend[data-frontend-key]'), function (node) {
         return node.getAttribute('data-frontend-key');
@@ -459,20 +468,23 @@ function streamNodesCompatible(current, next) {
       return true;
     var failed = current.querySelector('.yeyu-card-media-missing[data-yeyu-src]'),
       image = next.querySelector('img[data-yeyu-src],img[src]');
-    if (
-      failed &&
-      image &&
-      String(failed.getAttribute('data-yeyu-src') || '') ===
-        String(image.getAttribute('data-yeyu-src') || image.getAttribute('src') || '')
-    )
-      return true;
+    return !!(failed && image && sameStreamMediaSource(failed, image));
   }
-  var currentText = String(current.textContent || ''),
-    nextText = String(next.textContent || '');
-  if (currentText.length >= 4 && nextText.length >= 4)
-    return nextText.indexOf(currentText) >= 0 || currentText.indexOf(nextText) >= 0;
-  return true;
-}
+  return function streamNodesCompatible(current, next) {
+    if (!current || !next || current.nodeType !== next.nodeType) return false;
+    if (current.nodeType === 1 && streamMissingMediaMatches(current, next)) return true;
+    if (current.nodeType === 3 || current.nodeType === 8) return true;
+    if (current.tagName !== next.tagName || current.className !== next.className) return false;
+    var roleIdentity = streamRoleIdentity(current, next);
+    if (roleIdentity !== null) return roleIdentity;
+    if (current.querySelector && next.querySelector && streamWrapperKeepsLiveContent(current, next)) return true;
+    var currentText = String(current.textContent || ''),
+      nextText = String(next.textContent || '');
+    if (currentText.length >= 4 && nextText.length >= 4)
+      return nextText.indexOf(currentText) >= 0 || currentText.indexOf(nextText) >= 0;
+    return true;
+  };
+})();
 function reconcileStreamChildren(parent, nextChildren) {
   var desired = Array.from(nextChildren || []);
   for (var i = 0; i < desired.length; i++) {
@@ -563,58 +575,55 @@ function ensureStreamContentSlots(bubble) {
 // committing reader, so a call without deferCommit is a programming error, not a request to save. The
 // generation coordinator passes the token relay that forwards the growing text to card scripts; a caller
 // without one gets a relay of this read, finished into streamTokensDelivered.
-async function streamResponse(resp, target, options) {
-  options = options || {};
-  if (options.deferCommit !== true) throw new Error('streamResponse 只交回结果：须传 deferCommit，由调用方提交');
-  var outputToolName = String(options.outputToolName || ''),
-    antiFilterToolNames = Array.isArray(options.antiFilterToolNames) ? options.antiFilterToolNames : [],
-    antiFilterToolSet = buildAntiFilterToolNameSet(outputToolName, antiFilterToolNames),
-    autoContinueBase = String(options.autoContinueBase || ''),
-    autoContinueReasoning = String(options.autoContinueReasoning || ''),
-    streamSignal =
-      (options.controller && options.controller.signal) || (abortController && abortController.signal) || null,
-    firstOutputNotified = false;
-  function signalFirstOutput() {
-    if (firstOutputNotified) return;
-    firstOutputNotified = true;
-    if (typeof options.onFirstOutput === 'function') {
-      try {
-        options.onFirstOutput();
-      } catch (_) {}
-    }
+// One read is one state record (`run`): the options it was asked with, the target it paints over, what
+// has arrived, and the paint schedule. Every step below takes that record and runs synchronously; awaits
+// happen only in streamResponse and its two read helpers, readResponseText and yieldBetweenReads.
+var streamResponse = (function () {
+  var THINKING_LIMIT_MESSAGE =
+    '本次回复的额度在思考阶段就用完了，正文没有生成。请调大“单次回复长度上限”，或关闭思考后重试。';
+  // 蹦字上限。两次重绘之间至少隔这么久，渠道再细也只在到点时把攒下的字一次画完；自适应间隔比它
+  // 长时以自适应为准，所以这里只是下限。
+  var MIN_PAINT_INTERVAL_MS = 120;
+  // 「思考」块在推理流开始时就出现，正文到达的那一刻秒数定格，标题从「思考中」换成「已思考」。
+  var REASONING_TIMER_SELECTOR =
+    '.stream-active-bubble .stream-reasoning-slot > details.think-block > summary .think-timer';
+  var STALL_WATCH_MODES = ['new', 'regenerate', 'swipe', 'continue', 'impersonate'];
+
+  // ---- request options and the target the reply paints over
+  function createStreamRun(options) {
+    var outputToolName = String(options.outputToolName || ''),
+      antiFilterToolNames = Array.isArray(options.antiFilterToolNames) ? options.antiFilterToolNames : [];
+    return {
+      options: options,
+      outputToolName: outputToolName,
+      antiFilterToolNames: antiFilterToolNames,
+      antiFilterToolSet: buildAntiFilterToolNameSet(outputToolName, antiFilterToolNames),
+      autoContinueBase: String(options.autoContinueBase || ''),
+      autoContinueReasoning: String(options.autoContinueReasoning || ''),
+      streamSignal:
+        (options.controller && options.controller.signal) || (abortController && abortController.signal) || null,
+    };
   }
-  function makeStreamSignalError() {
-    if (isGenerationCancelled()) {
-      var cancelErr = new Error('已取消');
-      cancelErr.name = 'AbortError';
-      return cancelErr;
-    }
-    var timeoutErr = new Error('连接超时');
-    timeoutErr.name = 'TimeoutAbortError';
-    markGenerationInterruption(timeoutErr, 'first_output_timeout');
-    return timeoutErr;
-  }
-  function awaitStreamSignal(promise, onAbortCleanup, preferSettled) {
-    return racePromiseWithSignal(promise, streamSignal, {
-      makeError: makeStreamSignalError,
+  // The read has no deadline of its own: whoever aborts its signal is cancelling, so the race rejects with
+  // the default AbortError and the reply is not retried.
+  function awaitStreamSignal(run, promise, onAbortCleanup, preferSettled) {
+    return racePromiseWithSignal(promise, run.streamSignal, {
       onAbort: onAbortCleanup,
       preferSettled: preferSettled === true,
     });
   }
-  async function readResponseText(response) {
-    if (response && typeof response.text === 'function') return await awaitStreamSignal(response.text());
+  async function readResponseText(run, response) {
+    if (response && typeof response.text === 'function') return await awaitStreamSignal(run, response.text());
     if (response && typeof response.json === 'function')
-      return JSON.stringify(await awaitStreamSignal(response.json()));
+      return JSON.stringify(await awaitStreamSignal(run, response.json()));
     throw new Error('API 响应无法读取');
   }
-  var thinkingLimitMessage =
-    '本次回复的额度在思考阶段就用完了，正文没有生成。请调大“单次回复长度上限”，或关闭思考后重试。';
   // 没有正文时按结束原因说明：额度在思考阶段用完、供应商拦截，其余才是空响应。
   function emptyReplyError(finishReason, sawToolCall) {
     finishReason = String(finishReason || '').toLowerCase();
     var intercepted = providerInterceptedFinishReason(finishReason),
       message = 'API 返回空响应';
-    if (finishReason === 'length') message = thinkingLimitMessage;
+    if (finishReason === 'length') message = THINKING_LIMIT_MESSAGE;
     else if (intercepted) message = '供应商拦截了这次回复（' + intercepted + '），没有生成正文';
     var err = Object.assign(new Error(message), { finishReason: finishReason });
     if (sawToolCall && !intercepted && finishReason !== 'length') markGenerationInterruption(err, 'empty_tool_call');
@@ -623,54 +632,58 @@ async function streamResponse(resp, target, options) {
   // 思考用时随消息一起保存，提交那一刻标题和折叠状态才不会跳变。流式模式按推理流计时；非流式
   // 整段返回，没有推理流可计，就用请求等待时长。
   // 用墙钟计：请求发出的时刻由 `70-api.js` 打在同一把尺子上，测试沙箱里也没有 performance。
-  function requestWaitMs() {
+  function requestWaitMs(options) {
     var sentAt = Number(options.requestSentAt);
     return sentAt > 0 ? Math.max(0, Date.now() - sentAt) : 0;
   }
-  target = target || generationTarget;
-  const char = generationTargetCharacter(target);
-  if (!char) throw new Error('生成目标角色已不存在');
-  if (target.viewportContextId == null)
-    target.viewportContextId = chatViewportTargetVisible(target) ? _chatViewportOwner.contextId : -1;
-  const sess = generationSessionForTarget(target);
-  if (!sess) throw new Error('生成目标对话已不存在');
-  const isContinuation = target.mode === 'continue',
-    isRegeneration = target.mode === 'regenerate' || target.mode === 'swipe',
-    isImpersonate = target.mode === 'impersonate',
-    // Scripts may have moved the reply while the request was out; the stream paints onto it by identity.
-    targetMessage = isContinuation || isRegeneration ? resolveGenerationTargetMessage(target, sess) : null,
-    continuedBase = isContinuation && targetMessage ? messageUntranslatedContent(targetMessage) : '',
-    streamPreviousObjective = isContinuation ? previousStoryObjectiveParsed(char, targetMessage) : null;
-  // A continued or regenerated message may already host a mounted in-message sandbox frontend.
-  // Passing its owner keeps the placeholder key stable so stream paints never tear the iframe down.
-  const streamMarkdownOptions = {
-    role: 'assistant',
-    preserveImages: true,
-    // 只影响显示：未配对的代码围栏和强调标记按临时闭合渲染，草稿与提交的原文一个字都不动。
-    closeOpenMarkers: true,
-    mediaAssets: (char && char.media_assets) || [],
-    mediaOwnerId: char && char.id,
-    frontendOwner:
-      isContinuation || isRegeneration
-        ? cardFrontendOwner(char, target.messageIndex)
-        : isImpersonate
-          ? null
-          : cardFrontendStreamOwner(char),
-    // The fence the model is still writing is not markup yet, so it shows a compact placeholder until
-    // it closes; the moment it closes the segment becomes a real frame without waiting for the reply.
-    frontendStreaming: true,
-  };
-  // A relay may label a real SSE body as application/json, so only the absence of a readable
-  // stream selects the whole-body path; the reader loop below recovers whole-JSON bodies itself.
-  if (!resp.body || typeof resp.body.getReader !== 'function') {
-    var direct = completionFromJsonResponse(JSON.parse(await readResponseText(resp)), {
-        outputToolName: outputToolName,
-        antiFilterToolNames: antiFilterToolNames,
-      }),
-      directRaw = assistantResponseWithPrefix(options.responsePrefix, direct.content),
+  function bindStreamTarget(run, target) {
+    var char = generationTargetCharacter(target);
+    if (!char) throw new Error('生成目标角色已不存在');
+    if (target.viewportContextId == null)
+      target.viewportContextId = chatViewportTargetVisible(target) ? _chatViewportOwner.contextId : -1;
+    var sess = generationSessionForTarget(target);
+    if (!sess) throw new Error('生成目标对话已不存在');
+    var isContinuation = target.mode === 'continue',
+      isRegeneration = target.mode === 'regenerate' || target.mode === 'swipe',
+      isImpersonate = target.mode === 'impersonate',
+      // Scripts may have moved the reply while the request was out; the stream paints onto it by identity.
+      targetMessage = isContinuation || isRegeneration ? resolveGenerationTargetMessage(target, sess) : null;
+    Object.assign(run, {
+      target: target,
+      char: char,
+      sess: sess,
+      isContinuation: isContinuation,
+      isRegeneration: isRegeneration,
+      isImpersonate: isImpersonate,
+      targetMessage: targetMessage,
+      continuedBase: isContinuation && targetMessage ? messageUntranslatedContent(targetMessage) : '',
+      streamPreviousObjective: isContinuation ? previousStoryObjectiveParsed(char, targetMessage) : null,
+    });
+    // A continued or regenerated message may already host a mounted in-message sandbox frontend.
+    // Passing its owner keeps the placeholder key stable so stream paints never tear the iframe down.
+    run.streamMarkdownOptions = {
+      role: 'assistant',
+      preserveImages: true,
+      // 只影响显示：未配对的代码围栏和强调标记按临时闭合渲染，草稿与提交的原文一个字都不动。
+      closeOpenMarkers: true,
+      mediaAssets: (char && char.media_assets) || [],
+      mediaOwnerId: char && char.id,
+      frontendOwner:
+        isContinuation || isRegeneration
+          ? cardFrontendOwner(char, target.messageIndex)
+          : isImpersonate
+            ? null
+            : cardFrontendStreamOwner(char),
+      // The fence the model is still writing is not markup yet, so it shows a compact placeholder until
+      // it closes; the moment it closes the segment becomes a real frame without waiting for the reply.
+      frontendStreaming: true,
+    };
+  }
+  // A body without a readable stream is one JSON document, answered without a stream preview.
+  function wholeBodyResult(run, direct) {
+    var directRaw = assistantResponseWithPrefix(run.options.responsePrefix, direct.content),
       directVisible = cleanDisplayText(directRaw, 'assistant'),
       directReasoning = joinReasoningText(direct.reasoning, splitAssistantResponseText(direct.content).reasoning);
-    if (directRaw.trim() || directReasoning.trim()) signalFirstOutput();
     if (isGenerationCancelled()) throw new Error('已取消');
     if (!directRaw.trim()) throw emptyReplyError(direct.finishReason, direct.sawAntiFilterToolCall);
     return {
@@ -678,34 +691,41 @@ async function streamResponse(resp, target, options) {
       providerContent: direct.content,
       display: directVisible,
       reasoning: directReasoning,
-      reasoningMs: directReasoning ? requestWaitMs() : 0,
+      reasoningMs: directReasoning ? requestWaitMs(run.options) : 0,
       usage: direct.usage ? mergeUsageTotals(null, direct.usage) : null,
       finishReason: direct.finishReason,
       streamed: false,
     };
   }
-  const reader = resp.body.getReader(),
-    dec = new TextDecoder('utf-8');
-  let full = '',
-    reasoningFull = '',
-    buf = '',
-    rawResponse = '',
-    finalUsage = null,
-    finishReason = '',
-    streamRefused = false,
-    streamEnded = false,
-    sawSSEEvents = false,
-    sawAntiFilterToolCall = false,
-    readerReleased = false;
-  let activeDraft = null,
-    streamDraftIdentity = streamDraftTargetIdentity(target, sess);
-  // The preview is the display phase, so it takes the display depth of the row it rewrites.
-  var streamReplyDepth =
-      (isContinuation || isRegeneration) && Number.isInteger(target.messageIndex)
+
+  // ---- setting up a streamed read
+  function beginStreamRead(run, resp) {
+    var target = run.target,
+      sess = run.sess;
+    run.reader = resp.body.getReader();
+    run.dec = new TextDecoder('utf-8');
+    Object.assign(run, {
+      full: '',
+      reasoningFull: '',
+      buf: '',
+      rawResponse: '',
+      finalUsage: null,
+      finishReason: '',
+      streamRefused: false,
+      streamEnded: false,
+      sawSSEEvents: false,
+      sawAntiFilterToolCall: false,
+      readerReleased: false,
+      activeDraft: null,
+    });
+    run.streamDraftIdentity = streamDraftTargetIdentity(target, sess);
+    // The preview is the display phase, so it takes the display depth of the row it rewrites.
+    var streamReplyDepth =
+      (run.isContinuation || run.isRegeneration) && Number.isInteger(target.messageIndex)
         ? regexScriptMessageDepths(sess.msgs)[target.messageIndex]
-        : 0,
-    spO = { preservePlaceholders: true, preserveImages: true, streamPreview: true, depth: streamReplyDepth },
-    streamDisplayState = {
+        : 0;
+    run.spO = { preservePlaceholders: true, preserveImages: true, streamPreview: true, depth: streamReplyDepth };
+    run.streamDisplayState = {
       active: true,
       inputKey: '',
       inputRevision: 0,
@@ -715,533 +735,600 @@ async function streamResponse(resp, target, options) {
       used: Object.create(null),
       mediaRevisions: Object.create(null),
     };
-  const paintEpoch = ++_streamPaintEpoch,
-    tokenRelay = options.tokenRelay || cardFrontendStreamTokenRelay(100);
-  let paintPending = false,
-    lastPaint = 0,
-    paintFrame = 0,
-    paintTimer = 0,
-    streamPaintDone = false,
-    paintCost = 0;
-  let lastLiveText = '',
-    streamFrontendSeen = false,
-    firstContentHandled = false,
-    inlineReasoning = false,
-    statusBarHandedOver = false,
-    streamRecoveryAttempted = false,
-    streamMediaHydrationRevision = 0,
-    hydratedContent = null;
+    run.paintEpoch = ++_streamPaintEpoch;
+    run.tokenRelay = run.options.tokenRelay || cardFrontendStreamTokenRelay(100);
+    Object.assign(run, {
+      paintPending: false,
+      lastPaint: 0,
+      paintFrame: 0,
+      paintTimer: 0,
+      streamPaintDone: false,
+      paintCost: 0,
+      lastLiveText: '',
+      streamFrontendSeen: false,
+      firstContentHandled: false,
+      inlineReasoning: false,
+      statusBarHandedOver: false,
+      streamRecoveryAttempted: false,
+      streamMediaHydrationRevision: 0,
+      hydratedContent: null,
+    });
+    run.reasoningTimer = createLiveReasoningTimer(REASONING_TIMER_SELECTOR, function () {
+      return run.paintEpoch === _streamPaintEpoch && !run.streamPaintDone;
+    });
+    // A Risu reply streams through the same display chain and the same card frames as the committed
+    // reply: its display parts become frame placeholders at the index the reply occupies (or will
+    // occupy), so the commit finds the frame it would mount already in place.
+    run.risuStream = isRisuCharacter(run.char);
+    run.acceptDisplay = function (result) {
+      acceptStreamDisplay(run, result);
+    };
+    publishActiveStream(run);
+    run.visible =
+      D.currentCharId === target.charId &&
+      getActiveSession(target.charId) &&
+      getActiveSession(target.charId).id === target.sessionId;
+    run.ct = run.visible ? $('chat-messages') : null;
+    run.viewportState = ensureViewportState(target, run.ct);
+    run.bubble = createStreamBubble(run.char);
+    // 气泡等到第一次真的有东西可画时才进列表，等待期由底部的「生成中」指示占位。
+    run.bubbleArrived = false;
+    run.toolCallStreams = Object.create(null);
+    run.lastReadYieldAt = performance.now();
+    // The request has no deadline: a reply that stops arriving (a half-open connection, or a model still
+    // thinking without sending anything) is only reported on the status bar, and the user decides to stop.
+    run.lastDataAt = Date.now();
+    run.stallWatch =
+      typeof setInterval === 'function' && STALL_WATCH_MODES.includes(target.mode)
+        ? setInterval(function () {
+            noteGenerationStall(Date.now() - run.lastDataAt);
+          }, 1000)
+        : 0;
+  }
+  function publishActiveStream(run) {
+    _activeStreamTarget = {
+      charId: run.target.charId,
+      sessionId: run.target.sessionId,
+      viewportContextId: run.target.viewportContextId,
+    };
+    _activeStreamRepaint = function () {
+      if (
+        run.paintEpoch !== _streamPaintEpoch ||
+        run.streamPaintDone ||
+        !chatViewportTargetVisible(_activeStreamTarget)
+      )
+        return false;
+      run.lastLiveText = '';
+      paintStream(run, false);
+      return true;
+    };
+  }
+  function createStreamBubble(char) {
+    var bubble = document.createElement('div');
+    bubble.className = 'msg char';
+    bubble.id = 'stream-msg';
+    var streamAvatar = displayImageSrc(char, 'avatar_image'),
+      avatarHtml = streamAvatar ? `<img src="${escAttr(streamAvatar)}" alt="">` : '';
+    bubble.innerHTML = `<div class="msg-avatar">${avatarHtml}</div>${immersiveMessageHeadHtml(char, 'assistant', avatarHtml)}<div class="msg-body"><div class="msg-bubble stream-active-bubble"></div></div>`;
+    return bubble;
+  }
+
+  // ---- media and display transforms for the preview
   // The raw prefix is scanned as it stands. Sending it through the display transform would queue one
   // more speculative transform per call for a result this path throws away, and the assets a display
   // regex introduces are already hydrated from the accepted display text below.
-  function queueStreamMediaHydration() {
-    var revision = ++streamMediaHydrationRevision;
+  function queueStreamMediaHydration(run) {
+    var revision = ++run.streamMediaHydrationRevision;
     Promise.resolve(
-      hydrateReferencedCardAssets(char, [
-        { text: full, role: 'assistant', streamPreview: true, displayTextReady: true },
+      hydrateReferencedCardAssets(run.char, [
+        { text: run.full, role: 'assistant', streamPreview: true, displayTextReady: true },
       ])
     )
       .then(function (changed) {
-        if (
-          changed &&
-          revision === streamMediaHydrationRevision &&
-          paintEpoch === _streamPaintEpoch &&
-          !streamPaintDone &&
-          chatViewportTargetVisible(target)
-        ) {
-          lastLiveText = '';
-          paintStream(false);
-        }
+        if (changed && revision === run.streamMediaHydrationRevision) repaintAfterMediaHydration(run);
       })
       .catch(function (error) {
         console.warn('流式素材读取失败', error);
       });
   }
-  function queueAcceptedDisplayMediaHydration(slot, revision, text) {
+  function queueAcceptedDisplayMediaHydration(run, slot, revision, text) {
+    var state = run.streamDisplayState;
     slot = String(slot || 'body');
-    if (revision < 1 || streamDisplayState.mediaRevisions[slot] === revision) return;
-    streamDisplayState.mediaRevisions[slot] = revision;
+    if (revision < 1 || state.mediaRevisions[slot] === revision) return;
+    state.mediaRevisions[slot] = revision;
     Promise.resolve(
-      hydrateReferencedCardAssets(char, [
+      hydrateReferencedCardAssets(run.char, [
         { text: String(text == null ? '' : text), role: 'assistant', streamPreview: true, displayTextReady: true },
       ])
     )
       .then(function (changed) {
-        var current = streamDisplayState.slots[slot];
-        if (
-          changed &&
-          current &&
-          current.revision === revision &&
-          paintEpoch === _streamPaintEpoch &&
-          !streamPaintDone &&
-          chatViewportTargetVisible(target)
-        ) {
-          lastLiveText = '';
-          paintStream(false);
-        }
+        var current = state.slots[slot];
+        if (changed && current && current.revision === revision) repaintAfterMediaHydration(run);
       })
       .catch(function (error) {
         console.warn('流式显示素材读取失败', error);
       });
   }
-  // 蹦字上限。两次重绘之间至少隔这么久，渠道再细也只在到点时把攒下的字一次画完；自适应间隔比它
-  // 长时以自适应为准，所以这里只是下限。
-  const minPaintIntervalMs = 120;
-  function streamPaintInterval() {
-    return Math.max(minPaintIntervalMs, Math.min(240, Math.max(16, Math.round(paintCost * 3))));
+  function repaintAfterMediaHydration(run) {
+    if (run.paintEpoch !== _streamPaintEpoch || run.streamPaintDone || !chatViewportTargetVisible(run.target)) return;
+    run.lastLiveText = '';
+    paintStream(run, false);
   }
-  // 「思考」块在推理流开始时就出现，正文到达的那一刻秒数定格，标题从「思考中」换成「已思考」。
-  const reasoningTimer = createLiveReasoningTimer(
-    '.stream-active-bubble .stream-reasoning-slot > details.think-block > summary .think-timer',
-    function () {
-      return paintEpoch === _streamPaintEpoch && !streamPaintDone;
-    }
-  );
-  // 模型把思考写在正文里、靠思考标签模板拆出来的回复没有推理增量可计时：开始标记一到就算开始思考，
-  // 结束标记之后正文首次出现就定格，和推理流路径用同一把尺子。
-  function inlineReasoningPhase() {
-    var markers = reasoningDisplayMarkers(),
-      start = markers ? full.indexOf(markers.prefix) : -1;
-    if (start < 0) return 'none';
-    var end = full.indexOf(markers.suffix, start + markers.prefix.length);
-    if (end < 0) return 'thinking';
-    return (full.slice(0, start) + full.slice(end + markers.suffix.length)).trim() ? 'answered' : 'thinking';
-  }
-  function noteContentDelta() {
-    if (reasoningTimer.frozen() || isImpersonate) return;
-    if (!reasoningTimer.started()) {
-      if (inlineReasoningPhase() === 'none') return;
-      inlineReasoning = true;
-      reasoningTimer.start();
-    }
-    if (inlineReasoning && inlineReasoningPhase() !== 'answered') return;
-    reasoningTimer.freeze();
-  }
-  // 没有正文、也没有可显示的思考块时，这一轮什么都画不出来，底部的「生成中」指示继续留着。
-  function streamHasVisibleOutput() {
-    return (
-      !!String(full || '').trim() ||
-      !!autoContinueBase.trim() ||
-      !!(D.settings.showThinking && String(reasoningFull || '').trim())
-    );
-  }
-  function notePaintCost(startedAt) {
-    var spent = performance.now() - startedAt;
-    paintCost = paintCost ? paintCost * 0.6 + spent * 0.4 : spent;
-  }
-  function acceptStreamDisplay(result) {
-    if (!result || !streamDisplayState.active || paintEpoch !== _streamPaintEpoch || streamPaintDone) return;
+  function acceptStreamDisplay(run, result) {
+    var state = run.streamDisplayState;
+    if (!result || !state.active || run.paintEpoch !== _streamPaintEpoch || run.streamPaintDone) return;
     var slot = String(result.slot || 'body'),
       revision = Number(result.revision) || 0,
-      current = streamDisplayState.slots[slot];
-    if (revision < 1 || revision > streamDisplayState.inputRevision || (current && revision <= current.revision))
-      return;
-    streamDisplayState.slots[slot] = { revision: revision, text: String(result.text == null ? '' : result.text) };
-    queueAcceptedDisplayMediaHydration(slot, revision, result.text);
+      current = state.slots[slot];
+    if (revision < 1 || revision > state.inputRevision || (current && revision <= current.revision)) return;
+    state.slots[slot] = { revision: revision, text: String(result.text == null ? '' : result.text) };
+    queueAcceptedDisplayMediaHydration(run, slot, revision, result.text);
     if (result.async) {
-      lastLiveText = '';
-      paintStream(false);
+      run.lastLiveText = '';
+      paintStream(run, false);
     }
   }
-  function streamDisplayOptions(slot, revision) {
-    return Object.assign({}, spO, {
+  function streamDisplayOptions(run, slot, revision) {
+    var state = run.streamDisplayState;
+    return Object.assign({}, run.spO, {
       streamDisplaySlot: slot,
       streamDisplayRevision: revision,
-      onStreamDisplayComplete: acceptStreamDisplay,
+      onStreamDisplayComplete: run.acceptDisplay,
       streamDisplaySnapshot: function (request) {
-        var current = streamDisplayState.slots[String((request && request.slot) || slot)];
+        var current = state.slots[String((request && request.slot) || slot)];
         if (!current) return null;
-        streamDisplayState.used[String((request && request.slot) || slot)] = current.revision;
+        state.used[String((request && request.slot) || slot)] = current.revision;
         return { ready: true, revision: current.revision, text: current.text };
       },
     });
   }
-  // A Risu reply streams through the same display chain and the same card frames as the committed
-  // reply: its display parts become frame placeholders at the index the reply occupies (or will
-  // occupy), so the commit finds the frame it would mount already in place.
-  const risuStream = isRisuCharacter(char);
-  function risuStreamIndex() {
-    return isContinuation || isRegeneration ? sess.msgs.indexOf(targetMessage) : sess.msgs.length;
+  function risuStreamIndex(run) {
+    return run.isContinuation || run.isRegeneration ? run.sess.msgs.indexOf(run.targetMessage) : run.sess.msgs.length;
   }
-  function streamStructuredHtml(value, message, slot, revision) {
-    var displayOptions = streamDisplayOptions(slot, revision),
+  function streamStructuredHtml(run, value, message, slot, revision) {
+    var displayOptions = streamDisplayOptions(run, slot, revision),
       paint = function () {
         return assistantStructuredDisplayHtml(
           value,
-          char,
+          run.char,
           message,
           displayOptions,
-          streamMarkdownOptions,
-          streamPreviousObjective,
-          targetMessage ? sess.msgs.indexOf(targetMessage) : target.messageIndex
+          run.streamMarkdownOptions,
+          run.streamPreviousObjective,
+          run.targetMessage ? run.sess.msgs.indexOf(run.targetMessage) : run.target.messageIndex
         );
       };
-    if (!risuStream) return paint();
+    if (!run.risuStream) return paint();
     var partIndex = 0,
-      index = risuStreamIndex();
+      index = risuStreamIndex(run);
     displayOptions.renderBody = function (text) {
       return risuNeedsIsolatedDisplay(text)
         ? risuDisplayPlaceholderHtml(text, index, 'assistant', partIndex++)
-        : md(text, streamMarkdownOptions);
+        : md(text, run.streamMarkdownOptions);
     };
     return risuWithStreamDisplay(
-      { char: char, session: sess, message: message, owner: streamDisplayState, options: displayOptions },
+      { char: run.char, session: run.sess, message: message, owner: run.streamDisplayState, options: displayOptions },
       paint
     );
   }
-  function syncRisuStreamFrames(root, text) {
-    if (!risuStream) return;
+  function syncRisuStreamFrames(run, root, text) {
+    if (!run.risuStream) return;
     var messages =
-      isContinuation || isRegeneration
-        ? sess.msgs
-        : sess.msgs.concat([{ role: 'assistant', content: text, time: Date.now() }]);
-    Promise.resolve(syncRisuStreamDisplays(char, sess, root, messages)).catch(function (error) {
+      run.isContinuation || run.isRegeneration
+        ? run.sess.msgs
+        : run.sess.msgs.concat([{ role: 'assistant', content: text, time: Date.now() }]);
+    Promise.resolve(syncRisuStreamDisplays(run.char, run.sess, root, messages)).catch(function (error) {
       console.warn('Risu 流式演出挂载失败', error);
     });
   }
   // A stream over an existing reply keeps the media the chat shows for it: a continuation keeps the
   // message's attachments and its candidate's images; a regeneration or new candidate replaces the
   // candidate, so only the attachments on the whole message stay.
-  function streamMediaHtml() {
-    if (!targetMessage) return '';
-    var media = messageMediaHtml(targetMessage);
-    if (!isContinuation || !messageCanHaveImages(targetMessage)) return media;
-    return media + messageImagesHtml(char, targetMessage, sess.msgs.indexOf(targetMessage), true);
+  function streamMediaHtml(run) {
+    if (!run.targetMessage) return '';
+    var media = messageMediaHtml(run.targetMessage);
+    if (!run.isContinuation || !messageCanHaveImages(run.targetMessage)) return media;
+    return media + messageImagesHtml(run.char, run.targetMessage, run.sess.msgs.indexOf(run.targetMessage), true);
   }
-  function cancelPendingPaint() {
-    if (paintTimer) clearTimeout(paintTimer);
-    if (paintFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(paintFrame);
-    paintTimer = 0;
-    paintFrame = 0;
-    paintPending = false;
+
+  // ---- reasoning timer, draft checkpoints and the received result
+  // 模型把思考写在正文里、靠思考标签模板拆出来的回复没有推理增量可计时：开始标记一到就算开始思考，
+  // 结束标记之后正文首次出现就定格，和推理流路径用同一把尺子。
+  function inlineReasoningPhase(run) {
+    var markers = reasoningDisplayMarkers(),
+      start = markers ? run.full.indexOf(markers.prefix) : -1;
+    if (start < 0) return 'none';
+    var end = run.full.indexOf(markers.suffix, start + markers.prefix.length);
+    if (end < 0) return 'thinking';
+    return (run.full.slice(0, start) + run.full.slice(end + markers.suffix.length)).trim() ? 'answered' : 'thinking';
   }
-  function roundDraftText() {
-    var received = assistantResponseWithPrefix(options.responsePrefix, full);
-    if (!autoContinueBase) return received;
-    return streamRefused ? autoContinueBase : mergeContinuationContent(autoContinueBase, received, char);
+  function noteContentDelta(run) {
+    if (run.reasoningTimer.frozen() || run.isImpersonate) return;
+    if (!run.reasoningTimer.started()) {
+      if (inlineReasoningPhase(run) === 'none') return;
+      run.inlineReasoning = true;
+      run.reasoningTimer.start();
+    }
+    if (run.inlineReasoning && inlineReasoningPhase(run) !== 'answered') return;
+    run.reasoningTimer.freeze();
   }
-  function checkpointReceivedText(force) {
-    if (isImpersonate || (!full && !autoContinueBase)) return;
-    var checkpointed = checkpointStreamDraft(target, sess, roundDraftText(), {
-      draft: activeDraft,
+  function roundDraftText(run) {
+    var received = assistantResponseWithPrefix(run.options.responsePrefix, run.full);
+    if (!run.autoContinueBase) return received;
+    return run.streamRefused
+      ? run.autoContinueBase
+      : mergeContinuationContent(run.autoContinueBase, received, run.char);
+  }
+  function checkpointReceivedText(run, force) {
+    if (run.isImpersonate || (!run.full && !run.autoContinueBase)) return;
+    var checkpointed = checkpointStreamDraft(run.target, run.sess, roundDraftText(run), {
+      draft: run.activeDraft,
       state: 'streaming',
       force: force === true,
-      identity: streamDraftIdentity,
+      identity: run.streamDraftIdentity,
     });
-    if (checkpointed) activeDraft = checkpointed;
-  }
-  function paintStream(force) {
-    if (streamPaintDone && !force) return;
-    const now = performance.now();
-    if (!force && paintPending) return;
-    const run = function (finalPaint) {
-      paintTimer = 0;
-      paintFrame = 0;
-      paintPending = false;
-      if (paintEpoch !== _streamPaintEpoch || (streamPaintDone && !finalPaint)) return;
-      lastPaint = performance.now();
-      var paintStartedAt = lastPaint,
-        streamed = splitAssistantResponseText(full);
-      if (full.length) firstContentHandled = true;
-      if (!finalPaint && document.visibilityState === 'hidden') return;
-      if (!finalPaint && !isContinuation && !isRegeneration && !streamHasVisibleOutput()) return;
-      clearStreamPendingIndicator();
-      var el = ensureStreamingBubble();
-      if (!el) return;
-      // 气泡就位后状态条让位给它；续写和重生成没有指示行，只能在这里通知一次。
-      if (!statusBarHandedOver) {
-        statusBarHandedOver = true;
-        syncGenerationStatusBar();
-      }
-      // 用户手动折叠或展开思考块的选择由 DOM 持有，重绘按它回写，标题换词不会把块重新弹开。
-      reasoningTimer.readOpen(el.querySelector('.stream-reasoning-slot > details.think-block'));
-      removeStreamCursor(el);
-      var draft = cleanDisplayText(roundDraftText(), 'assistant'),
-        combined = isContinuation ? mergeContinuationContent(continuedBase, draft, char) : draft,
-        liveReasoning = joinReasoningText(
-          isContinuation && targetMessage ? targetMessage.reasoning : '',
-          joinReasoningText(autoContinueReasoning, joinReasoningText(reasoningFull, streamed.reasoning))
-        ),
-        previewMessage = targetMessage,
-        paintKey = liveReasoning + '\u0000' + combined,
-        slots = null,
-        ensureSlots = function () {
-          if (!slots) slots = ensureStreamContentSlots(el);
-          return slots;
-        };
-      if (paintKey !== streamDisplayState.inputKey) {
-        streamDisplayState.inputKey = paintKey;
-        streamDisplayState.inputRevision++;
-      }
-      var displayRevision = streamDisplayState.inputRevision;
-      if (paintKey !== lastLiveText) {
-        // Media hydration follows repaints rather than fragments: the prefix this repaint is about to
-        // show is the only one whose assets are worth measuring, and a per-fragment call rescans the
-        // same growing text dozens of times a second for the same answer.
-        if (full !== hydratedContent) {
-          hydratedContent = full;
-          queueStreamMediaHydration();
-        }
-        streamDisplayState.used = Object.create(null);
-        var structured;
-        if (
-          isContinuation &&
-          typeof StoryDirection === 'object' &&
-          StoryDirection &&
-          typeof StoryDirection.extractBlocks === 'function'
-        ) {
-          var baseParts = StoryDirection.extractBlocks(continuedBase, char),
-            draftParts = StoryDirection.extractBlocks(draft, char),
-            bodySource = joinContinuationText(baseParts.body, draftParts.body),
-            objectiveCurrent = draftParts.objective || baseParts.objective;
-          if (objectiveCurrent) streamDisplayState.sources.objective = objectiveCurrent;
-          var objectiveSource = objectiveCurrent || streamDisplayState.sources.objective;
-          structured = streamStructuredHtml(bodySource, previewMessage, 'body', displayRevision);
-          if (objectiveSource)
-            structured += '<br><br>' + streamStructuredHtml(objectiveSource, null, 'objective', displayRevision);
-        } else structured = streamStructuredHtml(combined, previewMessage, 'body', displayRevision);
-        var used = Object.keys(streamDisplayState.used).map(function (name) {
-            return streamDisplayState.used[name];
-          }),
-          preserveCommitted = (isContinuation || isRegeneration) && !streamDisplayState.paintedContent && !used.length;
-        if (!preserveCommitted) {
-          streamDisplayState.paintedContent = true;
-          var paintSlots = ensureSlots();
-          reconcileStreamHtml(paintSlots.reasoning, reasoningBlockHtml(liveReasoning, null, reasoningTimer.state()));
-          reconcileStreamHtml(paintSlots.content, structured + streamMediaHtml());
-          syncRisuStreamFrames(paintSlots.content, combined);
-          // A closed fence became a placeholder in this paint; mounting it here is what lets the
-          // interface appear while the rest of the reply is still arriving. Only the slots: the
-          // script library catches up with the chat when the reply commits.
-          if (streamFrontendSeen || structured.indexOf('yeyu-card-frontend') >= 0) {
-            streamFrontendSeen = true;
-            syncCardFrontendSlots(char);
-          }
-          paintSlots.content.setAttribute('data-stream-input-revision', String(displayRevision));
-          paintSlots.content.setAttribute(
-            'data-stream-display-revision',
-            String(used.length ? Math.min.apply(Math, used) : 0)
-          );
-          paintSlots.content.setAttribute(
-            'data-stream-display-status',
-            used.length &&
-              used.every(function (revision) {
-                return revision === displayRevision;
-              })
-              ? 'current'
-              : used.length
-                ? 'snapshot'
-                : 'pending'
-          );
-        }
-        lastLiveText = paintKey;
-        settleViewportAfterMedia(slots ? slots.live : el, viewportState);
-      }
-      // 光标只在正文开始吐字后出现；思考阶段和等待阶段气泡里没有它。
-      if (!finalPaint && streamDisplayState.paintedContent && combined.trim()) placeStreamCursor(ensureSlots().content);
-      settleViewport(viewportState);
-      notePaintCost(paintStartedAt);
-    };
-    // 只有整场还没画过第一笔时才立刻绘制，之后一律等最短间隔到点，正文的第一个字也不例外。
-    var immediate = !firstContentHandled && full.length > 0 && !lastPaint,
-      interval = streamPaintInterval(),
-      remaining = Math.max(0, interval - (now - lastPaint));
-    if (force) {
-      streamPaintDone = true;
-      reasoningTimer.stop();
-      cancelPendingPaint();
-      run(true);
-      return;
-    }
-    if (immediate) {
-      cancelPendingPaint();
-      run(false);
-      return;
-    }
-    paintPending = true;
-    var schedule = function () {
-      paintTimer = 0;
-      if (document.visibilityState === 'hidden') {
-        run(false);
-        return;
-      }
-      paintFrame = requestAnimationFrame(function () {
-        run(false);
-      });
-    };
-    if (remaining <= 0) schedule();
-    else paintTimer = setTimeout(schedule, remaining);
+    if (checkpointed) run.activeDraft = checkpointed;
   }
   // The result of what has been received so far, for the finished reply and for the partial reply an
   // interruption carries alike.
-  function streamedResult() {
-    var content = assistantResponseWithPrefix(options.responsePrefix, full),
-      reasoning = joinReasoningText(reasoningFull, splitAssistantResponseText(full).reasoning);
+  function streamedResult(run) {
+    var content = assistantResponseWithPrefix(run.options.responsePrefix, run.full),
+      reasoning = joinReasoningText(run.reasoningFull, splitAssistantResponseText(run.full).reasoning);
     return {
       content: content,
-      providerContent: full,
+      providerContent: run.full,
       display: cleanDisplayText(content, 'assistant'),
       reasoning: reasoning,
       // 正文到达时定格的用时；正文一直没到就算到流结束，整段返回的则是请求等待时长。
-      reasoningMs: reasoning ? (reasoningTimer.started() ? reasoningTimer.elapsedMs() : requestWaitMs()) : 0,
-      reasoningCollapsed: !reasoningTimer.open(),
-      usage: finalUsage ? mergeUsageTotals(null, finalUsage) : null,
-      finishReason: finishReason,
-      streamed: sawSSEEvents,
-      streamDraftId: (activeDraft && activeDraft.draftId) || '',
+      reasoningMs: reasoning
+        ? run.reasoningTimer.started()
+          ? run.reasoningTimer.elapsedMs()
+          : requestWaitMs(run.options)
+        : 0,
+      reasoningCollapsed: !run.reasoningTimer.open(),
+      usage: run.finalUsage ? mergeUsageTotals(null, run.finalUsage) : null,
+      finishReason: run.finishReason,
+      streamed: run.sawSSEEvents,
+      streamDraftId: (run.activeDraft && run.activeDraft.draftId) || '',
     };
   }
 
-  _activeStreamTarget = {
-    charId: target.charId,
-    sessionId: target.sessionId,
-    viewportContextId: target.viewportContextId,
-  };
-  _activeStreamRepaint = function () {
-    if (paintEpoch !== _streamPaintEpoch || streamPaintDone || !chatViewportTargetVisible(_activeStreamTarget))
-      return false;
-    lastLiveText = '';
-    paintStream(false);
-    return true;
-  };
-  const visible =
-      D.currentCharId === target.charId &&
-      getActiveSession(target.charId) &&
-      getActiveSession(target.charId).id === target.sessionId,
-    ct = visible ? $('chat-messages') : null;
-  const viewportState = ensureViewportState(target, ct);
-  const bubble = document.createElement('div');
-  bubble.className = 'msg char';
-  bubble.id = 'stream-msg';
-  const streamAvatar = displayImageSrc(char, 'avatar_image');
-  const avatarHtml = streamAvatar ? `<img src="${escAttr(streamAvatar)}" alt="">` : '';
-  bubble.innerHTML = `<div class="msg-avatar">${avatarHtml}</div>${immersiveMessageHeadHtml(char, 'assistant', avatarHtml)}<div class="msg-body"><div class="msg-bubble stream-active-bubble"></div></div>`;
-  // 气泡等到第一次真的有东西可画时才进列表，等待期由底部的「生成中」指示占位。
-  var bubbleArrived = false;
-
-  function ensureStreamingBubble() {
-    if (!chatViewportTargetVisible(target) || ct !== $('chat-messages')) return null;
-    var row = null;
-    if (isContinuation || isRegeneration) {
-      var targetRow = '[data-msg-seq="' + Number(targetMessage.seq) + '"]';
-      row = document.querySelector(targetRow);
-      if (!row && visible && !streamRecoveryAttempted) {
-        streamRecoveryAttempted = true;
-        renderChat();
-        row = document.querySelector(targetRow);
-      }
-    } else {
-      row = document.getElementById('stream-msg');
-      if (!row && ct && visible) {
-        var end = $('chat-end-sentinel');
-        if (end && end.parentNode === ct) ct.insertBefore(bubble, end);
-        else ct.appendChild(bubble);
-        row = bubble;
-        if (!bubbleArrived) playChatArrival(bubble);
-        bubbleArrived = true;
-      }
+  // ---- painting the streaming message slot
+  function streamPaintInterval(run) {
+    return Math.max(MIN_PAINT_INTERVAL_MS, Math.min(240, Math.max(16, Math.round(run.paintCost * 3))));
+  }
+  // 没有正文、也没有可显示的思考块时，这一轮什么都画不出来，底部的「生成中」指示继续留着。
+  function streamHasVisibleOutput(run) {
+    return (
+      !!String(run.full || '').trim() ||
+      !!run.autoContinueBase.trim() ||
+      !!(D.settings.showThinking && String(run.reasoningFull || '').trim())
+    );
+  }
+  function notePaintCost(run, startedAt) {
+    var spent = performance.now() - startedAt;
+    run.paintCost = run.paintCost ? run.paintCost * 0.6 + spent * 0.4 : spent;
+  }
+  function cancelPendingPaint(run) {
+    if (run.paintTimer) clearTimeout(run.paintTimer);
+    if (run.paintFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(run.paintFrame);
+    run.paintTimer = 0;
+    run.paintFrame = 0;
+    run.paintPending = false;
+  }
+  function paintStream(run, force) {
+    if (run.streamPaintDone && !force) return;
+    var now = performance.now();
+    if (!force && run.paintPending) return;
+    // 只有整场还没画过第一笔时才立刻绘制，之后一律等最短间隔到点，正文的第一个字也不例外。
+    var immediate = !run.firstContentHandled && run.full.length > 0 && !run.lastPaint,
+      interval = streamPaintInterval(run),
+      remaining = Math.max(0, interval - (now - run.lastPaint));
+    if (force) {
+      run.streamPaintDone = true;
+      run.reasoningTimer.stop();
+      cancelPendingPaint(run);
+      paintStreamNow(run, true);
+      return;
     }
+    if (immediate) {
+      cancelPendingPaint(run);
+      paintStreamNow(run, false);
+      return;
+    }
+    run.paintPending = true;
+    if (remaining <= 0) scheduleStreamPaint(run);
+    else
+      run.paintTimer = setTimeout(function () {
+        scheduleStreamPaint(run);
+      }, remaining);
+  }
+  function scheduleStreamPaint(run) {
+    run.paintTimer = 0;
+    if (document.visibilityState === 'hidden') {
+      paintStreamNow(run, false);
+      return;
+    }
+    run.paintFrame = requestAnimationFrame(function () {
+      paintStreamNow(run, false);
+    });
+  }
+  function paintStreamNow(run, finalPaint) {
+    run.paintTimer = 0;
+    run.paintFrame = 0;
+    run.paintPending = false;
+    if (run.paintEpoch !== _streamPaintEpoch || (run.streamPaintDone && !finalPaint)) return;
+    run.lastPaint = performance.now();
+    var paintStartedAt = run.lastPaint,
+      streamed = splitAssistantResponseText(run.full);
+    if (run.full.length) run.firstContentHandled = true;
+    if (!finalPaint && document.visibilityState === 'hidden') return;
+    if (!finalPaint && !run.isContinuation && !run.isRegeneration && !streamHasVisibleOutput(run)) return;
+    clearStreamPendingIndicator();
+    var el = ensureStreamingBubble(run);
+    if (!el) return;
+    // 气泡就位后状态条让位给它；续写和重生成没有指示行，只能在这里通知一次。
+    if (!run.statusBarHandedOver) {
+      run.statusBarHandedOver = true;
+      syncGenerationStatusBar();
+    }
+    // 用户手动折叠或展开思考块的选择由 DOM 持有，重绘按它回写，标题换词不会把块重新弹开。
+    run.reasoningTimer.readOpen(el.querySelector('.stream-reasoning-slot > details.think-block'));
+    removeStreamCursor(el);
+    var frame = streamPaintFrame(run, el, streamed);
+    if (frame.key !== run.lastLiveText) repaintStreamSlots(run, frame);
+    // 光标只在正文开始吐字后出现；思考阶段和等待阶段气泡里没有它。
+    if (!finalPaint && run.streamDisplayState.paintedContent && frame.combined.trim())
+      placeStreamCursor(streamFrameSlots(frame).content);
+    settleViewport(run.viewportState);
+    notePaintCost(run, paintStartedAt);
+  }
+  // What one paint shows: the draft, its merge with a continued reply, and the live reasoning. A new
+  // input moves the display revision on.
+  function streamPaintFrame(run, el, streamed) {
+    var state = run.streamDisplayState,
+      draft = cleanDisplayText(roundDraftText(run), 'assistant'),
+      combined = run.isContinuation ? mergeContinuationContent(run.continuedBase, draft, run.char) : draft,
+      liveReasoning = joinReasoningText(
+        run.isContinuation && run.targetMessage ? run.targetMessage.reasoning : '',
+        joinReasoningText(run.autoContinueReasoning, joinReasoningText(run.reasoningFull, streamed.reasoning))
+      ),
+      previewMessage = run.targetMessage,
+      key = liveReasoning + '\u0000' + combined;
+    if (key !== state.inputKey) {
+      state.inputKey = key;
+      state.inputRevision++;
+    }
+    return {
+      el: el,
+      slots: null,
+      draft: draft,
+      combined: combined,
+      liveReasoning: liveReasoning,
+      previewMessage: previewMessage,
+      key: key,
+      displayRevision: state.inputRevision,
+    };
+  }
+  function streamFrameSlots(frame) {
+    if (!frame.slots) frame.slots = ensureStreamContentSlots(frame.el);
+    return frame.slots;
+  }
+  function repaintStreamSlots(run, frame) {
+    var state = run.streamDisplayState;
+    // Media hydration follows repaints rather than fragments: the prefix this repaint is about to
+    // show is the only one whose assets are worth measuring, and a per-fragment call rescans the
+    // same growing text dozens of times a second for the same answer.
+    if (run.full !== run.hydratedContent) {
+      run.hydratedContent = run.full;
+      queueStreamMediaHydration(run);
+    }
+    state.used = Object.create(null);
+    var structured = streamFrameStructuredHtml(run, frame),
+      used = Object.keys(state.used).map(function (name) {
+        return state.used[name];
+      }),
+      preserveCommitted = (run.isContinuation || run.isRegeneration) && !state.paintedContent && !used.length;
+    if (!preserveCommitted) paintStreamSlots(run, frame, structured, used);
+    run.lastLiveText = frame.key;
+    settleViewportAfterMedia(frame.slots ? frame.slots.live : frame.el, run.viewportState);
+  }
+  function streamFrameStructuredHtml(run, frame) {
+    if (
+      !run.isContinuation ||
+      typeof StoryDirection !== 'object' ||
+      !StoryDirection ||
+      typeof StoryDirection.extractBlocks !== 'function'
+    )
+      return streamStructuredHtml(run, frame.combined, frame.previewMessage, 'body', frame.displayRevision);
+    var sources = run.streamDisplayState.sources,
+      baseParts = StoryDirection.extractBlocks(run.continuedBase, run.char),
+      draftParts = StoryDirection.extractBlocks(frame.draft, run.char),
+      bodySource = joinContinuationText(baseParts.body, draftParts.body),
+      objectiveCurrent = draftParts.objective || baseParts.objective;
+    if (objectiveCurrent) sources.objective = objectiveCurrent;
+    var objectiveSource = objectiveCurrent || sources.objective,
+      structured = streamStructuredHtml(run, bodySource, frame.previewMessage, 'body', frame.displayRevision);
+    if (objectiveSource)
+      structured += '<br><br>' + streamStructuredHtml(run, objectiveSource, null, 'objective', frame.displayRevision);
+    return structured;
+  }
+  function paintStreamSlots(run, frame, structured, used) {
+    run.streamDisplayState.paintedContent = true;
+    var paintSlots = streamFrameSlots(frame);
+    reconcileStreamHtml(
+      paintSlots.reasoning,
+      reasoningBlockHtml(frame.liveReasoning, null, run.reasoningTimer.state())
+    );
+    reconcileStreamHtml(paintSlots.content, structured + streamMediaHtml(run));
+    syncRisuStreamFrames(run, paintSlots.content, frame.combined);
+    // A closed fence became a placeholder in this paint; mounting it here is what lets the
+    // interface appear while the rest of the reply is still arriving. Only the slots: the
+    // script library catches up with the chat when the reply commits.
+    if (run.streamFrontendSeen || structured.indexOf('yeyu-card-frontend') >= 0) {
+      run.streamFrontendSeen = true;
+      syncCardFrontendSlots(run.char);
+    }
+    paintSlots.content.setAttribute('data-stream-input-revision', String(frame.displayRevision));
+    paintSlots.content.setAttribute(
+      'data-stream-display-revision',
+      String(used.length ? Math.min.apply(Math, used) : 0)
+    );
+    paintSlots.content.setAttribute('data-stream-display-status', streamDisplayStatus(used, frame.displayRevision));
+  }
+  function streamDisplayStatus(used, displayRevision) {
+    if (!used.length) return 'pending';
+    return used.every(function (revision) {
+      return revision === displayRevision;
+    })
+      ? 'current'
+      : 'snapshot';
+  }
+  function ensureStreamingBubble(run) {
+    if (!chatViewportTargetVisible(run.target) || run.ct !== $('chat-messages')) return null;
+    var row = run.isContinuation || run.isRegeneration ? targetStreamRow(run) : newStreamRow(run);
     var activeBubble = row && row.querySelector('.msg-bubble');
     if (activeBubble) activeBubble.classList.add('stream-active-bubble');
     return activeBubble;
   }
+  function targetStreamRow(run) {
+    var targetRow = '[data-msg-seq="' + Number(run.targetMessage.seq) + '"]',
+      row = document.querySelector(targetRow);
+    if (!row && run.visible && !run.streamRecoveryAttempted) {
+      run.streamRecoveryAttempted = true;
+      renderChat();
+      row = document.querySelector(targetRow);
+    }
+    return row;
+  }
+  function newStreamRow(run) {
+    var row = document.getElementById('stream-msg');
+    if (!row && run.ct && run.visible) {
+      var end = $('chat-end-sentinel');
+      if (end && end.parentNode === run.ct) run.ct.insertBefore(run.bubble, end);
+      else run.ct.appendChild(run.bubble);
+      row = run.bubble;
+      if (!run.bubbleArrived) playChatArrival(run.bubble);
+      run.bubbleArrived = true;
+    }
+    return row;
+  }
 
-  var toolCallStreams = Object.create(null);
-  function consumeOutputChannelToolDeltas(toolCalls) {
-    if (!antiFilterToolSet.size || !Array.isArray(toolCalls) || !toolCalls.length) return '';
+  // ---- reading SSE frames
+  function consumeOutputChannelToolDeltas(run, toolCalls) {
+    if (!run.antiFilterToolSet.size || !Array.isArray(toolCalls) || !toolCalls.length) return '';
     var pieces = '';
     toolCalls.forEach(function (call) {
       if (!call || typeof call !== 'object') return;
-      var index = call.index == null ? 0 : Number(call.index),
-        entry = toolCallStreams[index];
-      if (!entry) {
-        entry = { name: '', argsBuffer: '', emitted: '', fieldName: '' };
-        toolCallStreams[index] = entry;
-      }
-      var fn = call.function;
-      if (fn && typeof fn === 'object') {
-        if (typeof fn.name === 'string' && fn.name) entry.name = fn.name;
-        if (typeof fn.arguments === 'string' && fn.arguments) entry.argsBuffer += fn.arguments;
-      }
-      if (!isAntiFilterToolCallName(entry.name, antiFilterToolSet)) return;
-      sawAntiFilterToolCall = true;
-      if (!entry.argsBuffer) return;
-      var extracted = entry.fieldName
-        ? window.YeyuPure.extractJsonStringField(entry.argsBuffer, entry.fieldName)
-        : outputToolName && entry.name === outputToolName
-          ? window.YeyuPure.extractJsonStringField(entry.argsBuffer, 'content')
-          : extractAntiFilterToolArgText(entry.argsBuffer);
-      if (extracted && extracted.found && (extracted.value || entry.fieldName)) {
-        if (!entry.fieldName) entry.fieldName = extracted.fieldName || 'content';
-        if (extracted.value.length > entry.emitted.length) {
-          pieces += extracted.value.slice(entry.emitted.length);
-          entry.emitted = extracted.value;
-        }
-      }
+      var entry = toolCallStreamEntry(run, call);
+      if (!isAntiFilterToolCallName(entry.name, run.antiFilterToolSet)) return;
+      run.sawAntiFilterToolCall = true;
+      if (entry.argsBuffer) pieces += toolCallStreamPiece(run, entry);
     });
     return pieces;
   }
-  function markStreamRefused() {
-    if (streamRefused) return;
-    streamRefused = true;
-    if (autoContinueBase) {
-      tokenRelay.discardSegment();
-      if (activeDraft) checkpointReceivedText(true);
+  // The accumulated name and arguments of one streamed tool call, keyed by its index.
+  function toolCallStreamEntry(run, call) {
+    var index = call.index == null ? 0 : Number(call.index),
+      entry = run.toolCallStreams[index];
+    if (!entry) {
+      entry = { name: '', argsBuffer: '', emitted: '', fieldName: '' };
+      run.toolCallStreams[index] = entry;
+    }
+    var fn = call.function;
+    if (fn && typeof fn === 'object') {
+      if (typeof fn.name === 'string' && fn.name) entry.name = fn.name;
+      if (typeof fn.arguments === 'string' && fn.arguments) entry.argsBuffer += fn.arguments;
+    }
+    return entry;
+  }
+  // The text the call's output field gained since it last emitted.
+  function toolCallStreamPiece(run, entry) {
+    var extracted = entry.fieldName
+      ? window.YeyuPure.extractJsonStringField(entry.argsBuffer, entry.fieldName)
+      : run.outputToolName && entry.name === run.outputToolName
+        ? window.YeyuPure.extractJsonStringField(entry.argsBuffer, 'content')
+        : extractAntiFilterToolArgText(entry.argsBuffer);
+    if (!(extracted && extracted.found && (extracted.value || entry.fieldName))) return '';
+    if (!entry.fieldName) entry.fieldName = extracted.fieldName || 'content';
+    if (extracted.value.length <= entry.emitted.length) return '';
+    var piece = extracted.value.slice(entry.emitted.length);
+    entry.emitted = extracted.value;
+    return piece;
+  }
+  function markStreamRefused(run) {
+    if (run.streamRefused) return;
+    run.streamRefused = true;
+    if (run.autoContinueBase) {
+      run.tokenRelay.discardSegment();
+      if (run.activeDraft) checkpointReceivedText(run, true);
     }
   }
-  function consumeSSEEvents(events) {
+  function consumeSSEEvents(run, events) {
     events = events || [];
-    if (events.length) sawSSEEvents = true;
+    if (events.length) run.sawSSEEvents = true;
     for (var eventIndex = 0; eventIndex < events.length; eventIndex++) {
       var event = events[eventIndex];
       if (event.done) {
-        streamEnded = true;
+        run.streamEnded = true;
         break;
       }
-      if (!event.data) continue;
-      var frame = completionStreamFrame(event.data);
-      if (frame.error) {
-        frame.error.finishReason = completionErrorFinishReason(event.data.error) || finishReason;
-        if (frame.error.finishReason === 'refusal') markStreamRefused();
-        throw frame.error;
-      }
-      if (frame.usage) finalUsage = frame.usage;
-      if (frame.finishReason)
-        finishReason = normalizeOutputChannelFinishReason(frame.finishReason, antiFilterToolSet.size > 0);
-      if (frame.refused || String(finishReason).toLowerCase() === 'refusal') markStreamRefused();
-      if (streamRefused) finishReason = 'refusal';
-      var reasoning = frame.reasoning;
-      var plainCont = frame.content,
-        toolCont = consumeOutputChannelToolDeltas(frame.delta.tool_calls),
-        cont = plainCont && toolCont ? plainCont + toolCont : toolCont || plainCont;
-      if (reasoning) {
-        signalFirstOutput();
-        reasoningFull += sanitizeText(reasoning);
-        if (!isImpersonate) reasoningTimer.start();
-      }
-      if (cont) {
-        signalFirstOutput();
-        full += sanitizeText(cont);
-        checkpointReceivedText(false);
-        noteContentDelta();
-        if (!(autoContinueBase && streamRefused)) tokenRelay.push(full);
-      }
-      if ((reasoning || cont) && !isImpersonate) paintStream(false);
+      if (event.data) consumeStreamFrame(run, event);
     }
   }
-  function releaseReader() {
-    if (readerReleased) return;
-    readerReleased = true;
+  function consumeStreamFrame(run, event) {
+    var frame = completionStreamFrame(event.data);
+    if (frame.error) {
+      frame.error.finishReason = completionErrorFinishReason(event.data.error) || run.finishReason;
+      if (frame.error.finishReason === 'refusal') markStreamRefused(run);
+      throw frame.error;
+    }
+    if (frame.usage) run.finalUsage = frame.usage;
+    if (frame.finishReason)
+      run.finishReason = normalizeOutputChannelFinishReason(frame.finishReason, run.antiFilterToolSet.size > 0);
+    if (frame.refused || String(run.finishReason).toLowerCase() === 'refusal') markStreamRefused(run);
+    if (run.streamRefused) run.finishReason = 'refusal';
+    var reasoning = frame.reasoning;
+    var plainCont = frame.content,
+      toolCont = consumeOutputChannelToolDeltas(run, frame.delta.tool_calls),
+      cont = plainCont && toolCont ? plainCont + toolCont : toolCont || plainCont;
+    if (reasoning) {
+      run.reasoningFull += sanitizeText(reasoning);
+      if (!run.isImpersonate) run.reasoningTimer.start();
+    }
+    if (cont) appendStreamContent(run, cont);
+    if ((reasoning || cont) && !run.isImpersonate) paintStream(run, false);
+  }
+  function appendStreamContent(run, cont) {
+    run.full += sanitizeText(cont);
+    checkpointReceivedText(run, false);
+    noteContentDelta(run);
+    if (!(run.autoContinueBase && run.streamRefused)) run.tokenRelay.push(run.full);
+  }
+
+  // ---- the reader loop's steps
+  function releaseReader(run) {
+    if (run.readerReleased) return;
+    run.readerReleased = true;
     // Never await reader.cancel(): a stalled upstream stream or TransformStream can hold cancel() open
     // indefinitely and pin the UI on "正在停止" until the app is killed.
-    if (typeof reader.cancel === 'function') {
+    if (typeof run.reader.cancel === 'function') {
       try {
-        Promise.resolve(reader.cancel()).catch(function () {});
-      } catch (_) {}
+        Promise.resolve(run.reader.cancel()).catch(function () {});
+      } catch {
+        // Best-effort teardown: the target may already be closed.
+      }
     }
   }
-  function readStreamChunk() {
-    return awaitStreamSignal(reader.read(), releaseReader, true);
+  function readStreamChunk(run) {
+    return awaitStreamSignal(
+      run,
+      run.reader.read(),
+      function () {
+        releaseReader(run);
+      },
+      true
+    );
   }
   // A read whose bytes are already buffered resolves on the microtask queue, so a provider that keeps
   // the socket full lets this loop run for the whole reply without the event loop ever coming back —
@@ -1251,147 +1338,192 @@ async function streamResponse(resp, target, options) {
   // A hidden page has no repaint to yield to (paintStream only checkpoints there, synchronously), and
   // generation deliberately keeps running in the background, where Chromium aligns timers to one per
   // second or sparser: waiting on one would cap the read rate at a fraction of the provider's.
-  let lastReadYieldAt = performance.now();
-  async function yieldBetweenReads() {
+  async function yieldBetweenReads(run) {
     if (document.visibilityState === 'hidden') return;
-    if (performance.now() - lastReadYieldAt < streamPaintInterval()) return;
+    if (performance.now() - run.lastReadYieldAt < streamPaintInterval(run)) return;
     await new Promise(function (resolve) {
       setTimeout(resolve, 0);
     });
-    lastReadYieldAt = performance.now();
+    run.lastReadYieldAt = performance.now();
   }
-  // The request has no deadline: a reply that stops arriving (a half-open connection, or a model still
-  // thinking without sending anything) is only reported on the status bar, and the user decides to stop.
-  var lastDataAt = Date.now(),
-    stallWatch =
-      typeof setInterval === 'function' &&
-      ['new', 'regenerate', 'swipe', 'continue', 'impersonate'].includes(target.mode)
-        ? setInterval(function () {
-            noteGenerationStall(Date.now() - lastDataAt);
-          }, 1000)
-        : 0;
-  function stopStallWatch() {
-    if (!stallWatch) return;
-    clearInterval(stallWatch);
-    stallWatch = 0;
+  function stopStallWatch(run) {
+    if (!run.stallWatch) return;
+    clearInterval(run.stallWatch);
+    run.stallWatch = 0;
     noteGenerationStall(0);
   }
-  try {
-    while (true) {
-      const { done, value } = await readStreamChunk();
-      lastDataAt = Date.now();
-      if (stallWatch) noteGenerationStall(0);
-      if (done) break;
-      var decoded = dec.decode(value, { stream: true });
-      rawResponse += decoded;
-      buf += decoded;
-      var parsed = window.YeyuPure.parseSSEBuffer(buf);
-      buf = parsed.rest;
-      consumeSSEEvents(parsed.events);
-      if (!streamEnded) await yieldBetweenReads();
-      // A stop whose abort never reached this request must still end the read here, not when the
-      // provider has finished sending the whole reply.
-      if (!streamEnded && isGenerationCancelled()) {
-        var readAbort = new Error('流式响应已取消');
-        readAbort.name = 'AbortError';
-        throw readAbort;
-      }
-      if (streamEnded) {
-        releaseReader();
-        if (isGenerationCancelled()) {
-          var doneAbort = new Error('流式响应已取消');
-          doneAbort.name = 'AbortError';
-          throw doneAbort;
-        }
-        break;
-      }
+  function noteStreamData(run) {
+    run.lastDataAt = Date.now();
+    if (run.stallWatch) noteGenerationStall(0);
+  }
+  function consumeStreamChunk(run, value) {
+    var decoded = run.dec.decode(value, { stream: true });
+    run.rawResponse += decoded;
+    run.buf += decoded;
+    var parsed = window.YeyuPure.parseSSEBuffer(run.buf);
+    run.buf = parsed.rest;
+    consumeSSEEvents(run, parsed.events);
+  }
+  function streamCancelledError() {
+    var error = new Error('流式响应已取消');
+    error.name = 'AbortError';
+    return error;
+  }
+  // Whether the read is over after a chunk. A stop whose abort never reached this request must still end
+  // the read here, not when the provider has finished sending the whole reply.
+  function streamReadEnded(run) {
+    if (!run.streamEnded && isGenerationCancelled()) throw streamCancelledError();
+    if (!run.streamEnded) return false;
+    releaseReader(run);
+    if (isGenerationCancelled()) throw streamCancelledError();
+    return true;
+  }
+  function finishStreamBody(run, resp) {
+    var decodedTail = run.dec.decode();
+    run.buf += decodedTail;
+    run.rawResponse += decodedTail;
+    if (!run.streamEnded && run.buf.trim()) {
+      var tailParsed = window.YeyuPure.parseSSEBuffer(run.buf + '\n\n');
+      consumeSSEEvents(run, tailParsed.events);
     }
-    var decodedTail = dec.decode();
-    buf += decodedTail;
-    rawResponse += decodedTail;
-    if (!streamEnded && buf.trim()) {
-      var tailParsed = window.YeyuPure.parseSSEBuffer(buf + '\n\n');
-      consumeSSEEvents(tailParsed.events);
-    }
-    stopStallWatch();
-    var parsedWholeJson = false,
-      trimmedRaw = !sawSSEEvents && !full.trim() ? rawResponse.trim() : '';
-    if (trimmedRaw) {
-      var wholeJson = null;
-      try {
-        wholeJson = JSON.parse(trimmedRaw);
-      } catch (_) {}
-      if (isObjectRecord(wholeJson)) {
-        parsedWholeJson = true;
-        var compatible = completionFromJsonResponse(wholeJson, {
-          outputToolName: outputToolName,
-          antiFilterToolNames: antiFilterToolNames,
-        });
-        full = compatible.content;
-        reasoningFull = joinReasoningText(reasoningFull, compatible.reasoning);
-        finalUsage = compatible.usage || finalUsage;
-        finishReason = compatible.finishReason || finishReason;
-        if (compatible.sawAntiFilterToolCall) sawAntiFilterToolCall = true;
-        if (String(finishReason).toLowerCase() === 'refusal') markStreamRefused();
-        if (full.trim() || reasoningFull.trim()) signalFirstOutput();
-      }
-    }
-    if (!parsedWholeJson && !streamEnded && !finishReason && looksLikeSSETransport(resp, rawResponse, sawSSEEvents))
+    stopStallWatch(run);
+    var parsedWholeJson = recoverWholeJsonBody(run);
+    if (
+      !parsedWholeJson &&
+      !run.streamEnded &&
+      !run.finishReason &&
+      looksLikeSSETransport(resp, run.rawResponse, run.sawSSEEvents)
+    )
       throw markGenerationInterruption(new Error('流在协议结束前关闭'), 'network_interrupted');
-  } catch (e) {
-    stopStallWatch();
-    if (!options.tokenRelay) tokenRelay.close();
-    streamPaintDone = true;
-    reasoningTimer.stop();
+  }
+  // A relay may label a whole JSON answer as a stream: a body with no SSE event and no text is read as
+  // one completion document.
+  function recoverWholeJsonBody(run) {
+    var trimmedRaw = !run.sawSSEEvents && !run.full.trim() ? run.rawResponse.trim() : '';
+    if (!trimmedRaw) return false;
+    var wholeJson = null;
+    try {
+      wholeJson = JSON.parse(trimmedRaw);
+    } catch {
+      // Not JSON: keep the fallback value.
+    }
+    if (!isObjectRecord(wholeJson)) return false;
+    var compatible = completionFromJsonResponse(wholeJson, {
+      outputToolName: run.outputToolName,
+      antiFilterToolNames: run.antiFilterToolNames,
+    });
+    run.full = compatible.content;
+    run.reasoningFull = joinReasoningText(run.reasoningFull, compatible.reasoning);
+    run.finalUsage = compatible.usage || run.finalUsage;
+    run.finishReason = compatible.finishReason || run.finishReason;
+    if (compatible.sawAntiFilterToolCall) run.sawAntiFilterToolCall = true;
+    if (String(run.finishReason).toLowerCase() === 'refusal') markStreamRefused(run);
+    return true;
+  }
+
+  // ---- ending a read
+  // Tears the preview down after a failed or cancelled read and checkpoints what arrived; the caller then
+  // flushes the draft for the reason returned.
+  function abandonStreamRead(run, e) {
+    stopStallWatch(run);
+    if (!run.options.tokenRelay) run.tokenRelay.close();
+    run.streamPaintDone = true;
+    run.reasoningTimer.stop();
     clearStreamPendingIndicator();
-    cancelPendingPaint();
+    cancelPendingPaint(run);
     dropStreamRegexPreviews();
-    if (risuStream) dropRisuStreamPreviews(streamDisplayState);
-    releaseReader();
+    if (run.risuStream) dropRisuStreamPreviews(run.streamDisplayState);
+    releaseReader(run);
     clearStreamCursors();
-    if ((isContinuation || isRegeneration) && visible) restoreTargetBubble(target);
+    if ((run.isContinuation || run.isRegeneration) && run.visible) restoreTargetBubble(run.target);
     var userCancelled = isGenerationCancelled(e),
       interruption = userCancelled ? null : generationInterruption(e, 'error'),
-      draftReason = userCancelled ? 'user_cancelled' : (interruption && interruption.kind) || 'network_interrupted';
-    checkpointReceivedText(true);
-    if (activeDraft) await flushActiveStreamDraft(draftReason);
-    if (userCancelled) throw new Error('已取消');
-    var partialResult = full.trim() ? streamedResult() : null;
-    if (e && e.interruptionReason === 'first_output_timeout') throw e;
+      failure = {
+        userCancelled: userCancelled,
+        interruption: interruption,
+        draftReason: userCancelled ? 'user_cancelled' : (interruption && interruption.kind) || 'network_interrupted',
+      };
+    checkpointReceivedText(run, true);
+    return failure;
+  }
+  // The error a failed read rejects with, carrying the partial reply when there is one.
+  function streamFailureError(run, e, failure) {
+    if (failure.userCancelled) return new Error('已取消');
+    var partialResult = run.full.trim() ? streamedResult(run) : null;
     if (e && e.interruptionReason === 'provider_error') {
-      e.noRetry = !!(full || reasoningFull);
+      e.noRetry = !!(run.full || run.reasoningFull);
       if (partialResult) e.partialResult = partialResult;
-      throw e;
+      return e;
     }
+    return streamTransportError(run, e, failure.interruption, partialResult);
+  }
+  // A read the transport broke off; a reply that had started is not retried, so it is not sent twice.
+  function streamTransportError(run, e, interruption, partialResult) {
     var streamError = new Error(
       (navigator.onLine === false ? '流式响应期间网络已断开' : '流式响应期间网络传输中断') +
-        (full || reasoningFull ? '（已收到部分内容，为避免重复回复不会自动重试）' : '')
+        (run.full || run.reasoningFull ? '（已收到部分内容，为避免重复回复不会自动重试）' : '')
     );
-    streamError.noRetry = !!(full || reasoningFull);
+    streamError.noRetry = !!(run.full || run.reasoningFull);
     markGenerationInterruption(
       streamError,
       (interruption && interruption.kind) || (navigator.onLine === false ? 'network_offline' : 'network_interrupted')
     );
     if (e && e.status) streamError.status = e.status;
     if (e && e.responseText) streamError.responseText = e.responseText;
-    if (streamRefused) streamError.finishReason = 'refusal';
+    if (run.streamRefused) streamError.finishReason = 'refusal';
     if (partialResult) streamError.partialResult = partialResult;
-    throw streamError;
+    return streamError;
+  }
+  // Closes a completed read before its draft is flushed; returns what the read's own relay delivered.
+  function completeStreamRead(run) {
+    if (isGenerationCancelled()) {
+      if (!run.options.tokenRelay) run.tokenRelay.close();
+      throw new Error('已取消');
+    }
+    var streamTokensDelivered = run.options.tokenRelay ? null : run.tokenRelay.finish();
+    checkpointReceivedText(run, true);
+    if (!run.isImpersonate) paintStream(run, true);
+    // No further prefix is coming, so anything still waiting for the preview lane would only delay the
+    // reply's own final display transform, which the commit is about to ask for on the same worker.
+    dropStreamRegexPreviews();
+    if (run.risuStream) dropRisuStreamPreviews(run.streamDisplayState);
+    if (!run.full.trim() && !String(run.options.responsePrefix || '').trim())
+      throw emptyReplyError(run.finishReason, run.sawAntiFilterToolCall);
+    return streamTokensDelivered;
   }
 
-  if (isGenerationCancelled()) {
-    if (!options.tokenRelay) tokenRelay.close();
-    throw new Error('已取消');
-  }
-  var streamTokensDelivered = options.tokenRelay ? null : tokenRelay.finish();
-  checkpointReceivedText(true);
-  if (!isImpersonate) paintStream(true);
-  // No further prefix is coming, so anything still waiting for the preview lane would only delay the
-  // reply's own final display transform, which the commit is about to ask for on the same worker.
-  dropStreamRegexPreviews();
-  if (risuStream) dropRisuStreamPreviews(streamDisplayState);
-  if (!full.trim() && !String(options.responsePrefix || '').trim())
-    throw emptyReplyError(finishReason, sawAntiFilterToolCall);
-  if (activeDraft) await flushActiveStreamDraft('streaming');
-  return Object.assign(streamedResult(), { streamTokensDelivered: streamTokensDelivered });
-}
+  return async function streamResponse(resp, target, options) {
+    options = options || {};
+    if (options.deferCommit !== true) throw new Error('streamResponse 只交回结果：须传 deferCommit，由调用方提交');
+    var run = createStreamRun(options);
+    bindStreamTarget(run, target || generationTarget);
+    // A relay may label a real SSE body as application/json, so only the absence of a readable
+    // stream selects the whole-body path; the reader loop below recovers whole-JSON bodies itself.
+    if (!resp.body || typeof resp.body.getReader !== 'function') {
+      var direct = completionFromJsonResponse(JSON.parse(await readResponseText(run, resp)), {
+        outputToolName: run.outputToolName,
+        antiFilterToolNames: run.antiFilterToolNames,
+      });
+      return wholeBodyResult(run, direct);
+    }
+    beginStreamRead(run, resp);
+    try {
+      while (true) {
+        const { done, value } = await readStreamChunk(run);
+        noteStreamData(run);
+        if (done) break;
+        consumeStreamChunk(run, value);
+        if (!run.streamEnded) await yieldBetweenReads(run);
+        if (streamReadEnded(run)) break;
+      }
+      finishStreamBody(run, resp);
+    } catch (e) {
+      var failure = abandonStreamRead(run, e);
+      if (run.activeDraft) await flushActiveStreamDraft(failure.draftReason);
+      throw streamFailureError(run, e, failure);
+    }
+    var streamTokensDelivered = completeStreamRead(run);
+    if (run.activeDraft) await flushActiveStreamDraft('streaming');
+    return Object.assign(streamedResult(run), { streamTokensDelivered: streamTokensDelivered });
+  };
+})();

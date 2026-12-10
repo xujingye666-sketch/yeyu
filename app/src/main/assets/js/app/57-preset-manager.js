@@ -177,10 +177,7 @@ function upgradeStoredCompletionPresets(settings) {
 // writes it down, and the regex page's switch, edit and delete act on that very row.
 function completionPresetEnsureRegexIds(raw) {
   var extensions = raw && raw.extensions,
-    rows =
-      isObjectRecord(extensions) && Array.isArray(extensions.regex_scripts)
-        ? extensions.regex_scripts
-        : [],
+    rows = isObjectRecord(extensions) && Array.isArray(extensions.regex_scripts) ? extensions.regex_scripts : [],
     changed = false;
   rows.forEach(function (row, index) {
     if (!isObjectRecord(row) || String(row.id == null ? '' : row.id).trim()) return;
@@ -240,14 +237,8 @@ function completionPresetToggleRawOrder(raw, index, enabled) {
   return true;
 }
 function completionPresetVisibleOrderIndexes(raw) {
-  var orderRow = presetOrderRow(raw),
-    order = Array.isArray(orderRow && orderRow.order) ? orderRow.order : [],
-    prompts = Array.isArray(raw && raw.prompts) ? raw.prompts : [],
-    definitions = new Map();
-  prompts.forEach(function (prompt) {
-    var id = String((prompt && prompt.identifier) || '');
-    if (id && !definitions.has(id)) definitions.set(id, prompt);
-  });
+  var order = presetOrderItems(raw),
+    definitions = presetDefinitionsById(raw);
   return order
     .map(function (item, index) {
       var prompt = definitions.get(String((item && item.identifier) || ''));
@@ -367,6 +358,26 @@ function completionPresetAddUnusedRawPrompt(raw, index) {
   Array.prototype.push.apply(order.order, entries);
   return true;
 }
+function completionPresetToggleRawImpersonate(raw, prompt, impersonate) {
+  var triggers = Array.isArray(prompt.injection_trigger) ? prompt.injection_trigger : [];
+  if (impersonate === presetPromptTriggered(prompt, 'impersonate')) return;
+  // Missing/empty means all ST generation types. Materialize ordinary modes only when opting out.
+  var ordinary = ['normal', 'continue', 'swipe', 'regenerate', 'quiet'],
+    next = impersonate
+      ? triggers.concat('impersonate')
+      : (triggers.length ? triggers : ordinary).filter(function (type) {
+          return type !== 'impersonate';
+        });
+  if (!next.length) {
+    // ST treats an empty trigger list as all types. Turning off an impersonate-only entry therefore
+    // disables its active order references; every other type was already inactive.
+    next = ordinary;
+    presetOrderItems(raw).forEach(function (item) {
+      if (item && item.identifier === prompt.identifier) item.enabled = false;
+    });
+  }
+  prompt.injection_trigger = next;
+}
 function completionPresetDeleteRawCustomPrompt(raw, index) {
   var prompt = completionPresetCustomDefinition(raw, index);
   if (!prompt) return false;
@@ -477,7 +488,9 @@ function completionPresetFlushHostWrite() {
 function presetUuid() {
   try {
     if (crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-  } catch (_) {}
+  } catch {
+    // randomUUID unavailable: fall back below.
+  }
   return (
     'preset_prompt_' +
     (typeof uid === 'function' ? uid() : Date.now().toString(36) + Math.random().toString(36).slice(2))
@@ -489,6 +502,22 @@ function presetOrderRow(raw) {
       return Number(row && row.character_id) === 100001;
     }) || null
   );
+}
+function presetOrderItems(raw) {
+  var orderRow = presetOrderRow(raw);
+  return Array.isArray(orderRow && orderRow.order) ? orderRow.order : [];
+}
+// Prompt definitions by identifier: the first of duplicates wins and definitions without one are left out.
+function presetDefinitionsById(raw) {
+  var byId = new Map();
+  (Array.isArray(raw && raw.prompts) ? raw.prompts : []).forEach(function (prompt) {
+    var id = String((prompt && prompt.identifier) || '');
+    if (id && !byId.has(id)) byId.set(id, prompt);
+  });
+  return byId;
+}
+function presetPromptRole(role) {
+  return role === 'user' || role === 'assistant' ? role : 'system';
 }
 // SillyTavern PromptManager.sanitizeServiceSettings gives a Chat Completion preset without the global
 // (character_id 100001) order row promptManagerDefaultPromptOrder; other rows such as 100000 are never read.
@@ -535,6 +564,11 @@ function presetPromptPosition(raw) {
     ? { type: 'in_chat', depth: Number(raw.injection_depth ?? 4), order: Number(raw.injection_order ?? 100) }
     : { type: 'relative' };
 }
+function presetSetRawPosition(raw, position) {
+  raw.injection_position = position && position.type === 'in_chat' ? 1 : 0;
+  raw.injection_depth = Number((position && position.depth) ?? 4);
+  raw.injection_order = Number((position && position.order) ?? 100);
+}
 function presetRawNumber(raw, liveKey, storedKey, inUse) {
   var key = inUse && Object.prototype.hasOwnProperty.call(raw || {}, liveKey) ? liveKey : storedKey;
   return Number(raw && raw[key]);
@@ -548,7 +582,7 @@ function presetRawPromptToHelper(raw, order) {
       id: id,
       name: String((raw && raw.name) || 'unnamed'),
       enabled: presetPromptEnabled(raw, order),
-      role: ['system', 'user', 'assistant'].includes(raw && raw.role) ? raw.role : 'system',
+      role: presetPromptRole(raw && raw.role),
     };
   if (normal || placeholder) prompt.position = presetPromptPosition(raw);
   if (normal || system) prompt.content = String((raw && raw.content) || '');
@@ -607,8 +641,7 @@ function presetRawToHelper(raw, options) {
   raw = raw && typeof raw === 'object' ? raw : {};
   options = options || {};
   var inUse = options.inUse === true,
-    orderRow = presetOrderRow(raw),
-    order = Array.isArray(orderRow && orderRow.order) ? orderRow.order : [],
+    order = presetOrderItems(raw),
     all = (Array.isArray(raw.prompts) ? raw.prompts : []).map(function (prompt) {
       return presetRawPromptToHelper(prompt, order);
     }),
@@ -695,13 +728,10 @@ function presetHelperPromptToRaw(prompt) {
       identifier: String(prompt.id),
       name: String(prompt.name || 'unnamed'),
       enabled: prompt.enabled !== false,
-      role: ['system', 'user', 'assistant'].includes(prompt.role) ? prompt.role : 'system',
+      role: presetPromptRole(prompt.role),
     };
-  if ((normal || placeholder) && !['dialogueExamples', 'chatHistory'].includes(String(prompt.id))) {
-    raw.injection_position = prompt.position && prompt.position.type === 'in_chat' ? 1 : 0;
-    raw.injection_depth = Number((prompt.position && prompt.position.depth) ?? 4);
-    raw.injection_order = Number((prompt.position && prompt.position.order) ?? 100);
-  }
+  if ((normal || placeholder) && !['dialogueExamples', 'chatHistory'].includes(String(prompt.id)))
+    presetSetRawPosition(raw, prompt.position);
   if (normal || system) raw.content = String(prompt.content || '');
   raw.system_prompt = system || placeholder;
   raw.marker = placeholder;
@@ -709,14 +739,14 @@ function presetHelperPromptToRaw(prompt) {
   raw.forbid_overrides = false;
   return raw;
 }
+// Writes into a copy of the raw definition only the fields whose helper form differs from the source's.
 function presetPatchRawPrompt(source, prompt) {
-  var next = source ? cloneData(source) : presetHelperPromptToRaw(prompt),
-    before = source ? presetRawPromptToHelper(source, []) : null;
-  if (!source) return next;
+  if (!source) return presetHelperPromptToRaw(prompt);
+  var next = cloneData(source),
+    before = presetRawPromptToHelper(source, []);
   if (String(prompt.id) !== before.id) next.identifier = String(prompt.id);
   if (String(prompt.name || 'unnamed') !== before.name) next.name = String(prompt.name || 'unnamed');
-  if (String(prompt.role || 'system') !== before.role)
-    next.role = ['system', 'user', 'assistant'].includes(prompt.role) ? prompt.role : 'system';
+  if (String(prompt.role || 'system') !== before.role) next.role = presetPromptRole(prompt.role);
   if (
     Object.prototype.hasOwnProperty.call(prompt, 'content') &&
     String(prompt.content || '') !== String(before.content || '')
@@ -726,26 +756,27 @@ function presetPatchRawPrompt(source, prompt) {
     if (prompt.extra === undefined) delete next.extra;
     else next.extra = cloneData(prompt.extra);
   }
-  var position = prompt.position || { type: 'relative' },
-    oldPosition = before.position || { type: 'relative' };
-  if (JSON.stringify(position) !== JSON.stringify(oldPosition)) {
-    next.injection_position = position.type === 'in_chat' ? 1 : 0;
-    next.injection_depth = Number(position.depth ?? 4);
-    next.injection_order = Number(position.order ?? 100);
-  }
+  var position = prompt.position || { type: 'relative' };
+  if (JSON.stringify(position) !== JSON.stringify(before.position || { type: 'relative' }))
+    presetSetRawPosition(next, position);
   return next;
 }
-function presetPatchRegexRows(sourceRows, helperRows) {
+// Rows grouped by String(row[key]) into queues in source order, so a patch pairs the n-th row of an id on one side
+// with the n-th row of that id on the other.
+function presetQueuesById(rows, key) {
   var queues = new Map();
-  (Array.isArray(sourceRows) ? sourceRows : []).forEach(function (row) {
-    var id = String((row && row.id) || ''),
-      queue = queues.get(id) || [];
-    queue.push(row);
-    queues.set(id, queue);
+  (Array.isArray(rows) ? rows : []).forEach(function (row) {
+    var id = String((row && row[key]) || ''),
+      queue = queues.get(id);
+    if (queue) queue.push(row);
+    else queues.set(id, [row]);
   });
+  return queues;
+}
+function presetPatchRegexRows(sourceRows, helperRows) {
+  var queues = presetQueuesById(sourceRows, 'id');
   return (Array.isArray(helperRows) ? helperRows : []).map(function (helper) {
-    var queue = queues.get(String((helper && helper.id) || '')) || [],
-      source = queue.shift();
+    var source = queues.get(String((helper && helper.id) || ''))?.shift();
     if (!source) return presetRegexToRaw(helper);
     var next = cloneData(source),
       before = presetRegexToHelper(source),
@@ -825,127 +856,135 @@ function presetHelperFreshRaw(preset) {
     extensions: extensions,
   };
 }
-function presetHelperToRaw(preset, base) {
-  preset = presetEnsureUniquePrompts(preset);
-  var settings = preset.settings || {},
-    used = preset.prompts || [],
-    unused = preset.prompts_unused || [],
-    extensions = cloneData(preset.extensions || {});
-  if (!base) return presetHelperFreshRaw(preset);
-  var next = cloneData(base),
-    baseHelper = presetRawToHelper(base),
-    all = used.concat(unused),
-    helperQueues = new Map(),
-    consumed = new Set();
-  all.forEach(function (prompt) {
-    var id = String((prompt && prompt.id) || ''),
-      queue = helperQueues.get(id) || [];
-    queue.push(prompt);
-    helperQueues.set(id, queue);
-  });
-  next.prompts = (Array.isArray(base.prompts) ? base.prompts : [])
-    .map(function (source) {
-      var id = String((source && source.identifier) || ''),
-        queue = helperQueues.get(id) || [],
-        prompt = queue.shift();
-      if (!prompt) return null;
-      consumed.add(prompt);
-      return presetPatchRawPrompt(source, prompt);
-    })
-    .filter(Boolean);
-  all.forEach(function (prompt) {
-    if (!consumed.has(prompt)) next.prompts.push(presetPatchRawPrompt(null, prompt));
-  });
-  var active = presetOrderRow(next),
-    baseActive = presetOrderRow(base),
-    definedIds = new Set(
-      (base.prompts || []).map(function (row) {
-        return String((row && row.identifier) || '');
-      })
-    ),
-    desiredIds = used.map(function (prompt) {
-      return String((prompt && prompt.id) || '');
-    }),
-    desiredSet = new Set(desiredIds),
-    helperById = new Map();
-  used.forEach(function (prompt) {
-    if (!helperById.has(String(prompt.id))) helperById.set(String(prompt.id), prompt);
-  });
-  var orderQueues = new Map();
-  (Array.isArray(baseActive && baseActive.order) ? baseActive.order : []).forEach(function (row) {
-    var id = String((row && row.identifier) || ''),
-      queue = orderQueues.get(id) || [];
-    queue.push(row);
-    orderQueues.set(id, queue);
-  });
-  var ordered = [];
-  desiredIds.forEach(function (id) {
-    var queue = orderQueues.get(id) || [],
-      rows = queue.length ? queue.splice(0) : [{ identifier: id, enabled: true }],
-      prompt = helperById.get(id);
-    rows.forEach(function (row) {
-      var copy = cloneData(row);
-      copy.enabled = prompt && prompt.enabled !== false;
-      ordered.push(copy);
+// Patches a base raw with a helper preset so that everything the helper did not change keeps the base's raw form:
+// unknown fields, key order, duplicate order rows and rows of ids the preset does not define.
+var presetHelperToRaw = (function () {
+  // Helper settings and the raw key a changed one writes; the base keeps every other raw setting key.
+  var SETTING_RAW_KEYS = {
+    max_context: 'openai_max_context',
+    max_completion_tokens: 'openai_max_tokens',
+    reply_count: 'n',
+    should_stream: 'stream_openai',
+    temperature: 'temperature',
+    frequency_penalty: 'frequency_penalty',
+    presence_penalty: 'presence_penalty',
+    repetition_penalty: 'repetition_penalty',
+    top_p: 'top_p',
+    min_p: 'min_p',
+    top_k: 'top_k',
+    top_a: 'top_a',
+    seed: 'seed',
+    squash_system_messages: 'squash_system_messages',
+    reasoning_effort: 'reasoning_effort',
+    request_thoughts: 'show_thoughts',
+    request_images: 'request_images',
+    enable_web_search: 'enable_web_search',
+    character_name_prefix: 'names_behavior',
+    wrap_user_messages_in_quotes: 'wrap_in_quotes',
+  };
+  // Each base definition is patched by the next helper prompt with its identifier; helper prompts left over are new.
+  function patchDefinitions(base, prompts) {
+    var queues = presetQueuesById(prompts, 'id'),
+      consumed = new Set(),
+      patched = (Array.isArray(base.prompts) ? base.prompts : [])
+        .map(function (source) {
+          var prompt = queues.get(String((source && source.identifier) || ''))?.shift();
+          if (!prompt) return null;
+          consumed.add(prompt);
+          return presetPatchRawPrompt(source, prompt);
+        })
+        .filter(Boolean);
+    prompts.forEach(function (prompt) {
+      if (!consumed.has(prompt)) patched.push(presetPatchRawPrompt(null, prompt));
     });
-  });
-  var cursor = 0,
-    rebuilt = [];
-  (Array.isArray(baseActive && baseActive.order) ? baseActive.order : []).forEach(function (row) {
-    var id = String((row && row.identifier) || '');
-    if (!definedIds.has(id) && !desiredSet.has(id)) rebuilt.push(cloneData(row));
-    else if (cursor < ordered.length) rebuilt.push(ordered[cursor++]);
-  });
-  while (cursor < ordered.length) rebuilt.push(ordered[cursor++]);
-  if (active) active.order = rebuilt;
-  else {
-    if (!Array.isArray(next.prompt_order)) next.prompt_order = [];
-    next.prompt_order.push({ character_id: 100001, order: rebuilt });
+    return patched;
   }
-  if (!next.extensions || typeof next.extensions !== 'object' || Array.isArray(next.extensions)) next.extensions = {};
-  Object.keys(extensions).forEach(function (key) {
-    if (key === 'regex_scripts')
-      next.extensions.regex_scripts = presetPatchRegexRows(
-        base.extensions && base.extensions.regex_scripts,
-        extensions.regex_scripts
-      );
-    else next.extensions[key] = cloneData(extensions[key]);
-  });
-  Object.keys(next.extensions).forEach(function (key) {
-    if (!Object.prototype.hasOwnProperty.call(extensions, key)) delete next.extensions[key];
-  });
-  var generated = presetHelperFreshRaw(preset),
-    settingMap = {
-      max_context: 'openai_max_context',
-      max_completion_tokens: 'openai_max_tokens',
-      reply_count: 'n',
-      should_stream: 'stream_openai',
-      temperature: 'temperature',
-      frequency_penalty: 'frequency_penalty',
-      presence_penalty: 'presence_penalty',
-      repetition_penalty: 'repetition_penalty',
-      top_p: 'top_p',
-      min_p: 'min_p',
-      top_k: 'top_k',
-      top_a: 'top_a',
-      seed: 'seed',
-      squash_system_messages: 'squash_system_messages',
-      reasoning_effort: 'reasoning_effort',
-      request_thoughts: 'show_thoughts',
-      request_images: 'request_images',
-      enable_web_search: 'enable_web_search',
-      character_name_prefix: 'names_behavior',
-      wrap_user_messages_in_quotes: 'wrap_in_quotes',
-    };
-  Object.keys(settingMap).forEach(function (key) {
-    if (JSON.stringify(settings[key]) === JSON.stringify(baseHelper.settings[key])) return;
-    var rawKey = settingMap[key],
-      value = generated[rawKey];
-    if (value === undefined) delete next[rawKey];
-    else next[rawKey] = cloneData(value);
-  });
-  return next;
-}
+  // The active order in the helper's order: an id takes over all of its base rows (or one new row) with the helper's
+  // enabled state. The rows refill, in turn, the base slots of defined or used ids, so rows of ids the preset never
+  // defines stay where they were; rows beyond those slots are appended.
+  function rebuildOrder(base, used) {
+    var baseOrder = presetOrderItems(base),
+      definedIds = new Set(
+        (base.prompts || []).map(function (row) {
+          return String((row && row.identifier) || '');
+        })
+      ),
+      usedIds = used.map(function (prompt) {
+        return String((prompt && prompt.id) || '');
+      }),
+      usedSet = new Set(usedIds),
+      helperById = new Map(),
+      orderQueues = presetQueuesById(baseOrder, 'identifier'),
+      ordered = [],
+      cursor = 0,
+      rebuilt = [];
+    used.forEach(function (prompt) {
+      if (!helperById.has(String(prompt.id))) helperById.set(String(prompt.id), prompt);
+    });
+    usedIds.forEach(function (id) {
+      var rows = orderQueues.get(id) || [{ identifier: id, enabled: true }],
+        prompt = helperById.get(id);
+      orderQueues.delete(id);
+      rows.forEach(function (row) {
+        var copy = cloneData(row);
+        copy.enabled = prompt && prompt.enabled !== false;
+        ordered.push(copy);
+      });
+    });
+    baseOrder.forEach(function (row) {
+      var id = String((row && row.identifier) || '');
+      if (!definedIds.has(id) && !usedSet.has(id)) rebuilt.push(cloneData(row));
+      else if (cursor < ordered.length) rebuilt.push(ordered[cursor++]);
+    });
+    while (cursor < ordered.length) rebuilt.push(ordered[cursor++]);
+    return rebuilt;
+  }
+  // The helper's extensions replace the base's, except regex rows, which are patched row by row.
+  function patchExtensions(next, base, extensions) {
+    if (!next.extensions || typeof next.extensions !== 'object' || Array.isArray(next.extensions)) next.extensions = {};
+    Object.keys(extensions).forEach(function (key) {
+      if (key === 'regex_scripts')
+        next.extensions.regex_scripts = presetPatchRegexRows(
+          base.extensions && base.extensions.regex_scripts,
+          extensions.regex_scripts
+        );
+      else next.extensions[key] = cloneData(extensions[key]);
+    });
+    Object.keys(next.extensions).forEach(function (key) {
+      if (!Object.prototype.hasOwnProperty.call(extensions, key)) delete next.extensions[key];
+    });
+  }
+  function patchSettings(next, settings, baseSettings, generated) {
+    Object.keys(SETTING_RAW_KEYS).forEach(function (key) {
+      if (JSON.stringify(settings[key]) === JSON.stringify(baseSettings[key])) return;
+      var rawKey = SETTING_RAW_KEYS[key],
+        value = generated[rawKey];
+      if (value === undefined) delete next[rawKey];
+      else next[rawKey] = cloneData(value);
+    });
+  }
+  return function presetHelperToRaw(preset, base) {
+    preset = presetEnsureUniquePrompts(preset);
+    var settings = preset.settings || {},
+      used = preset.prompts || [],
+      unused = preset.prompts_unused || [],
+      extensions = cloneData(preset.extensions || {});
+    if (!base) return presetHelperFreshRaw(preset);
+    var next = cloneData(base),
+      baseHelper = presetRawToHelper(base);
+    next.prompts = patchDefinitions(base, used.concat(unused));
+    var active = presetOrderRow(next),
+      order = rebuildOrder(base, used);
+    if (active) active.order = order;
+    else {
+      if (!Array.isArray(next.prompt_order)) next.prompt_order = [];
+      next.prompt_order.push({ character_id: 100001, order: order });
+    }
+    patchExtensions(next, base, extensions);
+    patchSettings(next, settings, baseHelper.settings, presetHelperFreshRaw(preset));
+    return next;
+  };
+})();
 var PRESET_CARD_OVERRIDE_SLOT_NAMES = { main: '主提示词', jailbreak: '发送后指令' };
 // main / jailbreak ship empty so a card's system_prompt / post_history_instructions fill them.
 function presetRawCardOverrideSlot(identifier) {
@@ -1040,15 +1079,42 @@ function presetRawDefault() {
       presetRawInjection('41f64106-2525-4ad2-879e-6857dd9ef0ec', '📌 过度', 'system', DEFAULT_CARD_TRANSITION_PROMPT),
       presetRawInjection('5a922849-32df-4564-8a5d-f58b2470f1d9', '📌 结束', 'system', DEFAULT_CARD_CLOSE_TAG),
       presetRawInjection('646238cc-dabb-43e5-a238-7c59b6c5a29b', '🎯 执行参数', 'system', DEFAULT_TURN_PARAMS_PROMPT),
-      presetRawInjection('a934a37a-ae35-4423-8fbb-abcb682b1b49', '📚 语言与格式规范', 'system', DEFAULT_LANGUAGE_FORMAT_PROMPT),
-      presetRawInjection('7b418fd2-852b-491c-9ea2-1dc7af43a383', '🔒 执行原则', 'system', DEFAULT_CARD_EXECUTION_PROMPT),
-      presetRawInjection('f953be97-c411-43db-a744-1fe66511489e', '❌ 防抢话（二选一）', 'system', DEFAULT_USER_STRICT_PROMPT, ['normal', 'continue', 'swipe', 'regenerate', 'quiet']),
-      presetRawInjection('8944a336-d6d9-48c7-8918-f909fbcbea96', '✔️ 抢话（二选一）', 'system', DEFAULT_USER_TAKEOVER_PROMPT, ['normal', 'continue', 'swipe', 'regenerate', 'quiet']),
+      presetRawInjection(
+        'a934a37a-ae35-4423-8fbb-abcb682b1b49',
+        '📚 语言与格式规范',
+        'system',
+        DEFAULT_LANGUAGE_FORMAT_PROMPT
+      ),
+      presetRawInjection(
+        '7b418fd2-852b-491c-9ea2-1dc7af43a383',
+        '🔒 执行原则',
+        'system',
+        DEFAULT_CARD_EXECUTION_PROMPT
+      ),
+      presetRawInjection(
+        'f953be97-c411-43db-a744-1fe66511489e',
+        '❌ 防抢话（二选一）',
+        'system',
+        DEFAULT_USER_STRICT_PROMPT,
+        ['normal', 'continue', 'swipe', 'regenerate', 'quiet']
+      ),
+      presetRawInjection(
+        '8944a336-d6d9-48c7-8918-f909fbcbea96',
+        '✔️ 抢话（二选一）',
+        'system',
+        DEFAULT_USER_TAKEOVER_PROMPT,
+        ['normal', 'continue', 'swipe', 'regenerate', 'quiet']
+      ),
       presetRawInjection('f29a122d-02f4-4871-85f1-059a9d8304a8', '🧠 回复前构思', 'system', DEFAULT_PRE_REPLY_PROMPT),
       presetRawInjection('76258373-0ab3-419d-ae9e-365bd721ea80', '🪪 二次强化', 'user', DEFAULT_AUX_PROMPT),
       presetRawInjection('cd553846-565c-440a-85f8-5ad3adf26d41', '🪪 确认身份', 'assistant', DEFAULT_ENHANCE_PROMPT),
       presetRawInjection('785b0a28-36f7-4b16-9ef7-64db5e1304e6', '📜 创作框架', 'system', DEFAULT_FRAMEWORK_PROMPT),
-      presetRawInjection('53286048-c07b-45c5-8a39-7f6e3566a18c', '🖋️ 通用：写作原则', 'system', DEFAULT_WRITING_PRINCIPLES_PROMPT),
+      presetRawInjection(
+        '53286048-c07b-45c5-8a39-7f6e3566a18c',
+        '🖋️ 通用：写作原则',
+        'system',
+        DEFAULT_WRITING_PRINCIPLES_PROMPT
+      ),
     ],
     prompt_order: [
       {
@@ -1189,85 +1255,106 @@ function completionPresetApplySettings(buildPatch, name, onSaveError) {
 }
 // The transaction body for callers that already hold a completionPresetQueueRuntime slot and must decide
 // what to write from the settings they see there; queueing it again from inside the slot would deadlock.
-async function completionPresetApplySettingsInQueue(buildPatch, name, onSaveError) {
-  var settingsRef = D.settings,
-    patch = buildPatch(settingsRef),
-    mutation = createMutationJournal(),
-    eventRollbacks = [],
-    oldName = completionPresetName(settingsRef),
-    oldRaw = settingsRef.chatCompletionPresetInUse || completionPresetDefaultRaw(settingsRef),
-    pending = cloneData(patch.chatCompletionPresetInUse || completionPresetDefaultRaw(settingsRef)),
-    oldLive = typeof _cardScriptLibraryLive !== 'undefined' ? _cardScriptLibraryLive : null,
-    transaction = { internalLives: new Set() },
-    applied = false,
-    persisted = false,
-    eventPersisted = false,
-    runtimeChanged = false,
-    saveError;
-  if (oldLive) transaction.internalLives.add(oldLive);
-  _completionPresetRuntimeTransaction = transaction;
-  var eventData = {
-    preset: pending,
-    presetName: String(name || YEYU_DEFAULT_PRESET_NAME),
-    settingsToUpdate: completionPresetEventSettingsToUpdate(),
-    settings: completionPresetEventRuntimeSettings(oldRaw),
-    savePreset: function (saveName, settings) {
-      return completionPresetStageEventSave(settingsRef, patch, saveName, settings, function (rollback) {
-        eventPersisted = true;
-        eventRollbacks.push(rollback);
-      });
-    },
-    presetNameBefore: oldName,
-  };
-  try {
-    if (typeof cardScriptLibrarySillyTavernEmitAsync === 'function')
-      await cardScriptLibrarySillyTavernEmitAsync('oai_preset_changed_before', [eventData], oldLive);
-    else if (typeof cardScriptLibrarySillyTavernEmit === 'function')
-      cardScriptLibrarySillyTavernEmit('oai_preset_changed_before', [eventData]);
-    patch.chatCompletionPresetInUse = cloneData(eventData.preset);
+var completionPresetApplySettingsInQueue = (function () {
+  // Publishes the runtime transaction, with the outgoing live internal to it, and builds the oai_preset_changed_before
+  // payload, whose savePreset stages event saves that the transaction keeps the rollbacks of.
+  function openTransaction(settingsRef, patch, name) {
+    var oldName = completionPresetName(settingsRef),
+      oldRaw = settingsRef.chatCompletionPresetInUse || completionPresetDefaultRaw(settingsRef),
+      pending = cloneData(patch.chatCompletionPresetInUse || completionPresetDefaultRaw(settingsRef)),
+      oldLive = typeof _cardScriptLibraryLive !== 'undefined' ? _cardScriptLibraryLive : null,
+      run = {
+        transaction: { internalLives: new Set() },
+        oldLive: oldLive,
+        eventRollbacks: [],
+        eventPersisted: false,
+        applied: false,
+      };
+    if (oldLive) run.transaction.internalLives.add(oldLive);
+    _completionPresetRuntimeTransaction = run.transaction;
+    run.eventData = {
+      preset: pending,
+      presetName: String(name || YEYU_DEFAULT_PRESET_NAME),
+      settingsToUpdate: completionPresetEventSettingsToUpdate(),
+      settings: completionPresetEventRuntimeSettings(oldRaw),
+      savePreset: function (saveName, settings) {
+        return completionPresetStageEventSave(settingsRef, patch, saveName, settings, function (rollback) {
+          run.eventPersisted = true;
+          run.eventRollbacks.push(rollback);
+        });
+      },
+      presetNameBefore: oldName,
+    };
+    return run;
+  }
+  // Writes the patch's changed keys into the live settings under the journal; true when cached contexts were
+  // invalidated, so the sessions are saved as well.
+  function applyPatch(run, settingsRef, patch, mutation) {
+    patch.chatCompletionPresetInUse = cloneData(run.eventData.preset);
     var keys = Object.keys(patch);
     mutation.capture(settingsRef, keys, true);
     keys.forEach(function (key) {
       if (JSON.stringify(settingsRef[key]) !== JSON.stringify(patch[key])) settingsRef[key] = cloneData(patch[key]);
     });
     mutation.seal();
-    applied = true;
-    var sessionsChanged = typeof invalidateCacheContexts === 'function' && invalidateCacheContexts();
-    if (typeof saveData === 'function') {
-      try {
-        await saveData(sessionsChanged ? ['meta', 'sessions'] : 'meta', { urgent: true });
-      } catch (error) {
-        saveError = error;
-        throw error;
-      }
-    }
-    persisted = true;
-    runtimeChanged = true;
-    await completionPresetRefreshRuntime(eventData.presetName, transaction);
-    return true;
-  } catch (error) {
-    if (applied || eventPersisted) {
-      mutation.rollback();
-      eventRollbacks.reverse().forEach(function (rollback) {
-        rollback();
-      });
-      if (runtimeChanged) {
-        if (typeof cardScriptLibraryDispose === 'function') cardScriptLibraryDispose();
-        var char = typeof getChar === 'function' ? getChar() : null,
-          live = char && typeof syncCardScriptLibrary === 'function' ? syncCardScriptLibrary(char) : null;
-        if (live && typeof cardScriptLibraryAwaitReady === 'function') await cardScriptLibraryAwaitReady(live);
-      }
-      if ((persisted || eventPersisted) && typeof saveData === 'function')
-        await saveData(['meta', 'sessions'], { urgent: true });
-    }
-    if (onSaveError && error === saveError) {
-      onSaveError(error);
-      return false;
-    }
-    throw error;
-  } finally {
-    if (_completionPresetRuntimeTransaction === transaction) _completionPresetRuntimeTransaction = null;
+    run.applied = true;
+    return typeof invalidateCacheContexts === 'function' && invalidateCacheContexts();
   }
+  return async function completionPresetApplySettingsInQueue(buildPatch, name, onSaveError) {
+    var settingsRef = D.settings,
+      patch = buildPatch(settingsRef),
+      mutation = createMutationJournal(),
+      run = openTransaction(settingsRef, patch, name),
+      eventData = run.eventData,
+      // Set once the save succeeded; from then on the runtime refresh may have run, so a rollback restarts it too.
+      persisted = false,
+      saveError;
+    try {
+      if (typeof cardScriptLibrarySillyTavernEmitAsync === 'function')
+        await cardScriptLibrarySillyTavernEmitAsync('oai_preset_changed_before', [eventData], run.oldLive);
+      else if (typeof cardScriptLibrarySillyTavernEmit === 'function')
+        cardScriptLibrarySillyTavernEmit('oai_preset_changed_before', [eventData]);
+      var sessionsChanged = applyPatch(run, settingsRef, patch, mutation);
+      if (typeof saveData === 'function') {
+        try {
+          await saveData(sessionsChanged ? ['meta', 'sessions'] : 'meta', { urgent: true });
+        } catch (error) {
+          saveError = error;
+          throw error;
+        }
+      }
+      persisted = true;
+      await completionPresetRefreshRuntime(eventData.presetName, run.transaction);
+      return true;
+    } catch (error) {
+      if (run.applied || run.eventPersisted) {
+        mutation.rollback();
+        run.eventRollbacks.reverse().forEach(function (rollback) {
+          rollback();
+        });
+        if (persisted) {
+          if (typeof cardScriptLibraryDispose === 'function') cardScriptLibraryDispose();
+          var live = completionPresetStartCardScripts(typeof getChar === 'function' ? getChar() : null);
+          if (live && typeof cardScriptLibraryAwaitReady === 'function') await cardScriptLibraryAwaitReady(live);
+        }
+        if ((persisted || run.eventPersisted) && typeof saveData === 'function')
+          await saveData(['meta', 'sessions'], { urgent: true });
+      }
+      if (onSaveError && error === saveError) {
+        onSaveError(error);
+        return false;
+      }
+      throw error;
+    } finally {
+      if (_completionPresetRuntimeTransaction === run.transaction) _completionPresetRuntimeTransaction = null;
+    }
+  };
+})();
+// Starts char's card script library and returns its live; a live started inside a preset transaction is internal to it.
+function completionPresetStartCardScripts(char, transaction) {
+  var live = char && typeof syncCardScriptLibrary === 'function' ? syncCardScriptLibrary(char) : null;
+  if (live && transaction) transaction.internalLives.add(live);
+  return live;
 }
 async function loadPreset(name) {
   var row = presetNamedRow(name);
@@ -1488,7 +1575,7 @@ function presetInsertInChat(messages, rows) {
     if (!row || !String(row.content || '')) return;
     var depth = Math.max(0, Number(row.depth) || 0),
       order = Number(row.order) || 0,
-      role = ['system', 'user', 'assistant'].includes(row.role) ? row.role : 'system',
+      role = presetPromptRole(row.role),
       key = depth + '\u0000' + order + '\u0000' + role;
     (
       groups[key] || (groups[key] = { depth: depth, order: order, role: role, index: index, contents: [] })
@@ -1573,10 +1660,8 @@ function presetSlotContent(prompt, content, context) {
 function presetFixedContextEstimate(raw, context) {
   if (!raw) return 0;
   context = context || {};
-  var orderRow = presetOrderRow(raw),
-    order = Array.isArray(orderRow && orderRow.order) ? orderRow.order : [],
-    definitions = Array.isArray(raw.prompts) ? raw.prompts : [],
-    byId = new Map(),
+  var order = presetOrderItems(raw),
+    byId = presetDefinitionsById(raw),
     markerText = {
       personaDescription: context.personaDescription,
       charDescription: context.charDescription,
@@ -1584,10 +1669,6 @@ function presetFixedContextEstimate(raw, context) {
       scenario: presetFormattedMarkerText('scenario', context.scenario, raw, context),
       dialogueExamples: context.dialogueExamples,
     };
-  definitions.forEach(function (prompt) {
-    var id = String((prompt && prompt.identifier) || '');
-    if (id && !byId.has(id)) byId.set(id, prompt);
-  });
   var total = 0;
   order.forEach(function (item) {
     if (!item || item.enabled === false) return;
@@ -1752,75 +1833,45 @@ function presetUnsupportedFeatures(raw) {
     )
   );
 }
-function presetAssembleMessages(sections, context) {
-  context = context || {};
-  var raw = Object.prototype.hasOwnProperty.call(context, 'completionPresetRaw')
-    ? context.completionPresetRaw
-    : activeCompletionPresetRaw();
-  if (!raw) return null;
-  var orderRow = presetOrderRow(raw),
-    order = Array.isArray(orderRow && orderRow.order) ? orderRow.order : [],
-    definitions = Array.isArray(raw.prompts) ? raw.prompts : [],
-    byId = new Map();
-  definitions.forEach(function (prompt) {
-    var id = String((prompt && prompt.identifier) || '');
-    if (id && !byId.has(id)) byId.set(id, prompt);
-  });
-  var sources = {
+var presetAssembleMessages = (function () {
+  function contextRows(text) {
+    return text ? [{ role: 'system', content: text }] : [];
+  }
+  // Each placeholder's messages this round; world info, personality and scenario become one formatted message each.
+  function placeholderSources(sections, raw, context) {
+    var sources = {
       worldInfoBefore: presetSectionRows(sections, 'worldInfoBefore'),
-      personaDescription: context.personaDescription ? [{ role: 'system', content: context.personaDescription }] : [],
-      charDescription: context.charDescription ? [{ role: 'system', content: context.charDescription }] : [],
-      charPersonality: context.charPersonality ? [{ role: 'system', content: context.charPersonality }] : [],
-      scenario: context.scenario ? [{ role: 'system', content: context.scenario }] : [],
+      personaDescription: contextRows(context.personaDescription),
+      charDescription: contextRows(context.charDescription),
+      charPersonality: contextRows(context.charPersonality),
+      scenario: contextRows(context.scenario),
       worldInfoAfter: presetSectionRows(sections, 'worldInfoAfter'),
       dialogueExamples: presetSectionRows(sections, 'dialogueExamples'),
       chatHistory: presetSectionRows(sections, 'chatHistory'),
-    },
-    relative = [],
-    inChat = [],
-    layers = [],
-    utilityControls = [];
-  ['worldInfoBefore', 'worldInfoAfter', 'charPersonality', 'scenario'].forEach(function (id) {
-    var text = (sources[id] || [])
-      .map(function (row) {
-        return String((row && row.content) || '');
-      })
-      .filter(Boolean)
-      .join('\n');
-    sources[id] = text ? [{ role: 'system', content: presetFormattedMarkerText(id, text, raw, context) }] : [];
-  });
-  var chatMarkerActive = order.some(function (item) {
-      var prompt = item && byId.get(String(item.identifier || ''));
-      return (
-        item &&
-        item.enabled !== false &&
-        String(item.identifier || '') === 'chatHistory' &&
-        prompt &&
-        prompt.marker === true &&
-        presetPromptTriggered(prompt, context.mode)
-      );
-    }),
-    // Memory, story direction and style audit go just before the post-history slot, or last when it sends nothing.
-    historyTail = presetSectionRows(sections, 'historyTail'),
-    postEverything = presetSectionRows(sections, 'postEverything'),
-    continuation = null;
-  if (context.mode === 'continue') {
-    var target = presetSectionRows(sections, 'continuation')[0];
-    if (target && target.role === 'assistant' && String(target.content || '').trim())
-      continuation = presetHistoryNames([target], raw, context)[0];
+    };
+    ['worldInfoBefore', 'worldInfoAfter', 'charPersonality', 'scenario'].forEach(function (id) {
+      var text = (sources[id] || [])
+        .map(function (row) {
+          return String((row && row.content) || '');
+        })
+        .filter(Boolean)
+        .join('\n');
+      sources[id] = text ? [{ role: 'system', content: presetFormattedMarkerText(id, text, raw, context) }] : [];
+    });
+    return sources;
   }
-  function rowsForPrompt(prompt, orderItem) {
-    var id = String((prompt && prompt.identifier) || ''),
-      rows = [];
-    if (prompt && prompt.marker === true) {
-      if (!Object.prototype.hasOwnProperty.call(sources, id)) return rows;
-      return ['dialogueExamples', 'chatHistory'].includes(id)
-        ? sources[id].slice()
-        : presetApplyRole(sources[id], prompt.role);
-    }
-    // Like SillyTavern, a main that is enabled but not triggered keeps an empty slot the card may still override,
-    // while a disabled main sends none of its own text and takes no card override. Impersonation also
-    // excludes overrides from untriggered text slots; extension prompts still keep their own placement.
+  // The assistant reply a continue extends, named like the history around it; null when there is none to extend.
+  function continuationTarget(sections, raw, context) {
+    if (context.mode !== 'continue') return null;
+    var target = presetSectionRows(sections, 'continuation')[0];
+    return target && target.role === 'assistant' && String(target.content || '').trim()
+      ? presetHistoryNames([target], raw, context)[0]
+      : null;
+  }
+  // Like SillyTavern, a main that is enabled but not triggered keeps an empty slot the card may still override,
+  // while a disabled main sends none of its own text and takes no card override. Impersonation also
+  // excludes overrides from untriggered text slots; extension prompts still keep their own placement.
+  function textSlotRows(prompt, orderItem, context) {
     var content =
         orderItem.enabled === false
           ? ''
@@ -1834,101 +1885,143 @@ function presetAssembleMessages(sections, context) {
         prompt &&
         prompt.extra &&
         prompt.extra.yeyu_generation_image_key;
-    if (content || imageKey) {
-      var row = {
-        role: ['system', 'user', 'assistant'].includes(prompt && prompt.role) ? prompt.role : 'system',
-        content: content,
-      };
-      if (imageKey) row._yeyuGenerationImageKey = String(imageKey);
-      rows.push(row);
+    if (!content && !imageKey) return [];
+    var row = { role: presetPromptRole(prompt && prompt.role), content: content };
+    if (imageKey) row._yeyuGenerationImageKey = String(imageKey);
+    return [row];
+  }
+  // Extension prompts placed before or in the main prompt surround its own message.
+  function withExtensionPrompts(rows, prompt, extensionPrompts) {
+    var before = [],
+      after = [];
+    extensionPrompts.forEach(function (item) {
+      if (!['before_prompt', 'in_prompt'].includes(item.position) || !item.content) return;
+      var target = item.position === 'before_prompt' ? before : after;
+      target.push({
+        role:
+          Number(prompt.injection_position) === 1 ? (rows[0] && rows[0].role) || prompt.role || 'system' : item.role,
+        content: item.content,
+      });
+    });
+    return before.concat(rows, after);
+  }
+  // The messages one ordered prompt contributes, read from the sources as they stand at the call.
+  function slotRows(prompt, orderItem, sources, context) {
+    var id = String((prompt && prompt.identifier) || '');
+    if (prompt && prompt.marker === true) {
+      if (!Object.prototype.hasOwnProperty.call(sources, id)) return [];
+      return ['dialogueExamples', 'chatHistory'].includes(id)
+        ? sources[id].slice()
+        : presetApplyRole(sources[id], prompt.role);
     }
-    if (id === 'main' && Array.isArray(context.extensionPrompts)) {
-      var before = [],
-        after = [];
-      context.extensionPrompts.forEach(function (item) {
-        if (!['before_prompt', 'in_prompt'].includes(item.position) || !item.content) return;
-        var target = item.position === 'before_prompt' ? before : after;
-        target.push({
-          role:
-            Number(prompt.injection_position) === 1 ? (rows[0] && rows[0].role) || prompt.role || 'system' : item.role,
-          content: item.content,
+    var rows = textSlotRows(prompt, orderItem, context);
+    return id === 'main' && Array.isArray(context.extensionPrompts)
+      ? withExtensionPrompts(rows, prompt, context.extensionPrompts)
+      : rows;
+  }
+  // The utility prompts that close the request: the continued reply with its nudge, and the impersonation prompt.
+  function utilityControls(raw, context, chatMarkerActive, continuation) {
+    var controls = [];
+    if (chatMarkerActive && context.mode === 'continue' && continuation) {
+      controls.push(continuation);
+      if (!context.disablePostHistoryPrompt && !raw.continue_prefill && String(raw.continue_nudge_prompt || ''))
+        controls.push({
+          role: 'user',
+          content: presetContinuationNudge(raw.continue_nudge_prompt, continuation.content),
+          identifier: 'continueNudge',
+        });
+    }
+    if (context.mode === 'impersonate' && String(raw.impersonation_prompt || ''))
+      controls.push({ role: 'system', content: String(raw.impersonation_prompt), identifier: 'impersonate' });
+    return controls;
+  }
+  return function presetAssembleMessages(sections, context) {
+    context = context || {};
+    var raw = Object.prototype.hasOwnProperty.call(context, 'completionPresetRaw')
+      ? context.completionPresetRaw
+      : activeCompletionPresetRaw();
+    if (!raw) return null;
+    var order = presetOrderItems(raw),
+      byId = presetDefinitionsById(raw),
+      sources = placeholderSources(sections, raw, context),
+      relative = [],
+      inChat = [],
+      layers = [],
+      chatMarkerActive = order.some(function (item) {
+        var prompt = item && byId.get(String(item.identifier || ''));
+        return (
+          item &&
+          item.enabled !== false &&
+          String(item.identifier || '') === 'chatHistory' &&
+          prompt &&
+          prompt.marker === true &&
+          presetPromptTriggered(prompt, context.mode)
+        );
+      }),
+      // Memory, story direction and style audit go just before the post-history slot, or last when it sends nothing.
+      historyTail = presetSectionRows(sections, 'historyTail'),
+      postEverything = presetSectionRows(sections, 'postEverything'),
+      continuation = continuationTarget(sections, raw, context);
+    order.forEach(function (orderItem) {
+      if (!orderItem || orderItem.enabled === false) return;
+      var prompt = byId.get(String(orderItem.identifier || ''));
+      if (!presetPromptInChat(prompt) || !presetPromptTriggered(prompt, context.mode)) return;
+      slotRows(prompt, orderItem, sources, context).forEach(function (row) {
+        inChat.push({
+          depth: Number(prompt.injection_depth ?? 4),
+          order: Number(prompt.injection_order ?? 100),
+          role: row.role,
+          content: row.content,
         });
       });
-      rows = before.concat(rows, after);
-    }
-    return rows;
-  }
-  order.forEach(function (orderItem) {
-    if (!orderItem || orderItem.enabled === false) return;
-    var prompt = byId.get(String(orderItem.identifier || ''));
-    if (!presetPromptInChat(prompt) || !presetPromptTriggered(prompt, context.mode)) return;
-    rowsForPrompt(prompt, orderItem).forEach(function (row) {
-      inChat.push({
-        depth: Number(prompt.injection_depth ?? 4),
-        order: Number(prompt.injection_order ?? 100),
-        role: row.role,
-        content: row.content,
-      });
     });
-  });
-  var chat = presetHistoryNames(sources.chatHistory, raw, context);
-  if (chatMarkerActive && continuation && !raw.continue_prefill) {
-    continuation.identifier = 'continueTarget';
-    chat.push(continuation);
-  }
-  chat = presetInsertInChat(chat, inChat);
-  if (chatMarkerActive && continuation && !raw.continue_prefill) {
-    var targetIndex = chat.findIndex(function (row) {
-      return row.identifier === 'continueTarget';
-    });
-    if (targetIndex >= 0) continuation = chat.splice(targetIndex, 1)[0];
-  }
-  var newChat = String(raw.new_chat_prompt || '');
-  if (newChat) chat.unshift({ role: 'system', content: newChat, identifier: 'newMainChat' });
-  if (chat.length && chat[chat.length - 1].role === 'assistant' && String(raw.send_if_empty || ''))
-    chat.push({ role: 'user', content: String(raw.send_if_empty) });
-  sources.chatHistory = chat;
-  sources.dialogueExamples = presetExampleMessages(
-    sources.dialogueExamples,
-    raw.new_example_chat_prompt,
-    context.dialogueExampleBlocks
-  );
-  order.forEach(function (orderItem, index) {
-    if (!orderItem) return;
-    var prompt = byId.get(String(orderItem.identifier || ''));
-    if (!prompt) return;
-    var id = String(prompt.identifier || ''),
-      active = orderItem.enabled !== false && presetPromptTriggered(prompt, context.mode),
-      disabledMain = id === 'main' && !active,
-      rows;
-    if (!active && !disabledMain) return;
-    rows = rowsForPrompt(prompt, orderItem);
-    if (!rows.length) return;
-    if (id === 'jailbreak' && historyTail.length) {
-      relative.push.apply(relative, historyTail);
-      historyTail = [];
+    var chat = presetHistoryNames(sources.chatHistory, raw, context);
+    // The continued reply counts toward in-chat depths, then leaves the history to close the request.
+    if (chatMarkerActive && continuation && !raw.continue_prefill) {
+      continuation.identifier = 'continueTarget';
+      chat.push(continuation);
     }
-    layers.push({ id: id, name: String(prompt.name || id), count: rows.length, order: index });
-    if (!presetPromptInChat(prompt)) relative.push.apply(relative, rows);
-  });
-  relative.push.apply(relative, historyTail);
-  // Risu tail lore follows every ordered preset slot, retaining its own roles and prefill order.
-  relative.push.apply(relative, postEverything);
-  if (chatMarkerActive && context.mode === 'continue' && continuation) {
-    utilityControls.push(continuation);
-    if (!context.disablePostHistoryPrompt && !raw.continue_prefill && String(raw.continue_nudge_prompt || ''))
-      utilityControls.push({
-        role: 'user',
-        content: presetContinuationNudge(raw.continue_nudge_prompt, continuation.content),
-        identifier: 'continueNudge',
+    chat = presetInsertInChat(chat, inChat);
+    if (chatMarkerActive && continuation && !raw.continue_prefill) {
+      var targetIndex = chat.findIndex(function (row) {
+        return row.identifier === 'continueTarget';
       });
-  }
-  if (context.mode === 'impersonate' && String(raw.impersonation_prompt || ''))
-    utilityControls.push({ role: 'system', content: String(raw.impersonation_prompt), identifier: 'impersonate' });
-  relative.push.apply(relative, utilityControls);
-  if (context.deferFinalize !== true) relative = presetFinalizeMessages(relative, raw);
-  return { messages: relative, layers: layers, unsupported: presetUnsupportedFeatures(raw) };
-}
+      if (targetIndex >= 0) continuation = chat.splice(targetIndex, 1)[0];
+    }
+    var newChat = String(raw.new_chat_prompt || '');
+    if (newChat) chat.unshift({ role: 'system', content: newChat, identifier: 'newMainChat' });
+    if (chat.length && chat[chat.length - 1].role === 'assistant' && String(raw.send_if_empty || ''))
+      chat.push({ role: 'user', content: String(raw.send_if_empty) });
+    sources.chatHistory = chat;
+    sources.dialogueExamples = presetExampleMessages(
+      sources.dialogueExamples,
+      raw.new_example_chat_prompt,
+      context.dialogueExampleBlocks
+    );
+    order.forEach(function (orderItem, index) {
+      if (!orderItem) return;
+      var prompt = byId.get(String(orderItem.identifier || ''));
+      if (!prompt) return;
+      var id = String(prompt.identifier || ''),
+        active = orderItem.enabled !== false && presetPromptTriggered(prompt, context.mode);
+      if (!active && id !== 'main') return;
+      var rows = slotRows(prompt, orderItem, sources, context);
+      if (!rows.length) return;
+      if (id === 'jailbreak' && historyTail.length) {
+        relative.push.apply(relative, historyTail);
+        historyTail = [];
+      }
+      layers.push({ id: id, name: String(prompt.name || id), count: rows.length, order: index });
+      if (!presetPromptInChat(prompt)) relative.push.apply(relative, rows);
+    });
+    relative.push.apply(relative, historyTail);
+    // Risu tail lore follows every ordered preset slot, retaining its own roles and prefill order.
+    relative.push.apply(relative, postEverything);
+    relative.push.apply(relative, utilityControls(raw, context, chatMarkerActive, continuation));
+    if (context.deferFinalize !== true) relative = presetFinalizeMessages(relative, raw);
+    return { messages: relative, layers: layers, unsupported: presetUnsupportedFeatures(raw) };
+  };
+})();
 
 var YEYU_DEFAULT_PRESET_NAME = '夜欲默认';
 // A new prompt entry waits outside the list until saved, and never outlives its editor.
@@ -2105,6 +2198,18 @@ function completionPresetFormValueChanged(stored, value) {
   var lf = /\r\n?/g;
   return String(stored ?? '').replace(lf, '\n') !== String(value ?? '').replace(lf, '\n');
 }
+// The preset's text settings and the manager inputs that edit them.
+var COMPLETION_PRESET_TEXT_FIELDS = {
+  send_if_empty: 'pm-send-if-empty',
+  impersonation_prompt: 'pm-impersonation-prompt',
+  new_chat_prompt: 'pm-new-chat-prompt',
+  new_example_chat_prompt: 'pm-new-example-chat-prompt',
+  continue_nudge_prompt: 'pm-continue-nudge-prompt',
+  assistant_prefill: 'pm-assistant-prefill',
+  wi_format: 'pm-wi-format',
+  personality_format: 'pm-personality-format',
+  scenario_format: 'pm-scenario-format',
+};
 function completionPresetCaptureFields() {
   if (_completionPresetNoteDraft) {
     var note = $('pm-authors-note'),
@@ -2141,19 +2246,8 @@ function completionPresetCaptureFields() {
   var row = completionPresetDraftRow(),
     raw = row && row.preset;
   if (!raw) return;
-  var textFields = {
-    send_if_empty: 'pm-send-if-empty',
-    impersonation_prompt: 'pm-impersonation-prompt',
-    new_chat_prompt: 'pm-new-chat-prompt',
-    new_example_chat_prompt: 'pm-new-example-chat-prompt',
-    continue_nudge_prompt: 'pm-continue-nudge-prompt',
-    assistant_prefill: 'pm-assistant-prefill',
-    wi_format: 'pm-wi-format',
-    personality_format: 'pm-personality-format',
-    scenario_format: 'pm-scenario-format',
-  };
-  Object.keys(textFields).forEach(function (key) {
-    var node = $(textFields[key]),
+  Object.keys(COMPLETION_PRESET_TEXT_FIELDS).forEach(function (key) {
+    var node = $(COMPLETION_PRESET_TEXT_FIELDS[key]),
       value = node && node.value;
     if (node && completionPresetFormValueChanged(raw[key], value)) raw[key] = value;
   });
@@ -2312,34 +2406,26 @@ async function runCompletionPresetTask(index, button) {
   }
 }
 function completionPresetRenderFields() {
+  function renderAuthorNoteFields() {
+    var noteDraft = _completionPresetNoteDraft || { authorsNote: '', anDepth: 2, anFreq: 2 },
+      note = $('pm-authors-note'),
+      depth = $('pm-an-depth'),
+      freq = $('pm-an-freq');
+    if ($('pm-author-note-position')) $('pm-author-note-position').value = noteDraft.authorNotePosition || 'chat';
+    if ($('pm-author-note-role')) $('pm-author-note-role').value = noteDraft.authorNoteRole || 'system';
+    if (note) note.value = String(noteDraft.authorsNote || '');
+    if (depth) depth.value = String(Math.max(0, Number(noteDraft.anDepth) || 0));
+    if (freq) freq.value = String(completionPresetAuthorNoteFrequency(noteDraft.anFreq, 2));
+  }
   var row = completionPresetDraftRow(),
     raw = row && row.preset,
     editor = $('pm-preset-editor');
   if (editor) editor.hidden = false;
   completionPresetRenderSelect();
   completionPresetRenderCompatibility(raw);
-  var noteDraft = _completionPresetNoteDraft || { authorsNote: '', anDepth: 2, anFreq: 2 },
-    note = $('pm-authors-note'),
-    depth = $('pm-an-depth'),
-    freq = $('pm-an-freq');
-  if ($('pm-author-note-position')) $('pm-author-note-position').value = noteDraft.authorNotePosition || 'chat';
-  if ($('pm-author-note-role')) $('pm-author-note-role').value = noteDraft.authorNoteRole || 'system';
-  if (note) note.value = String(noteDraft.authorsNote || '');
-  if (depth) depth.value = String(Math.max(0, Number(noteDraft.anDepth) || 0));
-  if (freq) freq.value = String(completionPresetAuthorNoteFrequency(noteDraft.anFreq, 2));
-  var textFields = {
-    send_if_empty: 'pm-send-if-empty',
-    impersonation_prompt: 'pm-impersonation-prompt',
-    new_chat_prompt: 'pm-new-chat-prompt',
-    new_example_chat_prompt: 'pm-new-example-chat-prompt',
-    continue_nudge_prompt: 'pm-continue-nudge-prompt',
-    assistant_prefill: 'pm-assistant-prefill',
-    wi_format: 'pm-wi-format',
-    personality_format: 'pm-personality-format',
-    scenario_format: 'pm-scenario-format',
-  };
-  Object.keys(textFields).forEach(function (key) {
-    var node = $(textFields[key]);
+  renderAuthorNoteFields();
+  Object.keys(COMPLETION_PRESET_TEXT_FIELDS).forEach(function (key) {
+    var node = $(COMPLETION_PRESET_TEXT_FIELDS[key]);
     if (node) node.value = String((raw && raw[key]) ?? '');
   });
   if (_completionPresetGlobalSettingsDraft) {
@@ -2381,25 +2467,35 @@ function completionPresetBindPromptReorder() {
     },
   });
 }
-function completionPresetRenderPrompts() {
-  var row = completionPresetDraftRow(),
-    raw = row && row.preset,
-    box = $('pm-prompt-list');
-  if (!box || !raw) return;
-  var orderRow = presetOrderRow(raw),
-    order = Array.isArray(orderRow && orderRow.order) ? orderRow.order : [],
-    prompts = Array.isArray(raw.prompts) ? raw.prompts : [],
-    used = new Set(
-      order.map(function (item) {
-        return String(item.identifier || '');
-      })
-    ),
-    known = new Set(PRESET_PLACEHOLDER_IDS),
-    visibleIndexes = completionPresetVisibleOrderIndexes(raw),
-    count = $('pm-order-count');
-  if (count) count.textContent = visibleIndexes.length + ' 条';
-  var roleNames = { system: '系统', user: '用户', assistant: '助手' };
-  var rows = order.map(function (item, index) {
+// The order tab's list: the active order's rows (unsupported placeholders left out), then the parked definitions.
+var completionPresetRenderPrompts = (function () {
+  var ROLE_NAMES = { system: '系统', user: '用户', assistant: '助手' };
+  function orderRowActions(name, index, promptIndex, custom) {
+    return (
+      '<div class="ui-actions preset-prompt-actions"><button type="button" class="btn icon sm" aria-label="上移' +
+      escAttr(name) +
+      '" onclick="moveCompletionPresetPrompt(' +
+      index +
+      ',-1)">' +
+      uiIcon('arrow-up') +
+      '</button><button type="button" class="btn icon sm" aria-label="下移' +
+      escAttr(name) +
+      '" onclick="moveCompletionPresetPrompt(' +
+      index +
+      ',1)">' +
+      uiIcon('arrow-down') +
+      '</button>' +
+      (custom
+        ? '<button type="button" class="btn text sm" aria-label="移到备用：' +
+          escAttr(name) +
+          '" onclick="moveCompletionPresetPromptToUnused(' +
+          promptIndex +
+          ')">备用</button>'
+        : '') +
+      '</div>'
+    );
+  }
+  function orderRowHtml(raw, prompts, item, index) {
     var prompt = prompts.find(function (value) {
       return String((value && value.identifier) || '') === String(item.identifier || '');
     });
@@ -2407,11 +2503,10 @@ function completionPresetRenderPrompts() {
     var promptIndex = prompts.indexOf(prompt),
       identifier = String(prompt.identifier || ''),
       marker = prompt.marker === true,
-      custom = !!completionPresetCustomDefinition(raw, promptIndex),
-      unsupported = marker && !known.has(identifier);
-    if (unsupported) return '';
+      custom = !!completionPresetCustomDefinition(raw, promptIndex);
+    if (marker && !PRESET_PLACEHOLDER_IDS.includes(identifier)) return '';
     var name = marker ? '📌 ' + PRESET_PLACEHOLDER_LABELS[identifier] : String(prompt.name || identifier || '未命名'),
-      role = roleNames[String(prompt.role || 'system')] || String(prompt.role),
+      role = ROLE_NAMES[String(prompt.role || 'system')] || String(prompt.role),
       depthLabel = presetPromptInChat(prompt) ? '聊天记录内 · 深度 ' + Number(prompt.injection_depth ?? 4) : '',
       kind = [marker ? '占位' : completionPresetBuiltinSlotLabel(identifier), depthLabel, marker ? '' : role]
         .filter(Boolean)
@@ -2439,92 +2534,99 @@ function completionPresetRenderPrompts() {
       index +
       ',this.checked)"><span class="switch-control" aria-hidden="true"></span></label>' +
       main +
-      (marker
-        ? ''
-        : '<div class="ui-actions preset-prompt-actions"><button type="button" class="btn icon sm" aria-label="上移' +
-          escAttr(name) +
-          '" onclick="moveCompletionPresetPrompt(' +
-          index +
-          ',-1)">' +
-          uiIcon('arrow-up') +
-          '</button><button type="button" class="btn icon sm" aria-label="下移' +
-          escAttr(name) +
-          '" onclick="moveCompletionPresetPrompt(' +
-          index +
-          ',1)">' +
-          uiIcon('arrow-down') +
-          '</button>' +
-          (custom
-            ? '<button type="button" class="btn text sm" aria-label="移到备用：' +
-              escAttr(name) +
-              '" onclick="moveCompletionPresetPromptToUnused(' +
-              promptIndex +
-              ')">备用</button>'
-            : '') +
-          '</div>') +
+      (marker ? '' : orderRowActions(name, index, promptIndex, custom)) +
       '</div>'
     );
-  });
-  var unused = prompts.filter(function (prompt) {
-      return prompt && prompt.marker !== true && !used.has(String(prompt.identifier || ''));
-    }),
-    nameCounts = new Map();
-  unused.forEach(function (prompt) {
-    var name = String(prompt.name || prompt.identifier || '未命名');
-    nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
-  });
-  box.innerHTML =
-    '<div class="ui-group preset-prompt-group">' +
-    rows.join('') +
-    '</div>' +
-    (unused.length
-      ? '<details class="preset-unused"><summary>备用提示词 <small class="ui-meta">' +
-        unused.length +
-        ' 条</small></summary><p class="hint ui-group-hint">备用内容不参与请求，点「加入」放回顺序。</p><div class="ui-group">' +
-        unused
-          .map(function (prompt) {
-            var promptIndex = prompts.indexOf(prompt),
-              name = String(prompt.name || prompt.identifier || '未命名'),
-              duplicate = nameCounts.get(name) > 1,
-              custom = !!completionPresetCustomDefinition(raw, promptIndex);
-            return (
-              '<div class="preset-unused-row"><div class="preset-unused-copy"><strong>' +
-              esc(name) +
-              '</strong>' +
-              (duplicate ? '<small>' + esc(String(prompt.identifier || '')) + '</small>' : '') +
-              '</div><div class="ui-actions">' +
-              (custom
-                ? '<button type="button" class="btn text sm danger" aria-label="删除提示词：' +
-                  escAttr(name) +
-                  '" onclick="deleteCompletionPresetPrompt(' +
-                  promptIndex +
-                  ')">删除</button>'
-                : '') +
-              '<button type="button" class="btn text sm accent" aria-label="加入提示词：' +
-              escAttr(name) +
-              '" onclick="addUnusedCompletionPresetPrompt(' +
-              promptIndex +
-              ')">加入</button></div></div>'
-            );
-          })
-          .join('') +
-        '</div></details>'
-      : '');
-  completionPresetNotifyDraftChanged();
-}
+  }
+  // Definitions outside the active order; a name shared by several also shows each one's identifier.
+  function unusedListHtml(raw, prompts, used) {
+    var unused = prompts.filter(function (prompt) {
+        return prompt && prompt.marker !== true && !used.has(String(prompt.identifier || ''));
+      }),
+      nameCounts = new Map();
+    unused.forEach(function (prompt) {
+      var name = String(prompt.name || prompt.identifier || '未命名');
+      nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+    });
+    if (!unused.length) return '';
+    return (
+      '<details class="preset-unused"><summary>备用提示词 <small class="ui-meta">' +
+      unused.length +
+      ' 条</small></summary><p class="hint ui-group-hint">备用内容不参与请求，点「加入」放回顺序。</p><div class="ui-group">' +
+      unused
+        .map(function (prompt) {
+          var promptIndex = prompts.indexOf(prompt),
+            name = String(prompt.name || prompt.identifier || '未命名'),
+            duplicate = nameCounts.get(name) > 1,
+            custom = !!completionPresetCustomDefinition(raw, promptIndex);
+          return (
+            '<div class="preset-unused-row"><div class="preset-unused-copy"><strong>' +
+            esc(name) +
+            '</strong>' +
+            (duplicate ? '<small>' + esc(String(prompt.identifier || '')) + '</small>' : '') +
+            '</div><div class="ui-actions">' +
+            (custom
+              ? '<button type="button" class="btn text sm danger" aria-label="删除提示词：' +
+                escAttr(name) +
+                '" onclick="deleteCompletionPresetPrompt(' +
+                promptIndex +
+                ')">删除</button>'
+              : '') +
+            '<button type="button" class="btn text sm accent" aria-label="加入提示词：' +
+            escAttr(name) +
+            '" onclick="addUnusedCompletionPresetPrompt(' +
+            promptIndex +
+            ')">加入</button></div></div>'
+          );
+        })
+        .join('') +
+      '</div></details>'
+    );
+  }
+  return function completionPresetRenderPrompts() {
+    var row = completionPresetDraftRow(),
+      raw = row && row.preset,
+      box = $('pm-prompt-list');
+    if (!box || !raw) return;
+    var order = presetOrderItems(raw),
+      prompts = Array.isArray(raw.prompts) ? raw.prompts : [],
+      used = new Set(
+        order.map(function (item) {
+          return String((item && item.identifier) || '');
+        })
+      ),
+      visibleIndexes = completionPresetVisibleOrderIndexes(raw),
+      count = $('pm-order-count');
+    if (count) count.textContent = visibleIndexes.length + ' 条';
+    box.innerHTML =
+      '<div class="ui-group preset-prompt-group">' +
+      order
+        .map(function (item, index) {
+          // An imported order may hold a null or non-object row; it renders nothing but keeps its index.
+          return item && typeof item === 'object' ? orderRowHtml(raw, prompts, item, index) : '';
+        })
+        .join('') +
+      '</div>' +
+      unusedListHtml(raw, prompts, used);
+    completionPresetNotifyDraftChanged();
+  };
+})();
 function switchCompletionPresetTab(tab) {
-  var previous = _completionPresetTab;
+  var previous = document.querySelector('[data-preset-tab].active');
   completionPresetCaptureFields();
   _completionPresetTab = ['manage', 'order', 'note', 'utility'].includes(tab) ? tab : 'manage';
+  var next = document.querySelector('[data-preset-tab="' + _completionPresetTab + '"]');
   document.querySelectorAll('[data-preset-tab]').forEach(function (button) {
-    var active = button.dataset.presetTab === _completionPresetTab;
+    var active = button === next;
     button.classList.toggle('active', active);
     button.setAttribute('aria-selected', active ? 'true' : 'false');
   });
+  var target;
   document.querySelectorAll('[data-preset-panel]').forEach(function (panel) {
     panel.hidden = panel.dataset.presetPanel !== _completionPresetTab;
-    if (!panel.hidden && previous !== _completionPresetTab) revealUiContent(panel);
+    if (!panel.hidden && !target) target = panel;
   });
+  revealUiTab(previous, next, target);
   if (typeof scheduleAutoGrowTextareas === 'function') scheduleAutoGrowTextareas($('prompt-manager-modal'));
 }
 function switchPromptPreset(name) {
@@ -2615,7 +2717,7 @@ async function importPromptPresetFile(event) {
       raw;
     try {
       raw = JSON.parse(rawText);
-    } catch (_) {
+    } catch {
       throw new Error(
         '\u6587\u4EF6\u4E0D\u662F\u6709\u6548\u7684 JSON\uFF0C\u53EF\u80FD\u4E0D\u662F\u9884\u8BBE\u6587\u4EF6'
       );
@@ -2725,7 +2827,7 @@ function editCompletionPresetPrompt(index) {
 function completionPresetEntryFormValues(prompt) {
   return {
     'pm-entry-name': String(prompt.name || ''),
-    'pm-entry-role': ['system', 'user', 'assistant'].includes(prompt.role) ? prompt.role : 'system',
+    'pm-entry-role': presetPromptRole(prompt.role),
     'pm-entry-content': String(prompt.content || ''),
     'pm-entry-position': Number(prompt.injection_position) === 1 ? 'in_chat' : 'relative',
     'pm-entry-depth': String(Number(prompt.injection_depth ?? 4)),
@@ -2762,36 +2864,20 @@ function saveCompletionPresetPrompt() {
   var row = completionPresetDraftRow(),
     raw = row && row.preset,
     pending = _completionPresetPromptPending,
-    prompt = pending || (raw && raw.prompts && raw.prompts[_completionPresetPromptIndex]);
+    // A new entry can only be saved into a definition list.
+    prompt = pending
+      ? Array.isArray(raw && raw.prompts) && pending
+      : raw && raw.prompts && raw.prompts[_completionPresetPromptIndex];
   if (!prompt) return;
-  if (pending && !(raw && Array.isArray(raw.prompts))) return;
   var shown = completionPresetEntryFormValues(prompt),
     changed = function (id) {
       return completionPresetFormValueChanged(shown[id], $(id).value);
     };
   if (changed('pm-entry-name')) prompt.name = $('pm-entry-name').value.trim() || prompt.name;
   if (changed('pm-entry-role')) prompt.role = $('pm-entry-role').value;
-  if (prompt.marker !== true && changed('pm-entry-content')) prompt.content = $('pm-entry-content').value;
   if (prompt.marker !== true) {
-    var triggers = Array.isArray(prompt.injection_trigger) ? prompt.injection_trigger : [],
-      impersonate = $('pm-entry-impersonate').checked;
-    if (impersonate !== presetPromptTriggered(prompt, 'impersonate')) {
-      // Missing/empty means all ST generation types. Materialize ordinary modes only when opting out.
-      var nextTriggers = impersonate
-        ? triggers.concat('impersonate')
-        : (triggers.length ? triggers : ['normal', 'continue', 'swipe', 'regenerate', 'quiet']).filter(function (type) {
-            return type !== 'impersonate';
-          });
-      if (!nextTriggers.length) {
-        // ST treats an empty trigger list as all types. Turning off an impersonate-only entry therefore
-        // disables its active order references; every other type was already inactive.
-        nextTriggers = ['normal', 'continue', 'swipe', 'regenerate', 'quiet'];
-        presetOrderRow(raw).order.forEach(function (item) {
-          if (item.identifier === prompt.identifier) item.enabled = false;
-        });
-      }
-      prompt.injection_trigger = nextTriggers;
-    }
+    if (changed('pm-entry-content')) prompt.content = $('pm-entry-content').value;
+    completionPresetToggleRawImpersonate(raw, prompt, $('pm-entry-impersonate').checked);
   }
   if (presetPromptPositionEditable(prompt.identifier)) {
     if (changed('pm-entry-position')) prompt.injection_position = $('pm-entry-position').value === 'in_chat' ? 1 : 0;
@@ -2884,8 +2970,7 @@ async function completionPresetRefreshRuntime(name, transaction) {
   if (typeof invalidateRegexScriptRuntimeCache === 'function') invalidateRegexScriptRuntimeCache();
   if (typeof invalidateCardScriptDisplayCache === 'function') invalidateCardScriptDisplayCache();
   if (typeof cardScriptLibraryDispose === 'function') cardScriptLibraryDispose();
-  var live = char && typeof syncCardScriptLibrary === 'function' ? syncCardScriptLibrary(char) : null;
-  if (live && transaction) transaction.internalLives.add(live);
+  var live = completionPresetStartCardScripts(char, transaction);
   if (live && typeof cardScriptLibraryAwaitReady === 'function') await cardScriptLibraryAwaitReady(live);
   if (typeof cardScriptLibrarySillyTavernEmitAsync === 'function') {
     await cardScriptLibrarySillyTavernEmitAsync('oai_preset_changed_after', [], live);

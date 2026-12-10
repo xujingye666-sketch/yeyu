@@ -86,7 +86,7 @@ function generationPromptNetworkRun(round, char, session, rows, target, options)
         return value;
       }
     );
-  } catch (error) {
+  } catch {
     key = null;
   }
   var previous = round.network;
@@ -466,10 +466,7 @@ async function generationPromptPrepareBuild(char, rows, sess, buildOptions, roun
 // build is that dry build committed.
 async function generationPromptWarm(char, rows, sess, buildOptions, round) {
   var signal = buildOptions.signal;
-  var none = function () {
-      return [];
-    },
-    textMisses = regexScriptDrainSendMisses,
+  var textMisses = regexScriptDrainSendMisses,
     keyMisses = worldBookRegexKeyMisses;
   textMisses();
   keyMisses();

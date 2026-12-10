@@ -1,3 +1,160 @@
+// RisuAI CBS: parser and synchronous evaluator. installYeyuRisuCBS is serialized into the Risu Workers, so
+// everything it uses lives inside it; the typedefs below are for the type check only.
+/** @typedef {{type: 'text', value: string, start: number, end: number, raw?: undefined}} RisuCBSTextNode */
+/** @typedef {{type: 'macro', tag: string, raw: string, start: number, end: number}} RisuCBSMacroNode */
+/** @typedef {{type: 'broken', tag: string, raw: string, start: number, end: number}} RisuCBSBrokenNode  A block left unclosed. */
+/**
+ * @typedef {Object} RisuCBSBlockNode
+ * @property {'block'} type
+ * @property {string} kind  One of the BLOCKS openers.
+ * @property {string} tag
+ * @property {RisuCBSNode[]} body
+ * @property {RisuCBSNode[]} alternate  After {{:else}}; empty without one.
+ * @property {string} raw
+ * @property {string} bodyRaw
+ * @property {string} alternateRaw
+ * @property {number} start
+ * @property {number} end
+ * @property {number} bodyStart
+ * @property {number} bodyEnd
+ * @property {number} alternateStart  -1 without {{:else}}.
+ * @property {number} alternateEnd
+ */
+/**
+ * A parsed template node; offsets index the text the caller passed in.
+ * @typedef {RisuCBSTextNode | RisuCBSMacroNode | RisuCBSBrokenNode | RisuCBSBlockNode} RisuCBSNode
+ */
+/** @typedef {{nodes: RisuCBSNode[], pos: number, stop: string, stopStart: number}} RisuCBSParseResult */
+/** @typedef {{open: number, end: number, tag: string, kind: string, first: RisuCBSParseResult | null}} RisuCBSParsePending */
+/**
+ * One open level of the parser: the root, a block body (`allowStop` is its kind) or an {{:else}} branch (true).
+ * @typedef {{nodes: RisuCBSNode[], cursor: number, textStart: number, allowStop: string | boolean, pending: RisuCBSParsePending | null}} RisuCBSParseFrame
+ */
+/** @typedef {'body' | 'alternate' | 'both' | 'none' | 'raw'} RisuCBSBranch */
+/** @typedef {{start: number, end: number, kind: string, branch: RisuCBSBranch}} RisuCBSBranchRow */
+/** @typedef {{code: string, message: string, macro: string, position: number}} RisuCBSErrorDetail */
+/** @typedef {{data: string, args: string[]}} RisuCBSFunction  A {{#func}} definition. */
+/** @typedef {Date | number | string} RisuCBSClock */
+/**
+ * What a caller hands evaluate: host values, readers and writers, and optional traces. Absent fields fall
+ * back to defaults or to resolveHostMacro.
+ * @typedef {Object} RisuCBSContext
+ * @property {{count: number}} [_cbsCalls]  Shared by nested function calls.
+ * @property {Record<string, RisuCBSFunction>} [_cbsFunctions]
+ * @property {RisuHistoryTraceRow[] | null} [outputTrace]  Filled with what each source node rendered.
+ * @property {RisuCBSBranchRow[]} [branchTrace]  Filled with the branch each root block adopted.
+ * @property {number} [historyEffectStart]  Variable writes before this offset are skipped.
+ * @property {Record<string, string>} [tempVariables]
+ * @property {(detail: RisuCBSErrorDetail) => void} [onError]
+ * @property {boolean} [strict]  Errors throw instead of leaving the macro text.
+ * @property {(name: string) => unknown} [getChatVar]
+ * @property {(name: string, value: string) => void} [setChatVar]
+ * @property {Record<string, unknown>} [chatVariables]  Used without getChatVar/setChatVar; keys may carry `$`.
+ * @property {(name: string) => unknown} [getGlobalVar]
+ * @property {Record<string, unknown>} [globalVariables]
+ * @property {boolean} [runVar]  Allows setvar/addvar/setdefaultvar.
+ * @property {boolean} [rmVar]  Skips variable writes.
+ * @property {OpenRecord[]} [messages]
+ * @property {number} [chatIndex]
+ * @property {number} [messageCount]
+ * @property {OpenRecord} [character]
+ * @property {string} [characterName]
+ * @property {string} [characterId]
+ * @property {string} [chatId]
+ * @property {string} [userName]
+ * @property {number} [firstMessageIndex]
+ * @property {boolean} [firstMessage]  The text is the opening message.
+ * @property {string} [role]
+ * @property {unknown} [triggerId]
+ * @property {string} [persona]
+ * @property {string} [mainPrompt]
+ * @property {string} [jailbreak]
+ * @property {string} [globalNote]
+ * @property {string} [authorNote]
+ * @property {string} [model]
+ * @property {string} [auxModel]
+ * @property {boolean} [jailbreakEnabled]
+ * @property {number} [maxContext]
+ * @property {boolean} [prefillSupported]
+ * @property {number} [screenWidth]
+ * @property {number} [screenHeight]
+ * @property {Record<string, unknown>} [metadata]
+ * @property {string} [risuCompatibilityVersion]
+ * @property {string} [language]
+ * @property {string} [browserLanguage]
+ * @property {string} [risuLogoUrl]
+ * @property {OpenRecord[]} [modules]
+ * @property {unknown} [lorebooks]
+ * @property {() => unknown} [getLorebooks]
+ * @property {unknown[]} [emotions]
+ * @property {unknown[]} [assets]
+ * @property {unknown[]} [characterDisplayAssets]
+ * @property {unknown} [emotionMap]
+ * @property {unknown} [assetMap]
+ * @property {unknown} [sourceMap]
+ * @property {number | string} [assetWidth]  In rem; -1 for none.
+ * @property {boolean} [resolveAssets]  Renders asset macros outside display mode too.
+ * @property {(name: string, asset: string, args: string[]) => unknown} [resolveAsset]
+ * @property {(name: string, args: string[], meta: {raw: string, displaying: boolean, mode: string}) => unknown} [resolveHostMacro]
+ *   Synchronous; undefined or null leaves the macro to its error.
+ * @property {boolean} [displaying]
+ * @property {string} [mode]  'display' renders for display; 'back' also renders bg.
+ * @property {boolean} [tokenizeAccurate]  Stable stand-ins for time and random values.
+ * @property {() => unknown} [random]
+ * @property {RisuCBSClock | (() => RisuCBSClock)} [now]
+ * @property {() => void} [onClockRead]
+ */
+/**
+ * @typedef {Object} RisuCBSState
+ * @property {Record<string, string>} temp
+ * @property {boolean} returned
+ * @property {string} returnValue
+ * @property {Record<string, RisuCBSFunction>} functions
+ * @property {Array<{output: string}>} outputFrames  The output of each node list being evaluated, innermost last.
+ */
+/**
+ * What macro handlers read from the evaluation running them.
+ * @typedef {Object} RisuCBSEvaluation
+ * @property {RisuCBSContext} context
+ * @property {RisuCBSState} state
+ * @property {(code: string, message: string, node: RisuCBSNode) => string} fail
+ * @property {(name: unknown) => string} getChatVar
+ * @property {(name: unknown, value: unknown) => void} setChatVar
+ * @property {(name: unknown) => string} getGlobalVar
+ * @property {(role: string) => string} prior
+ * @property {(role: string, prefixRole: boolean, depth: number) => string} jsonHistory
+ * @property {(value: unknown, depth: number) => string} evalEmbedded
+ * @property {(name: string, args: string[], node: RisuCBSMacroNode) => string} hostValue
+ * @property {() => Date} currentDate
+ * @property {(format: unknown, timestamp: number) => string} dateTimeFormat
+ * @property {() => boolean} historyWritable
+ */
+/** @typedef {{raw: string, name: string, args: string[]}} RisuCBSTag  A tag after nested evaluation, split. */
+/**
+ * @typedef {Object} RisuCBSMacroCall
+ * @property {string} name  Normalized.
+ * @property {RisuCBSTag} parsed
+ * @property {RisuCBSMacroNode} node
+ * @property {number} depth
+ * @property {OpenRecord} chara
+ * @property {OpenRecord[]} rows  The messages.
+ */
+/** @typedef {(a: string[], x: RisuCBSEvaluation, m: RisuCBSMacroCall) => string} RisuCBSMacro */
+/** @typedef {{start: number, end: number, earlierStart: number, earlierEnd: number}} RisuCBSVisibleSpan */
+/** @typedef {{segments: Array<{start: number, end: number} | null>, blocks: RisuCBSBlockNode[]}} RisuCBSLevel */
+/**
+ * @typedef {Object} RisuCBSApi
+ * @property {string} inlayTokenSource  Regex source matching an inlay token.
+ * @property {(text: unknown, context?: RisuCBSContext) => string} evaluate
+ * @property {(text: unknown) => RisuCBSNode[]} parse
+ * @property {(text: unknown) => boolean} hasMacros
+ * @property {(text: unknown, context: RisuCBSContext | null | undefined, earlier?: unknown) => RisuCBSVisibleSpan[] | null} visibleSpans
+ * @property {(nodes: RisuCBSNode[] | null | undefined) => number} templateBlockCount
+ * @property {(messageCount: number, identity: string) => number} pickHashRand
+ * @property {new (code: string, message: string, detail?: RisuCBSErrorDetail | null) => Error & {code: string, detail: RisuCBSErrorDetail | null}} Error
+ * @property {OpenRecord} capabilities
+ */
+/** @param {typeof globalThis} g */
 function installYeyuRisuCBS(g) {
   'use strict';
 
@@ -40,8 +197,8 @@ function installYeyuRisuCBS(g) {
     'screenheight',
   ]);
   var DOC_ONLY = Object.freeze(['position']);
-  var UNSUPPORTED = Object.freeze([]);
-  var UNSUPPORTED_PARSER = Object.freeze([]);
+  var /** @type {readonly string[]} */ UNSUPPORTED = Object.freeze([]);
+  var /** @type {readonly string[]} */ UNSUPPORTED_PARSER = Object.freeze([]);
   var SUPPORTED_OFFICIAL = Object.freeze([
     '?',
     '//',
@@ -205,6 +362,11 @@ function installYeyuRisuCBS(g) {
     '__',
   ]);
 
+  /**
+   * @param {string} code
+   * @param {string} message
+   * @param {RisuCBSErrorDetail | null} [detail]
+   */
   function RisuCBSError(code, message, detail) {
     this.name = 'RisuCBSError';
     this.code = code;
@@ -215,17 +377,28 @@ function installYeyuRisuCBS(g) {
   RisuCBSError.prototype = Object.create(Error.prototype);
   RisuCBSError.prototype.constructor = RisuCBSError;
 
+  /** @param {unknown} value */
   function normalizeName(value) {
     return String(value || '')
       .toLocaleLowerCase()
       .replace(/[\s_-]/g, '');
   }
 
+  /**
+   * The entry of `list` whose normalized form is `normalized`, or ''.
+   * @param {readonly string[]} list
+   * @param {string} normalized
+   */
   function named(list, normalized) {
     for (var i = 0; i < list.length; i++) if (normalizeName(list[i]) === normalized) return list[i];
     return '';
   }
 
+  /**
+   * @param {unknown} obj
+   * @param {PropertyKey} key
+   * @returns {obj is Record<PropertyKey, unknown>}
+   */
   function own(obj, key) {
     return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
   }
@@ -233,42 +406,56 @@ function installYeyuRisuCBS(g) {
   // Escape macros emit private-use placeholders so nested macro arguments never split on them;
   // the outermost evaluation restores the display characters, like upstream risuUnescape.
   var ESCAPE_TEXT = ['{', '}', '(', ')', '&lt;', '&gt;', ':', ';'];
+  /** @param {string} text */
   function escaped(text) {
     return String.fromCharCode(0xe9b8 + ESCAPE_TEXT.indexOf(text));
   }
+  /** @param {string} text */
   function escapeBrackets(text) {
     return text.replace(/[{}()]/g, escaped);
   }
+  /** @param {string} text */
   function unescapeText(text) {
-    return text.replace(/[\ue9b8-\ue9bf]/g, function (placeholder) {
+    return text.replace(/[\ue9b8-\ue9bf]/g, function (/** @type {string} */ placeholder) {
       return ESCAPE_TEXT[placeholder.charCodeAt(0) - 0xe9b8];
     });
   }
 
+  /** @param {unknown} value */
   function valueString(value) {
     if (value === undefined || value === null) return 'null';
     if (typeof value === 'object') return JSON.stringify(value);
     return String(value);
   }
 
+  /**
+   * A JSON array, or else the text split on §.
+   * @param {unknown} value
+   * @returns {unknown[]}
+   */
   function parseArray(value) {
     try {
       var parsed = JSON.parse(String(value));
       return Array.isArray(parsed) ? parsed : String(value).split('\u00a7');
-    } catch (_) {
+    } catch {
       return String(value).split('\u00a7');
     }
   }
 
+  /**
+   * @param {unknown} value
+   * @returns {Record<string, unknown>}
+   */
   function parseDict(value) {
     try {
       var parsed = JSON.parse(String(value));
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    } catch (_) {
+    } catch {
       return {};
     }
   }
 
+  /** @param {readonly unknown[]} values */
   function makeArray(values) {
     return JSON.stringify(
       values.map(function (value) {
@@ -277,6 +464,7 @@ function installYeyuRisuCBS(g) {
     );
   }
 
+  /** @param {unknown} value */
   function utf8Bytes(value) {
     var encoded = unescape(encodeURIComponent(String(value))),
       out = new Uint8Array(encoded.length);
@@ -284,17 +472,19 @@ function installYeyuRisuCBS(g) {
     return out;
   }
 
+  /** @param {ArrayLike<number>} bytes */
   function utf8Text(bytes) {
     var binary = '';
     for (var i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
     try {
       return decodeURIComponent(escape(binary));
-    } catch (_) {
+    } catch {
       return binary;
     }
   }
 
   var BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  /** @param {ArrayLike<number>} bytes */
   function base64Encode(bytes) {
     var output = '';
     for (var i = 0; i < bytes.length; i += 3) {
@@ -310,6 +500,7 @@ function installYeyuRisuCBS(g) {
     return output;
   }
 
+  /** @param {unknown} value */
   function base64Decode(value) {
     var input = String(value || '').replace(/[^A-Za-z0-9+/=]/g, ''),
       output = [];
@@ -326,6 +517,7 @@ function installYeyuRisuCBS(g) {
     return new Uint8Array(output);
   }
 
+  /** @param {number} milliseconds */
   function durationText(milliseconds) {
     var seconds = Math.floor(milliseconds / 1000),
       minutes = Math.floor(seconds / 60),
@@ -333,15 +525,16 @@ function installYeyuRisuCBS(g) {
     return String(hours) + ':' + String(minutes % 60).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
   }
 
+  /** @param {string} value */
   function normalizeCode(value) {
     return String(value)
       .trim()
       .replaceAll('\n', '')
       .replaceAll('\t', '')
-      .replace(/\\u([0-9A-Fa-f]{4})/g, function (_, hex) {
+      .replace(/\\u([0-9A-Fa-f]{4})/g, function (/** @type {string} */ _, /** @type {string} */ hex) {
         return String.fromCharCode(parseInt(hex, 16));
       })
-      .replace(/\\(.)/g, function (_, escaped) {
+      .replace(/\\(.)/g, function (/** @type {string} */ _, /** @type {string} */ escaped) {
         switch (escaped) {
           case 'n':
             return '\n';
@@ -367,6 +560,7 @@ function installYeyuRisuCBS(g) {
       });
   }
 
+  /** @param {string} value */
   function trimLegacy(value) {
     return String(value)
       .trim()
@@ -378,6 +572,7 @@ function installYeyuRisuCBS(g) {
       .trim();
   }
 
+  /** @param {string} value */
   function trimWhen(value) {
     var lines = String(value).split('\n');
     while (lines.length && lines[0].trim() === '') lines.shift();
@@ -388,6 +583,10 @@ function installYeyuRisuCBS(g) {
   // Pairs every "{{" with its "}}" in one pass, like upstream's parser stack (parser.svelte.ts:1673-1813):
   // delimiter pairs only, not JavaScript strings or JSON objects. An opening left without a partner
   // is absent from the map; the parser keeps it as plain text and evaluates the macros after it.
+  /**
+   * @param {string} source
+   * @returns {Map<number, number>}
+   */
   function tagEnds(source) {
     var ends = new Map(),
       openings = [];
@@ -406,6 +605,7 @@ function installYeyuRisuCBS(g) {
   // Upstream risuChatParser rewrites <user>, <char> and <bot> (any case) as macros before parsing
   // (parser.svelte.ts:1666), so they also count as CBS syntax for callers that skip plain text.
   var ROLE_TAG = /<(user|char|bot)>/gi;
+  /** @param {unknown} text */
   function hasMacros(text) {
     var value = String(text === undefined || text === null ? '' : text);
     return value.indexOf('{{') >= 0 || /<(?:user|char|bot)>/i.test(value);
@@ -413,6 +613,10 @@ function installYeyuRisuCBS(g) {
 
   // Each rewrite grows the text by two characters; maps a rewritten offset back onto the caller's
   // text, and offsets inside a rewritten tag onto the matching position of the original tag.
+  /**
+   * @param {Array<{at: number, length: number}>} rewrites
+   * @returns {(at: number) => number}
+   */
   function originOffsets(rewrites) {
     return function (at) {
       var low = 0,
@@ -430,6 +634,10 @@ function installYeyuRisuCBS(g) {
     };
   }
 
+  /**
+   * @param {RisuCBSNode[]} nodes
+   * @param {(at: number) => number} origin
+   */
   function remapOffsets(nodes, origin) {
     nodes.forEach(function (node) {
       node.start = origin(node.start);
@@ -449,17 +657,28 @@ function installYeyuRisuCBS(g) {
   // The tree evaluate runs: role tags rewritten as upstream does, while node offsets index the
   // caller's text so output, branch and history traces still line up with it. Raw node strings
   // keep the rewritten form, which is what upstream's #pure and unknown macros return.
+  /**
+   * @param {unknown} text
+   * @returns {RisuCBSNode[]}
+   */
   function parseSource(text) {
-    var rewrites = [],
-      source = String(text).replace(ROLE_TAG, function (match, name, offset) {
-        rewrites.push({ at: offset, length: match.length });
-        return '{{' + name + '}}';
-      }),
+    var /** @type {Array<{at: number, length: number}>} */ rewrites = [],
+      source = String(text).replace(
+        ROLE_TAG,
+        function (/** @type {string} */ match, /** @type {string} */ name, /** @type {number} */ offset) {
+          rewrites.push({ at: offset, length: match.length });
+          return '{{' + name + '}}';
+        }
+      ),
       nodes = parseTemplate(source);
     if (rewrites.length) remapOffsets(nodes, originOffsets(rewrites));
     return nodes;
   }
 
+  /**
+   * The BLOCKS opener `tag` starts, or ''.
+   * @param {string} tag
+   */
   function blockKind(tag) {
     var clean = tag.trim();
     if (clean === '#func' || clean.indexOf('#func::') === 0) return '';
@@ -471,12 +690,25 @@ function installYeyuRisuCBS(g) {
     return '';
   }
 
+  /**
+   * @param {string} source
+   * @returns {RisuCBSNode[]}
+   */
   function parseTemplate(source) {
+    /**
+     * @param {number} start
+     * @param {string | boolean} allowStop
+     * @returns {RisuCBSParseFrame}
+     */
     function frame(start, allowStop) {
       return { nodes: [], cursor: start, textStart: start, allowStop: allowStop, pending: null };
     }
     var stack = [frame(0, false)],
       ends = tagEnds(source);
+    /**
+     * @param {RisuCBSParseFrame} current
+     * @param {number} end
+     */
     function pushText(current, end) {
       if (end > current.textStart)
         current.nodes.push({
@@ -486,11 +718,16 @@ function installYeyuRisuCBS(g) {
           end: end,
         });
     }
+    /**
+     * Closes the innermost level with `result`; the root's nodes once the root closes, else null.
+     * @param {RisuCBSParseResult} result
+     * @returns {RisuCBSNode[] | null}
+     */
     function complete(result) {
       stack.pop();
       if (!stack.length) return result.nodes;
       var parent = stack[stack.length - 1],
-        pending = parent.pending;
+        pending = /** @type {RisuCBSParsePending} */ (parent.pending); // A level only opens under a pending block.
       if (!pending.first) {
         pending.first = result;
         if (result.stop === ':else') {
@@ -498,7 +735,7 @@ function installYeyuRisuCBS(g) {
           return null;
         }
       }
-      var first = pending.first,
+      var first = /** @type {RisuCBSParseResult} */ (pending.first),
         alternate = result === first ? null : result;
       if (!result.stop || result.stop.charAt(0) !== '/') {
         parent.nodes.push({
@@ -551,7 +788,8 @@ function installYeyuRisuCBS(g) {
       pushText(current, open);
       if (
         current.allowStop &&
-        ((trimmed === ':else' && !['#pure', '#puredisplay', '#escape', '#func'].includes(current.allowStop)) ||
+        ((trimmed === ':else' &&
+          !['#pure', '#puredisplay', '#escape', '#func'].includes(/** @type {string} */ (current.allowStop))) ||
           (trimmed.charAt(0) === '/' && trimmed.indexOf('//') !== 0))
       ) {
         result = complete({ nodes: current.nodes, pos: end, stop: trimmed, stopStart: open });
@@ -570,6 +808,10 @@ function installYeyuRisuCBS(g) {
     return [];
   }
 
+  /**
+   * @param {number} messageCount
+   * @param {string} identity
+   */
   function pickRandom(messageCount, identity) {
     // util.ts pickHashRand: four cumulative string hashes seed sfc32, then
     // advance by the current chat's message count modulo 1000.
@@ -599,39 +841,83 @@ function installYeyuRisuCBS(g) {
     return next();
   }
 
+  // A lookup table for names that come from templates, so names such as `constructor` find nothing.
+  // A key may list several space-separated names for one entry.
+  /**
+   * @template T
+   * @param {Record<string, T>} entries
+   * @returns {Record<string, T>}
+   */
+  function aliasTable(entries) {
+    var /** @type {Record<string, T>} */ result = Object.create(null);
+    Object.keys(entries).forEach(function (names) {
+      names.split(' ').forEach(function (name) {
+        result[name] = entries[names];
+      });
+    });
+    return result;
+  }
+
+  /** @type {Record<string, {precedence: number, associativity: 'Left' | 'Right'}>} */
+  var MATH_OPERATORS = {
+    '+': { precedence: 2, associativity: 'Left' },
+    '-': { precedence: 2, associativity: 'Left' },
+    '*': { precedence: 3, associativity: 'Left' },
+    '/': { precedence: 3, associativity: 'Left' },
+    '^': { precedence: 4, associativity: 'Left' },
+    '%': { precedence: 3, associativity: 'Left' },
+    '<': { precedence: 1, associativity: 'Left' },
+    '>': { precedence: 1, associativity: 'Left' },
+    '|': { precedence: 1, associativity: 'Left' },
+    '&': { precedence: 1, associativity: 'Left' },
+    '≤': { precedence: 1, associativity: 'Left' },
+    '≥': { precedence: 1, associativity: 'Left' },
+    '=': { precedence: 1, associativity: 'Left' },
+    '≠': { precedence: 1, associativity: 'Left' },
+    '!': { precedence: 5, associativity: 'Right' },
+  };
+  var MATH_OPERATOR_KEYS = Object.keys(MATH_OPERATORS);
+  // `!` pops both operands like the others and negates the right one.
+  /** @type {Record<string, (a: number, b: number) => number>} */
+  var MATH_APPLY = aliasTable({
+    '+': (a, b) => a + b,
+    '-': (a, b) => a - b,
+    '*': (a, b) => a * b,
+    '/': (a, b) => a / b,
+    '^': (a, b) => a ** b,
+    '%': (a, b) => a % b,
+    '<': (a, b) => (a < b ? 1 : 0),
+    '>': (a, b) => (a > b ? 1 : 0),
+    '|': (a, b) => a || b,
+    '&': (a, b) => a && b,
+    '≤': (a, b) => (a <= b ? 1 : 0),
+    '≥': (a, b) => (a >= b ? 1 : 0),
+    '=': (a, b) => (a === b ? 1 : 0),
+    '≠': (a, b) => (a !== b ? 1 : 0),
+    '!': (a, b) => (b ? 0 : 1),
+  });
+
   // Fixed Risu process/infunctions.ts calcString semantics. This intentionally
   // preserves its permissive tokenization and left-associative exponentiation.
+  /**
+   * @param {unknown} expression
+   * @param {((name: string) => string) | undefined} getChatVariable
+   * @param {((name: string) => string) | undefined} getGlobalVariable
+   * @returns {number | undefined}  Undefined only when | or & meets a missing operand.
+   */
   function safeMath(expression, getChatVariable, getGlobalVariable) {
-    var operators = {
-        '+': { precedence: 2, associativity: 'Left' },
-        '-': { precedence: 2, associativity: 'Left' },
-        '*': { precedence: 3, associativity: 'Left' },
-        '/': { precedence: 3, associativity: 'Left' },
-        '^': { precedence: 4, associativity: 'Left' },
-        '%': { precedence: 3, associativity: 'Left' },
-        '<': { precedence: 1, associativity: 'Left' },
-        '>': { precedence: 1, associativity: 'Left' },
-        '|': { precedence: 1, associativity: 'Left' },
-        '&': { precedence: 1, associativity: 'Left' },
-        '≤': { precedence: 1, associativity: 'Left' },
-        '≥': { precedence: 1, associativity: 'Left' },
-        '=': { precedence: 1, associativity: 'Left' },
-        '≠': { precedence: 1, associativity: 'Left' },
-        '!': { precedence: 5, associativity: 'Right' },
-      },
-      operatorKeys = Object.keys(operators);
-
+    /** @param {string} input */
     function toRPN(input) {
       var output = '',
-        operatorStack = [],
-        tokens = [],
+        /** @type {string[]} */ operatorStack = [],
+        /** @type {string[]} */ tokens = [],
         lastToken = '';
       input = input.replace(/\s+/g, '');
       for (var i = 0; i < input.length; i++) {
         var character = input[i];
-        if (character === '-' && (i === 0 || operatorKeys.indexOf(input[i - 1]) >= 0 || input[i - 1] === '(')) {
+        if (character === '-' && (i === 0 || MATH_OPERATOR_KEYS.indexOf(input[i - 1]) >= 0 || input[i - 1] === '(')) {
           lastToken += character;
-        } else if (operatorKeys.indexOf(character) >= 0) {
+        } else if (MATH_OPERATOR_KEYS.indexOf(character) >= 0) {
           tokens.push(lastToken !== '' ? lastToken : '0');
           lastToken = '';
           tokens.push(character);
@@ -639,14 +925,15 @@ function installYeyuRisuCBS(g) {
       }
       tokens.push(lastToken !== '' ? lastToken : '0');
       tokens.forEach(function (token) {
+        var operator = MATH_OPERATORS[token];
         if (parseFloat(token) || token === '0') output += token + ' ';
-        else if (operatorKeys.indexOf(token) >= 0) {
+        else if (MATH_OPERATOR_KEYS.indexOf(token) >= 0) {
           while (
             operatorStack.length > 0 &&
-            ((operators[token].associativity === 'Left' &&
-              operators[token].precedence <= operators[operatorStack[operatorStack.length - 1]].precedence) ||
-              (operators[token].associativity === 'Right' &&
-                operators[token].precedence < operators[operatorStack[operatorStack.length - 1]].precedence))
+            ((operator.associativity === 'Left' &&
+              operator.precedence <= MATH_OPERATORS[operatorStack[operatorStack.length - 1]].precedence) ||
+              (operator.associativity === 'Right' &&
+                operator.precedence < MATH_OPERATORS[operatorStack[operatorStack.length - 1]].precedence))
           )
             output += operatorStack.pop() + ' ';
           operatorStack.push(token);
@@ -656,74 +943,39 @@ function installYeyuRisuCBS(g) {
       return output.trim();
     }
 
+    /** @param {string} input */
     function calculateRPN(input) {
-      var stack = [];
+      var /** @type {Array<number | undefined>} */ stack = [];
       input.split(' ').forEach(function (token) {
         if (parseFloat(token) || token === '0') stack.push(parseFloat(token));
         else {
-          var b = stack.pop(),
-            a = stack.pop();
-          switch (token) {
-            case '+':
-              stack.push(a + b);
-              break;
-            case '-':
-              stack.push(a - b);
-              break;
-            case '*':
-              stack.push(a * b);
-              break;
-            case '/':
-              stack.push(a / b);
-              break;
-            case '^':
-              stack.push(a ** b);
-              break;
-            case '%':
-              stack.push(a % b);
-              break;
-            case '<':
-              stack.push(a < b ? 1 : 0);
-              break;
-            case '>':
-              stack.push(a > b ? 1 : 0);
-              break;
-            case '|':
-              stack.push(a || b);
-              break;
-            case '&':
-              stack.push(a && b);
-              break;
-            case '≤':
-              stack.push(a <= b ? 1 : 0);
-              break;
-            case '≥':
-              stack.push(a >= b ? 1 : 0);
-              break;
-            case '=':
-              stack.push(a === b ? 1 : 0);
-              break;
-            case '≠':
-              stack.push(a !== b ? 1 : 0);
-              break;
-            case '!':
-              stack.push(b ? 0 : 1);
-              break;
-          }
+          // An operand missing on a malformed expression reads as undefined: arithmetic yields NaN, while | and &
+          // can yield it.
+          var b = /** @type {number} */ (stack.pop()),
+            a = /** @type {number} */ (stack.pop());
+          if (MATH_APPLY[token]) stack.push(MATH_APPLY[token](a, b));
         }
       });
       return stack.length === 0 ? 0 : stack.pop();
     }
 
+    /**
+     * @param {((name: string) => string) | undefined} read
+     * @param {string} name
+     */
+    function variableNumber(read, name) {
+      var parsed = parseFloat(typeof read === 'function' ? read(name) : 'null');
+      return Number.isNaN(parsed) ? '0' : parsed.toString();
+    }
+
+    /** @param {string} input */
     function execute(input) {
       input = String(input)
-        .replace(/\$([a-zA-Z0-9_]+)/g, function (_, name) {
-          var parsed = parseFloat(typeof getChatVariable === 'function' ? getChatVariable(name) : 'null');
-          return Number.isNaN(parsed) ? '0' : parsed.toString();
+        .replace(/\$([a-zA-Z0-9_]+)/g, function (/** @type {string} */ _, /** @type {string} */ name) {
+          return variableNumber(getChatVariable, name);
         })
-        .replace(/\@([a-zA-Z0-9_]+)/g, function (_, name) {
-          var parsed = parseFloat(typeof getGlobalVariable === 'function' ? getGlobalVariable(name) : 'null');
-          return Number.isNaN(parsed) ? '0' : parsed.toString();
+        .replace(/\@([a-zA-Z0-9_]+)/g, function (/** @type {string} */ _, /** @type {string} */ name) {
+          return variableNumber(getGlobalVariable, name);
         })
         .replace(/&&/g, '&')
         .replace(/\|\|/g, '|')
@@ -740,21 +992,768 @@ function installYeyuRisuCBS(g) {
     for (var i = 0; i < source.length; i++) {
       if (source[i] === '(') depthText.push('');
       else if (source[i] === ')' && depthText.length > 1) {
-        var result = execute(depthText.pop());
+        var result = execute(/** @type {string} */ (depthText.pop())); // Popped while two levels remain.
         depthText[depthText.length - 1] += result;
       } else depthText[depthText.length - 1] += source[i];
     }
     return execute(depthText.join(''));
   }
 
+  /** @param {OpenRecord | null | undefined} row */
+  function messageData(row) {
+    return row && row.data !== undefined
+      ? String(row.data)
+      : row && row.content !== undefined
+        ? String(row.content)
+        : '';
+  }
+
+  /**
+   * The asset `name` (case-blind) from a name map, else from an asset list of [name, url, type] rows or {name}.
+   * @param {unknown} map
+   * @param {unknown} list
+   * @param {string} name
+   * @returns {unknown}
+   */
+  function findAsset(map, list, name) {
+    var lower = String(name).toLocaleLowerCase(),
+      value,
+      i;
+    if (map && typeof map === 'object' && !Array.isArray(map)) {
+      value = own(map, name) ? map[name] : own(map, lower) ? map[lower] : undefined;
+      if (value !== undefined) return value;
+    }
+    if (!Array.isArray(list)) return undefined;
+    for (i = 0; i < list.length; i++) {
+      value = list[i];
+      if (Array.isArray(value) && String(value[0]).toLocaleLowerCase() === lower)
+        return { name: value[0], url: value[1], type: value[2] };
+      if (value && typeof value === 'object' && String(value.name || '').toLocaleLowerCase() === lower) return value;
+    }
+    return undefined;
+  }
+
+  /**
+   * @param {unknown} entry
+   * @returns {unknown}
+   */
+  function assetUrl(entry) {
+    if (entry === undefined || entry === null) return undefined;
+    if (typeof entry === 'string') return entry;
+    // A non-null value here; primitives read as undefined.
+    return /** @type {OpenRecord} */ (entry).url !== undefined
+      ? /** @type {OpenRecord} */ (entry).url
+      : /** @type {OpenRecord} */ (entry).value !== undefined
+        ? /** @type {OpenRecord} */ (entry).value
+        : /** @type {OpenRecord} */ (entry).src;
+  }
+
+  /**
+   * @param {string} url
+   * @param {string} width
+   */
+  function imageTag(url, width) {
+    return '<img src="' + url + '" alt="' + url + '" style="' + width + ' "/>';
+  }
+
+  // The HTML each asset macro renders for an asset `url`; `width` is the style prefix, `mime` the asset's type. Only
+  // bg reads the evaluation context, and only its mode.
+  /** @type {Record<string, (url: string, width: string, mime: string, context: RisuCBSContext, name: string) => string>} */
+  var ASSET_HTML = aliasTable({
+    'raw path source': (url) => url,
+    'emotion img': (url, width) => imageTag(url, width),
+    image: (url, width) =>
+      '<div class="risu-inlay-image"><img src="' + url + '" alt="' + url + '" style="' + width + '"/></div>\n',
+    video: (url) => '<video controls autoplay loop><source src="' + url + '" type="video/mp4"></video>\n',
+    videoimg: (url) => '<video autoplay muted loop><source src="' + url + '" type="video/mp4"></video>\n',
+    audio: (url) => '<audio controls autoplay loop><source src="' + url + '" type="audio/mpeg"></audio>\n',
+    bgm: (url) => '<div risu-ctrl="bgm___auto___' + url + '" style="display:none;"></div>\n',
+    bg: (url, width, mime, context) =>
+      context.mode === 'back'
+        ? '<div style="width:100%;height:100%;background: linear-gradient(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0.8)),url(' +
+          url +
+          '); background-size: cover;"></div>'
+        : '',
+    asset: (url, width, mime) =>
+      /video|mp4|webm|avi|m4p|m4v/i.test(mime)
+        ? '<video autoplay muted loop><source src="' + url + '" type="video/mp4"></video>\n'
+        : imageTag(url, width) + '\n',
+    'inlay inlayed inlayeddata': function (url, width, mime, context, name) {
+      var media = /audio/i.test(mime)
+        ? '<audio controls><source src="' + url + '" type="audio/mpeg"></audio>'
+        : /video/i.test(mime)
+          ? '<video controls><source src="' + url + '" type="video/mp4"></video>'
+          : '<img src="' + url + '"/>';
+      return name === 'inlay' ? media : '<div class="risu-inlay-image">' + media + '</div>\n\n';
+    },
+  });
+
+  /** @param {unknown} value */
+  function flag(value) {
+    return value ? '1' : '0';
+  }
+
+  // Names of an asset list whose rows are [name, …] arrays, {name} objects or plain values.
+  /** @param {unknown[] | undefined} list */
+  function listNames(list) {
+    return makeArray(
+      (list || []).map(function (x) {
+        return Array.isArray(x)
+          ? x[0]
+          : x && /** @type {OpenRecord} */ (x).name !== undefined
+            ? /** @type {OpenRecord} */ (x).name
+            : x;
+      })
+    );
+  }
+
+  /** @param {RisuCBSContext} context */
+  function randomValue(context) {
+    return typeof context.random === 'function' ? Number(context.random()) : Math.random();
+  }
+
+  // The chat-stable pick for this chat; rollp adds `offset` to the message count (with `+`, as upstream).
+  /**
+   * @param {RisuCBSEvaluation} x
+   * @param {RisuCBSMacroCall} m
+   * @param {number} [offset]
+   */
+  function chatPick(x, m, offset) {
+    var context = x.context,
+      count = context.messageCount === undefined ? m.rows.length : context.messageCount;
+    return pickRandom(
+      offset === undefined ? count : count + offset,
+      String(context.characterId || '') + String(context.chatId || '')
+    );
+  }
+
+  // Host text such as a description, parsed again as upstream does.
+  /**
+   * @param {RisuCBSEvaluation} x
+   * @param {RisuCBSMacroCall} m
+   * @param {unknown} value
+   */
+  function embed(x, m, value) {
+    return x.evalEmbedded(String(value || ''), m.depth);
+  }
+
+  // A macro answered from a context field, or by the host when the field is absent.
+  /**
+   * @param {'model' | 'auxModel' | 'maxContext' | 'screenWidth' | 'screenHeight'} field
+   * @returns {RisuCBSMacro}
+   */
+  function hostField(field) {
+    return function (a, x, m) {
+      return x.context[field] === undefined ? x.hostValue(m.name, a, m.node) : String(x.context[field]);
+    };
+  }
+
+  /**
+   * @param {(arr: unknown[], a: string[]) => unknown} edit
+   * @returns {RisuCBSMacro}
+   */
+  function arrayEdit(edit) {
+    return function (a) {
+      var arr = parseArray(a[0]);
+      edit(arr, a);
+      return makeArray(arr);
+    };
+  }
+
+  /** @param {Uint8Array} bytes */
+  function xorBytes(bytes) {
+    for (var i = 0; i < bytes.length; i++) bytes[i] ^= 255;
+    return bytes;
+  }
+
+  /** @type {RisuCBSMacro} */
+  function messageIdleDuration(a, x, m) {
+    var context = x.context,
+      rows = m.rows;
+    if (context.tokenizeAccurate) return '00:00:00';
+    // An integer index from here on.
+    if (!Number.isInteger(context.chatIndex) || /** @type {number} */ (context.chatIndex) < 0)
+      return '[Cannot get time]';
+    var /** @type {OpenRecord | undefined} */ latestUser,
+      /** @type {OpenRecord | undefined} */ previousUser,
+      messagePointer = /** @type {number} */ (context.chatIndex);
+    while (messagePointer >= 0) {
+      if (rows[messagePointer] && rows[messagePointer].role === 'user') {
+        if (!latestUser) latestUser = rows[messagePointer];
+        else {
+          previousUser = rows[messagePointer];
+          break;
+        }
+      }
+      messagePointer--;
+    }
+    if (!latestUser) return '[No user message found]';
+    if (!previousUser) return '[No previous user message found]';
+    if (!latestUser.time) return '[Cannot get time, message was sent in older version]';
+    if (!previousUser.time) return '[Cannot get time, previous message was sent in older version]';
+    return durationText(latestUser.time - previousUser.time);
+  }
+
+  // Metadata keys the context answers by field: [keys, field, read].
+  /** @type {Array<[string[], 'maxContext' | 'risuCompatibilityVersion' | 'language' | 'browserLanguage', (value: unknown) => string]>} */
+  var METADATA_FIELDS = [
+    [['maxcontext'], 'maxContext', String],
+    [['version'], 'risuCompatibilityVersion', String],
+    [['majorversion', 'majorver', 'major'], 'risuCompatibilityVersion', (value) => String(value).split('.')[0]],
+    [['language', 'locale', 'lang'], 'language', String],
+    [['browserlanguage', 'browserlocale', 'browserlang'], 'browserLanguage', String],
+  ];
+  var METADATA_HOST_KEYS = [
+    'mobile',
+    'local',
+    'node',
+    'modelshortname',
+    'modelname',
+    'modelinternalid',
+    'modelformat',
+    'modelprovider',
+    'modeltokenizer',
+    'risutype',
+  ];
+
+  /** @type {RisuCBSMacro} */
+  function metadataValue(a, x, m) {
+    var context = x.context,
+      metadataKey = String(a[0] || '').toLocaleLowerCase(),
+      metadata = context.metadata || {};
+    if (own(metadata, metadataKey)) return String(metadata[metadataKey]);
+    if (metadataKey === 'imateapot') return '🫖';
+    for (var i = 0; i < METADATA_FIELDS.length; i++) {
+      var row = METADATA_FIELDS[i];
+      if (row[0].indexOf(metadataKey) >= 0 && context[row[1]] !== undefined) return row[2](context[row[1]]);
+    }
+    if (METADATA_HOST_KEYS.indexOf(metadataKey) >= 0) return x.hostValue(m.name, a, m.node);
+    return 'Error: ' + a[0] + ' is not a valid metadata key.';
+  }
+
+  /** @type {RisuCBSMacro} */
+  function writeVariable(a, x, m) {
+    var context = x.context;
+    if (context.rmVar || !x.historyWritable()) return '';
+    if (!context.runVar)
+      return x.fail('WRITE_DISABLED', 'Risu CBS variable write requires context.runVar: ' + m.name, m.node);
+    if (m.name === 'setvar') x.setChatVar(a[0], a[1]);
+    else if (m.name === 'addvar') x.setChatVar(a[0], String(Number(x.getChatVar(a[0])) + Number(a[1])));
+    else {
+      var current = x.getChatVar(a[0]);
+      if (!current || current === 'null') x.setChatVar(a[0], a[1]);
+    }
+    return '';
+  }
+
+  /** @type {RisuCBSMacro} */
+  function pickFrom(a, x, m) {
+    var random = m.name === 'pick' ? chatPick(x, m) : randomValue(x.context);
+    if (!a.length) return String(random);
+    var arr =
+      a.length > 1
+        ? a
+        : a[0].startsWith('[') && a[0].endsWith(']')
+          ? parseArray(a[0])
+          : a[0].replace(/\\,/g, '§X').split(/:|,/);
+    var picked = arr[x.context.tokenizeAccurate ? 0 : Math.floor(random * arr.length)];
+    return typeof picked === 'string' ? picked.replace(/§X/g, ',') : JSON.stringify(picked) || '';
+  }
+
+  /** @type {RisuCBSMacro} */
+  function rollDice(a, x, m) {
+    if (!a.length) return '1';
+    var diceNotation = String(a[0]).split('d'),
+      diceCount = 1,
+      diceSides = 6,
+      diceTotal = 0;
+    if (diceNotation.length === 2) {
+      diceCount = Number(diceNotation[0] || 1);
+      diceSides = Number(diceNotation[1] || 6);
+    } else if (diceNotation.length === 1) diceSides = Number(diceNotation[0]);
+    if (isNaN(diceCount) || isNaN(diceSides) || diceCount < 1 || diceSides < 1) return 'NaN';
+    for (var i = 0; i < diceCount; i++) {
+      var rand = m.name === 'rollp' || m.name === 'rollpick' ? chatPick(x, m, i * 15) : randomValue(x.context);
+      diceTotal += Math.floor(rand * diceSides) + 1;
+    }
+    return String(diceTotal);
+  }
+
+  // Cuts the output so far back to the start of its last word (bkspc) or past its last sentence end (erase).
+  /**
+   * @param {RisuCBSEvaluation} x
+   * @param {boolean} sentence
+   */
+  function eraseOutput(x, sentence) {
+    var frame = x.state.outputFrames[x.state.outputFrames.length - 1];
+    if (!frame || !frame.output) return '';
+    var text = frame.output.trimEnd(),
+      i = text.length - 1,
+      found = false;
+    for (; i >= 0; i--) {
+      var ch = text.charAt(i);
+      if (sentence ? ch === '.' || ch === '!' || ch === '?' || ch === '\n' : ch === ' ' || ch === '\n' || ch === '\t') {
+        found = true;
+        break;
+      }
+      if (i === 0) break;
+    }
+    if (i === -1) i = 0;
+    else if (found) i++;
+    frame.output = text.substring(0, i).trimEnd();
+    return '';
+  }
+
+  // Inline macros by normalized name: (args, evaluation, macro call) => text. The evaluation `x` gives the
+  // context, state and the evaluation's own readers; the call `m` gives name, node, depth, messages and
+  // character.
+  /** @type {Record<string, RisuCBSMacro>} */
+  var MACROS = aliasTable({
+    'char bot': (a, x, m) => String(x.context.characterName || m.chara.nickname || m.chara.name || ''),
+    user: (a, x) => String(x.context.userName || ''),
+    triggerid: (a, x) =>
+      x.context.triggerId === undefined || x.context.triggerId === null ? 'null' : String(x.context.triggerId),
+    'messagetime messagedate': function (a, x, m) {
+      var context = x.context;
+      if (context.tokenizeAccurate) return '00:00:00';
+      if (!Number.isInteger(context.chatIndex) || /** @type {number} */ (context.chatIndex) < 0)
+        return '[Cannot get time]';
+      var row = m.rows[/** @type {number} */ (context.chatIndex)];
+      if (!row || !row.time) return '[Cannot get time, message was sent in older version]';
+      return m.name === 'messagetime'
+        ? new Date(row.time).toLocaleTimeString()
+        : new Date(row.time).toLocaleDateString();
+    },
+    messageunixtimearray: (a, x, m) =>
+      makeArray(
+        m.rows.map(function (message) {
+          return String((message && message.time) || 0);
+        })
+      ),
+    unixtime: (a, x) => (x.currentDate().getTime() / 1000).toFixed(0),
+    'time date datetimeformat': function (a, x, m) {
+      if (!a.length) {
+        var now = x.currentDate();
+        return m.name === 'time'
+          ? now.getHours() + ':' + now.getMinutes() + ':' + now.getSeconds()
+          : now.getFullYear() + '-' + (now.getMonth() + 1) + '-' + now.getDate();
+      }
+      var timestamp = a[1] ? Number(a[1]) / 1000 : 0;
+      if (isNaN(timestamp)) timestamp = 0;
+      return x.dateTimeFormat(a[0], timestamp);
+    },
+    isotime: function (a, x) {
+      var now = x.currentDate();
+      return now.getUTCHours() + ':' + now.getUTCMinutes() + ':' + now.getUTCSeconds();
+    },
+    isodate: function (a, x) {
+      var now = x.currentDate();
+      return now.getUTCFullYear() + '-' + (now.getUTCMonth() + 1) + '-' + now.getUTCDate();
+    },
+    messageidleduration: messageIdleDuration,
+    idleduration: function (a, x, m) {
+      if (x.context.tokenizeAccurate) return '00:00:00';
+      if (!m.rows.length) return '00:00:00';
+      var last = m.rows[m.rows.length - 1];
+      if (!last.time) return '[Cannot get time, message was sent in older version]';
+      return durationText(x.currentDate().getTime() - last.time);
+    },
+    'personality charpersona': (a, x, m) => embed(x, m, m.chara.personality),
+    'description chardesc': (a, x, m) => embed(x, m, m.chara.description || m.chara.desc),
+    scenario: (a, x, m) => embed(x, m, m.chara.scenario),
+    'exampledialogue examplemessage': (a, x, m) =>
+      embed(x, m, m.chara.exampleDialogue || m.chara.exampleMessage || m.chara.mes_example),
+    'persona userpersona': (a, x, m) => embed(x, m, x.context.persona),
+    'mainprompt systemprompt': (a, x, m) => embed(x, m, x.context.mainPrompt),
+    'jb jailbreak': (a, x, m) => embed(x, m, x.context.jailbreak),
+    'globalnote systemnote ujb': (a, x, m) => embed(x, m, x.context.globalNote),
+    authornote: (a, x, m) => embed(x, m, x.context.authorNote),
+    model: hostField('model'),
+    axmodel: hostField('auxModel'),
+    jbtoggled: (a, x, m) =>
+      x.context.jailbreakEnabled === undefined ? x.hostValue(m.name, a, m.node) : flag(x.context.jailbreakEnabled),
+    maxcontext: hostField('maxContext'),
+    chatindex: (a, x) => String(x.context.chatIndex === undefined ? -1 : x.context.chatIndex),
+    'firstmsgindex firstmessageindex': (a, x) =>
+      String(x.context.firstMessageIndex === undefined ? -1 : x.context.firstMessageIndex),
+    'blank none hiddenkey': () => '',
+    'br newline': () => '\n',
+    'cbr cnl cnewline': (a, x, m) => (a.length ? m.parsed.raw.repeat(Number(a[0]) < 1 ? 1 : Number(a[0])) : '\\n'),
+    'decbo displayescapedcurlybracketopen': () => escaped('{'),
+    'decbc displayescapedcurlybracketclose': () => escaped('}'),
+    'bo ddecbo doubledisplayescapedcurlybracketopen': () => escaped('{').repeat(2),
+    'bc ddecbc doubledisplayescapedcurlybracketclose': () => escaped('}').repeat(2),
+    'displayescapedbracketopen debo': () => escaped('('),
+    'displayescapedbracketclose debc': () => escaped(')'),
+    'displayescapedanglebracketopen deabo <': () => escaped('&lt;'),
+    'displayescapedanglebracketclose deabc >': () => escaped('&gt;'),
+    'displayescapedcolon dec': () => escaped(':'),
+    displayescapedsemicolon: () => escaped(';'),
+    '; : ( )': (a, x, m) => escaped(m.name),
+    role: (a, x, m) =>
+      String(
+        x.context.role ||
+          (x.context.firstMessage ? 'char' : (m.rows[/** @type {number} */ (x.context.chatIndex)] || {}).role) ||
+          'null'
+      ),
+    'isfirstmsg isfirstmessage': (a, x) => flag(x.context.firstMessage),
+    'previouscharchat lastcharmessage': (a, x) => x.prior('char'),
+    'previoususerchat lastusermessage': (a, x) => x.prior('user'),
+    lastmessage: (a, x, m) => (m.rows.length ? messageData(m.rows[m.rows.length - 1]) : ''),
+    'lastmessageid lastmessageindex': (a, x, m) => (m.rows.length ? String(m.rows.length - 1) : ''),
+    previouschatlog: (a, x, m) => (m.rows[Number(a[0])] ? messageData(m.rows[Number(a[0])]) : 'Out of range'),
+    'history messages': (a, x, m) => x.jsonHistory('', a.indexOf('role') >= 0, m.depth),
+    'userhistory usermessages': (a, x, m) => x.jsonHistory('user', false, m.depth),
+    'charhistory charmessages': (a, x, m) => x.jsonHistory('char', false, m.depth),
+    emotionlist: (a, x) => listNames(x.context.emotions),
+    assetlist: (a, x) => listNames(x.context.assets),
+    chardisplayasset: (a, x, m) =>
+      Array.isArray(x.context.characterDisplayAssets)
+        ? listNames(x.context.characterDisplayAssets)
+        : x.hostValue(m.name, a, m.node),
+    'lorebook worldinfo': function (a, x, m) {
+      var context = x.context,
+        lorebooks = typeof context.getLorebooks === 'function' ? context.getLorebooks() : context.lorebooks;
+      if (!Array.isArray(lorebooks)) return x.hostValue('lorebook', a, m.node);
+      return makeArray(
+        lorebooks.map(function (entry) {
+          return JSON.stringify(entry);
+        })
+      );
+    },
+    moduleenabled: function (a, x, m) {
+      if (!Array.isArray(x.context.modules)) return x.hostValue(m.name, a, m.node);
+      return flag(
+        x.context.modules.some(function (module) {
+          return module && module.namespace === a[0];
+        })
+      );
+    },
+    moduleassetlist: function (a, x, m) {
+      if (!Array.isArray(x.context.modules)) return x.hostValue(m.name, a, m.node);
+      var module = x.context.modules.find(function (row) {
+        return row && row.namespace === a[0];
+      });
+      return module ? listNames(module.assets) : '';
+    },
+    'prefillsupported prefill': function (a, x, m) {
+      var context = x.context;
+      if (context.prefillSupported !== undefined) return flag(context.prefillSupported);
+      if (context.model !== undefined) return flag(String(context.model).startsWith('claude'));
+      return x.hostValue('prefillsupported', a, m.node);
+    },
+    screenwidth: hostField('screenWidth'),
+    screenheight: hostField('screenHeight'),
+    metadata: metadataValue,
+    button: (a) => '<button class="button-default" risu-trigger="' + a[1] + '">' + a[0] + '</button>',
+    risu: function (a, x, m) {
+      if (x.context.risuLogoUrl === undefined) return x.hostValue(m.name, a, m.node);
+      var size = a[0] || '45';
+      return '<img src="' + String(x.context.risuLogoUrl) + '" style="height:' + size + 'px;width:' + size + 'px" />';
+    },
+    file: (a, x) =>
+      x.context.displaying === true || x.context.mode === 'display'
+        ? '<br><div class="risu-file">' + a[0] + '</div><br>'
+        : utf8Text(base64Decode(a[1])),
+    'tempvar gettempvar': (a, x) => (own(x.state.temp, a[0]) ? String(x.state.temp[a[0]]) : ''),
+    settempvar: function (a, x) {
+      x.state.temp[a[0]] = a[1];
+      return '';
+    },
+    return: function (a, x) {
+      x.state.returned = true;
+      x.state.returnValue = a[0] === undefined ? 'null' : a[0];
+      return '';
+    },
+    getvar: (a, x) => x.getChatVar(a[0]),
+    getglobalvar: (a, x) => x.getGlobalVar(a[0]),
+    'setvar addvar setdefaultvar': writeVariable,
+    calc: function (a, x) {
+      try {
+        return String(safeMath(a[0], x.getChatVar, x.getGlobalVar));
+      } catch {
+        return '0';
+      }
+    },
+    equal: (a) => flag(a[0] === a[1]),
+    notequal: (a) => flag(a[0] !== a[1]),
+    greater: (a) => flag(Number(a[0]) > Number(a[1])),
+    less: (a) => flag(Number(a[0]) < Number(a[1])),
+    greaterequal: (a) => flag(Number(a[0]) >= Number(a[1])),
+    lessequal: (a) => flag(Number(a[0]) <= Number(a[1])),
+    and: (a) => flag(a[0] === '1' && a[1] === '1'),
+    or: (a) => flag(a[0] === '1' || a[1] === '1'),
+    not: (a) => (a[0] === '1' ? '0' : '1'),
+    startswith: (a) => flag(String(a[0]).startsWith(a[1])),
+    endswith: (a) => flag(String(a[0]).endsWith(a[1])),
+    contains: (a) => flag(String(a[0]).includes(a[1])),
+    replace: (a) => String(a[0]).split(String(a[1])).join(a[2]),
+    split: (a) => makeArray(String(a[0]).split(a[1])),
+    join: (a) => parseArray(a[0]).join(a[1]),
+    spread: (a) => parseArray(a[0]).join('::'),
+    trim: (a) => String(a[0]).trim(),
+    length: (a) => String(String(a[0]).length),
+    arraylength: (a) => String(parseArray(a[0]).length),
+    lower: (a) => String(a[0]).toLocaleLowerCase(),
+    upper: (a) => String(a[0]).toLocaleUpperCase(),
+    capitalize: (a) => String(a[0]).charAt(0).toUpperCase() + String(a[0]).slice(1),
+    reverse: (a) =>
+      Array.from(String(a[0] || ''))
+        .reverse()
+        .join(''),
+    unicodeencode: (a) => String(String(a[0]).charCodeAt(a[1] ? Number(a[1]) : 0)),
+    unicodedecode: (a) => String.fromCharCode(Number(a[0])),
+    'u ue unicodedecodefromhex unicodeencodefromhex': (a) => String.fromCharCode(parseInt(a[0], 16)),
+    round: (a) => String(Math.round(Number(a[0]))),
+    floor: (a) => String(Math.floor(Number(a[0]))),
+    ceil: (a) => String(Math.ceil(Number(a[0]))),
+    abs: (a) => String(Math.abs(Number(a[0]))),
+    remaind: (a) => String(Number(a[0]) % Number(a[1])),
+    pow: (a) => String(Math.pow(Number(a[0]), Number(a[1]))),
+    tonumber: (a) =>
+      Array.from(String(a[0]))
+        .filter(function (x) {
+          return !isNaN(Number(x)) || x === '.';
+        })
+        .join(''),
+    'fixnum fixnumber': (a) => Number(a[0]).toFixed(Number(a[1])),
+    fromhex: (a) => String(Number.parseInt(a[0], 16)),
+    tohex: (a) => Number.parseInt(a[0], 10).toString(16),
+    'makearray array a': (a) => makeArray(a),
+    'makedict dict d makeobject object o': function (a) {
+      var /** @type {Record<string, string>} */ obj = {};
+      a.forEach(function (entry) {
+        var eq = entry.indexOf('=');
+        if (eq >= 0) obj[entry.slice(0, eq)] = entry.slice(eq + 1);
+      });
+      return JSON.stringify(obj);
+    },
+    arrayelement: (a) => valueString(parseArray(a[0]).at(Number(a[1]))),
+    'dictelement objectelement': (a) => valueString(parseDict(a[0])[a[1]]),
+    'element ele': function (a) {
+      var val = a[0];
+      for (var i = 1; i < a.length; i++) {
+        try {
+          val = JSON.parse(val)[a[i]];
+        } catch {
+          return 'null';
+        }
+        if (!val) return 'null';
+      }
+      return valueString(val);
+    },
+    arrayshift: arrayEdit((arr) => arr.shift()),
+    arraypop: arrayEdit((arr) => arr.pop()),
+    arraypush: arrayEdit((arr, a) => arr.push(a[1])),
+    arraysplice: arrayEdit((arr, a) => arr.splice(Number(a[1]), Number(a[2]), a[3])),
+    arrayassert: arrayEdit(function (arr, a) {
+      var i = Number(a[1]);
+      if (i >= arr.length) arr[i] = a[2];
+    }),
+    'objectassert dictassert': function (a) {
+      var obj = parseDict(a[0]);
+      if (!obj[a[1]]) obj[a[1]] = a[2];
+      return JSON.stringify(obj);
+    },
+    filter: function (a) {
+      var arr = parseArray(a[0]),
+        mode = ['all', 'nonempty', 'unique'].indexOf(a[1]);
+      if (mode < 0) mode = 0;
+      return makeArray(
+        arr.filter(function (x, index) {
+          return mode === 0 ? x !== '' && index === arr.indexOf(x) : mode === 1 ? x !== '' : index === arr.indexOf(x);
+        })
+      );
+    },
+    all: (a) =>
+      flag(
+        (a.length > 1 ? a : parseArray(a[0])).every(function (x) {
+          return x === '1';
+        })
+      ),
+    any: (a) =>
+      flag(
+        (a.length > 1 ? a : parseArray(a[0])).some(function (x) {
+          return x === '1';
+        })
+      ),
+    'min max sum average': function (a, x, m) {
+      var arr = /** @type {number[]} */ (
+        (a.length > 1 ? a : parseArray(a[0])).map(function (/** @type {unknown} */ value) {
+          value = Number(value);
+          return isNaN(/** @type {number} */ (value)) ? 0 : value;
+        })
+      );
+      if (m.name === 'min') return String(Math.min.apply(Math, arr));
+      if (m.name === 'max') return String(Math.max.apply(Math, arr));
+      var total = arr.reduce(function (sum, value) {
+        return sum + value;
+      }, 0);
+      return String(m.name === 'average' ? total / arr.length : total);
+    },
+    range: function (a) {
+      var nums = parseArray(a[0]),
+        start = nums.length > 1 ? Number(nums[0]) : 0,
+        end = nums.length > 1 ? Number(nums[1]) : Number(nums[0]),
+        stride = nums.length > 2 ? Number(nums[2]) : 1,
+        arr = [];
+      if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(stride) || stride <= 0) return '[]';
+      for (var i = start; i < end; i += stride) arr.push(String(i));
+      return makeArray(arr);
+    },
+    'random pick': pickFrom,
+    randint: function (a, x) {
+      var min = Number(a[0]),
+        max = Number(a[1]),
+        rand = randomValue(x.context);
+      return isNaN(min) || isNaN(max) ? 'NaN' : String(Math.floor(rand * (max - min + 1)) + min);
+    },
+    hash: (a) => String((pickRandom(0, String(a[0])) * 10000000 + 1).toFixed(0)).padStart(7, '0'),
+    dice: function (a, x) {
+      var diceNotation = String(a[0]).split('d'),
+        diceCount = Number(diceNotation[0]),
+        diceSides = Number(diceNotation[1]),
+        diceTotal = 0;
+      if (isNaN(diceCount) || isNaN(diceSides)) return 'NaN';
+      for (var i = 0; i < diceCount; i++) diceTotal += Math.floor(randomValue(x.context) * diceSides) + 1;
+      return String(diceTotal);
+    },
+    'roll rollp rollpick': rollDice,
+    iserror: (a) => flag(String(a[0]).toLocaleLowerCase().startsWith('error:')),
+    'xor xorencrypt xorencode xore': (a) => base64Encode(xorBytes(utf8Bytes(a[0]))),
+    'xordecrypt xordecode xord': (a) => utf8Text(xorBytes(base64Decode(a[0]))),
+    'crypt crypto caesar encrypt decrypt': function (a) {
+      var shift = a[1] ? Number(a[1]) : 32768,
+        crypted = '';
+      if (isNaN(shift)) shift = 32768;
+      for (var i = 0; i < String(a[0]).length; i++) {
+        var shiftedCode = String(a[0]).charCodeAt(i) + shift;
+        if (shiftedCode > 65535) shiftedCode -= 65536;
+        crypted += String.fromCharCode(shiftedCode);
+      }
+      return crypted;
+    },
+    comment: (a, x) =>
+      x.context.displaying === true || x.context.mode === 'display'
+        ? '<div class="risu-comment">' + a[0] + '</div>'
+        : '',
+    'tex latex katex': (a) => '$$' + a[0] + '$$',
+    'ruby furigana': (a) => '<ruby>' + a[0] + '<rp> (</rp><rt>' + a[1] + '</rt><rp>) </rp></ruby>',
+    codeblock: function (a) {
+      var code = String(a[a.length - 1])
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      return a.length > 1
+        ? '<pre-hljs-placeholder lang="' + a[0] + '">' + code + '</pre-hljs-placeholder>'
+        : '<pre><code>' + code + '</code></pre>';
+    },
+    bkspc: (a, x) => eraseOutput(x, false),
+    erase: (a, x) => eraseOutput(x, true),
+    declare: function (a, x) {
+      x.state.temp['__declared_' + a[0] + '__'] = '1';
+      return '';
+    },
+    // `__` normalizes to the empty name.
+    '': (a, x, m) =>
+      m.parsed.raw.split(/::|:/)[0] === '__'
+        ? ''
+        : x.fail('UNKNOWN_MACRO', 'Unknown Risu CBS macro: ' + m.node.tag.trim(), m.node),
+    position: (a, x, m) => m.node.raw,
+  });
+
+  /** @param {unknown} text */
+  function truthy(text) {
+    return text === 'true' || text === '1';
+  }
+
+  // #when operators that combine the condition with the operand before them.
+  /** @type {Record<string, (left: string | undefined, right: string, x: RisuCBSEvaluation) => boolean>} */
+  var WHEN_BINARY = aliasTable({
+    and: (left, right) => truthy(left) && truthy(right),
+    or: (left, right) => truthy(left) || truthy(right),
+    is: (left, right) => left === right,
+    isnot: (left, right) => left !== right,
+    vis: (left, right, x) => x.getChatVar(left) === right,
+    visnot: (left, right, x) => x.getChatVar(left) !== right,
+    tis: (left, right, x) => x.getGlobalVar('toggle_' + left) === right,
+    tisnot: (left, right, x) => x.getGlobalVar('toggle_' + left) !== right,
+    '>': (left, right) => parseFloat(/** @type {string} */ (left)) > parseFloat(right),
+    '<': (left, right) => parseFloat(/** @type {string} */ (left)) < parseFloat(right),
+    '>=': (left, right) => parseFloat(/** @type {string} */ (left)) >= parseFloat(right),
+    '<=': (left, right) => parseFloat(/** @type {string} */ (left)) <= parseFloat(right),
+  });
+  // #when operators on the condition alone; an unknown operator reads the condition's truth.
+  /** @type {Record<string, (condition: string, x: RisuCBSEvaluation) => boolean>} */
+  var WHEN_UNARY = aliasTable({
+    not: (condition) => !truthy(condition),
+    var: (condition, x) => truthy(x.getChatVar(condition)),
+    toggle: (condition, x) => truthy(x.getGlobalVar('toggle_' + condition)),
+  });
+
+  // Evaluates a #when header right to left; `keep` and `legacy` set the whitespace mode.
+  /**
+   * @param {string} resolved
+   * @param {RisuCBSEvaluation} x
+   * @returns {{truthy: boolean, mode: string}}
+   */
+  function whenState(resolved, x) {
+    var /** @type {string[]} */ statement,
+      mode = 'normal';
+    if (resolved.indexOf('#when ') === 0) return { truthy: truthy(resolved.split(' ', 2)[1]), mode: mode };
+    statement = resolved.split('::').slice(1);
+    if (statement.length === 1) return { truthy: truthy(statement[0]), mode: mode };
+    while (statement.length > 1) {
+      // The loop keeps at least two entries, so both pops yield one.
+      var condition = /** @type {string} */ (statement.pop()),
+        operator = /** @type {string} */ (statement.pop());
+      if (operator === 'keep' || operator === 'legacy') {
+        mode = operator;
+        statement.push(condition);
+      } else if (WHEN_BINARY[operator]) statement.push(flag(WHEN_BINARY[operator](statement.pop(), condition, x)));
+      else statement.push(flag((WHEN_UNARY[operator] || truthy)(condition, x)));
+    }
+    return { truthy: truthy(statement[0]), mode: mode };
+  }
+
+  // The verbatim body of #pure, #puredisplay and #escape.
+  /** @param {RisuCBSBlockNode} node */
+  function rawBlock(node) {
+    if (node.kind === '#pure') return node.bodyRaw.trim();
+    if (node.kind === '#puredisplay') return node.bodyRaw.trim().replaceAll('{{', '\\{\\{').replaceAll('}}', '\\}\\}');
+    return escapeBrackets(node.tag.trim().indexOf('::keep') >= 0 ? node.bodyRaw : node.bodyRaw.trim());
+  }
+
+  // Applies #when's whitespace mode to the adopted branch's text.
+  /**
+   * @param {RisuCBSBlockNode} node
+   * @param {{truthy: boolean, mode: string}} condition
+   * @param {string} text
+   */
+  function whenText(node, condition, text) {
+    if (condition.mode === 'keep') {
+      if (node.alternate && node.alternate.length)
+        return condition.truthy ? text.replace(/\n$/, '') : text.replace(/^\n/, '');
+      return text;
+    }
+    return condition.mode === 'legacy' ? trimLegacy(text) : trimWhen(text);
+  }
+
+  /**
+   * @param {unknown} text
+   * @param {RisuCBSContext} context
+   * @returns {string}
+   */
   function evaluate(text, context) {
     context = context || {};
     var calls = context._cbsCalls || { count: 0 };
     calls.count++;
     var outputTrace = Array.isArray(context.outputTrace) && calls.count === 1 ? context.outputTrace : null,
-      traceParent = null,
+      /** @type {RisuHistoryTraceRow | null} */ traceParent = null,
       tracedNodes = outputTrace || Number.isFinite(context.historyEffectStart) ? new Set() : null,
       historyWriteAllowed = true;
+    /** @type {RisuCBSState} */
     var state = {
       temp: Object.assign(Object.create(null), context.tempVariables || {}),
       returned: false,
@@ -767,22 +1766,23 @@ function installYeyuRisuCBS(g) {
     // a record back to an offset in the text they passed in; trees re-parsed by evalEmbedded, host
     // macros or function calls have no such offsets and stay out of the trace.
     var branchTrace = Array.isArray(context.branchTrace) ? context.branchTrace : null,
-      rootBlocks = null;
-    function collectRootBlocks(nodes) {
-      var pending = nodes.slice();
-      while (pending.length) {
-        var node = pending.pop();
-        if (node.type !== 'block') continue;
-        rootBlocks.add(node);
-        for (var i = 0; i < node.body.length; i++) pending.push(node.body[i]);
-        for (var j = 0; j < node.alternate.length; j++) pending.push(node.alternate[j]);
-      }
-    }
+      /** @type {Set<RisuCBSNode> | null} */ rootBlocks = null;
+    /**
+     * @param {RisuCBSBlockNode} node
+     * @param {RisuCBSBranch} branch
+     */
     function traceBranch(node, branch) {
-      if (!branchTrace || !rootBlocks.has(node)) return;
+      if (!branchTrace || !(/** @type {Set<RisuCBSNode>} */ (rootBlocks).has(node))) return; // Set along with branchTrace.
       branchTrace.push({ start: node.start, end: node.end, kind: node.kind, branch: branch });
     }
 
+    /**
+     * Reports an error; the macro keeps its text unless the context is strict.
+     * @param {string} code
+     * @param {string} message
+     * @param {RisuCBSNode} node
+     * @returns {string}
+     */
     function fail(code, message, node) {
       var detail = { code: code, message: message, macro: (node && node.raw) || '', position: node && node.start };
       if (typeof context.onError === 'function') context.onError(detail);
@@ -790,6 +1790,7 @@ function installYeyuRisuCBS(g) {
       return (node && node.raw) || '';
     }
 
+    /** @param {unknown} name */
     function getChatVar(name) {
       var value;
       if (typeof context.getChatVar === 'function') value = context.getChatVar(String(name));
@@ -797,10 +1798,15 @@ function installYeyuRisuCBS(g) {
       else if (own(context.chatVariables, '$' + String(name))) value = context.chatVariables['$' + String(name)];
       return value === undefined || value === null ? 'null' : String(value);
     }
+    /**
+     * @param {unknown} name
+     * @param {unknown} value
+     */
     function setChatVar(name, value) {
       if (typeof context.setChatVar === 'function') context.setChatVar(String(name), String(value));
       else if (context.chatVariables) context.chatVariables['$' + String(name)] = String(value);
     }
+    /** @param {unknown} name */
     function getGlobalVar(name) {
       var value;
       if (typeof context.getGlobalVar === 'function') value = context.getGlobalVar(String(name));
@@ -808,19 +1814,20 @@ function installYeyuRisuCBS(g) {
       return value === undefined || value === null ? 'null' : String(value);
     }
 
+    /** @returns {OpenRecord[]} */
     function messages() {
       return Array.isArray(context.messages) ? context.messages : [];
     }
-    function messageData(row) {
-      return row && row.data !== undefined
-        ? String(row.data)
-        : row && row.content !== undefined
-          ? String(row.content)
-          : '';
-    }
+    /**
+     * The last message of `role` before the current one; for char, the greeting when there is none.
+     * @param {string} role
+     */
     function prior(role) {
       var rows = messages(),
-        from = Number.isInteger(context.chatIndex) && context.chatIndex >= 0 ? context.chatIndex - 1 : rows.length - 1;
+        from =
+          Number.isInteger(context.chatIndex) && /** @type {number} */ (context.chatIndex) >= 0
+            ? /** @type {number} */ (context.chatIndex) - 1
+            : rows.length - 1;
       for (var i = from; i >= 0; i--) if (rows[i] && rows[i].role === role) return messageData(rows[i]);
       if (role === 'char') {
         var chara = context.character || {},
@@ -830,13 +1837,18 @@ function installYeyuRisuCBS(g) {
       }
       return '';
     }
+    /**
+     * @param {string} role  Empty for every message.
+     * @param {boolean} prefixRole  Rows read `role: text` instead of message JSON.
+     * @param {number} depth
+     */
     function jsonHistory(role, prefixRole, depth) {
       return makeArray(
         messages()
-          .filter(function (row) {
+          .filter(function (/** @type {OpenRecord} */ row) {
             return !role || row.role === role;
           })
-          .map(function (row) {
+          .map(function (/** @type {OpenRecord} */ row) {
             if (prefixRole) return String(row.role || '') + ': ' + messageData(row);
             return JSON.stringify(Object.assign({}, row, { data: evalEmbedded(messageData(row), depth) }));
           })
@@ -845,11 +1857,21 @@ function installYeyuRisuCBS(g) {
 
     // Tags and host text such as descriptions or history rows, which upstream passes through
     // risuChatParser again.
+    /**
+     * @param {unknown} value
+     * @param {number} depth
+     * @returns {string}
+     */
     function evalEmbedded(value, depth) {
       if (!hasMacros(value)) return String(value);
       return evalNodes(parseSource(value), depth + 1);
     }
 
+    /**
+     * @param {string} tag
+     * @param {number} depth
+     * @returns {RisuCBSTag}
+     */
     function splitTag(tag, depth) {
       var resolved = evalEmbedded(tag, depth),
         colon = resolved.indexOf(':'),
@@ -859,6 +1881,12 @@ function installYeyuRisuCBS(g) {
       return { raw: resolved, name: normalizeName(parts[0]), args: parts.slice(1) };
     }
 
+    /**
+     * @param {string} name
+     * @param {string[]} args
+     * @param {RisuCBSMacroNode} node
+     * @returns {string}
+     */
     function hostValue(name, args, node) {
       if (typeof context.resolveHostMacro === 'function') {
         try {
@@ -867,16 +1895,17 @@ function installYeyuRisuCBS(g) {
             displaying: context.displaying === true || context.mode === 'display',
             mode: context.mode || '',
           });
-          if (value && typeof value.then === 'function')
+          if (value && typeof (/** @type {OpenRecord} */ (value).then) === 'function')
             return fail('ASYNC_HOST_UNSUPPORTED', 'Risu CBS host context must be synchronous: ' + name, node);
           if (value !== undefined && value !== null) return String(value);
-        } catch (_) {
+        } catch {
           return fail('HOST_CONTEXT_ERROR', 'Risu CBS host context failed: ' + name, node);
         }
       }
       return fail('HOST_CONTEXT_REQUIRED', 'Risu CBS macro requires host context: ' + name, node);
     }
 
+    /** @returns {Date} */
     function currentDate() {
       if (typeof context.onClockRead === 'function') context.onClockRead();
       var source = typeof context.now === 'function' ? context.now() : context.now;
@@ -884,6 +1913,10 @@ function installYeyuRisuCBS(g) {
       return source instanceof Date ? new Date(source.getTime()) : new Date(source);
     }
 
+    /**
+     * @param {unknown} format
+     * @param {number} timestamp  Seconds; 0 for now.
+     */
     function dateTimeFormat(format, timestamp) {
       var date = timestamp === undefined || timestamp === null || timestamp === 0 ? currentDate() : new Date(timestamp);
       var main = String(format || '');
@@ -912,73 +1945,37 @@ function installYeyuRisuCBS(g) {
         .replace(/A/g, date.getHours() >= 12 ? 'PM' : 'AM');
     }
 
-    function findAsset(map, list, name) {
-      var lower = String(name).toLocaleLowerCase(),
-        value,
-        i;
-      if (map && typeof map === 'object' && !Array.isArray(map)) {
-        value = own(map, name) ? map[name] : own(map, lower) ? map[lower] : undefined;
-        if (value !== undefined) return value;
-      }
-      if (!Array.isArray(list)) return undefined;
-      for (i = 0; i < list.length; i++) {
-        value = list[i];
-        if (Array.isArray(value) && String(value[0]).toLocaleLowerCase() === lower)
-          return { name: value[0], url: value[1], type: value[2] };
-        if (value && typeof value === 'object' && String(value.name || '').toLocaleLowerCase() === lower) return value;
-      }
-      return undefined;
-    }
-
-    function assetUrl(entry) {
-      if (entry === undefined || entry === null) return undefined;
-      if (typeof entry === 'string') return entry;
-      return entry.url !== undefined ? entry.url : entry.value !== undefined ? entry.value : entry.src;
-    }
-
-    function renderAsset(name, assetName, entry) {
+    /**
+     * @param {string} name  Normalized.
+     * @param {unknown} entry
+     * @returns {string | undefined}
+     */
+    function renderAsset(name, entry) {
       var url = assetUrl(entry),
         width =
           context.assetWidth === undefined || Number(context.assetWidth) === -1
             ? ''
             : 'max-width:' + context.assetWidth + 'rem;',
-        mime = String((entry && (entry.mime || entry.mimeType || entry.type)) || '');
-      if (url === undefined || url === null) return undefined;
-      url = String(url);
-      if (name === 'raw' || name === 'path' || name === 'source') return url;
-      if (name === 'emotion' || name === 'img')
-        return '<img src="' + url + '" alt="' + url + '" style="' + width + ' "/>';
-      if (name === 'image')
-        return '<div class="risu-inlay-image"><img src="' + url + '" alt="' + url + '" style="' + width + '"/></div>\n';
-      if (name === 'video')
-        return '<video controls autoplay loop><source src="' + url + '" type="video/mp4"></video>\n';
-      if (name === 'videoimg')
-        return '<video autoplay muted loop><source src="' + url + '" type="video/mp4"></video>\n';
-      if (name === 'audio')
-        return '<audio controls autoplay loop><source src="' + url + '" type="audio/mpeg"></audio>\n';
-      if (name === 'bgm') return '<div risu-ctrl="bgm___auto___' + url + '" style="display:none;"></div>\n';
-      if (name === 'bg')
-        return context.mode === 'back'
-          ? '<div style="width:100%;height:100%;background: linear-gradient(rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0.8)),url(' +
-              url +
-              '); background-size: cover;"></div>'
-          : '';
-      if (name === 'asset') {
-        if (/video|mp4|webm|avi|m4p|m4v/i.test(mime))
-          return '<video autoplay muted loop><source src="' + url + '" type="video/mp4"></video>\n';
-        return '<img src="' + url + '" alt="' + url + '" style="' + width + ' "/>\n';
-      }
-      if (name === 'inlay' || name === 'inlayed' || name === 'inlayeddata') {
-        var media = /audio/i.test(mime)
-          ? '<audio controls><source src="' + url + '" type="audio/mpeg"></audio>'
-          : /video/i.test(mime)
-            ? '<video controls><source src="' + url + '" type="video/mp4"></video>'
-            : '<img src="' + url + '"/>';
-        return name === 'inlay' ? media : '<div class="risu-inlay-image">' + media + '</div>\n\n';
-      }
-      return undefined;
+        // Primitives read as undefined fields.
+        // prettier-ignore
+        mime = String(
+          (entry &&
+            (/** @type {OpenRecord} */ (entry).mime ||
+              /** @type {OpenRecord} */ (entry).mimeType ||
+              /** @type {OpenRecord} */ (entry).type)) ||
+            ''
+        );
+      if (url === undefined || url === null || !ASSET_HTML[name]) return undefined;
+      return ASSET_HTML[name](String(url), width, mime, context, name);
     }
 
+    /**
+     * An asset macro: what the host resolves, else the asset from the context in display mode, else the tag.
+     * @param {RisuCBSMacroNode} node
+     * @param {string} name  The DEFERRED spelling.
+     * @param {RisuCBSTag} split
+     * @returns {string}
+     */
     function deferred(node, name, split) {
       var normalized = normalizeName(name),
         assetName = split.args[0] || '',
@@ -987,13 +1984,13 @@ function installYeyuRisuCBS(g) {
         try {
           var resolved = context.resolveAsset(name === 'raw' ? 'path' : name, assetName, split.args.slice(1));
           if (resolved !== undefined && resolved !== null) {
-            if (resolved && typeof resolved.then === 'function')
+            if (resolved && typeof (/** @type {OpenRecord} */ (resolved).then) === 'function')
               return fail('ASYNC_ASSET_UNSUPPORTED', 'Risu CBS asset context must be synchronous: ' + name, node);
             if (typeof resolved !== 'object') return String(resolved);
-            var rendered = renderAsset(normalized, assetName, resolved);
+            var rendered = renderAsset(normalized, resolved);
             if (rendered !== undefined) return rendered;
           }
-        } catch (_) {
+        } catch {
           return fail('ASSET_CONTEXT_ERROR', 'Risu CBS asset context failed: ' + name, node);
         }
       }
@@ -1007,22 +2004,51 @@ function installYeyuRisuCBS(g) {
       if (normalized === 'emotion') entry = findAsset(context.emotionMap, context.emotions, assetName);
       else if (normalized === 'source') entry = findAsset(context.sourceMap, [], assetName);
       else entry = findAsset(context.assetMap, context.assets, assetName);
-      resolved = renderAsset(normalized, assetName, entry);
-      if (resolved !== undefined) return resolved;
+      resolved = renderAsset(normalized, entry);
+      if (resolved !== undefined) return /** @type {string} */ (resolved);
       return '';
     }
 
+    /**
+     * {{call::name::args}}: the {{#func}} body with {{arg::i}} filled in, evaluated with this one's functions.
+     * @param {RisuCBSMacroNode} node
+     * @param {string} raw
+     */
+    function callFunction(node, raw) {
+      var callArgs = raw.split('::').slice(1),
+        definition = state.functions[callArgs[0]];
+      if (!definition) return node.raw;
+      if (calls.count > 20) return 'ERROR: Call stack limit reached';
+      var functionText = definition.data;
+      for (var argumentIndex = 0; argumentIndex < callArgs.length; argumentIndex++)
+        functionText = functionText.replaceAll('{{arg::' + argumentIndex + '}}', callArgs[argumentIndex]);
+      return evaluate(
+        functionText,
+        Object.assign({}, context, {
+          _cbsFunctions: state.functions,
+          _cbsCalls: calls,
+          tempVariables: undefined,
+          historyEffectStart: undefined,
+          rmVar: context.rmVar || !historyWriteAllowed,
+        })
+      );
+    }
+
+    /**
+     * @param {RisuCBSMacroNode} node
+     * @param {number} depth
+     * @returns {string}
+     */
     function inline(node, depth) {
       if (node.tag.indexOf('? ') === 0) {
         try {
           return String(safeMath(evalEmbedded(node.tag.slice(2), depth), getChatVar, getGlobalVar));
-        } catch (_) {
+        } catch {
           return '0';
         }
       }
       var parsed = splitTag(node.tag, depth),
-        name = parsed.name,
-        a = parsed.args;
+        name = parsed.name;
       // // is doc_only in the fixed upstream registry. The parser preserves
       // its text (after nested CBS evaluation); it is not a closing tag.
       if (parsed.raw.trimStart().indexOf('//') === 0) return '{{' + parsed.raw + '}}';
@@ -1030,972 +2056,237 @@ function installYeyuRisuCBS(g) {
       // opens #each, so this spelling remains literal after nested evaluation.
       if (parsed.raw === ':each' || parsed.raw.startsWith(':each::') || parsed.raw.startsWith(':each '))
         return '{{' + parsed.raw + '}}';
-      if (parsed.raw.indexOf('call::') === 0) {
-        var callArgs = parsed.raw.split('::').slice(1),
-          functionName = callArgs[0],
-          definition = state.functions[functionName];
-        if (!definition) return node.raw;
-        if (calls.count > 20) return 'ERROR: Call stack limit reached';
-        var functionText = definition.data;
-        for (var argumentIndex = 0; argumentIndex < callArgs.length; argumentIndex++)
-          functionText = functionText.replaceAll('{{arg::' + argumentIndex + '}}', callArgs[argumentIndex]);
-        return evaluate(
-          functionText,
-          Object.assign({}, context, {
-            _cbsFunctions: state.functions,
-            _cbsCalls: calls,
-            tempVariables: undefined,
-            historyEffectStart: undefined,
-            rmVar: context.rmVar || !historyWriteAllowed,
-          })
-        );
-      }
+      if (parsed.raw.indexOf('call::') === 0) return callFunction(node, parsed.raw);
       var deferredName = named(DEFERRED, name);
       if (INLAY_NAMES.includes(deferredName) && !INLAY_TAG.test(parsed.raw)) return '{{' + parsed.raw + '}}';
       if (deferredName) return deferred(node, deferredName, parsed);
       if (named(UNSUPPORTED, name) || named(UNSUPPORTED_PARSER, name) || node.tag.trim().indexOf('call::') === 0)
         return fail('UNSUPPORTED_MACRO', 'Unsupported Risu CBS macro: ' + node.tag.trim(), node);
-      var chara = context.character || {},
-        rows = messages(),
-        nums,
-        arr,
-        obj,
-        val,
-        i;
-      switch (name) {
-        case 'char':
-        case 'bot':
-          return String(context.characterName || chara.nickname || chara.name || '');
-        case 'user':
-          return String(context.userName || '');
-        case 'triggerid':
-          return context.triggerId === undefined || context.triggerId === null ? 'null' : String(context.triggerId);
-        case 'messagetime':
-        case 'messagedate':
-          if (context.tokenizeAccurate) return '00:00:00';
-          if (!Number.isInteger(context.chatIndex) || context.chatIndex < 0) return '[Cannot get time]';
-          val = rows[context.chatIndex];
-          if (!val || !val.time) return '[Cannot get time, message was sent in older version]';
-          return name === 'messagetime'
-            ? new Date(val.time).toLocaleTimeString()
-            : new Date(val.time).toLocaleDateString();
-        case 'messageunixtimearray':
-          return makeArray(
-            rows.map(function (message) {
-              return String((message && message.time) || 0);
-            })
-          );
-        case 'unixtime':
-          return (currentDate().getTime() / 1000).toFixed(0);
-        case 'time':
-        case 'date':
-        case 'datetimeformat':
-          if (!a.length) {
-            val = currentDate();
-            return name === 'time'
-              ? val.getHours() + ':' + val.getMinutes() + ':' + val.getSeconds()
-              : val.getFullYear() + '-' + (val.getMonth() + 1) + '-' + val.getDate();
-          }
-          val = a[1] ? Number(a[1]) / 1000 : 0;
-          if (isNaN(val)) val = 0;
-          return dateTimeFormat(a[0], val);
-        case 'isotime':
-          val = currentDate();
-          return val.getUTCHours() + ':' + val.getUTCMinutes() + ':' + val.getUTCSeconds();
-        case 'isodate':
-          val = currentDate();
-          return val.getUTCFullYear() + '-' + (val.getUTCMonth() + 1) + '-' + val.getUTCDate();
-        case 'messageidleduration':
-          if (context.tokenizeAccurate) return '00:00:00';
-          if (!Number.isInteger(context.chatIndex) || context.chatIndex < 0) return '[Cannot get time]';
-          var latestUser,
-            previousUser,
-            messagePointer = context.chatIndex;
-          while (messagePointer >= 0) {
-            if (rows[messagePointer] && rows[messagePointer].role === 'user') {
-              if (!latestUser) latestUser = rows[messagePointer];
-              else {
-                previousUser = rows[messagePointer];
-                break;
-              }
-            }
-            messagePointer--;
-          }
-          if (!latestUser) return '[No user message found]';
-          if (!previousUser) return '[No previous user message found]';
-          if (!latestUser.time) return '[Cannot get time, message was sent in older version]';
-          if (!previousUser.time) return '[Cannot get time, previous message was sent in older version]';
-          return durationText(latestUser.time - previousUser.time);
-        case 'idleduration':
-          if (context.tokenizeAccurate) return '00:00:00';
-          if (!rows.length) return '00:00:00';
-          val = rows[rows.length - 1];
-          if (!val.time) return '[Cannot get time, message was sent in older version]';
-          return durationText(currentDate().getTime() - val.time);
-        case 'personality':
-        case 'charpersona':
-          return evalEmbedded(String(chara.personality || ''), depth);
-        case 'description':
-        case 'chardesc':
-          return evalEmbedded(String(chara.description || chara.desc || ''), depth);
-        case 'scenario':
-          return evalEmbedded(String(chara.scenario || ''), depth);
-        case 'exampledialogue':
-        case 'examplemessage':
-          return evalEmbedded(String(chara.exampleDialogue || chara.exampleMessage || chara.mes_example || ''), depth);
-        case 'persona':
-        case 'userpersona':
-          return evalEmbedded(String(context.persona || ''), depth);
-        case 'mainprompt':
-        case 'systemprompt':
-          return evalEmbedded(String(context.mainPrompt || ''), depth);
-        case 'jb':
-        case 'jailbreak':
-          return evalEmbedded(String(context.jailbreak || ''), depth);
-        case 'globalnote':
-        case 'systemnote':
-        case 'ujb':
-          return evalEmbedded(String(context.globalNote || ''), depth);
-        case 'authornote':
-          return evalEmbedded(String(context.authorNote || ''), depth);
-        case 'model':
-          return context.model === undefined ? hostValue(name, a, node) : String(context.model);
-        case 'axmodel':
-          return context.auxModel === undefined ? hostValue(name, a, node) : String(context.auxModel);
-        case 'jbtoggled':
-          return context.jailbreakEnabled === undefined
-            ? hostValue(name, a, node)
-            : context.jailbreakEnabled
-              ? '1'
-              : '0';
-        case 'maxcontext':
-          return context.maxContext === undefined ? hostValue(name, a, node) : String(context.maxContext);
-        case 'chatindex':
-          return String(context.chatIndex === undefined ? -1 : context.chatIndex);
-        case 'firstmsgindex':
-        case 'firstmessageindex':
-          return String(context.firstMessageIndex === undefined ? -1 : context.firstMessageIndex);
-        case 'blank':
-        case 'none':
-        case 'hiddenkey':
-          return '';
-        case 'br':
-        case 'newline':
-          return '\n';
-        case 'cbr':
-        case 'cnl':
-        case 'cnewline':
-          if (a.length) return parsed.raw.repeat(Number(a[0]) < 1 ? 1 : Number(a[0]));
-          return '\\n';
-        case 'decbo':
-        case 'displayescapedcurlybracketopen':
-          return escaped('{');
-        case 'decbc':
-        case 'displayescapedcurlybracketclose':
-          return escaped('}');
-        case 'bo':
-        case 'ddecbo':
-        case 'doubledisplayescapedcurlybracketopen':
-          return escaped('{').repeat(2);
-        case 'bc':
-        case 'ddecbc':
-        case 'doubledisplayescapedcurlybracketclose':
-          return escaped('}').repeat(2);
-        case 'displayescapedbracketopen':
-        case 'debo':
-          return escaped('(');
-        case 'displayescapedbracketclose':
-        case 'debc':
-          return escaped(')');
-        case 'displayescapedanglebracketopen':
-        case 'deabo':
-          return escaped('&lt;');
-        case 'displayescapedanglebracketclose':
-        case 'deabc':
-          return escaped('&gt;');
-        case 'displayescapedcolon':
-        case 'dec':
-          return escaped(':');
-        case 'displayescapedsemicolon':
-          return escaped(';');
-        case 'role':
-          return String(
-            context.role || (context.firstMessage ? 'char' : (rows[context.chatIndex] || {}).role) || 'null'
-          );
-        case 'isfirstmsg':
-        case 'isfirstmessage':
-          return context.firstMessage ? '1' : '0';
-        case 'previouscharchat':
-        case 'lastcharmessage':
-          return prior('char');
-        case 'previoususerchat':
-        case 'lastusermessage':
-          return prior('user');
-        case 'lastmessage':
-          return rows.length ? messageData(rows[rows.length - 1]) : '';
-        case 'lastmessageid':
-        case 'lastmessageindex':
-          return rows.length ? String(rows.length - 1) : '';
-        case 'previouschatlog':
-          return rows[Number(a[0])] ? messageData(rows[Number(a[0])]) : 'Out of range';
-        case 'history':
-        case 'messages':
-          return jsonHistory('', a.indexOf('role') >= 0, depth);
-        case 'userhistory':
-        case 'usermessages':
-          return jsonHistory('user', false, depth);
-        case 'charhistory':
-        case 'charmessages':
-          return jsonHistory('char', false, depth);
-        case 'emotionlist':
-          return makeArray(
-            (context.emotions || []).map(function (x) {
-              return Array.isArray(x) ? x[0] : x && x.name !== undefined ? x.name : x;
-            })
-          );
-        case 'assetlist':
-          return makeArray(
-            (context.assets || []).map(function (x) {
-              return Array.isArray(x) ? x[0] : x && x.name !== undefined ? x.name : x;
-            })
-          );
-        case 'chardisplayasset':
-          if (!Array.isArray(context.characterDisplayAssets)) return hostValue(name, a, node);
-          return makeArray(
-            context.characterDisplayAssets.map(function (x) {
-              return Array.isArray(x) ? x[0] : x && x.name !== undefined ? x.name : x;
-            })
-          );
-        case 'lorebook':
-        case 'worldinfo':
-          var lorebooks = typeof context.getLorebooks === 'function' ? context.getLorebooks() : context.lorebooks;
-          if (!Array.isArray(lorebooks)) return hostValue('lorebook', a, node);
-          return makeArray(
-            lorebooks.map(function (entry) {
-              return JSON.stringify(entry);
-            })
-          );
-        case 'moduleenabled':
-          if (!Array.isArray(context.modules)) return hostValue(name, a, node);
-          return context.modules.some(function (module) {
-            return module && module.namespace === a[0];
-          })
-            ? '1'
-            : '0';
-        case 'moduleassetlist':
-          if (!Array.isArray(context.modules)) return hostValue(name, a, node);
-          val = context.modules.find(function (module) {
-            return module && module.namespace === a[0];
-          });
-          if (!val) return '';
-          return makeArray(
-            (val.assets || []).map(function (asset) {
-              return Array.isArray(asset) ? asset[0] : asset && asset.name !== undefined ? asset.name : asset;
-            })
-          );
-        case 'prefillsupported':
-        case 'prefill':
-          if (context.prefillSupported !== undefined) return context.prefillSupported ? '1' : '0';
-          if (context.model !== undefined) return String(context.model).startsWith('claude') ? '1' : '0';
-          return hostValue('prefillsupported', a, node);
-        case 'screenwidth':
-          return context.screenWidth === undefined ? hostValue(name, a, node) : String(context.screenWidth);
-        case 'screenheight':
-          return context.screenHeight === undefined ? hostValue(name, a, node) : String(context.screenHeight);
-        case 'metadata':
-          var metadataKey = String(a[0] || '').toLocaleLowerCase(),
-            metadata = context.metadata || {};
-          if (own(metadata, metadataKey)) return String(metadata[metadataKey]);
-          if (metadataKey === 'imateapot') return '🫖';
-          if (metadataKey === 'maxcontext' && context.maxContext !== undefined) return String(context.maxContext);
-          if (metadataKey === 'version' && context.risuCompatibilityVersion !== undefined)
-            return String(context.risuCompatibilityVersion);
-          if (
-            ['majorversion', 'majorver', 'major'].indexOf(metadataKey) >= 0 &&
-            context.risuCompatibilityVersion !== undefined
-          )
-            return String(context.risuCompatibilityVersion).split('.')[0];
-          if (['language', 'locale', 'lang'].indexOf(metadataKey) >= 0 && context.language !== undefined)
-            return String(context.language);
-          if (
-            ['browserlanguage', 'browserlocale', 'browserlang'].indexOf(metadataKey) >= 0 &&
-            context.browserLanguage !== undefined
-          )
-            return String(context.browserLanguage);
-          if (
-            [
-              'mobile',
-              'local',
-              'node',
-              'modelshortname',
-              'modelname',
-              'modelinternalid',
-              'modelformat',
-              'modelprovider',
-              'modeltokenizer',
-              'risutype',
-            ].indexOf(metadataKey) >= 0
-          )
-            return hostValue(name, a, node);
-          return 'Error: ' + a[0] + ' is not a valid metadata key.';
-        case 'button':
-          return '<button class="button-default" risu-trigger="' + a[1] + '">' + a[0] + '</button>';
-        case 'risu':
-          if (context.risuLogoUrl !== undefined)
-            return (
-              '<img src="' +
-              String(context.risuLogoUrl) +
-              '" style="height:' +
-              (a[0] || '45') +
-              'px;width:' +
-              (a[0] || '45') +
-              'px" />'
-            );
-          return hostValue(name, a, node);
-        case 'file':
-          if (context.displaying === true || context.mode === 'display')
-            return '<br><div class="risu-file">' + a[0] + '</div><br>';
-          return utf8Text(base64Decode(a[1]));
-        case 'tempvar':
-        case 'gettempvar':
-          return own(state.temp, a[0]) ? String(state.temp[a[0]]) : '';
-        case 'settempvar':
-          state.temp[a[0]] = a[1];
-          return '';
-        case 'return':
-          state.returned = true;
-          state.returnValue = a[0] === undefined ? 'null' : a[0];
-          return '';
-        case 'getvar':
-          return getChatVar(a[0]);
-        case 'getglobalvar':
-          return getGlobalVar(a[0]);
-        case 'setvar':
-        case 'addvar':
-        case 'setdefaultvar':
-          if (context.rmVar || !historyWriteAllowed) return '';
-          if (!context.runVar)
-            return fail('WRITE_DISABLED', 'Risu CBS variable write requires context.runVar: ' + name, node);
-          if (name === 'setvar') setChatVar(a[0], a[1]);
-          else if (name === 'addvar') setChatVar(a[0], String(Number(getChatVar(a[0])) + Number(a[1])));
-          else {
-            val = getChatVar(a[0]);
-            if (!val || val === 'null') setChatVar(a[0], a[1]);
-          }
-          return '';
-        case 'calc':
-          try {
-            return String(safeMath(a[0], getChatVar, getGlobalVar));
-          } catch (_) {
-            return '0';
-          }
-        case 'equal':
-          return a[0] === a[1] ? '1' : '0';
-        case 'notequal':
-          return a[0] !== a[1] ? '1' : '0';
-        case 'greater':
-          return Number(a[0]) > Number(a[1]) ? '1' : '0';
-        case 'less':
-          return Number(a[0]) < Number(a[1]) ? '1' : '0';
-        case 'greaterequal':
-          return Number(a[0]) >= Number(a[1]) ? '1' : '0';
-        case 'lessequal':
-          return Number(a[0]) <= Number(a[1]) ? '1' : '0';
-        case 'and':
-          return a[0] === '1' && a[1] === '1' ? '1' : '0';
-        case 'or':
-          return a[0] === '1' || a[1] === '1' ? '1' : '0';
-        case 'not':
-          return a[0] === '1' ? '0' : '1';
-        case 'startswith':
-          return String(a[0]).startsWith(a[1]) ? '1' : '0';
-        case 'endswith':
-          return String(a[0]).endsWith(a[1]) ? '1' : '0';
-        case 'contains':
-          return String(a[0]).includes(a[1]) ? '1' : '0';
-        case 'replace':
-          return String(a[0]).split(String(a[1])).join(a[2]);
-        case 'split':
-          return makeArray(String(a[0]).split(a[1]));
-        case 'join':
-          return parseArray(a[0]).join(a[1]);
-        case 'spread':
-          return parseArray(a[0]).join('::');
-        case 'trim':
-          return String(a[0]).trim();
-        case 'length':
-          return String(String(a[0]).length);
-        case 'arraylength':
-          return String(parseArray(a[0]).length);
-        case 'lower':
-          return String(a[0]).toLocaleLowerCase();
-        case 'upper':
-          return String(a[0]).toLocaleUpperCase();
-        case 'capitalize':
-          return String(a[0]).charAt(0).toUpperCase() + String(a[0]).slice(1);
-        case 'reverse':
-          return Array.from(String(a[0] || ''))
-            .reverse()
-            .join('');
-        case 'unicodeencode':
-          return String(String(a[0]).charCodeAt(a[1] ? Number(a[1]) : 0));
-        case 'unicodedecode':
-          return String.fromCharCode(Number(a[0]));
-        case 'u':
-        case 'ue':
-        case 'unicodedecodefromhex':
-        case 'unicodeencodefromhex':
-          return String.fromCharCode(parseInt(a[0], 16));
-        case 'round':
-          return String(Math.round(Number(a[0])));
-        case 'floor':
-          return String(Math.floor(Number(a[0])));
-        case 'ceil':
-          return String(Math.ceil(Number(a[0])));
-        case 'abs':
-          return String(Math.abs(Number(a[0])));
-        case 'remaind':
-          return String(Number(a[0]) % Number(a[1]));
-        case 'pow':
-          return String(Math.pow(Number(a[0]), Number(a[1])));
-        case 'tonumber':
-          return Array.from(String(a[0]))
-            .filter(function (x) {
-              return !isNaN(Number(x)) || x === '.';
-            })
-            .join('');
-        case 'fixnum':
-        case 'fixnumber':
-          return Number(a[0]).toFixed(Number(a[1]));
-        case 'fromhex':
-          return String(Number.parseInt(a[0], 16));
-        case 'tohex':
-          return Number.parseInt(a[0], 10).toString(16);
-        case 'makearray':
-        case 'array':
-        case 'a':
-          return makeArray(a);
-        case 'makedict':
-        case 'dict':
-        case 'd':
-        case 'makeobject':
-        case 'object':
-        case 'o':
-          obj = {};
-          a.forEach(function (entry) {
-            var eq = entry.indexOf('=');
-            if (eq >= 0) obj[entry.slice(0, eq)] = entry.slice(eq + 1);
-          });
-          return JSON.stringify(obj);
-        case 'arrayelement':
-          val = parseArray(a[0]).at(Number(a[1]));
-          return valueString(val);
-        case 'dictelement':
-        case 'objectelement':
-          return valueString(parseDict(a[0])[a[1]]);
-        case 'element':
-        case 'ele':
-          val = a[0];
-          for (i = 1; i < a.length; i++) {
-            try {
-              val = JSON.parse(val)[a[i]];
-            } catch (_) {
-              return 'null';
-            }
-            if (!val) return 'null';
-          }
-          return valueString(val);
-        case 'arrayshift':
-          arr = parseArray(a[0]);
-          arr.shift();
-          return makeArray(arr);
-        case 'arraypop':
-          arr = parseArray(a[0]);
-          arr.pop();
-          return makeArray(arr);
-        case 'arraypush':
-          arr = parseArray(a[0]);
-          arr.push(a[1]);
-          return makeArray(arr);
-        case 'arraysplice':
-          arr = parseArray(a[0]);
-          arr.splice(Number(a[1]), Number(a[2]), a[3]);
-          return makeArray(arr);
-        case 'arrayassert':
-          arr = parseArray(a[0]);
-          i = Number(a[1]);
-          if (i >= arr.length) arr[i] = a[2];
-          return makeArray(arr);
-        case 'objectassert':
-        case 'dictassert':
-          obj = parseDict(a[0]);
-          if (!obj[a[1]]) obj[a[1]] = a[2];
-          return JSON.stringify(obj);
-        case 'filter':
-          arr = parseArray(a[0]);
-          val = ['all', 'nonempty', 'unique'].indexOf(a[1]);
-          if (val < 0) val = 0;
-          return makeArray(
-            arr.filter(function (x, index) {
-              return val === 0 ? x !== '' && index === arr.indexOf(x) : val === 1 ? x !== '' : index === arr.indexOf(x);
-            })
-          );
-        case 'all':
-          arr = a.length > 1 ? a : parseArray(a[0]);
-          return arr.every(function (x) {
-            return x === '1';
-          })
-            ? '1'
-            : '0';
-        case 'any':
-          arr = a.length > 1 ? a : parseArray(a[0]);
-          return arr.some(function (x) {
-            return x === '1';
-          })
-            ? '1'
-            : '0';
-        case 'min':
-        case 'max':
-        case 'sum':
-        case 'average':
-          arr = (a.length > 1 ? a : parseArray(a[0])).map(function (x) {
-            x = Number(x);
-            return isNaN(x) ? 0 : x;
-          });
-          if (name === 'min') return String(Math.min.apply(Math, arr));
-          if (name === 'max') return String(Math.max.apply(Math, arr));
-          val = arr.reduce(function (x, y) {
-            return x + y;
-          }, 0);
-          return String(name === 'average' ? val / arr.length : val);
-        case 'range':
-          nums = parseArray(a[0]);
-          var start = nums.length > 1 ? Number(nums[0]) : 0,
-            end = nums.length > 1 ? Number(nums[1]) : Number(nums[0]),
-            stride = nums.length > 2 ? Number(nums[2]) : 1;
-          if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(stride) || stride <= 0) return '[]';
-          arr = [];
-          for (i = start; i < end; i += stride) arr.push(String(i));
-          return makeArray(arr);
-        case 'random':
-        case 'pick':
-          var random =
-            name === 'pick'
-              ? pickRandom(
-                  context.messageCount === undefined ? rows.length : context.messageCount,
-                  String(context.characterId || '') + String(context.chatId || '')
-                )
-              : typeof context.random === 'function'
-                ? Number(context.random())
-                : Math.random();
-          if (!a.length) return String(random);
-          arr =
-            a.length > 1
-              ? a
-              : a[0].startsWith('[') && a[0].endsWith(']')
-                ? parseArray(a[0])
-                : a[0].replace(/\\,/g, '§X').split(/:|,/);
-          val = arr[context.tokenizeAccurate ? 0 : Math.floor(random * arr.length)];
-          return typeof val === 'string' ? val.replace(/§X/g, ',') : JSON.stringify(val) || '';
-        case 'randint':
-          var min = Number(a[0]),
-            max = Number(a[1]),
-            rand = typeof context.random === 'function' ? Number(context.random()) : Math.random();
-          return isNaN(min) || isNaN(max) ? 'NaN' : String(Math.floor(rand * (max - min + 1)) + min);
-        case 'hash':
-          return String((pickRandom(0, String(a[0])) * 10000000 + 1).toFixed(0)).padStart(7, '0');
-        case 'dice':
-          var diceNotation = String(a[0]).split('d'),
-            diceCount = Number(diceNotation[0]),
-            diceSides = Number(diceNotation[1]),
-            diceTotal = 0;
-          if (isNaN(diceCount) || isNaN(diceSides)) return 'NaN';
-          for (i = 0; i < diceCount; i++)
-            diceTotal +=
-              Math.floor(
-                (typeof context.random === 'function' ? Number(context.random()) : Math.random()) * diceSides
-              ) + 1;
-          return String(diceTotal);
-        case 'roll':
-        case 'rollp':
-        case 'rollpick':
-          if (!a.length) return '1';
-          diceNotation = String(a[0]).split('d');
-          diceCount = 1;
-          diceSides = 6;
-          if (diceNotation.length === 2) {
-            diceCount = Number(diceNotation[0] || 1);
-            diceSides = Number(diceNotation[1] || 6);
-          } else if (diceNotation.length === 1) diceSides = Number(diceNotation[0]);
-          if (isNaN(diceCount) || isNaN(diceSides) || diceCount < 1 || diceSides < 1) return 'NaN';
-          diceTotal = 0;
-          for (i = 0; i < diceCount; i++) {
-            rand =
-              name === 'rollp' || name === 'rollpick'
-                ? pickRandom(
-                    (context.messageCount === undefined ? rows.length : context.messageCount) + i * 15,
-                    String(context.characterId || '') + String(context.chatId || '')
-                  )
-                : typeof context.random === 'function'
-                  ? Number(context.random())
-                  : Math.random();
-            diceTotal += Math.floor(rand * diceSides) + 1;
-          }
-          return String(diceTotal);
-        case 'iserror':
-          return String(a[0]).toLocaleLowerCase().startsWith('error:') ? '1' : '0';
-        case 'xor':
-        case 'xorencrypt':
-        case 'xorencode':
-        case 'xore':
-          var xorBytes = utf8Bytes(a[0]);
-          for (i = 0; i < xorBytes.length; i++) xorBytes[i] ^= 255;
-          return base64Encode(xorBytes);
-        case 'xordecrypt':
-        case 'xordecode':
-        case 'xord':
-          xorBytes = base64Decode(a[0]);
-          for (i = 0; i < xorBytes.length; i++) xorBytes[i] ^= 255;
-          return utf8Text(xorBytes);
-        case 'crypt':
-        case 'crypto':
-        case 'caesar':
-        case 'encrypt':
-        case 'decrypt':
-          var shift = a[1] ? Number(a[1]) : 32768,
-            crypted = '';
-          if (isNaN(shift)) shift = 32768;
-          for (i = 0; i < String(a[0]).length; i++) {
-            var shiftedCode = String(a[0]).charCodeAt(i) + shift;
-            if (shiftedCode > 65535) shiftedCode -= 65536;
-            crypted += String.fromCharCode(shiftedCode);
-          }
-          return crypted;
-        case 'comment':
-          return context.displaying === true || context.mode === 'display'
-            ? '<div class="risu-comment">' + a[0] + '</div>'
-            : '';
-        case 'tex':
-        case 'latex':
-        case 'katex':
-          return '$$' + a[0] + '$$';
-        case 'ruby':
-        case 'furigana':
-          return '<ruby>' + a[0] + '<rp> (</rp><rt>' + a[1] + '</rt><rp>) </rp></ruby>';
-        case 'codeblock':
-          val = String(a[a.length - 1])
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;');
-          return a.length > 1
-            ? '<pre-hljs-placeholder lang="' + a[0] + '">' + val + '</pre-hljs-placeholder>'
-            : '<pre><code>' + val + '</code></pre>';
-        case 'bkspc':
-          var frame = state.outputFrames[state.outputFrames.length - 1];
-          if (!frame || !frame.output) return '';
-          val = frame.output.trimEnd();
-          i = val.length - 1;
-          for (; i >= 0; i--) {
-            if (i === 0 || val.charAt(i) === ' ' || val.charAt(i) === '\n' || val.charAt(i) === '\t') break;
-          }
-          if (i === -1) i = 0;
-          frame.output = val.substring(0, i).trimEnd();
-          return '';
-        case 'erase':
-          frame = state.outputFrames[state.outputFrames.length - 1];
-          if (!frame || !frame.output) return '';
-          val = frame.output.trimEnd();
-          i = val.length - 1;
-          var sentenceEndFound = false;
-          for (; i >= 0; i--) {
-            if (val.charAt(i) === '.' || val.charAt(i) === '!' || val.charAt(i) === '?' || val.charAt(i) === '\n') {
-              sentenceEndFound = true;
-              break;
-            }
-            if (i === 0) break;
-          }
-          if (i === -1) i = 0;
-          else if (sentenceEndFound) i++;
-          frame.output = val.substring(0, i).trimEnd();
-          return '';
-        case 'declare':
-          state.temp['__declared_' + a[0] + '__'] = '1';
-          return '';
-        case '':
-          if (parsed.raw.split(/::|:/)[0] === '__') return '';
-          return fail('UNKNOWN_MACRO', 'Unknown Risu CBS macro: ' + node.tag.trim(), node);
-        case 'position':
-          return node.raw;
-        case ';':
-        case ':':
-        case '(':
-        case ')':
-          return escaped(name);
-        case '<':
-          return escaped('&lt;');
-        case '>':
-          return escaped('&gt;');
-        default:
-          return fail('UNKNOWN_MACRO', 'Unknown Risu CBS macro: ' + node.tag.trim(), node);
-      }
+      var call = {
+        name: name,
+        parsed: parsed,
+        node: node,
+        depth: depth,
+        chara: context.character || {},
+        rows: messages(),
+      };
+      if (!MACROS[name]) return fail('UNKNOWN_MACRO', 'Unknown Risu CBS macro: ' + node.tag.trim(), node);
+      return MACROS[name](parsed.args, x, call);
     }
 
-    function whenState(tag, depth, node) {
-      var resolved = evalEmbedded(tag, depth),
-        statement,
-        mode = 'normal';
-      if (resolved.indexOf('#when ') === 0)
-        return { truthy: ['true', '1'].indexOf(resolved.split(' ', 2)[1]) >= 0, mode: mode };
-      statement = resolved.split('::').slice(1);
-      if (statement.length === 1) return { truthy: statement[0] === 'true' || statement[0] === '1', mode: mode };
-      function truthy(x) {
-        return x === 'true' || x === '1';
-      }
-      while (statement.length > 1) {
-        var condition = statement.pop(),
-          operator = statement.pop(),
-          left;
-        switch (operator) {
-          case 'not':
-            statement.push(truthy(condition) ? '0' : '1');
-            break;
-          case 'keep':
-            mode = 'keep';
-            statement.push(condition);
-            break;
-          case 'legacy':
-            mode = 'legacy';
-            statement.push(condition);
-            break;
-          case 'and':
-            left = statement.pop();
-            statement.push(truthy(left) && truthy(condition) ? '1' : '0');
-            break;
-          case 'or':
-            left = statement.pop();
-            statement.push(truthy(left) || truthy(condition) ? '1' : '0');
-            break;
-          case 'is':
-            left = statement.pop();
-            statement.push(left === condition ? '1' : '0');
-            break;
-          case 'isnot':
-            left = statement.pop();
-            statement.push(left !== condition ? '1' : '0');
-            break;
-          case 'var':
-            statement.push(truthy(getChatVar(condition)) ? '1' : '0');
-            break;
-          case 'toggle':
-            statement.push(truthy(getGlobalVar('toggle_' + condition)) ? '1' : '0');
-            break;
-          case 'vis':
-            left = statement.pop();
-            statement.push(getChatVar(left) === condition ? '1' : '0');
-            break;
-          case 'visnot':
-            left = statement.pop();
-            statement.push(getChatVar(left) !== condition ? '1' : '0');
-            break;
-          case 'tis':
-            left = statement.pop();
-            statement.push(getGlobalVar('toggle_' + left) === condition ? '1' : '0');
-            break;
-          case 'tisnot':
-            left = statement.pop();
-            statement.push(getGlobalVar('toggle_' + left) !== condition ? '1' : '0');
-            break;
-          case '>':
-            left = statement.pop();
-            statement.push(parseFloat(left) > parseFloat(condition) ? '1' : '0');
-            break;
-          case '<':
-            left = statement.pop();
-            statement.push(parseFloat(left) < parseFloat(condition) ? '1' : '0');
-            break;
-          case '>=':
-            left = statement.pop();
-            statement.push(parseFloat(left) >= parseFloat(condition) ? '1' : '0');
-            break;
-          case '<=':
-            left = statement.pop();
-            statement.push(parseFloat(left) <= parseFloat(condition) ? '1' : '0');
-            break;
-          default:
-            statement.push(truthy(condition) ? '1' : '0');
-        }
-      }
-      return { truthy: truthy(statement[0]), mode: mode };
-    }
-
+    /**
+     * @param {RisuCBSBlockNode} node
+     * @param {number} depth
+     * @returns {string}
+     */
     function block(node, depth) {
-      if (node.kind === '#pure') {
+      var kind = node.kind;
+      if (kind === '#pure' || kind === '#puredisplay' || kind === '#escape') {
         traceBranch(node, 'raw');
-        return node.bodyRaw.trim();
+        return rawBlock(node);
       }
-      if (node.kind === '#puredisplay') {
-        traceBranch(node, 'raw');
-        return node.bodyRaw.trim().replaceAll('{{', '\\{\\{').replaceAll('}}', '\\}\\}');
-      }
-      if (node.kind === '#escape') {
-        traceBranch(node, 'raw');
-        return escapeBrackets(node.tag.trim().indexOf('::keep') >= 0 ? node.bodyRaw : node.bodyRaw.trim());
-      }
-      if (node.kind === '#code') return normalizeCode(evalNodes(node.body, depth + 1));
-      if (node.kind === '#func') {
+      if (kind === '#code') return normalizeCode(evalNodes(node.body, depth + 1));
+      if (kind === '#func') {
         var definitionParts = node.tag.trim().split(' ');
         if (definitionParts.length > 1)
-          state.functions[definitionParts[1]] = {
-            data: node.bodyRaw.trim(),
-            args: definitionParts.slice(2),
-          };
+          state.functions[definitionParts[1]] = { data: node.bodyRaw.trim(), args: definitionParts.slice(2) };
         return '';
       }
-      if (node.kind === '#if' || node.kind === '#if_pure') {
-        var resolved = evalEmbedded(node.tag, depth),
-          stateText = resolved.split(' ', 2)[1],
-          ifTruthy = stateText === '1' || stateText === 'true',
-          chosen = ifTruthy ? node.body : node.alternate;
+      if (kind === '#if' || kind === '#if_pure') {
+        var stateText = evalEmbedded(node.tag, depth).split(' ', 2)[1],
+          ifTruthy = stateText === '1' || stateText === 'true';
         traceBranch(node, ifTruthy ? 'body' : 'alternate');
-        var ifOut = evalNodes(chosen, depth + 1);
-        return node.kind === '#if_pure' ? ifOut : trimLegacy(ifOut);
+        var ifOut = evalNodes(ifTruthy ? node.body : node.alternate, depth + 1);
+        return kind === '#if_pure' ? ifOut : trimLegacy(ifOut);
       }
-      if (node.kind === '#when') {
-        var condition = whenState(node.tag, depth, node);
-        if (condition.mode === 'legacy' && node.alternate && node.alternate.length) {
-          traceBranch(node, condition.truthy ? 'both' : 'none');
-          return condition.truthy
-            ? trimLegacy(evalNodes(node.body, depth + 1) + '{{:else}}' + evalNodes(node.alternate, depth + 1))
-            : '';
-        }
-        traceBranch(node, condition.truthy ? 'body' : 'alternate');
-        // Upstream's streaming parser evaluates inline CBS while collecting the
-        // whole #when body, before blockEndMatcher selects a branch. Preserve
-        // that observable runVar/tempvar/return order: body, then :else.
-        var traceBranchStart = traceParent ? traceParent.children.length : 0;
-        var truthyOut = evalNodes(node.body, depth + 1);
-        var traceBranchEnd = traceParent ? traceParent.children.length : 0;
-        var falsyOut = evalNodes(node.alternate, depth + 1);
-        if (traceParent) {
-          if (condition.truthy) traceParent.children.splice(traceBranchEnd);
-          else traceParent.children.splice(traceBranchStart, traceBranchEnd - traceBranchStart);
-        }
-        var whenOut = condition.truthy ? truthyOut : falsyOut;
-        if (condition.mode === 'keep' && node.alternate && node.alternate.length) {
-          whenOut = condition.truthy ? whenOut.replace(/\n$/, '') : whenOut.replace(/^\n/, '');
-        }
-        return condition.mode === 'keep'
-          ? whenOut
-          : condition.mode === 'legacy'
-            ? trimLegacy(whenOut)
-            : trimWhen(whenOut);
-      }
-      if (node.kind === '#each') {
-        var header = evalEmbedded(node.tag, depth).slice(5).trim(),
-          keep = false;
-        if (header.indexOf('::keep ') === 0) {
-          keep = true;
-          header = header.slice(7).trim();
-        }
-        var match = header.match(/^(.*)\s+as\s+([^\s]+)$/) || header.match(/^(.*)\s+([^\s]+)$/),
-          sourceValue = match ? match[1] : header,
-          slot = match ? match[2] : 'slot';
-        var loopArray = parseArray(sourceValue);
-        if (loopArray.length) traceBranch(node, 'body');
-        var output = '';
-        for (var j = 0; j < loopArray.length; j++) {
-          var old = own(state.temp, '__slot_' + slot) ? state.temp['__slot_' + slot] : undefined,
-            had = own(state.temp, '__slot_' + slot);
-          state.temp['__slot_' + slot] = valueString(loopArray[j]);
-          var iteration = evalNodes(node.body, depth + 1);
-          output += keep ? iteration : trimLegacy(iteration);
-          if (had) state.temp['__slot_' + slot] = old;
-          else delete state.temp['__slot_' + slot];
-          if (state.returned) break;
-        }
-        return output;
-      }
+      if (kind === '#when') return whenBlock(node, depth);
+      if (kind === '#each') return eachBlock(node, depth);
       return fail('UNSUPPORTED_BLOCK', 'Unsupported Risu CBS block: ' + node.tag.trim(), node);
     }
 
+    /**
+     * @param {RisuCBSBlockNode} node
+     * @param {number} depth
+     */
+    function whenBlock(node, depth) {
+      var condition = whenState(evalEmbedded(node.tag, depth), x);
+      if (condition.mode === 'legacy' && node.alternate && node.alternate.length) {
+        traceBranch(node, condition.truthy ? 'both' : 'none');
+        return condition.truthy
+          ? trimLegacy(evalNodes(node.body, depth + 1) + '{{:else}}' + evalNodes(node.alternate, depth + 1))
+          : '';
+      }
+      traceBranch(node, condition.truthy ? 'body' : 'alternate');
+      // Upstream's streaming parser evaluates inline CBS while collecting the
+      // whole #when body, before blockEndMatcher selects a branch. Preserve
+      // that observable runVar/tempvar/return order: body, then :else.
+      var traceBranchStart = traceParent ? traceParent.children.length : 0;
+      var truthyOut = evalNodes(node.body, depth + 1);
+      var traceBranchEnd = traceParent ? traceParent.children.length : 0;
+      var falsyOut = evalNodes(node.alternate, depth + 1);
+      if (traceParent) {
+        if (condition.truthy) traceParent.children.splice(traceBranchEnd);
+        else traceParent.children.splice(traceBranchStart, traceBranchEnd - traceBranchStart);
+      }
+      return whenText(node, condition, condition.truthy ? truthyOut : falsyOut);
+    }
+
+    /**
+     * @param {RisuCBSBlockNode} node
+     * @param {number} depth
+     */
+    function eachBlock(node, depth) {
+      var header = evalEmbedded(node.tag, depth).slice(5).trim(),
+        keep = false;
+      if (header.indexOf('::keep ') === 0) {
+        keep = true;
+        header = header.slice(7).trim();
+      }
+      var match = header.match(/^(.*)\s+as\s+([^\s]+)$/) || header.match(/^(.*)\s+([^\s]+)$/),
+        slotKey = '__slot_' + (match ? match[2] : 'slot');
+      var loopArray = parseArray(match ? match[1] : header);
+      if (loopArray.length) traceBranch(node, 'body');
+      var output = '';
+      for (var j = 0; j < loopArray.length; j++) {
+        var old = own(state.temp, slotKey) ? state.temp[slotKey] : undefined,
+          had = own(state.temp, slotKey);
+        state.temp[slotKey] = valueString(loopArray[j]);
+        var iteration = evalNodes(node.body, depth + 1);
+        output += keep ? iteration : trimLegacy(iteration);
+        if (had) state.temp[slotKey] = /** @type {string} */ (old);
+        else delete state.temp[slotKey];
+        if (state.returned) break;
+      }
+      return output;
+    }
+
+    /**
+     * @param {RisuCBSMacroNode} node
+     * @param {number} depth
+     */
+    function macroText(node, depth) {
+      var tagParts = node.tag.split(/::|:/);
+      if (normalizeName(tagParts[0]) !== 'slot') return inline(node, depth);
+      var slotKey = '__slot_' + (tagParts[1] || 'slot');
+      return own(state.temp, slotKey) ? state.temp[slotKey] : node.raw;
+    }
+
+    /**
+     * @param {RisuCBSNode} node
+     * @param {number} depth
+     * @returns {string}
+     */
+    function nodeText(node, depth) {
+      if (node.type === 'text') return node.value;
+      if (node.type === 'macro') return macroText(node, depth);
+      if (node.type === 'block') return block(node, depth);
+      return fail('UNCLOSED_BLOCK', 'Unclosed Risu CBS block: ' + node.tag.trim(), node);
+    }
+
+    /**
+     * @param {RisuCBSNode[]} nodes
+     * @param {number} depth
+     */
     function evalNodes(nodes, depth) {
       var frame = { output: '' };
       state.outputFrames.push(frame);
-      for (var i = 0; i < nodes.length; i++) {
-        if (state.returned) break;
-        var node = nodes[i],
-          traceStart = frame.output.length,
-          previousTrace = traceParent,
-          previousHistoryWrite = historyWriteAllowed,
-          traceNode =
-            outputTrace && tracedNodes.has(node)
-              ? {
-                  source: sourceText.slice(node.start, node.end),
-                  text: '',
-                  macro: node.type !== 'text',
-                  start: node.start,
-                  end: node.end,
-                  children: [],
-                }
-              : null;
-        if (tracedNodes && tracedNodes.has(node) && Number.isFinite(context.historyEffectStart))
-          historyWriteAllowed = node.end > context.historyEffectStart;
-        if (traceNode) {
-          (traceParent ? traceParent.children : outputTrace).push(traceNode);
-          traceParent = traceNode;
-        }
-        try {
-          if (node.type === 'text') frame.output += node.value;
-          else if (node.type === 'macro') {
-            var tagName = normalizeName(node.tag.split(/::|:/)[0]);
-            if (tagName === 'slot')
-              frame.output += own(state.temp, '__slot_' + (node.tag.split(/::|:/)[1] || 'slot'))
-                ? state.temp['__slot_' + (node.tag.split(/::|:/)[1] || 'slot')]
-                : node.raw;
-            else {
-              var renderedInline = inline(node, depth);
-              frame.output += renderedInline;
-            }
-          } else if (node.type === 'block') frame.output += block(node, depth);
-          else frame.output += fail('UNCLOSED_BLOCK', 'Unclosed Risu CBS block: ' + node.tag.trim(), node);
-        } catch (error) {
-          if (error instanceof RisuCBSError) throw error;
-          frame.output += fail('EVALUATION_ERROR', String((error && error.message) || error), node);
-        } finally {
-          historyWriteAllowed = previousHistoryWrite;
-          if (traceNode) {
-            traceNode.text = frame.output.slice(traceStart);
-            traceParent = previousTrace;
-          }
-        }
-      }
+      for (var i = 0; i < nodes.length && !state.returned; i++) evalNode(frame, nodes[i], depth);
       state.outputFrames.pop();
       return frame.output;
     }
 
-    if (calls.count > 20) return 'ERROR: Call stack limit reached';
-    var sourceText = String(text === undefined || text === null ? '' : text),
-      rootNodes = parseSource(sourceText);
-    if (branchTrace) {
-      rootBlocks = new Set();
-      collectRootBlocks(rootNodes);
-    }
-    if (tracedNodes) {
-      var pendingTraceNodes = rootNodes.slice();
-      while (pendingTraceNodes.length) {
-        var traceRoot = pendingTraceNodes.pop();
-        tracedNodes.add(traceRoot);
-        if (traceRoot.body) {
-          traceRoot.body.forEach(function (child) {
-            pendingTraceNodes.push(child);
-          });
-          traceRoot.alternate.forEach(function (child) {
-            pendingTraceNodes.push(child);
-          });
+    // Appends one node's text to `frame`. Macros such as bkspc rewrite the frame while they run, so the
+    // node's text is computed before it is appended.
+    /**
+     * @param {{output: string}} frame
+     * @param {RisuCBSNode} node
+     * @param {number} depth
+     */
+    function evalNode(frame, node, depth) {
+      var traced = !!tracedNodes && tracedNodes.has(node),
+        traceStart = frame.output.length,
+        previousTrace = traceParent,
+        previousHistoryWrite = historyWriteAllowed,
+        traceNode =
+          outputTrace && traced
+            ? {
+                source: sourceText.slice(node.start, node.end),
+                text: '',
+                macro: node.type !== 'text',
+                start: node.start,
+                end: node.end,
+                children: [],
+              }
+            : null;
+      if (traced && Number.isFinite(context.historyEffectStart))
+        historyWriteAllowed = node.end > /** @type {number} */ (context.historyEffectStart);
+      if (traceNode) {
+        (traceParent ? traceParent.children : /** @type {RisuHistoryTraceRow[]} */ (outputTrace)).push(traceNode);
+        traceParent = traceNode;
+      }
+      try {
+        var nodeOutput = nodeText(node, depth);
+        frame.output += nodeOutput;
+      } catch (error) {
+        if (error instanceof RisuCBSError) throw error;
+        frame.output += fail(
+          'EVALUATION_ERROR',
+          String((error && /** @type {Error} */ (error).message) || error),
+          node
+        );
+      } finally {
+        historyWriteAllowed = previousHistoryWrite;
+        if (traceNode) {
+          traceNode.text = frame.output.slice(traceStart);
+          traceParent = previousTrace;
         }
       }
     }
+
+    // Every block of the tree (for branch tracing), or every node (for output and history tracing).
+    /**
+     * @param {RisuCBSNode[]} nodes
+     * @param {Set<RisuCBSNode>} into
+     * @param {boolean} blocksOnly
+     */
+    function collectNodes(nodes, into, blocksOnly) {
+      var pending = nodes.slice();
+      while (pending.length) {
+        // Read as a block: only blocks have a body.
+        var node = /** @type {RisuCBSBlockNode} */ (pending.pop());
+        if (blocksOnly && node.type !== 'block') continue;
+        into.add(node);
+        if (!node.body) continue;
+        for (var i = 0; i < node.body.length; i++) pending.push(node.body[i]);
+        for (var j = 0; j < node.alternate.length; j++) pending.push(node.alternate[j]);
+      }
+    }
+
+    // The evaluation's readers, as the macro table sees them.
+    /** @type {RisuCBSEvaluation} */
+    var x = {
+      context: context,
+      state: state,
+      fail: fail,
+      getChatVar: getChatVar,
+      setChatVar: setChatVar,
+      getGlobalVar: getGlobalVar,
+      prior: prior,
+      jsonHistory: jsonHistory,
+      evalEmbedded: evalEmbedded,
+      hostValue: hostValue,
+      currentDate: currentDate,
+      dateTimeFormat: dateTimeFormat,
+      historyWritable: function () {
+        return historyWriteAllowed;
+      },
+    };
+
+    if (calls.count > 20) return 'ERROR: Call stack limit reached';
+    var sourceText = String(text === undefined || text === null ? '' : text),
+      rootNodes = parseSource(sourceText);
+    if (branchTrace) collectNodes(rootNodes, (rootBlocks = new Set()), true);
+    if (tracedNodes) collectNodes(rootNodes, tracedNodes, false);
     var result = evalNodes(rootNodes, 1);
     if (state.returned && outputTrace) {
       outputTrace.length = 0;
@@ -2012,7 +2303,7 @@ function installYeyuRisuCBS(g) {
     // Function calls share the caller's counter and stay escaped until the outermost evaluation.
     if (context._cbsCalls) return output;
     if (outputTrace)
-      (function restore(rows) {
+      (function restore(/** @type {RisuHistoryTraceRow[]} */ rows) {
         rows.forEach(function (row) {
           row.text = unescapeText(String(row.text));
           restore(row.children);
@@ -2133,6 +2424,7 @@ function installYeyuRisuCBS(g) {
     escapes: ['br', 'cbr', 'decbo', 'decbc', 'bo', 'bc', ';', ':', '(', ')', '<', '>'],
   });
 
+  /** @param {RisuCBSNode[] | null | undefined} nodes */
   function templateBlockCount(nodes) {
     var total = 0;
     (nodes || []).forEach(function (node) {
@@ -2141,10 +2433,15 @@ function installYeyuRisuCBS(g) {
     });
     return total;
   }
+  /**
+   * One level of a tree: its blocks, and the runs of other nodes before, between and after them.
+   * @param {RisuCBSNode[] | null | undefined} nodes
+   * @returns {RisuCBSLevel}
+   */
   function templateLevel(nodes) {
-    var segments = [],
-      blocks = [],
-      current = null;
+    var /** @type {Array<{start: number, end: number} | null>} */ segments = [],
+      /** @type {RisuCBSBlockNode[]} */ blocks = [],
+      /** @type {{start: number, end: number} | null} */ current = null;
     (nodes || []).forEach(function (node) {
       if (node.type === 'block') {
         segments.push(current);
@@ -2163,20 +2460,25 @@ function installYeyuRisuCBS(g) {
   // tempvar/setvar order and host macros decide it exactly as the displayed text does. When an
   // earlier text is supplied, its identically shaped tree is walked in lockstep so each visible span
   // can be paired with the same span before it was rewritten.
+  /** @type {RisuCBSApi['visibleSpans']} */
   function visibleSpans(text, context, earlier) {
     if (!text || !hasMacros(text)) return null;
     var source = String(text),
       tree = parseSource(source);
     if (!templateBlockCount(tree)) return null;
-    var trace = [];
+    var /** @type {RisuCBSBranchRow[]} */ trace = [];
     evaluate(source, Object.assign({}, context || {}, { branchTrace: trace }));
-    var adopted = Object.create(null);
+    var /** @type {Record<string, RisuCBSBranch>} */ adopted = Object.create(null);
     trace.forEach(function (row) {
       adopted[row.start + ':' + row.end] = row.branch;
     });
     var earlierText = typeof earlier === 'string' ? earlier : '',
       earlierTree = earlierText && earlierText !== source ? parseSource(earlierText) : null,
-      spans = [];
+      /** @type {RisuCBSVisibleSpan[]} */ spans = [];
+    /**
+     * @param {{start: number, end: number}} span
+     * @param {{start: number, end: number} | null} other
+     */
     function pair(span, other) {
       return {
         start: span.start,
@@ -2185,37 +2487,61 @@ function installYeyuRisuCBS(g) {
         earlierEnd: other ? other.end : -1,
       };
     }
+    /**
+     * @param {RisuCBSNode[]} nodes
+     * @param {RisuCBSNode[] | null} otherNodes
+     */
     function walk(nodes, otherNodes) {
       var level = templateLevel(nodes),
         otherLevel = otherNodes ? templateLevel(otherNodes) : null,
         aligned = !!otherLevel && otherLevel.blocks.length === level.blocks.length;
       for (var i = 0; i < level.segments.length; i++) {
-        if (level.segments[i]) spans.push(pair(level.segments[i], aligned ? otherLevel.segments[i] : null));
+        if (level.segments[i])
+          spans.push(
+            pair(
+              /** @type {{start: number, end: number}} */ (level.segments[i]),
+              aligned ? /** @type {RisuCBSLevel} */ (otherLevel).segments[i] : null
+            )
+          );
         if (i >= level.blocks.length) continue;
-        var block = level.blocks[i],
-          other = aligned && otherLevel.blocks[i].kind === block.kind ? otherLevel.blocks[i] : null,
-          branch = adopted[block.start + ':' + block.end];
-        if (!branch || branch === 'none') continue;
-        if (branch === 'raw') {
-          if (block.bodyEnd > block.bodyStart)
-            spans.push(
-              pair(
-                { start: block.bodyStart, end: block.bodyEnd },
-                other && other.bodyEnd > other.bodyStart ? { start: other.bodyStart, end: other.bodyEnd } : null
-              )
-            );
-          continue;
-        }
-        if (branch === 'body' || branch === 'both') walk(block.body, other ? other.body : null);
-        if (branch === 'alternate' || branch === 'both') walk(block.alternate, other ? other.alternate : null);
+        var block = level.blocks[i];
+        // otherLevel is set whenever aligned is true.
+        walkBlock(
+          block,
+          aligned && /** @type {RisuCBSLevel} */ (otherLevel).blocks[i].kind === block.kind
+            ? /** @type {RisuCBSLevel} */ (otherLevel).blocks[i]
+            : null
+        );
       }
+    }
+    /**
+     * The visible parts of `block` under the branch the evaluation adopted; `other` is its earlier twin.
+     * @param {RisuCBSBlockNode} block
+     * @param {RisuCBSBlockNode | null} other
+     */
+    function walkBlock(block, other) {
+      var branch = adopted[block.start + ':' + block.end];
+      if (!branch || branch === 'none') return;
+      if (branch === 'raw') {
+        if (block.bodyEnd > block.bodyStart)
+          spans.push(
+            pair(
+              { start: block.bodyStart, end: block.bodyEnd },
+              other && other.bodyEnd > other.bodyStart ? { start: other.bodyStart, end: other.bodyEnd } : null
+            )
+          );
+        return;
+      }
+      if (branch === 'body' || branch === 'both') walk(block.body, other ? other.body : null);
+      if (branch === 'alternate' || branch === 'both') walk(block.alternate, other ? other.alternate : null);
     }
     walk(tree, earlierTree);
     return spans;
   }
   g.YeyuRisuCBS = Object.freeze({
     inlayTokenSource: '\\{\\{' + INLAY_TOKEN_BODY + '\\}\\}',
-    evaluate: evaluate,
+    // evaluate reads a missing context as empty.
+    evaluate: /** @type {RisuCBSApi['evaluate']} */ (evaluate),
     parse: parseSource,
     hasMacros: hasMacros,
     visibleSpans: visibleSpans,

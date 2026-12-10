@@ -398,7 +398,9 @@ function createRisuCBSContext(char, session, options) {
       context.metadata.modelprovider = '12';
       context.metadata.modeltokenizer = deepseekTokenizer;
     }
-  } catch (_) {}
+  } catch {
+    // Unparsable endpoint URL: keep the default tokenizer metadata.
+  }
   var assetContext =
     state.assetContext ||
     risuCachedDisplayAssetContext(char);
@@ -452,7 +454,7 @@ function risuHiddenTriggerPatterns(char) {
     var flags = YeyuRisuRegex.normalizeFlags(script, output, []);
     try {
       patterns.push(new RegExp(input, flags));
-    } catch (_) {
+    } catch {
       // A pattern the display pass cannot compile never runs there either, so its match is text the
       // reader actually sees and must stay translatable.
     }

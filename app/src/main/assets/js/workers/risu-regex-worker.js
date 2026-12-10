@@ -1,26 +1,77 @@
 /* global window -- js/core/risu-regex-runtime.js loads this file on the page before serializing the Worker entry. */
+/**
+ * A CBS snapshot as the Worker reads it: the evaluator's context and the fields only the Worker uses.
+ * @typedef {RisuCBSContext & {
+ *   trackHistory?: boolean,
+ *   commandPlaceholders?: boolean,
+ *   randomSeed?: number,
+ *   randomValues?: unknown[],
+ *   historyRowOptions?: RisuCBSContext[],
+ *   loreSource?: RisuRegexWorkerLoreSource,
+ *   assetMap?: Record<string, unknown> | OpenRecord[],
+ *   assets?: OpenRecord[],
+ * }} RisuRegexWorkerSnapshot
+ */
+/**
+ * The lorebooks of a display render, normalized only once a macro reads them.
+ * @typedef {{entries?: OpenRecord[], book?: OpenRecord | null, local?: RisuLorebookEntry[]}} RisuRegexWorkerLoreSource
+ */
+/** @typedef {{cbs?: string, regex?: string}} RisuRegexWorkerDependencies  Script URLs for a Worker built without them. */
+/** @typedef {{id: string, dependencies?: RisuRegexWorkerDependencies}} RisuRegexWorkerEnvelope */
+/**
+ * The resolve options a lore request carries, without the callbacks the Worker supplies.
+ * @typedef {Omit<RisuLorebookResolveOptions, 'render' | 'tokenize' | 'getChatVar' | 'setChatVar' | 'random'> & {
+ *   chatVariables?: Record<string, unknown>,
+ *   renderActives?: boolean,
+ * }} RisuRegexWorkerLoreInput
+ */
+/**
+ * A request as the Worker reads it, told apart by `type`: the runtime's requests (RisuRegexRuntimeRequest) with
+ * the `id` it adds, plus the Worker-only `init` and `cancel`. The cbs, display-cbs and lore requests are
+ * restated with the fields the Worker reads typed.
+ * @typedef {RisuRegexWorkerEnvelope & (
+ *   Exclude<RisuRegexRuntimeRequest, {type: 'cbs' | 'display-cbs' | 'lore'}>
+ *   | {type: 'init'}
+ *   | {type: 'cancel'}
+ *   | {type: 'cbs', text?: string, texts?: string[], context: RisuRegexWorkerSnapshot}
+ *   | {type: 'display-cbs', rows: RisuRegexRuntimeDisplayRow[], context?: RisuRegexWorkerSnapshot}
+ *   | RisuRegexWorkerLoreRequest
+ * )} RisuRegexWorkerRequest
+ */
+/** @typedef {{type: 'lore', lore: RisuRegexWorkerLoreInput, context: RisuRegexWorkerSnapshot}} RisuRegexWorkerLoreRequest */
+/** @typedef {RisuRegexRuntimeRunFields & RisuRegexWorkerEnvelope} RisuRegexWorkerRun  A 'run' request or one batch row. */
+/** @typedef {import('../core/risu-regex.js').RisuRegexContext} RisuRegexWorkerRegexContext */
 function yeyuRisuRegexWorkerMain() {
   'use strict';
 
   var scope = self;
 
+  /** @type {Record<string, boolean>} */
   var loaded = Object.create(null);
+  /** @type {Record<string, boolean>} */
   var cancelled = Object.create(null);
 
+  /**
+   * @param {unknown} error
+   * @returns {RisuRegexRuntimeSerializedError}
+   */
   function serializeError(error) {
     return {
-      name: error && error.name ? String(error.name) : 'Error',
-      message: error && error.message ? String(error.message) : String(error),
-      code: error && error.code ? String(error.code) : '',
+      name: error && /** @type {Partial<Error>} */ (error).name ? String(/** @type {Partial<Error>} */ (error).name) : 'Error',
+      message: error && /** @type {Partial<Error>} */ (error).message ? String(/** @type {Partial<Error>} */ (error).message) : String(error),
+      code:
+        error && /** @type {{code?: unknown}} */ (error).code ? String(/** @type {{code?: unknown}} */ (error).code) : '',
     };
   }
 
+  /** @param {string | undefined} url */
   function loadDependency(url) {
     if (!url || loaded[url]) return;
     importScripts(String(url));
     loaded[url] = true;
   }
 
+  /** @param {RisuRegexWorkerDependencies} [dependencies] */
   function ensureApis(dependencies) {
     dependencies = dependencies || {};
     if (!scope.YeyuRisuCBS) loadDependency(dependencies.cbs);
@@ -29,10 +80,18 @@ function yeyuRisuRegexWorkerMain() {
     if (!scope.YeyuRisuRegex) throw new Error('YeyuRisuRegex is unavailable in the Risu regex worker');
   }
 
+  /**
+   * @param {unknown} value
+   * @param {string} key
+   */
   function own(value, key) {
     return !!value && Object.prototype.hasOwnProperty.call(value, key);
   }
 
+  /**
+   * @param {unknown} seed
+   * @returns {() => number}
+   */
   function seededRandom(seed) {
     var state = Number(seed) >>> 0;
     return function () {
@@ -44,6 +103,10 @@ function yeyuRisuRegexWorkerMain() {
     };
   }
 
+  /**
+   * @param {RisuRegexWorkerSnapshot} snapshot
+   * @returns {NonNullable<RisuCBSContext['resolveAsset']> | null}
+   */
   function assetResolver(snapshot) {
     var map = snapshot.assetMap || snapshot.assets;
     if (!map) return null;
@@ -58,14 +121,23 @@ function yeyuRisuRegexWorkerMain() {
         for (var i = 0; i < map.length; i++) {
           var row = map[i];
           if (Array.isArray(row) && row[0] === name) return row[1];
-          if (row && typeof row === 'object' && row.name === name)
-            return row.value !== undefined ? row.value : row.url;
+          // A named record; Array.isArray above leaves an array row in the type.
+          if (row && typeof row === 'object' && /** @type {OpenRecord} */ (row).name === name)
+            return /** @type {OpenRecord} */ (row).value !== undefined
+              ? /** @type {OpenRecord} */ (row).value
+              : /** @type {OpenRecord} */ (row).url;
         }
       }
       return undefined;
     };
   }
 
+  /**
+   * @param {RisuRegexWorkerSnapshot | undefined} snapshot
+   * @param {RisuRegexRuntimeDiagnostic[]} diagnostics
+   * @param {RisuRegexRuntimeEffect[]} effects
+   * @returns {RisuRegexWorkerSnapshot}
+   */
   function prepareCbs(snapshot, diagnostics, effects) {
     snapshot = snapshot && typeof snapshot === 'object' ? snapshot : {};
     var variables = snapshot.chatVariables && typeof snapshot.chatVariables === 'object' ? snapshot.chatVariables : {};
@@ -94,7 +166,10 @@ function yeyuRisuRegexWorkerMain() {
     if (Array.isArray(snapshot.randomValues) && snapshot.randomValues.length) {
       var randomIndex = 0;
       snapshot.random = function () {
-        var value = Number(snapshot.randomValues[randomIndex % snapshot.randomValues.length]);
+        // The array checked above; nothing replaces it.
+        var value = Number(
+          /** @type {unknown[]} */ (snapshot.randomValues)[randomIndex % /** @type {unknown[]} */ (snapshot.randomValues).length]
+        );
         randomIndex++;
         return value;
       };
@@ -112,24 +187,36 @@ function yeyuRisuRegexWorkerMain() {
     return snapshot;
   }
 
+  /**
+   * @param {RisuRegexWorkerRun} request
+   * @returns {RisuRegexRuntimeRunResult}
+   */
   function runRequest(request) {
     ensureApis(request.dependencies);
+    /** @type {RisuRegexRuntimeDiagnostic[]} */
     var diagnostics = [];
+    /** @type {RisuRegexRuntimeEffect[]} */
     var effects = [];
     var cbs = prepareCbs(request.cbsContext || (request.context && request.context.cbs), diagnostics, effects);
+    /** @type {Record<string, unknown>} */
     var sourceContext = request.context && typeof request.context === 'object' ? request.context : {};
+    /** @type {RisuRegexWorkerRegexContext & Record<string, unknown>} */
     var context = {};
     Object.keys(sourceContext).forEach(function (key) {
       if (key !== 'cbs') context[key] = sourceContext[key];
     });
+    /** @type {RisuRegexRuntimeInputHistory | undefined} */
     var inputHistory;
     context.render = function (text, phase) {
       var tracking = cbs.trackHistory && phase.phase === 'input';
       // Only the initial CBS pass describes the message's original macro addresses.
       // Replacement CBS must not append its already-expanded nodes to that history.
+      // evaluate reads a null trace as none; RisuCBSContext does not list null.
       cbs.outputTrace = tracking ? [] : null;
       var rendered = scope.YeyuRisuCBS.evaluate(text, cbs);
-      if (tracking) inputHistory = { source: text, text: rendered, trace: cbs.outputTrace };
+      // Set to an array above when tracking.
+      if (tracking)
+        inputHistory = { source: text, text: rendered, trace: /** @type {RisuHistoryTraceRow[]} */ (cbs.outputTrace) };
       return rendered;
     };
     context.onDiagnostic = function (row) {
@@ -150,7 +237,10 @@ function yeyuRisuRegexWorkerMain() {
       return !!cancelled[request.id];
     };
 
-    var result = scope.YeyuRisuRegex.run(request.data, request.scripts, request.mode, context);
+    // The Worker's own diagnostics and effects replace those of the run below, and the history fields join them.
+    var result = /** @type {RisuRegexRuntimeRunResult} */ (
+      scope.YeyuRisuRegex.run(request.data, request.scripts, request.mode, context)
+    );
     result.diagnostics = diagnostics;
     result.effects = effects;
     if(inputHistory) {
@@ -165,19 +255,25 @@ function yeyuRisuRegexWorkerMain() {
   // they would be between consecutive single runs. A row that throws or stops is that row's failure:
   // its writes are undone and the next row runs as if it had not been there. `report` announces each
   // row before it starts and hands over its result, so the controller times rows one by one.
+  /**
+   * @param {RisuRegexWorkerEnvelope & RisuRegexRuntimeBatchMessage} request
+   * @param {{started: (index: number) => void, finished: (result: RisuRegexRuntimeRunRowResult) => void}} report
+   * @returns {RisuRegexRuntimeRunRowResult[]}
+   */
   function runBatchRequest(request, report) {
     var base = request.cbsContext && typeof request.cbsContext === 'object' ? request.cbsContext : {},
       messages = Array.isArray(base.messages) ? base.messages : [],
-      results = [],
+      results = /** @type {RisuRegexRuntimeRunRowResult[]} */ ([]),
       random = Number.isFinite(base.randomSeed) ? seededRandom(base.randomSeed) : null;
     var variables = (base.chatVariables =
       base.chatVariables && typeof base.chatVariables === 'object' ? base.chatVariables : {});
     for (var index = 0; index < request.rows.length; index++) {
       var row = request.rows[index],
         position = row.position || {},
-        chatIndex = Number.isInteger(row.chatIndex) ? row.chatIndex : -1,
+        chatIndex = Number.isInteger(row.chatIndex) ? /** @type {number} */ (row.chatIndex) : -1,
         previous = request.firstMessage,
         before = Object.assign({}, variables),
+        /** @type {RisuRegexRuntimeRunRowResult} */
         result;
       report.started(index);
       for (var at = Math.min(chatIndex - 1, messages.length - 1); at >= 0; at--) {
@@ -215,6 +311,10 @@ function yeyuRisuRegexWorkerMain() {
     return results;
   }
 
+  /**
+   * @param {RisuRegexRuntimePrimitiveMessage} request
+   * @returns {RisuRegexRuntimePrimitiveResults[RisuRegexRuntimePrimitiveOperation]}
+   */
   function primitiveRequest(request) {
     var input = String(request.input === undefined || request.input === null ? '' : request.input);
     var pattern = String(request.pattern === undefined || request.pattern === null ? '' : request.pattern);
@@ -257,6 +357,8 @@ function yeyuRisuRegexWorkerMain() {
   }
 
   scope.onmessage = function (event) {
+    // An empty message matches no type.
+    /** @type {RisuRegexWorkerRequest} */
     var request = (event && event.data) || {};
     var id = request.id;
     if (request.type === 'cancel') {
@@ -285,7 +387,7 @@ function yeyuRisuRegexWorkerMain() {
       }
       if (request.type === 'protect-translation') {
         scope.postMessage({ type: 'started', id: id });
-        var protection = request.input, slots = [], nextIndex = {value: 0};
+        var protection = request.input, slots = /** @type {PureTranslationSlot[]} */ ([]), nextIndex = {value: 0};
         protection.texts.forEach(function (text) {
           String(text || '').replace(/__YEYU_(?:KEEP|PART)_(\d+)__/gi, function (_, index) {
             nextIndex.value = Math.max(nextIndex.value, Number(index) + 1);
@@ -304,10 +406,12 @@ function yeyuRisuRegexWorkerMain() {
       }
       if (request.type === 'display-cbs') {
         ensureApis(request.dependencies);
-        var displayResults = [], displayContext = request.context || {}, displayLore;
+        var displayResults = /** @type {RisuRegexRuntimeDisplayRowResult[]} */ ([]), displayContext = request.context || {},
+          /** @type {RisuLorebookEntry[] | undefined} */ displayLore;
         if (displayContext.loreSource) displayContext.getLorebooks = function () {
           if (!displayLore) {
-            var source = displayContext.loreSource;
+            // Checked before this reader was installed.
+            var source = /** @type {RisuRegexWorkerLoreSource} */ (displayContext.loreSource);
             var rows = source.entries || scope.YeyuRisuLorebook.normalizeCharacterBook(source.book).entries || [];
             displayLore = rows.map(scope.YeyuRisuLorebook.normalizeEntry).concat(source.local || []);
           }
@@ -315,9 +419,12 @@ function yeyuRisuRegexWorkerMain() {
         };
         request.rows.forEach(function (row, index) {
           scope.postMessage({type: 'started', id: id, index: index});
+          /** @type {RisuRegexRuntimeDisplayRowResult} */
           var result;
           try {
-            var diagnostics = [], effects = [], choices = (row.randomValues || []).slice(), cursor = 0, clockDependent = false;
+            var diagnostics = /** @type {RisuRegexRuntimeDiagnostic[]} */ ([]),
+              effects = /** @type {RisuRegexRuntimeEffect[]} */ ([]),
+              choices = (row.randomValues || []).slice(), cursor = 0, clockDependent = false;
             var snapshot = prepareCbs(Object.assign({}, displayContext, row.context, {runVar: false,rmVar:true}), diagnostics, effects);
             snapshot.onClockRead = function () {clockDependent = true;};
             snapshot.random = function () {
@@ -325,9 +432,10 @@ function yeyuRisuRegexWorkerMain() {
               return choices[cursor++];
             };
             snapshot.outputTrace = [];
-            result = {text: scope.YeyuRisuCBS.evaluate(String(row.text || ''), snapshot), randomValues: choices,
+            // inputHistory.text is filled in on the next line.
+            result = /** @type {RisuRegexRuntimeDisplayResult} */ ({text: scope.YeyuRisuCBS.evaluate(String(row.text || ''), snapshot), randomValues: choices,
               inputHistory: {source: String(row.text || ''), trace: snapshot.outputTrace},
-              diagnostics: diagnostics, clockDependent: clockDependent};
+              diagnostics: diagnostics, clockDependent: clockDependent});
             result.inputHistory.text = result.text;
           } catch (error) { result = {error: serializeError(error)}; }
           displayResults.push(result);
@@ -338,7 +446,9 @@ function yeyuRisuRegexWorkerMain() {
       }
       if (request.type === 'cbs' || request.type === 'lore' || request.type === 'visible-spans') {
         ensureApis(request.dependencies);
-        var diagnostics = [], effects = [], snapshot = prepareCbs(request.context, diagnostics, effects);
+        var diagnostics = /** @type {RisuRegexRuntimeDiagnostic[]} */ ([]),
+          effects = /** @type {RisuRegexRuntimeEffect[]} */ ([]),
+          snapshot = prepareCbs(request.context, diagnostics, effects);
         scope.postMessage({ type: 'started', id: id });
         if (request.type === 'visible-spans') {
           var spans = scope.YeyuRisuCBS.visibleSpans(request.text, snapshot, request.earlier);
@@ -347,14 +457,20 @@ function yeyuRisuRegexWorkerMain() {
         }
         if (request.type === 'lore') {
           var loreOptions = Object.assign({}, request.lore, {
-            render: function (text) { return scope.YeyuRisuCBS.evaluate(String(text || ''), snapshot); },
+            render: /** @param {string} text */ function (text) { return scope.YeyuRisuCBS.evaluate(String(text || ''), snapshot); },
             tokenize: scope.YeyuRisuTokenize,
-            getChatVar: function (key) { return (request.lore.chatVariables || {})['$' + key]; },
-            setChatVar: function (key, value) {
-              (request.lore.chatVariables || (request.lore.chatVariables = {}))['$' + key] = String(value);
-              snapshot.setChatVar(key, value);
+            // These closures lose the narrowing to a lore request.
+            getChatVar: /** @param {string} key */ function (key) {
+              return (/** @type {RisuRegexWorkerLoreRequest} */ (request).lore.chatVariables || {})['$' + key];
             },
-            random: snapshot.random,
+            setChatVar: /** @param {string} key @param {string} value */ function (key, value) {
+              (/** @type {RisuRegexWorkerLoreRequest} */ (request).lore.chatVariables ||
+                (/** @type {RisuRegexWorkerLoreRequest} */ (request).lore.chatVariables = {}))['$' + key] = String(value);
+              // prepareCbs installed it.
+              /** @type {(name: string, value: string) => void} */ (snapshot.setChatVar)(key, value);
+            },
+            // Functions do not survive postMessage, so this is prepareCbs' numeric random or none.
+            random: /** @type {(() => number) | undefined} */ (snapshot.random),
           });
           var loreResult = scope.YeyuRisuLorebook.resolve(loreOptions);
           if (request.lore.renderActives)
@@ -362,12 +478,19 @@ function yeyuRisuRegexWorkerMain() {
           scope.postMessage({type:'result', id:id, result:{lore:loreResult, effects:effects, diagnostics:diagnostics}});
           return;
         }
+        /** @type {RisuHistoryTraceRow[][]} */
         var traces=[];
+        /**
+         * @param {string | undefined} text
+         * @param {number} [index]
+         */
         function renderHistory(text,index) {
-          if(snapshot.historyRowOptions)Object.assign(snapshot,snapshot.historyRowOptions[index]);
+          // A single text has no index; history row options come only with texts.
+          if(snapshot.historyRowOptions)Object.assign(snapshot,snapshot.historyRowOptions[/** @type {number} */ (index)]);
           if(snapshot.trackHistory) snapshot.outputTrace=[];
           var value=scope.YeyuRisuCBS.evaluate(String(text || ''),snapshot);
-          if(snapshot.trackHistory)traces.push(snapshot.outputTrace);
+          // Set to an array above whenever trackHistory is.
+          if(snapshot.trackHistory)traces.push(/** @type {RisuHistoryTraceRow[]} */ (snapshot.outputTrace));
           return value;
         }
         var rendered=Array.isArray(request.texts)?request.texts.map(renderHistory):renderHistory(request.text);
@@ -390,7 +513,9 @@ function yeyuRisuRegexWorkerMain() {
         scope.postMessage({ type: 'result', id: id, result: batchResults });
         return;
       }
-      if (request.type !== 'run') throw new Error('Unsupported Risu regex worker request: ' + String(request.type));
+      // Reached only by a type the request union does not list.
+      if (request.type !== 'run')
+        throw new Error('Unsupported Risu regex worker request: ' + String(/** @type {{type: unknown}} */ (request).type));
       if (cancelled[id]) {
         delete cancelled[id];
         scope.postMessage({

@@ -11,7 +11,7 @@ function parseJsonObjectTexts(text, strictWhole) {
     var key;
     try {
       key = JSON.stringify(value);
-    } catch (_) {
+    } catch {
       return;
     }
     if (resultKeys.has(key)) return;
@@ -26,7 +26,7 @@ function parseJsonObjectTexts(text, strictWhole) {
       var parsed = JSON.parse(value);
       if (typeof parsed === 'string' && parsed !== value) return parseCandidate(parsed, depth + 1);
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    } catch (_) {
+    } catch {
       return null;
     }
   }
@@ -38,7 +38,7 @@ function parseJsonObjectTexts(text, strictWhole) {
       var key;
       try {
         key = JSON.stringify(value);
-      } catch (_) {
+      } catch {
         return;
       }
       if (scanKeys.has(key)) return;
@@ -133,7 +133,7 @@ async function requestStructuredJson(system, user, options) {
       validate: function (value) {
         try {
           return structuredPayloadSchemaValid(value, schema) === true;
-        } catch (_) {
+        } catch {
           return false;
         }
       },

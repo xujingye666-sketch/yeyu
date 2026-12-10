@@ -238,6 +238,7 @@
   <header class="wheel-game-header">
     <button type="button" class="btn icon text wheel-game-back" onclick="closeWheelSchemeGame()" aria-label="返回转盘方案库"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-left" xlink:href="#i-arrow-left"></use></svg></button>
     <div class="wheel-game-heading"><h1 id="wheel-game-title">转盘对局</h1><span id="wheel-game-subtitle"></span></div>
+    <button type="button" class="btn" id="wheel-game-restart" onclick="restartActiveWheelSchemeGame()" title="重新开始这局"><svg class="ui-icon" aria-hidden="true"><use href="#i-refresh" xlink:href="#i-refresh"></use></svg>重开</button>
   </header>
   <div id="wheel-game-stats" class="wheel-game-stats" aria-label="当前状态"></div>
   <main id="wheel-game-feed" class="wheel-game-feed" tabindex="0"></main>
@@ -246,6 +247,7 @@
 
 <div id="bottom-nav">
   <div class="bn-inner">
+    <span class="bn-indicator" aria-hidden="true"></span>
     <button class="active" data-page="chat" aria-current="page" onclick="switchAppPage('chat')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chat" xlink:href="#i-chat"></use></svg></span>对话</button>
     <button data-page="presets" onclick="switchAppPage('presets')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-spark" xlink:href="#i-spark"></use></svg></span>预设</button>
     <button data-page="memory" onclick="switchAppPage('memory')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-brain" xlink:href="#i-brain"></use></svg></span>记忆</button>
@@ -1091,9 +1093,9 @@
   <div class="modal wheel-scheme-dialog" role="dialog" aria-modal="true" aria-labelledby="wheel-scheme-spin-title">
     <div class="modal-hd"><h2 id="wheel-scheme-spin-title">转盘</h2><button type="button" class="modal-close" onclick="closeWheelSchemeSpin()" aria-label="关闭转盘"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
     <div class="modal-body wheel-scheme-body">
-      <p class="wheel-scheme-intro"><span class="wheel-game-turn-badge" id="wheel-scheme-spin-turn"></span><span>点中心开始转动，指针停下的位置就是这一转的结果。</span></p>
+      <p class="wheel-scheme-intro"><span id="wheel-scheme-spin-turn"></span>点中心开始转动，指针停下的位置就是这一转的结果。</p>
       <div class="wheel-scheme-stage">
-        <span class="wheel-scheme-pointer" aria-hidden="true"><svg class="ui-icon"><use href="#i-arrow-down" xlink:href="#i-arrow-down"></use></svg></span>
+        <span class="wheel-scheme-pointer" aria-hidden="true"></span>
         <svg viewBox="0 0 320 320" aria-label="转盘"><g id="wheel-scheme-spin-rotor"></g></svg>
         <button type="button" id="wheel-scheme-spin-button" onclick="spinWheelSchemeModal()">转</button>
       </div>
@@ -1145,7 +1147,6 @@
 <div id="toasts"></div>
 <script defer src="js/vendor/dompurify-3.4.5.min.js"></script>
 <script defer src="js/vendor/mvu-runtime-source-1.0.0.js"></script>
-<script defer src="js/vendor/mvu-runtime-1.0.0.js"></script>
 <script defer src="js/vendor/mvu-worker-vendor-source-1.0.0.js"></script>
 <script defer src="js/vendor/ejs-3.1.9.js"></script>
 <script defer src="js/vendor/jsonrepair-3.13.1.min.js"></script>
@@ -1165,6 +1166,7 @@
 <script defer src="js/core/wheel-scheme-engine.js"></script>
 <script defer src="js/core/repository-db.js"></script>
 <script defer src="js/core/repository-media.js"></script>
+<script defer src="js/core/repository-chats.js"></script>
 <script defer src="js/core/repository.js"></script>
 <script defer src="js/core/vector-retrieval.js"></script>
 <script defer src="js/app/00-defaults.js"></script>

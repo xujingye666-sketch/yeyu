@@ -22,7 +22,6 @@ function cardFrontendFrameBody(token) {
     window.__yeyuStartLibraryRows = window.__yeyuCleanupDependenciesReady;
     return;
   }
-  var runtimeScript = document.currentScript;
   token = String(token || '');
   var reportedHeight = -1,
     reportedFullscreenWidth = -1,
@@ -74,13 +73,15 @@ function cardFrontendFrameBody(token) {
     if (value == null) return value;
     try {
       if (typeof structuredClone === 'function') return structuredClone(value);
-    } catch (_) {}
+    } catch {
+      // Not structured-cloneable: fall back to the JSON copy below.
+    }
     return JSON.parse(JSON.stringify(value));
   }
   function post(type, payload) {
     try {
       return hostWindow.cardFrontendDirectNotify(token, window, type, payload, currentEventSource()) !== false;
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -116,10 +117,14 @@ function cardFrontendFrameBody(token) {
     if (before !== !!hostFullscreenVirtualElement) {
       try {
         document.dispatchEvent(new Event('fullscreenchange'));
-      } catch (_) {}
+      } catch {
+        // Courtesy event: a card handler failure must not break the host.
+      }
       try {
         document.dispatchEvent(new Event('webkitfullscreenchange'));
-      } catch (_) {}
+      } catch {
+        // Courtesy event: a card handler failure must not break the host.
+      }
     }
   }
   function installHostFullscreenFacade() {
@@ -142,11 +147,15 @@ function cardFrontendFrameBody(token) {
     try {
       Element.prototype.requestFullscreen = enter;
       Element.prototype.webkitRequestFullscreen = enter;
-    } catch (_) {}
+    } catch {
+      // Prototype locked by the card: native fullscreen stays.
+    }
     try {
       document.exitFullscreen = exit;
       document.webkitExitFullscreen = exit;
-    } catch (_) {}
+    } catch {
+      // Document locked by the card: native fullscreen stays.
+    }
     try {
       Object.defineProperty(document, 'fullscreenElement', {
         configurable: true,
@@ -160,7 +169,9 @@ function cardFrontendFrameBody(token) {
           return hostFullscreenVirtualElement;
         },
       });
-    } catch (_) {}
+    } catch {
+      // Property already non-configurable: the native value stays.
+    }
   }
   installHostFullscreenFacade();
   function trackAudioContext(name) {
@@ -175,7 +186,9 @@ function cardFrontendFrameBody(token) {
         },
       });
       window[name] = Wrapped;
-    } catch (_) {}
+    } catch {
+      // Constructor cannot be wrapped: its audio contexts go untracked.
+    }
   }
   function stopRuntimeMedia() {
     if (mediaStopped) return { media: 0, contexts: 0 };
@@ -187,7 +200,9 @@ function cardFrontendFrameBody(token) {
       try {
         media.pause();
         paused++;
-      } catch (_) {}
+      } catch {
+        // The media element rejects this in its current state; nothing more to do.
+      }
       try {
         media.removeAttribute('autoplay');
         media.removeAttribute('src');
@@ -195,7 +210,9 @@ function cardFrontendFrameBody(token) {
           source.removeAttribute('src');
         });
         media.load();
-      } catch (_) {}
+      } catch {
+        // The media element rejects this in its current state; nothing more to do.
+      }
     });
     contexts.forEach(function (context) {
       try {
@@ -206,7 +223,9 @@ function cardFrontendFrameBody(token) {
               ? context.suspend()
               : null;
         if (result && typeof result.catch === 'function') result.catch(function () {});
-      } catch (_) {}
+      } catch {
+        // Context already closed.
+      }
     });
     return { media: mediaRows.length, paused: paused, contexts: contexts.length };
   }
@@ -369,25 +388,27 @@ function cardFrontendFrameBody(token) {
     });
     return changed;
   }
+  // A size field of a node that may be missing, 0 when either is absent.
+  function sizeOf(node, key) {
+    return (node && node[key]) || 0;
+  }
   function documentLayoutExtent() {
     var doc = document.documentElement,
       body = document.body,
       bodyRect = body && body.getBoundingClientRect ? body.getBoundingClientRect() : null,
       width = Math.max(
         1,
-        Math.ceil(
-          Math.max((doc && doc.clientWidth) || 0, (body && body.offsetWidth) || 0, (bodyRect && bodyRect.width) || 0)
-        )
+        Math.ceil(Math.max(sizeOf(doc, 'clientWidth'), sizeOf(body, 'offsetWidth'), sizeOf(bodyRect, 'width')))
       ),
       height = Math.max(
         1,
         Math.ceil(
           Math.max(
-            (doc && doc.scrollHeight) || 0,
-            (doc && doc.offsetHeight) || 0,
-            (body && body.scrollHeight) || 0,
-            (body && body.offsetHeight) || 0,
-            (bodyRect && bodyRect.height) || 0
+            sizeOf(doc, 'scrollHeight'),
+            sizeOf(doc, 'offsetHeight'),
+            sizeOf(body, 'scrollHeight'),
+            sizeOf(body, 'offsetHeight'),
+            sizeOf(bodyRect, 'height')
           )
         )
       ),
@@ -454,7 +475,7 @@ function cardFrontendFrameBody(token) {
           ),
       contentWidth = fullscreen
         ? extent.width
-        : Math.ceil(Math.max((doc && doc.scrollWidth) || 0, (body && body.scrollWidth) || 0));
+        : Math.ceil(Math.max(sizeOf(doc, 'scrollWidth'), sizeOf(body, 'scrollWidth')));
     if (doc && doc.style.getPropertyValue('--yeyu-host-content-width') !== contentWidth + 'px') {
       doc.style.setProperty('--yeyu-host-content-width', contentWidth + 'px');
       // Only this write is queued here (no card code has run since the frame began), and observing it
@@ -474,8 +495,8 @@ function cardFrontendFrameBody(token) {
     post('height', {
       height: height,
       width: contentWidth,
-      scrollHeight: Math.max((doc && doc.scrollHeight) || 0, (body && body.scrollHeight) || 0),
-      scrollWidth: Math.max((doc && doc.scrollWidth) || 0, (body && body.scrollWidth) || 0),
+      scrollHeight: Math.max(sizeOf(doc, 'scrollHeight'), sizeOf(body, 'scrollHeight')),
+      scrollWidth: Math.max(sizeOf(doc, 'scrollWidth'), sizeOf(body, 'scrollWidth')),
     });
   }
   function scheduleMeasure(markHorizontal) {
@@ -600,103 +621,115 @@ function cardFrontendFrameBody(token) {
     },
     { capture: true, passive: false }
   );
-  document.addEventListener(
-    'touchmove',
-    function (event) {
-      if (
+  // A two-finger move while a desktop-mode fullscreen pinch is running; returns whether it was one.
+  function hostFullscreenPinchMove(event) {
+    if (
+      !(
         hostFullscreen &&
         hostFullscreenMode === 'desktop' &&
         hostFullscreenPinchDistance > 0 &&
         event.touches &&
         event.touches.length === 2
-      ) {
-        var distance = hostFullscreenTouchDistance(event.touches);
-        hostFullscreenZoom = Math.min(
-          4,
-          Math.max(1, (hostFullscreenPinchZoom * distance) / hostFullscreenPinchDistance)
-        );
-        post('fullscreenGesture', hostFullscreenPinchPayload(event.touches, 'move'));
-        event.preventDefault();
-        return;
-      }
-      if (hostFullscreenTouchX == null || hostFullscreenTouchY == null || !event.touches || event.touches.length !== 1)
-        return;
-      var currentTouch = event.touches[0],
-        currentScreen = hostFullscreenScreenPoint(currentTouch),
-        currentX = Number(currentTouch.clientX),
-        currentY = Number(currentTouch.clientY),
-        moveX = currentX - hostFullscreenTouchStartX,
-        moveY = currentY - hostFullscreenTouchStartY,
-        deltaX = hostFullscreenTouchX - currentX,
-        delta = hostFullscreenTouchY - currentY,
-        screenDeltaX = hostFullscreenTouchScreenX - currentScreen.x,
-        screenDeltaY = hostFullscreenTouchScreenY - currentScreen.y,
-        root = document.scrollingElement || document.documentElement;
-      hostFullscreenTouchX = currentX;
-      hostFullscreenTouchY = currentY;
-      hostFullscreenTouchScreenX = currentScreen.x;
-      hostFullscreenTouchScreenY = currentScreen.y;
-      if (!Number.isFinite(delta) || !root) return;
-      if (!hostFullscreenTouchAxis) {
-        if (Math.max(Math.abs(moveX), Math.abs(moveY)) < 6) return;
-        hostFullscreenTouchAxis = Math.abs(moveX) > Math.abs(moveY) ? 'horizontal' : 'vertical';
-      }
-      if (!hostFullscreen) {
-        if (hostFullscreenTouchAxis === 'horizontal') return;
-        var normalDelta = Math.max(-32, Math.min(32, Math.abs(screenDeltaY) >= 1 ? screenDeltaY : delta));
-        if (hostFullscreenScrollableAncestor(event.target, normalDelta, 'vertical')) return;
-        var normalCanScroll =
-          delta > 0 ? root.scrollTop + root.clientHeight < root.scrollHeight - 1 : delta < 0 && root.scrollTop > 0;
-        if (normalCanScroll) return;
-        if (Math.abs(normalDelta) >= 1 && post('normalScroll', { delta: normalDelta })) event.preventDefault();
-        return;
-      }
-      if (hostFullscreenTouchAxis === 'horizontal') {
-        if (!hostFullscreenPanOwned && hostFullscreenScrollableAncestor(event.target, deltaX, 'horizontal')) return;
-        if (hostFullscreenMode === 'desktop' && hostFullscreenZoom > 1.001) {
-          hostFullscreenPanOwned = true;
-          post('fullscreenGesture', {
-            phase: 'pan',
-            kind: 'pan',
-            deltaX: Math.abs(screenDeltaX) >= 1 ? screenDeltaX : deltaX * hostFullscreenScale,
-            deltaY: 0,
-          });
-          event.preventDefault();
-        }
-        return;
-      }
-      if (!hostFullscreenPanOwned && hostFullscreenScrollableAncestor(event.target, delta)) return;
-      if (hostFullscreenMode === 'desktop') {
-        var desktopDelta = Math.abs(screenDeltaY) >= 1 ? screenDeltaY : delta * hostFullscreenScale;
-        if (Math.abs(desktopDelta) >= 1) {
-          hostFullscreenPanOwned = true;
-          if (hostFullscreenZoom > 1.001)
-            post('fullscreenGesture', { phase: 'pan', kind: 'pan', deltaX: 0, deltaY: desktopDelta });
-          else post('fullscreenScroll', { delta: desktopDelta });
-          event.preventDefault();
-        }
-        return;
-      }
-      var rootConsumed = 0;
-      if (!hostFullscreenPanOwned && hostFullscreenOwnsRootScroll && delta) {
-        var before = root.scrollTop;
-        root.scrollTop += delta;
-        rootConsumed = root.scrollTop - before;
-        delta -= rootConsumed;
-        event.preventDefault();
-      }
-      var canScroll =
-        !hostFullscreenPanOwned &&
-        (delta > 0 ? root.scrollTop + root.clientHeight < root.scrollHeight - 1 : delta < 0 && root.scrollTop > 0);
-      if (canScroll) return;
-      var hostDelta = rootConsumed ? delta * hostFullscreenScale : screenDeltaY;
-      if (Math.abs(hostDelta) >= 1) {
-        hostFullscreenPanOwned = true;
-        if (hostFullscreenMode === 'desktop' && hostFullscreenZoom > 1.001)
-          post('fullscreenGesture', { phase: 'pan', kind: 'pan', deltaX: 0, deltaY: hostDelta });
-        else post('fullscreenScroll', { delta: hostDelta });
-        event.preventDefault();
-      }
+      )
+    )
+      return false;
+    var distance = hostFullscreenTouchDistance(event.touches);
+    hostFullscreenZoom = Math.min(4, Math.max(1, (hostFullscreenPinchZoom * distance) / hostFullscreenPinchDistance));
+    post('fullscreenGesture', hostFullscreenPinchPayload(event.touches, 'move'));
+    event.preventDefault();
+    return true;
+  }
+  // Advances the tracked single-finger position and settles the gesture axis. Returns the movement
+  // (deltas run opposite to the finger, as scroll offsets do), or null when there is nothing to act on.
+  function hostFullscreenTrackTouch(event) {
+    if (hostFullscreenTouchX == null || hostFullscreenTouchY == null || !event.touches || event.touches.length !== 1)
+      return null;
+    var currentTouch = event.touches[0],
+      currentScreen = hostFullscreenScreenPoint(currentTouch),
+      currentX = Number(currentTouch.clientX),
+      currentY = Number(currentTouch.clientY),
+      moveX = currentX - hostFullscreenTouchStartX,
+      moveY = currentY - hostFullscreenTouchStartY,
+      deltaX = hostFullscreenTouchX - currentX,
+      delta = hostFullscreenTouchY - currentY,
+      screenDeltaX = hostFullscreenTouchScreenX - currentScreen.x,
+      screenDeltaY = hostFullscreenTouchScreenY - currentScreen.y,
+      root = document.scrollingElement || document.documentElement;
+    hostFullscreenTouchX = currentX;
+    hostFullscreenTouchY = currentY;
+    hostFullscreenTouchScreenX = currentScreen.x;
+    hostFullscreenTouchScreenY = currentScreen.y;
+    if (!Number.isFinite(delta) || !root) return null;
+    if (!hostFullscreenTouchAxis) {
+      if (Math.max(Math.abs(moveX), Math.abs(moveY)) < 6) return null;
+      hostFullscreenTouchAxis = Math.abs(moveX) > Math.abs(moveY) ? 'horizontal' : 'vertical';
+    }
+    return { deltaX: deltaX, delta: delta, screenDeltaX: screenDeltaX, screenDeltaY: screenDeltaY, root: root };
+  }
+  function rootCanScrollVertically(root, delta) {
+    return delta > 0 ? root.scrollTop + root.clientHeight < root.scrollHeight - 1 : delta < 0 && root.scrollTop > 0;
+  }
+  // Outside fullscreen a vertical drag the frame cannot scroll any further is handed to the chat.
+  function hostNormalTouchScroll(event, move) {
+    if (hostFullscreenTouchAxis === 'horizontal') return;
+    var delta = move.delta,
+      root = move.root,
+      normalDelta = Math.max(-32, Math.min(32, Math.abs(move.screenDeltaY) >= 1 ? move.screenDeltaY : delta));
+    if (hostFullscreenScrollableAncestor(event.target, normalDelta, 'vertical')) return;
+    if (rootCanScrollVertically(root, delta)) return;
+    if (Math.abs(normalDelta) >= 1 && post('normalScroll', { delta: normalDelta })) event.preventDefault();
+  }
+  function hostFullscreenHorizontalPan(event, move) {
+    if (!hostFullscreenPanOwned && hostFullscreenScrollableAncestor(event.target, move.deltaX, 'horizontal')) return;
+    if (hostFullscreenMode === 'desktop' && hostFullscreenZoom > 1.001) {
+      hostFullscreenPanOwned = true;
+      post('fullscreenGesture', {
+        phase: 'pan',
+        kind: 'pan',
+        deltaX: Math.abs(move.screenDeltaX) >= 1 ? move.screenDeltaX : move.deltaX * hostFullscreenScale,
+        deltaY: 0,
+      });
+      event.preventDefault();
+    }
+  }
+  // Sends a vertical fullscreen movement to the host: a pan while zoomed in, else a scroll.
+  function hostFullscreenVerticalPost(event, delta) {
+    hostFullscreenPanOwned = true;
+    if (hostFullscreenMode === 'desktop' && hostFullscreenZoom > 1.001)
+      post('fullscreenGesture', { phase: 'pan', kind: 'pan', deltaX: 0, deltaY: delta });
+    else post('fullscreenScroll', { delta: delta });
+    event.preventDefault();
+  }
+  function hostFullscreenVerticalPan(event, move) {
+    var delta = move.delta,
+      root = move.root;
+    if (!hostFullscreenPanOwned && hostFullscreenScrollableAncestor(event.target, delta)) return;
+    if (hostFullscreenMode === 'desktop') {
+      var desktopDelta = Math.abs(move.screenDeltaY) >= 1 ? move.screenDeltaY : delta * hostFullscreenScale;
+      if (Math.abs(desktopDelta) >= 1) hostFullscreenVerticalPost(event, desktopDelta);
+      return;
+    }
+    var rootConsumed = 0;
+    if (!hostFullscreenPanOwned && hostFullscreenOwnsRootScroll && delta) {
+      var before = root.scrollTop;
+      root.scrollTop += delta;
+      rootConsumed = root.scrollTop - before;
+      delta -= rootConsumed;
+      event.preventDefault();
+    }
+    if (!hostFullscreenPanOwned && rootCanScrollVertically(root, delta)) return;
+    var hostDelta = rootConsumed ? delta * hostFullscreenScale : move.screenDeltaY;
+    if (Math.abs(hostDelta) >= 1) hostFullscreenVerticalPost(event, hostDelta);
+  }
+  document.addEventListener(
+    'touchmove',
+    function (event) {
+      if (hostFullscreenPinchMove(event)) return;
+      var move = hostFullscreenTrackTouch(event);
+      if (!move) return;
+      if (!hostFullscreen) hostNormalTouchScroll(event, move);
+      else if (hostFullscreenTouchAxis === 'horizontal') hostFullscreenHorizontalPan(event, move);
+      else hostFullscreenVerticalPan(event, move);
     },
     { capture: true, passive: false }
   );
@@ -725,7 +758,7 @@ function cardFrontendFrameBody(token) {
     try {
       var resolved = new URL(raw, document.baseURI);
       return resolved.protocol === 'http:' || resolved.protocol === 'https:' ? resolved.href : '';
-    } catch (_) {
+    } catch {
       return '';
     }
   }
@@ -792,7 +825,9 @@ function cardFrontendFrameBody(token) {
       var retryUrl = new URL(src);
       retryUrl.searchParams.set('_yeyu_retry', Date.now().toString(36));
       requestSrc = retryUrl.href;
-    } catch (_) {}
+    } catch {
+      // Not an absolute URL: retry with the original source.
+    }
     var loading = document.createElement('span'),
       image = descriptor.template.cloneNode(false),
       settled = false;
@@ -908,7 +943,9 @@ function cardFrontendFrameBody(token) {
     try {
       var resolved = new URL(raw, location.href).href;
       if (forms.indexOf(resolved) < 0) forms.push(resolved);
-    } catch (_) {}
+    } catch {
+      // Not a parsable URL: keep the original value.
+    }
     forms.forEach(function (form) {
       scriptUrls.push({ url: form, row: row });
     });
@@ -931,12 +968,14 @@ function cardFrontendFrameBody(token) {
     try {
       if (typeof limit === 'number' && limit < 64) Error.stackTraceLimit = 64;
       return String(new Error().stack || '');
-    } catch (_) {
+    } catch {
       return '';
     } finally {
       try {
         Error.stackTraceLimit = limit;
-      } catch (__) {}
+      } catch {
+        // Engine without a writable stackTraceLimit.
+      }
     }
   }
   // Every timer, frame callback and listener a script hands over asks for its owner, and a script's
@@ -1105,7 +1144,9 @@ function cardFrontendFrameBody(token) {
     var row = null;
     try {
       row = scriptContext();
-    } catch (_) {}
+    } catch {
+      // Called outside a script context: continue without one.
+    }
     return clone(
       requestSync('getAllVariables', {
         option: { message_id: config.messageId, script_id: row && row.id, script_scope: row && row.scope },
@@ -1192,7 +1233,9 @@ function cardFrontendFrameBody(token) {
     function () {
       try {
         requestSync('clearOwnerRegistrations', null);
-      } catch (_) {}
+      } catch {
+        // The host may already be gone while the page unloads.
+      }
     },
     { once: true }
   );
@@ -1296,17 +1339,17 @@ function cardFrontendFrameBody(token) {
   // TavernHelper's optional cleanup protector is retained for the resident script iframe. It does
   // not gate access: reads and calls still reach the real host objects, while writes and host DOM
   // nodes created through parent.document are recorded so pagehide can reverse this iframe's work.
-  function installCleanupProtector() {
-    if (typeof Proxy !== 'function') return;
-    var originalParent = hostWindow,
-      writes = new Map(),
-      owner = 'yeyu-' + token,
-      parentDocument = originalParent.document,
-      parentDocumentProxy = null,
-      parentProxy = null,
-      parentJQuery = originalParent.$ && originalParent.$.fn && originalParent.$.fn.jquery ? originalParent.$ : null,
-      customJQuery = null,
-      observer = null;
+  // Installed once per frame, so the protector's state lives in this module.
+  var installCleanupProtector = (function () {
+    var originalParent,
+      writes,
+      owner,
+      parentDocument,
+      parentDocumentProxy,
+      parentProxy,
+      parentJQuery,
+      customJQuery,
+      observer;
     function markTree(node) {
       if (!node || node.nodeType !== 1) return node;
       node.setAttribute('data-yeyu-frontend-owner', owner);
@@ -1320,7 +1363,7 @@ function cardFrontendFrameBody(token) {
     function hostAccessCurrent() {
       try {
         return originalParent.cardFrontendDirectAlive(token, window) === true;
-      } catch (_) {
+      } catch {
         return false;
       }
     }
@@ -1338,72 +1381,68 @@ function cardFrontendFrameBody(token) {
             markTree(this);
           });
           return row;
-        } catch (_) {
+        } catch {
           return value;
         }
       });
     }
-    try {
-      parentDocumentProxy = new Proxy(parentDocument, {
-        get: function (target, prop) {
-          if (prop === 'createElement')
-            return function () {
-              return markTree(target.createElement.apply(target, arguments));
-            };
-          if (prop === 'createElementNS')
-            return function () {
-              return markTree(target.createElementNS.apply(target, arguments));
-            };
-          if (prop === 'getElementById')
-            return function (value) {
-              return hostAccessCurrent()
-                ? target.getElementById(mappedSelector('#' + String(value || '')).slice(1))
-                : null;
-            };
-          if (prop === 'querySelector')
-            return function (value) {
-              return hostAccessCurrent() ? target.querySelector(mappedSelector(value)) : null;
-            };
-          if (prop === 'querySelectorAll')
-            return function (value) {
-              return hostAccessCurrent() ? target.querySelectorAll(mappedSelector(value)) : [];
-            };
-          var value = Reflect.get(target, prop);
-          return typeof value === 'function' ? value.bind(target) : value;
-        },
-      });
-    } catch (_) {
-      parentDocumentProxy = parentDocument;
+    function createDocumentProxy() {
+      try {
+        parentDocumentProxy = new Proxy(parentDocument, {
+          get: function (target, prop) {
+            if (prop === 'createElement')
+              return function () {
+                return markTree(target.createElement.apply(target, arguments));
+              };
+            if (prop === 'createElementNS')
+              return function () {
+                return markTree(target.createElementNS.apply(target, arguments));
+              };
+            if (prop === 'getElementById')
+              return function (value) {
+                return hostAccessCurrent()
+                  ? target.getElementById(mappedSelector('#' + String(value || '')).slice(1))
+                  : null;
+              };
+            if (prop === 'querySelector')
+              return function (value) {
+                return hostAccessCurrent() ? target.querySelector(mappedSelector(value)) : null;
+              };
+            if (prop === 'querySelectorAll')
+              return function (value) {
+                return hostAccessCurrent() ? target.querySelectorAll(mappedSelector(value)) : [];
+              };
+            var value = Reflect.get(target, prop);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      } catch {
+        parentDocumentProxy = parentDocument;
+      }
     }
-    try {
-      parentProxy = new Proxy(originalParent, {
-        get: function (target, prop) {
-          if (['parent', 'window', 'self', 'top', 'globalThis'].indexOf(prop) >= 0) return parentProxy;
-          if (prop === '$' || prop === 'jQuery') return customJQuery || Reflect.get(target, prop);
-          if (prop === 'document') return parentDocumentProxy;
-          var value = Reflect.get(target, prop);
-          return typeof value === 'function' ? value.bind(target) : value;
-        },
-        set: function (target, prop, value) {
-          if (!writes.has(prop)) writes.set(prop, { exists: prop in target, value: target[prop] });
-          return Reflect.set(target, prop, value);
-        },
-        deleteProperty: function (target, prop) {
-          if (!writes.has(prop)) writes.set(prop, { exists: prop in target, value: target[prop] });
-          return Reflect.deleteProperty(target, prop);
-        },
-      });
-      Object.defineProperty(window, 'parent', {
-        configurable: true,
-        enumerable: true,
-        get: function () {
-          return parentProxy;
-        },
-        set: function () {},
-      });
-      var topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
-      if (!topDescriptor || topDescriptor.configurable)
-        Object.defineProperty(window, 'top', {
+    function rememberParentWrite(target, prop) {
+      if (!writes.has(prop)) writes.set(prop, { exists: prop in target, value: target[prop] });
+    }
+    function createParentProxy() {
+      try {
+        parentProxy = new Proxy(originalParent, {
+          get: function (target, prop) {
+            if (['parent', 'window', 'self', 'top', 'globalThis'].indexOf(prop) >= 0) return parentProxy;
+            if (prop === '$' || prop === 'jQuery') return customJQuery || Reflect.get(target, prop);
+            if (prop === 'document') return parentDocumentProxy;
+            var value = Reflect.get(target, prop);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+          set: function (target, prop, value) {
+            rememberParentWrite(target, prop);
+            return Reflect.set(target, prop, value);
+          },
+          deleteProperty: function (target, prop) {
+            rememberParentWrite(target, prop);
+            return Reflect.deleteProperty(target, prop);
+          },
+        });
+        Object.defineProperty(window, 'parent', {
           configurable: true,
           enumerable: true,
           get: function () {
@@ -1411,35 +1450,54 @@ function cardFrontendFrameBody(token) {
           },
           set: function () {},
         });
-    } catch (_) {
-      parentProxy = originalParent;
+        var topDescriptor = Object.getOwnPropertyDescriptor(window, 'top');
+        if (!topDescriptor || topDescriptor.configurable)
+          Object.defineProperty(window, 'top', {
+            configurable: true,
+            enumerable: true,
+            get: function () {
+              return parentProxy;
+            },
+            set: function () {},
+          });
+      } catch {
+        parentProxy = originalParent;
+      }
     }
-    try {
-      var create = document.createElement,
-        createNs = document.createElementNS,
-        clone = Node.prototype.cloneNode;
-      document.createElement = function () {
-        return markTree(create.apply(this, arguments));
-      };
-      document.createElementNS = function () {
-        return markTree(createNs.apply(this, arguments));
-      };
-      Node.prototype.cloneNode = function (deep) {
-        var row = clone.call(this, deep);
-        try {
-          if (this.nodeType === 1 && this.closest('[data-yeyu-frontend-owner="' + owner + '"]')) markTree(row);
-        } catch (_) {}
-        return row;
-      };
-      observer = new MutationObserver(function (mutations) {
-        mutations.forEach(function (mutation) {
-          Array.from(mutation.addedNodes || []).forEach(function (node) {
-            if (node && node.nodeType === 1 && node.getAttribute('data-yeyu-frontend-owner') !== owner) markTree(node);
+    // Marks the elements this frame creates, clones or inserts so the host-side ones can be removed later.
+    function markOwnNodes() {
+      try {
+        var create = document.createElement,
+          createNs = document.createElementNS,
+          clone = Node.prototype.cloneNode;
+        document.createElement = function () {
+          return markTree(create.apply(this, arguments));
+        };
+        document.createElementNS = function () {
+          return markTree(createNs.apply(this, arguments));
+        };
+        Node.prototype.cloneNode = function (deep) {
+          var row = clone.call(this, deep);
+          try {
+            if (this.nodeType === 1 && this.closest('[data-yeyu-frontend-owner="' + owner + '"]')) markTree(row);
+          } catch {
+            // Detached or non-element node: leave it unmarked.
+          }
+          return row;
+        };
+        observer = new MutationObserver(function (mutations) {
+          mutations.forEach(function (mutation) {
+            Array.from(mutation.addedNodes || []).forEach(function (node) {
+              if (node && node.nodeType === 1 && node.getAttribute('data-yeyu-frontend-owner') !== owner)
+                markTree(node);
+            });
           });
         });
-      });
-      observer.observe(document, { childList: true, subtree: true });
-    } catch (_) {}
+        observer.observe(document, { childList: true, subtree: true });
+      } catch {
+        // Detached or unsupported node: it simply is not observed.
+      }
+    }
     function installJQuery(base) {
       if (!base || !base.fn || !base.fn.jquery || customJQuery) return;
       parentJQuery = base;
@@ -1464,16 +1522,14 @@ function cardFrontendFrameBody(token) {
         };
       });
     }
-    installJQuery(parentJQuery);
-    window.__yeyuCleanupDependenciesReady = function () {
-      installJQuery(window.jQuery || window.$);
-    };
-    cleanupParentWrites = function () {
+    function restoreParent() {
       writes.forEach(function (state, prop) {
         try {
           if (state.exists) originalParent[prop] = state.value;
           else delete originalParent[prop];
-        } catch (_) {}
+        } catch {
+          // Parent property locked: nothing to restore.
+        }
       });
       writes.clear();
       try {
@@ -1486,23 +1542,47 @@ function cardFrontendFrameBody(token) {
           .forEach(function (node) {
             node.remove();
           });
-      } catch (_) {}
+      } catch {
+        // Best-effort teardown: the target may already be closed.
+      }
       if (observer) observer.disconnect();
+    }
+    return function installCleanupProtector() {
+      if (typeof Proxy !== 'function') return;
+      originalParent = hostWindow;
+      writes = new Map();
+      owner = 'yeyu-' + token;
+      parentDocument = originalParent.document;
+      parentDocumentProxy = null;
+      parentProxy = null;
+      parentJQuery = originalParent.$ && originalParent.$.fn && originalParent.$.fn.jquery ? originalParent.$ : null;
+      customJQuery = null;
+      observer = null;
+      createDocumentProxy();
+      createParentProxy();
+      markOwnNodes();
+      installJQuery(parentJQuery);
+      window.__yeyuCleanupDependenciesReady = function () {
+        installJQuery(window.jQuery || window.$);
+      };
+      cleanupParentWrites = restoreParent;
+      publishParentRuntime = function (name, value) {
+        rememberParentWrite(originalParent, name);
+        originalParent[name] = value;
+      };
+      window.addEventListener('pagehide', cleanupParentWrites, { once: true });
+      if (sillyTavernEnabled)
+        try {
+          parentProxy.__ACU_USERSCRIPT_BRIDGE__ = {
+            extension_settings: extensionSettings,
+            saveSettings: saveSettings,
+            saveSettingsDebounced: saveSettingsDebounced,
+          };
+        } catch {
+          // Parent object locked: the bridge is simply unavailable.
+        }
     };
-    publishParentRuntime = function (name, value) {
-      if (!writes.has(name)) writes.set(name, { exists: name in originalParent, value: originalParent[name] });
-      originalParent[name] = value;
-    };
-    window.addEventListener('pagehide', cleanupParentWrites, { once: true });
-    if (sillyTavernEnabled)
-      try {
-        parentProxy.__ACU_USERSCRIPT_BRIDGE__ = {
-          extension_settings: extensionSettings,
-          saveSettings: saveSettings,
-          saveSettingsDebounced: saveSettingsDebounced,
-        };
-      } catch (_) {}
-  }
+  })();
   // The error carries the frames where it was raised, which name the failing script even when the
   // reporting turn no longer has an owner of its own; the host needs that id to fail one script
   // instead of the whole library.
@@ -1510,7 +1590,9 @@ function cardFrontendFrameBody(token) {
     var stack = '';
     try {
       stack = String((error && error.stack) || '');
-    } catch (_) {}
+    } catch {
+      // Exotic error whose stack getter throws: report it without a stack.
+    }
     var row = scriptUrlOwner(stack) || activeScript,
       owner = row && row.name ? '脚本库「' + row.name + '」：' : '';
     post('error', {
@@ -1523,31 +1605,34 @@ function cardFrontendFrameBody(token) {
     reportError(new Error('依赖加载失败：' + String(url || '未知地址')));
   };
   // ---- direct host delivery ----
-  window.__yeyuHostDeliver = function (type, incoming) {
-    var payload = incoming || {};
-    if (type === 'shutdown') {
+  // One handler per message type the host delivers; each receives the payload, {} when absent.
+  var hostDeliveries = {
+    __proto__: null,
+    shutdown: function () {
       var result = stopRuntimeMedia();
       scriptUrls.splice(0).forEach(function (row) {
         try {
           URL.revokeObjectURL(row.url);
-        } catch (_) {}
+        } catch {
+          // Already revoked; nothing left to release.
+        }
       });
       try {
         window.dispatchEvent(new PageTransitionEvent('pagehide'));
-      } catch (_) {
+      } catch {
         try {
           window.dispatchEvent(new Event('pagehide'));
-        } catch (__) {}
+        } catch {
+          // Courtesy event: a card handler failure must not break the host.
+        }
       }
       post('shutdownComplete', result);
-      return;
-    }
-    if (type === 'normalLayout') {
+    },
+    normalLayout: function (payload) {
       normalViewportHeight = Math.max(1, Math.floor(Number(payload.viewportHeight) || 1));
       syncViewportHeight();
-      return;
-    }
-    if (type === 'fullscreenLayout') {
+    },
+    fullscreenLayout: function (payload) {
       hostFullscreen = payload.active === true;
       hostFullscreenMode = hostFullscreen ? String(payload.mode || '') : '';
       hostFullscreenZoom = hostFullscreen ? Math.min(4, Math.max(1, Number(payload.zoom) || 1)) : 1;
@@ -1565,15 +1650,13 @@ function cardFrontendFrameBody(token) {
       setHostFullscreenState(hostFullscreen);
       setHostFrameScrollMode(hostFullscreen);
       syncViewportHeight();
-      return;
-    }
-    if (type === 'fullscreenViewport') {
+    },
+    fullscreenViewport: function (payload) {
       var viewportRoot = document.scrollingElement || document.documentElement;
       if (viewportRoot) viewportRoot.scrollTop = Math.max(0, Number(payload.top) || 0);
       scheduleMeasure();
-      return;
-    }
-    if (type === 'context') {
+    },
+    context: function (payload) {
       if (payload.preserveChat !== true) {
         config.messageId = Math.max(0, Math.floor(Number(payload.messageId) || 0));
         config.lastMessageId = Math.max(0, Math.floor(Number(payload.lastMessageId) || 0));
@@ -1588,9 +1671,9 @@ function cardFrontendFrameBody(token) {
         sillyTavernChatId = String(payload.sillyTavernChatId || sillyTavernChatId);
       }
       flushGlobalInitializationWaiters();
-      return;
-    }
-    if (type === 'sillyTavernEvent' && sillyTavernEnabled) {
+    },
+    sillyTavernEvent: function (payload) {
+      if (!sillyTavernEnabled) return;
       var eventArgs = Array.isArray(payload.args) ? payload.args : [],
         eventId = String(payload.eventId || '');
       Promise.resolve(eventDispatch(String(payload.name || ''), eventArgs, true)).then(
@@ -1602,8 +1685,12 @@ function cardFrontendFrameBody(token) {
           if (eventId) post('sillyTavernEventResult', { eventId: eventId, chat: clone(sillyTavernChat) });
         }
       );
-      return;
-    }
+    },
+  };
+  window.__yeyuHostDeliver = function (type, incoming) {
+    var payload = incoming || {};
+    var deliver = typeof type === 'string' && hostDeliveries[type];
+    if (deliver) deliver(payload);
   };
   window.addEventListener('error', function (event) {
     var detail = event && (event.error || event.message);
@@ -1620,23 +1707,26 @@ function cardFrontendFrameBody(token) {
   });
   // ---- injected surface ----
   var vendor = hostWindow.YeyuMvuVendor;
-  if (!vendor || !vendor.z || !vendor._ || typeof vendor.parseYaml !== 'function')
-    throw new Error('卡片前端本地工具组件未加载');
-  var zodNamespace = Object.assign({}, vendor.z, { z: vendor.z });
-  window.z = zodNamespace;
-  window._ = vendor._;
-  window.YAML = {
-    parse: vendor.parseYaml,
-    stringify: vendor.stringifyYaml,
-    parseDocument: function (value) {
-      var parsed = vendor.parseYaml(String(value == null ? '' : value));
-      return {
-        toJS: function () {
-          return parsed;
-        },
-      };
-    },
-  };
+  function installToolGlobals() {
+    if (!vendor || !vendor.z || !vendor._ || typeof vendor.parseYaml !== 'function')
+      throw new Error('卡片前端本地工具组件未加载');
+    var zodNamespace = Object.assign({}, vendor.z, { z: vendor.z });
+    window.z = zodNamespace;
+    window._ = vendor._;
+    window.YAML = {
+      parse: vendor.parseYaml,
+      stringify: vendor.stringifyYaml,
+      parseDocument: function (value) {
+        var parsed = vendor.parseYaml(String(value == null ? '' : value));
+        return {
+          toJS: function () {
+            return parsed;
+          },
+        };
+      },
+    };
+  }
+  installToolGlobals();
   var EjsTemplate = hostWindow.EjsTemplate;
   if (!EjsTemplate) throw new Error('EjsTemplate 宿主运行时未加载');
   window.EjsTemplate = EjsTemplate;
@@ -1685,7 +1775,9 @@ function cardFrontendFrameBody(token) {
     try {
       var row = scriptContext();
       return 'TH-script--' + String(row.name || '') + '--' + String(row.id || '');
-    } catch (_) {}
+    } catch {
+      // Outside a script context: use the default name below.
+    }
     var frame = window.frameElement,
       cached = window.__TH_IFRAME_ID || window.name;
     if (frame && frame.id) {
@@ -1797,7 +1889,7 @@ function cardFrontendFrameBody(token) {
   function mvuGlobalInitialized() {
     try {
       return requestSync('isMvuDataReady', null) === true;
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -3120,68 +3212,75 @@ function cardFrontendFrameBody(token) {
     };
   };
   window.SillyTavern = SillyTavern;
-  installCleanupProtector();
-  if (sillyTavernEnabled && publishParentRuntime) publishParentRuntime('TavernHelper', TavernHelper);
-  if (sillyTavernEnabled) {
-    SillyTavern.Chat = { document: document };
-    SillyTavern.POPUP_TYPE = { DISPLAY: 'display', INPUT: 'input' };
-    SillyTavern.callGenericPopup = function (html, type, title, options) {
-      var dialog = document.createElement('dialog'),
-        close = document.createElement('button'),
-        body = document.createElement('div');
-      function finish() {
-        try {
-          dialog.close();
-        } catch (_) {}
-        dialog.remove();
-        if (options && typeof options.callback === 'function') options.callback('close', null);
-      }
-      close.type = 'button';
-      close.className = 'yeyu-library-dialog-close';
-      close.textContent = '关闭';
-      body.innerHTML = String(html || '');
-      dialog.appendChild(close);
-      dialog.appendChild(body);
-      document.body.appendChild(dialog);
-      close.addEventListener('click', finish);
-      dialog.addEventListener('cancel', function (event) {
-        event.preventDefault();
-        finish();
-      });
-      if (dialog.showModal) dialog.showModal();
-      else dialog.setAttribute('open', '');
-      return dialog;
-    };
-  }
-  if (sillyTavernEnabled && !document.getElementById('tavern_helper')) {
-    var registry = document.createElement('div');
-    registry.id = 'tavern_helper';
-    registry.hidden = true;
-    (document.body || document.documentElement).appendChild(registry);
-  }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchLayout);
-  else watchLayout();
-  installAsyncCallbackBinding();
-  if (sillyTavernEnabled) {
-    var libraryStarted = false;
-    window.__yeyuStartLibraryRows = function () {
-      if (libraryStarted) return;
-      libraryStarted = true;
-      installScriptOwnerBinding();
-      loadLibraryRows(config.scripts || []).then(
-        function (failures) {
-          if (publishParentRuntime) {
-            publishParentRuntime('SillyTavern', SillyTavern);
-            publishParentRuntime('EjsTemplate', EjsTemplate);
+  // Takes over cleanup, publishes the runtime to the host and starts the frame: layout watching, then
+  // the script library's rows or, for a message frame, the ready report.
+  function startFrame() {
+    installCleanupProtector();
+    if (sillyTavernEnabled && publishParentRuntime) publishParentRuntime('TavernHelper', TavernHelper);
+    if (sillyTavernEnabled) {
+      SillyTavern.Chat = { document: document };
+      SillyTavern.POPUP_TYPE = { DISPLAY: 'display', INPUT: 'input' };
+      SillyTavern.callGenericPopup = function (html, type, title, options) {
+        var dialog = document.createElement('dialog'),
+          close = document.createElement('button'),
+          body = document.createElement('div');
+        function finish() {
+          try {
+            dialog.close();
+          } catch {
+            // Best-effort teardown: the target may already be closed.
           }
-          post('libraryReady', { failures: failures });
-        },
-        // Every row already fails on its own; reaching here means the loader itself could not run, so
-        // the host is told the library never started instead of receiving one more runtime error.
-        function (error) {
-          post('libraryFailed', { message: String((error && error.message) || error || '脚本库启动失败') });
+          dialog.remove();
+          if (options && typeof options.callback === 'function') options.callback('close', null);
         }
-      );
-    };
-  } else post('ready', { messageId: config.messageId });
+        close.type = 'button';
+        close.className = 'yeyu-library-dialog-close';
+        close.textContent = '关闭';
+        body.innerHTML = String(html || '');
+        dialog.appendChild(close);
+        dialog.appendChild(body);
+        document.body.appendChild(dialog);
+        close.addEventListener('click', finish);
+        dialog.addEventListener('cancel', function (event) {
+          event.preventDefault();
+          finish();
+        });
+        if (dialog.showModal) dialog.showModal();
+        else dialog.setAttribute('open', '');
+        return dialog;
+      };
+    }
+    if (sillyTavernEnabled && !document.getElementById('tavern_helper')) {
+      var registry = document.createElement('div');
+      registry.id = 'tavern_helper';
+      registry.hidden = true;
+      (document.body || document.documentElement).appendChild(registry);
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchLayout);
+    else watchLayout();
+    installAsyncCallbackBinding();
+    if (sillyTavernEnabled) {
+      var libraryStarted = false;
+      window.__yeyuStartLibraryRows = function () {
+        if (libraryStarted) return;
+        libraryStarted = true;
+        installScriptOwnerBinding();
+        loadLibraryRows(config.scripts || []).then(
+          function (failures) {
+            if (publishParentRuntime) {
+              publishParentRuntime('SillyTavern', SillyTavern);
+              publishParentRuntime('EjsTemplate', EjsTemplate);
+            }
+            post('libraryReady', { failures: failures });
+          },
+          // Every row already fails on its own; reaching here means the loader itself could not run, so
+          // the host is told the library never started instead of receiving one more runtime error.
+          function (error) {
+            post('libraryFailed', { message: String((error && error.message) || error || '脚本库启动失败') });
+          }
+        );
+      };
+    } else post('ready', { messageId: config.messageId });
+  }
+  startFrame();
 }

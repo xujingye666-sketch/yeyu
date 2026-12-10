@@ -95,7 +95,7 @@ const {openStreamPage} = require('./helpers/stream-page');
       await flushPendingSave();
     });
     assert.deepStrictEqual(await page.evaluate(async () => {
-      const saved = (await YeyuRepository.load()).data;
+      const saved = (await YeyuRepository.readAll()).data;
       const slow = getActiveSession('c2'), active = getActiveSession('c1');
       return {current: D.currentCharId, oldOwner: slow.stscriptVars.initOwner, oldReply: slow.stscriptVars.initReply,
         aborted: __taskRequests.find(row => row.owner === 'c2').signal.aborted,

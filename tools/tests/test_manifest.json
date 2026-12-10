@@ -50,7 +50,8 @@
     "tools/tests/source.js",
     "app/src/main/assets/index.html",
     "app/src/main/assets/js/vendor/*",
-    "tools/tests/run_all.js"
+    "tools/tests/run_all.js",
+    "tools/packaging/"
   ],
   "domains": {
     "storage": {
@@ -217,10 +218,13 @@
     "tooling": {
       "paths": [
         "tools/qa/",
+        "tools/packaging/",
         "tools/fixtures/",
         "package.json",
         "package-lock.json",
-        "eslint.config.js"
+        "eslint.config.js",
+        "eslint-suppressions.json",
+        "tsconfig.json"
       ],
       "related": [
         "storage",
@@ -245,6 +249,7 @@
     {"id": "behavior.prompt-transport", "path": "tools/tests/prompt_transport.js", "profile": "browser", "domain": "prompt", "keep": "main", "gate": "fast"},
     {"id": "behavior.turn-parameters", "path": "tools/tests/turn_parameters_browser.js", "profile": "browser", "domain": "prompt", "keep": "main"},
     {"id": "behavior.round-preview-send-parity", "path": "tools/tests/round_preview_send_parity_browser.js", "profile": "browser", "domain": "prompt", "keep": "main", "gate": "fast"},
+    {"id": "behavior.external-data-guards", "path": "tools/tests/external_data_guards_browser.js", "profile": "browser", "domain": "prompt", "keep": "boundary"},
     {"id": "behavior.interrupted-reply-metadata", "path": "tools/tests/interrupted_reply_metadata.js", "profile": "browser", "domain": "messages", "keep": "main"},
     {"id": "behavior.continuation-undo", "path": "tools/tests/continuation_undo.js", "profile": "browser", "domain": "messages", "keep": "data"},
     {"id": "behavior.memory-story-time", "path": "tools/tests/memory_story_time.js", "profile": "browser", "domain": "memory", "keep": "data"},
@@ -253,6 +258,7 @@
     {"id": "behavior.webview-streaming-rollback", "path": "tools/tests/webview_streaming_rollback.js", "profile": "browser", "domain": "messages", "keep": "data"},
     {"id": "behavior.protected-prompt-baseline", "path": "tools/tests/protected_prompt_baseline.js", "profile": "node-parallel", "domain": "prompt", "keep": "boundary", "gate": "fast", "timeoutMs": 60000},
     {"id": "behavior.startup-data-invariance", "path": "tools/tests/startup_data_invariance_browser.js", "profile": "browser", "domain": "storage", "keep": "data", "gate": "fast"},
+    {"id": "behavior.schema5-session-storage", "path": "tools/tests/schema5_session_storage_browser.js", "profile": "browser", "domain": "storage", "keep": "data", "gate": "fast"},
     {"id": "behavior.security-regression", "path": "tools/tests/security_regression.js", "profile": "browser", "domain": "platform", "keep": "boundary", "timeoutMs": 60000},
     {"id": "behavior.trim-requires-summary", "path": "tools/tests/trim_requires_summary.js", "profile": "browser", "domain": "memory", "keep": "main"},
     {"id": "behavior.image-prompt-context", "path": "tools/tests/image_prompt_context_browser.js", "profile": "browser", "domain": "messages", "keep": "main"},
@@ -262,6 +268,8 @@
     {"id": "behavior.risu-imggen", "path": "tools/tests/risu_imggen_browser.js", "profile": "browser", "domain": "risu", "keep": "compat"},
     {"id": "behavior.streaming-preview", "path": "tools/tests/streaming_preview.js", "profile": "browser", "domain": "messages", "keep": "main"},
     {"id": "behavior.manifest-selector", "path": "tools/tests/test_manifest_selector.js", "profile": "node-serial", "domain": "tooling", "keep": "boundary"},
+    {"id": "behavior.web-assets-build", "path": "tools/tests/web_assets_build.js", "profile": "node-serial", "domain": "tooling", "keep": "boundary"},
+    {"id": "behavior.browser-evaluate-settle", "path": "tools/tests/browser_evaluate_settle.js", "profile": "browser", "domain": "tooling", "keep": "boundary"},
     {"id": "behavior.provider-capability-cache", "path": "tools/tests/provider_capability_cache.js", "profile": "browser", "domain": "messages", "keep": "main"},
     {"id": "behavior.non-destructive-regex-scripts", "path": "tools/tests/non_destructive_regex_scripts.js", "profile": "browser", "domain": "prompt", "keep": "compat"},
     {"id": "behavior.memory-branch-return-loss-guards", "path": "tools/tests/memory_branch_return_loss_guards.js", "profile": "browser", "domain": "memory", "keep": "data"},

@@ -18,7 +18,7 @@ async function openCleanPage() {
   const response = await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, {waitUntil: 'load'});
   assert.strictEqual(response.headers()['cache-control'], 'no-store');
   await waitForAppReady(page, {timeout: 15000});
-  await page.evaluate(async () => { try { await flushPendingSave(); } catch (_) {} });
+  await page.evaluate(async () => { try { await flushPendingSave(); } catch { /* A pending save failure is not under test here. */ } });
   assert.deepStrictEqual(pageErrors, []);
   return {context, page, pageErrors};
 }
@@ -46,7 +46,7 @@ async function openCleanPage() {
       };
       D.characters = [char];
       D.currentCharId = char.id;
-      D.chats = {[char.id]: {activeSid: 'snapshot-recovery-session', sessions: [{id: 'snapshot-recovery-session', name: '恢复测试', msgs: [{seq: 1, role: 'user', content: '保存未落库图音'}], nextMessageSeq: 2}]}};
+      D.chats = {[char.id]: {activeSid: 'snapshot-recovery-session', sessions: [{id: 'snapshot-recovery-session', name: '恢复测试', msgs: [{seq: 1, role: 'user', content: '保存未落库图音'}], nextMessageSeq: 2, memoryStore: makeEmptyMemoryStore()}]}};
       await realSave(D, {sections: ['meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheels']});
       const existingKey = char.media_assets[0].mediaKey;
       const existingHash = char.media_assets[0].mediaHash;
@@ -101,7 +101,7 @@ async function openCleanPage() {
       localStorage.setItem(FALLBACK_KEY, JSON.stringify({savedAt: 1, snapshot: JSON.stringify({settings: {themeMode: 'stale'}})}));
       D.settings.themeMode = 'primary-fresh';
       await saveData('meta', {urgent: true});
-      const stored = await window.YeyuRepository.load();
+      const stored = await window.YeyuRepository.readAll();
       return {
         degradedMode,
         finalMode: _storageHealth.lastSaveMode,
@@ -175,7 +175,7 @@ async function openCleanPage() {
     await waitForAppReady(page, {timeout: 15000});
     await page.waitForFunction(() => _pendingPrimarySections.size === 0, null, {timeout: 15000});
     const proof = await page.evaluate(async () => {
-      const stored = await window.YeyuRepository.load();
+      const stored = await window.YeyuRepository.readAll();
       return {
         recoveredSource: _storageHealth.source,
         recoveredNames: D.characters.map(row => row.name),
@@ -323,7 +323,11 @@ async function openCleanPage() {
     await restart.click();
     assert.strictEqual(await page.evaluate(() => localStorage.getItem(FALLBACK_KEY)), '{broken');
 
-    await page.getByRole('button', {name: '确认放弃快照并重新开始', exact: true}).click();
+    // The recovery screen is already app-ready, so wait for the new document first.
+    await Promise.all([
+      page.waitForEvent('load'),
+      page.getByRole('button', {name: '确认放弃快照并重新开始', exact: true}).click(),
+    ]);
     await waitForAppReady(page);
     await page.waitForFunction(() => !document.querySelector('.storage-recovery-screen'));
     assert.strictEqual(await page.evaluate(() => localStorage.getItem(FALLBACK_KEY)), null);

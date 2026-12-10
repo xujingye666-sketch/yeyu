@@ -42,7 +42,6 @@ $env:JAVA_HOME = Resolve-AndroidJavaHome
 
 $verificationApk = $apkPath
 $temporaryApk = $null
-$sourceArchive = $null
 $resolvedRef = ""
 if ($apkPath -match '[^\x00-\x7F]') {
     $temporaryApk = Join-Path $env:TEMP "yeyu-apk-check-$PID.apk"
@@ -82,70 +81,11 @@ $expectedCertificate = "626d882b93d4a37ac03ecce4c177cd8321a83f6856969718c808e8fa
 $certificate = [regex]::Match($signatureText, 'certificate SHA-256 digest:\s*([0-9a-fA-F]+)').Groups[1].Value.ToLowerInvariant()
 if ($certificate -ne $expectedCertificate) { throw "APK certificate does not match original: $certificate" }
 
+& (Join-Path $PSScriptRoot "verify_web_assets.ps1") -Apk $verificationApk -SourceRef $resolvedRef
+
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [System.IO.Compression.ZipFile]::OpenRead($verificationApk)
 try {
-    $assetRoot = Join-Path $root "app\src\main\assets"
-    $sourceAssets = @{}
-    foreach ($file in Get-ChildItem $assetRoot -Recurse -File) {
-        $relative = $file.FullName.Substring($assetRoot.Length + 1).Replace('\', '/')
-        $sourceAssets[$relative] = $true
-        $entry = $zip.GetEntry("assets/$relative")
-        if (-not $entry) { throw "APK asset missing: assets/$relative" }
-        $sourceBytes = [System.IO.File]::ReadAllBytes($file.FullName)
-        $stream = $entry.Open()
-        try {
-            $memory = New-Object System.IO.MemoryStream
-            $stream.CopyTo($memory)
-            $apkBytes = $memory.ToArray()
-        } finally {
-            $stream.Dispose()
-        }
-        if ($sourceBytes.Length -ne $apkBytes.Length -or (Get-ByteHash $sourceBytes) -ne (Get-ByteHash $apkBytes)) {
-            throw "APK asset differs from source: assets/$relative"
-        }
-    }
-    foreach ($entry in $zip.Entries | Where-Object { $_.FullName.StartsWith("assets/") -and -not $_.FullName.EndsWith("/") }) {
-        $relative = $entry.FullName.Substring("assets/".Length)
-        if (-not $sourceAssets.ContainsKey($relative)) { throw "APK contains an asset absent from source: $($entry.FullName)" }
-    }
-
-    $sourceArchive = Join-Path $env:TEMP "yeyu-source-assets-$PID.zip"
-    & git -C $root archive --format=zip --output=$sourceArchive $resolvedRef app/src/main/assets
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $sourceArchive)) { throw "Unable to archive source ref: $resolvedRef" }
-    $archiveZip = [System.IO.Compression.ZipFile]::OpenRead($sourceArchive)
-    try {
-        $archiveAssets = @{}
-        foreach ($entry in $archiveZip.Entries | Where-Object { $_.FullName.StartsWith("app/src/main/assets/") -and -not $_.FullName.EndsWith("/") }) {
-            $relative = $entry.FullName.Substring("app/src/main/assets/".Length)
-            $archiveAssets[$relative] = $true
-            $apkEntry = $zip.GetEntry("assets/$relative")
-            if (-not $apkEntry) { throw "APK asset missing from source ref $resolvedRef`: $relative" }
-            $sourceStream = $entry.Open()
-            $apkStream = $apkEntry.Open()
-            try {
-                $sourceMemory = New-Object System.IO.MemoryStream
-                $apkMemory = New-Object System.IO.MemoryStream
-                $sourceStream.CopyTo($sourceMemory)
-                $apkStream.CopyTo($apkMemory)
-                $sourceBytes = $sourceMemory.ToArray()
-                $apkBytes = $apkMemory.ToArray()
-            } finally {
-                $sourceStream.Dispose()
-                $apkStream.Dispose()
-            }
-            if ($sourceBytes.Length -ne $apkBytes.Length -or (Get-ByteHash $sourceBytes) -ne (Get-ByteHash $apkBytes)) {
-                throw "APK asset differs from source ref $resolvedRef`: $relative"
-            }
-        }
-        foreach ($entry in $zip.Entries | Where-Object { $_.FullName.StartsWith("assets/") -and -not $_.FullName.EndsWith("/") }) {
-            $relative = $entry.FullName.Substring("assets/".Length)
-            if (-not $archiveAssets.ContainsKey($relative)) { throw "APK contains asset absent from source ref $resolvedRef`: $relative" }
-        }
-    } finally {
-        $archiveZip.Dispose()
-    }
-    Write-Host "APK assets match Git source commit byte-for-byte: $resolvedRef"
 
     $expectedIconHash = "f54eb61005d2228a3b12b6fc743e8e577c0b8715a5202410cdcf0b55154ec6ca"
     $sourceIcons = @(Get-ChildItem (Join-Path $root "app\src\main\res") -Recurse -File -Filter "ic_launcher*.jpg")
@@ -255,8 +195,5 @@ Write-Host "APK_VERIFICATION_JSON=$($apkReport | ConvertTo-Json -Depth 4 -Compre
 } finally {
     if ($temporaryApk -and (Test-Path -LiteralPath $temporaryApk)) {
         Remove-Item -LiteralPath $temporaryApk -Force
-    }
-    if ($sourceArchive -and (Test-Path -LiteralPath $sourceArchive)) {
-        Remove-Item -LiteralPath $sourceArchive -Force
     }
 }

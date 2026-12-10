@@ -20,7 +20,7 @@ function simulateFullStorage(flag) {
   // Init scripts also run in the sandboxed card frames, whose opaque origin denies sessionStorage.
   try {
     if (!sessionStorage.getItem(flag)) return;
-  } catch (_) {
+  } catch {
     return;
   }
   const failing = () => sessionStorage.getItem(flag) === '1';

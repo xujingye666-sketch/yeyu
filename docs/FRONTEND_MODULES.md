@@ -26,6 +26,7 @@
 | `core/wheel-scheme-engine.js` | 计算转盘公式、条件、数值与跳转；纯函数，无 DOM 或持久化。 |
 | `core/repository-db.js` | 拥有数据库 schema 与事务，拆分组合主数据；无 DOM。 |
 | `core/repository-media.js` | 分离、水合、引用汇总及清理媒体；拥有 media Store，无 DOM。 |
+| `core/repository-chats.js` | 拥有 sessions Store 的分条格式、对话索引、持有范围与 v4 整包升级；无 DOM。 |
 | `core/repository.js` | 提供主数据与流式草稿仓储门面；协调既有 Store。 |
 | `core/vector-retrieval.js` | 请求嵌入并检索候选；仅通过仓储写派生向量缓存。 |
 | `00-defaults.js` | 定义默认状态、常量与受保护 Prompt；无 DOM。 |
@@ -33,7 +34,7 @@
 | `06-provider-protocols.js` | 拥有协议表（是否原生、固定地址、默认地址与版本段、抗过滤支持），转换原生端点、鉴权与协议级思考参数并执行连通性测试；无 DOM 或持久化，输出统一响应形状。 |
 | `07-grok-subscription.js` | 管理订阅授权、续期与白名单传输及登录块；账号只由 settings 所有。 |
 | `10-ui-core.js` | 拥有加载后数据规范化、净化、显示与结构化解析辅助、生成中断种类表、思考卡片与其流式计时、用量保存、通用及开场/注释弹窗 DOM 与资产 URL 生命周期；派生显示不覆盖原文。 |
-| `12-motion.js` | 管理可打断的展示过渡与输入框高度同步；只持有动画及临时样式，不延迟业务状态。 |
+| `12-motion.js` | 管理可打断的展示过渡（底栏四页翻页、面板、浮层、页签、正文、操作条与读者展开的折叠区）与输入框高度同步；只持有动画及临时样式，不延迟业务状态。 |
 | `14-modal.js` | 拥有页面导航、模态栈、焦点及编辑器关闭/保存守卫；各弹窗关闭时的状态收尾由所属模块登记，本文件只按登记执行；不自行持久化。 |
 | `15-controls.js` | 把原 select 呈现为应用内选项面板并派发输入事件；只拥有选择器 DOM。 |
 | `16-list-reorder.js` | 管理长按拖动与临时位移；仅报告落点，由列表属主保存顺序。 |
@@ -184,7 +185,7 @@ Font Awesome 则必须由宿主文档提供：卡片脚本按 SillyTavern 惯例
 | EJS（提示词模板）：`js/vendor/ejs-3.1.9.js` | 固定 ST-Prompt-Template 参考的 EJS 3.1.9，只把 CRLF 规范化为 LF；参考与资产 SHA-256 固定在 `tools/fixtures/prompt_template_oracle.json` | `ejs-LICENSE.txt` |
 | faker（提示词模板 `faker` 对象）：`js/vendor/faker-9.7.0.js` | 固定 ST-Prompt-Template `libs` 目录的 `faker.mjs` 全部地区导出与 `buffer.mjs`，由 `tools/probes/bundle_prompt_faker.js` 合并为经典脚本 | `faker-9.7.0.LICENSE` 与 `faker-buffer.LICENSE`（均手动放置） |
 | jsonrepair（提示词模板 `parseJSON`）：`js/vendor/jsonrepair-3.13.1.min.js` | jsonrepair 3.13.1 UMD 压缩版；版本与 SHA-256 固定在 `tools/fixtures/prompt_template_oracle.json` | `jsonrepair-3.13.1.LICENSE` |
-| MVU 运行时（本地 Zod 模式）：`js/vendor/mvu-runtime-1.0.0.js`；供不透明 srcdoc iframe 使用的源码字符串 `js/vendor/mvu-runtime-source-1.0.0.js`，Worker 用 `js/vendor/mvu-worker-vendor-source-1.0.0.js` | 夜欲打包的 YAML 2.8.1（主运行时）与 Zod 4.1.11、Lodash 4.17.23（Worker）；`-source` 文件是同一源码的字符串形式，须与原文件逐字节同步（`mvu-runtime-source` 由 `tools/qa/check_assets.py` 校验） | `mvu-runtime-LICENSE.txt` |
+| MVU 运行时（本地 Zod 模式）：`js/vendor/mvu-runtime-1.0.0.js`（不随页面加载，主页面首次读取 `YeyuMvuVendor` 时执行其源码字符串）；供不透明 srcdoc iframe 使用的源码字符串 `js/vendor/mvu-runtime-source-1.0.0.js`，Worker 用 `js/vendor/mvu-worker-vendor-source-1.0.0.js` | 夜欲打包的 YAML 2.8.1（主运行时）与 Zod 4.1.11、Lodash 4.17.23（Worker）；`-source` 文件是同一源码的字符串形式，须与原文件逐字节同步（`mvu-runtime-source` 由 `tools/qa/check_assets.py` 校验） | `mvu-runtime-LICENSE.txt` |
 | DOMPurify（Risu 隔离 HTML 的强制依赖）：`js/vendor/dompurify-3.4.5.min.js` | DOMPurify 3.4.5 官方压缩版 | `dompurify-LICENSE.txt` |
 | jsdiff（Risu 历史宏与语音续写来源映射）：`js/vendor/jsdiff-9.0.0.js` | [diff 9.0.0 npm 包](https://registry.npmjs.org/diff/-/diff-9.0.0.tgz)，`dist/diff.js`；只调整外层导出以提供可序列化的 Worker 安装函数，差异算法未改 | `jsdiff-9.0.0.LICENSE`（BSD-3-Clause） |
 | Wasmoon（Risu Lua）：`js/vendor/wasmoon-1.16.0.js` 与 `js/vendor/wasmoon-1.16.0-glue.js` | [wasmoon 1.16.0 npm 包](https://registry.npmjs.org/wasmoon/-/wasmoon-1.16.0.tgz)：`dist/index.js` 原文包进具名函数，`dist/glue.wasm` 存为 Base64，供 Worker 不经 fetch 重建 | `wasmoon-LICENSE.txt`（MIT） |

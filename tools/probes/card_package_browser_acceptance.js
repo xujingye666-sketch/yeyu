@@ -64,6 +64,7 @@ async function checkGeneration(page) {
       }
       return value;
     };
+    await ensureChatBoxes(D.characters[0].id);
     D.currentCharId = D.characters[0].id;
     const char = getChar(), session = getActiveSession(char.id);
     if (ejsProbe) char.description += '\n<%= _.partial((a,b)=>a+"-"+b, _, "generation")("ejs") %>';

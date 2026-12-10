@@ -198,7 +198,7 @@ let browser,server;
     const char=getChar(),night=scriptBackgroundAsset(char),analyze=analyzeImagePalette,revoke=URL.revokeObjectURL,revoked=new Set();
     URL.revokeObjectURL=url=>{revoked.add(String(url));revoke.call(URL,url);};
     const shown=()=>(String(document.getElementById('bg-layer-'+_backgroundFront).style.backgroundImage).match(/blob:[^"')]+/)||[])[0]||'';
-    const loadable=async url=>{if(!url||revoked.has(url))return false;try{return (await fetch(url)).ok;}catch(_){return false;}};
+    const loadable=async url=>{if(!url||revoked.has(url))return false;try{return (await fetch(url)).ok;}catch {return false;}};
     const canvas=document.createElement('canvas');canvas.width=160;canvas.height=200;const ctx=canvas.getContext('2d');ctx.fillStyle='#b38a4a';ctx.fillRect(0,0,160,200);
     try {
       await runScript('/chat-reload');

@@ -104,7 +104,7 @@ let server;
       return window.__hostContractHostOriginalSaveData(sections, options);
     };
     window.__hostContractFailWrites = async function(store, draftOnly = false) {
-      const persistedBefore = draftOnly ? null : JSON.stringify((await YeyuRepository.load()).data);
+      const persistedBefore = draftOnly ? null : JSON.stringify((await YeyuRepository.readAll()).data);
       const original = IDBObjectStore.prototype.put;
       const originalSetItem = Storage.prototype.setItem;
       let failures = 0;
@@ -116,7 +116,7 @@ let server;
         return original.apply(this, arguments);
       };
       // A primary-store failure alone is recoverable: fail the real recovery snapshot boundary too.
-      Storage.prototype.setItem = function(key, value) {
+      Storage.prototype.setItem = function(key) {
         if (!draftOnly && key === FALLBACK_KEY) throw new DOMException('host contract recovery storage failure', 'QuotaExceededError');
         return originalSetItem.apply(this, arguments);
       };
@@ -124,7 +124,7 @@ let server;
         IDBObjectStore.prototype.put = original;
         Storage.prototype.setItem = originalSetItem;
         if (!failures) throw new Error('storage failure probe did not reach ' + store);
-        if (!draftOnly && JSON.stringify((await YeyuRepository.load()).data) !== persistedBefore)
+        if (!draftOnly && JSON.stringify((await YeyuRepository.readAll()).data) !== persistedBefore)
           throw new Error('failed host write changed persisted data in ' + store);
       };
     };
@@ -438,7 +438,7 @@ let server;
       check(effectiveDefault.extensions.tavern_helper.scripts.map(row => row.id).join() === 'default-script', 'default-mode script writes must apply to the default');
       check(withoutExtensions(effectiveDefault) === withoutExtensions(presetRawDefault()), 'the rest of the default must stay the generated default');
       await flushPendingSave();
-      const persistedDefault = (await YeyuRepository.load()).data.settings;
+      const persistedDefault = (await YeyuRepository.readAll()).data.settings;
       check(persistedDefault.chatCompletionPresetInUse === null && JSON.stringify(persistedDefault).includes('default-regex') && JSON.stringify(persistedDefault).includes('default-script') && JSON.stringify(persistedDefault).includes('default_owner'), 'default-mode writes must persist with the settings');
       presetRawDefault = function () {
         const next = originalPresetRawDefault();
@@ -735,7 +735,7 @@ let server;
 
     try {
       await helper.setChatMessages([{message_id: 0, message: 'committed-after-save'}], {refresh: 'none'});
-    } catch (_) {
+    } catch {
       // Whether draft cleanup is surfaced is a product choice; a completed sessions save is the rollback boundary.
     } finally {
       saveData = trackedSaveData;
@@ -746,7 +746,7 @@ let server;
     const committedSession = D.chats[__hostContractHostChar.id].sessions.find(row => row.id === 'host-contract-session');
     check(sessionsSaveCommitted, 'draft invalidation probe must cross a successful sessions save');
     check(committedSession.msgs[0].content === 'committed-after-save', 'draft invalidation failure after save must not roll back committed message memory');
-    const persistedSession = (await YeyuRepository.load()).data.chats[__hostContractHostChar.id].sessions.find(row => row.id === committedSession.id);
+    const persistedSession = (await YeyuRepository.readAll()).data.chats[__hostContractHostChar.id].sessions.find(row => row.id === committedSession.id);
     check(persistedSession.msgs[0].content === 'committed-after-save', 'draft invalidation failure must retain the committed message in IndexedDB');
     check(draft.state === 'stale' && draft.protectionError, 'real draft invalidation must retain its failed save for recovery');
     window.__hostContractHostSession = committedSession;
@@ -768,7 +768,7 @@ let server;
     await flushPendingSave();
     check(_completionPresetHostSavePending === false && __hostContractHostSaves.filter(section => section === 'meta').length > metaSavesBeforeFlush, 'flushPendingSave must await and clear the pending preset save');
 
-    const persisted = (await YeyuRepository.load()).data;
+    const persisted = (await YeyuRepository.readAll()).data;
     equal(persisted.settings.chatCompletionPresets, D.settings.chatCompletionPresets, 'host preset writes must reach persisted settings');
     equal(persisted.worldBook, D.worldBook, 'worldbook writes must reach persisted worldbook data');
     equal(persisted.characters.find(row => row.id === __hostContractHostChar.id).extensions,
@@ -935,7 +935,7 @@ let server;
   });
   assert.deepStrictEqual(failedSaveChat, {rejected: true, identities: true, ownedRestored: true, concurrentKept: true});
   const failedWorldWrites = await page.evaluate(async () => {
-    const char=getChar(),session=getActiveSession(char.id),box=D.chats[char.id],helper=_cardScriptLibraryLive.frame.contentWindow.TavernHelper;
+    const char=getChar(),session=getActiveSession(char.id),box=D.chats[char.id];
     await flushPendingSave();
     let restoreStorage;
     const originalBook=D.worldBook,originalPersonas=D.personas;

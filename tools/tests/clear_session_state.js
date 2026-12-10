@@ -68,7 +68,7 @@ let browser, server;
       await window.__clearDraftTask;
       if (window.__clearDeleteAttempts) await window.__clearDeleteAttempts;
       if (window.__restoreClearStorage) {window.__restoreClearStorage(); delete window.__restoreClearStorage;}
-      const disk = (await YeyuRepository.load()).data.chats['clear-drafts'];
+      const disk = (await YeyuRepository.readAll()).data.chats['clear-drafts'];
       const drafts = (await YeyuRepository.loadStreamDrafts(sanitizeStoredStreamDraft)).drafts;
       return {sessions: disk.sessions.map(row => row.id), parent: disk.sessions.find(row => row.id === 'draft-parent').msgs.map(row => row.content),
         drafts: drafts.map(row => row.sessionId).sort(), rejected: !fail || window.__clearFailedWrites > 0,
@@ -123,7 +123,7 @@ let browser, server;
     try { await clearChat(); } finally { saveData = originalSave; }
     session = getActiveSession(char.id);
     const cleared = {tailCancelled: tailRun.controller.signal.aborted, scriptState: session.scriptState, messages: session.msgs.map(m => m.content), localCleared: ['macroVars', 'stscriptVars', 'quickReply', 'storyDirection', 'authorsNote', 'tavernHelperMetadata', 'tavernHelperChatLorebook', 'tavernHelperAudio'].every(key => !session[key]), children: D.chats[char.id].sessions.length, startDone: session.startTriggerDone, saveCalls, previewVars};
-    const persisted = (await YeyuRepository.load()).data.chats[char.id];
+    const persisted = (await YeyuRepository.readAll()).data.chats[char.id];
     const audioCleared = ['bgm', 'ambient'].every(type => !tavernAudioRuntime(type).src && !tavernAudioRuntime(type).playing);
     const privateDefaultsNotExecuted = !session.scriptState && !session.startTriggerDone;
     install();

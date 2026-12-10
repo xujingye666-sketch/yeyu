@@ -20,6 +20,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The lint guard walks eslint-suppressions.json history to keep the baseline shrinking.
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -29,6 +32,7 @@ jobs:
           python-version: "3.12"
       - run: npm ci
       - run: npm run lint
+      - run: npm run typecheck
       - run: python tools/qa/check_project.py
       - run: python tools/qa/check_assets.py
 

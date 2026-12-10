@@ -156,7 +156,7 @@ async function checkGeneration(page) {
     await route.fulfill({status:200,contentType:'text/event-stream',body:[{choices:[{delta:{content:'CBS_REPLY '+cbs},finish_reason:null}]},{choices:[{delta:{},finish_reason:'stop'}]}].map(event=>'data: '+JSON.stringify(event)+'\n\n').join('')+'data: [DONE]\n\n'});
   });
   await page.evaluate(async()=>{
-    const char=D.characters[0];D.currentCharId=char.id;
+    const char=D.characters[0];await ensureChatBoxes(char.id);D.currentCharId=char.id;
     const session=getActiveSession(char.id);
     session.greetingChosen=true;session.creatorNotesSeen=true;
     if(!session.msgs.length&&char.first_mes)appendOpeningGreeting(char,session,char.first_mes,0);

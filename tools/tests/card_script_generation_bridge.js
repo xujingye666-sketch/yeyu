@@ -10,7 +10,7 @@ const {loadPlaywright, listenOnBrowserSafePort} = require("./source");
 const {waitForAppReady} = require("./helpers/app-ready");
 
 const root = path.resolve(process.env.YEYU_TEST_ROOT || path.resolve(__dirname, "../.."));
-const assets = path.join(root, "app/src/main/assets");
+const assets = require("./source").testAssetsRoot();
 const evidenceDir = path.join(root, ".tmp", process.env.YEYU_EVIDENCE_NAME || "card-script-generation-bridge");
 
 function serve(req, res) {
@@ -120,7 +120,6 @@ function serve(req, res) {
       const attempts = Math.max(1, Number(scenarioOptions.attempts) || 1);
       const lastRole = scenarioOptions.lastRole === "assistant" ? "assistant" : "user";
       const prompt = JSON.stringify([{role: lastRole, content: "ping"}]);
-      const errorOptions = scenarioOptions.persistError ? ",{timeOut:0,extendedTimeOut:0}" : "";
       const restartButton = scenarioOptions.restart ? "<button id=\"restart-" + name + "\" type=\"button\">重新开始</button>" : "";
       const script = [
         "<div>" + restartButton + "<script>",

@@ -20,6 +20,119 @@ const PROVIDER_PROTOCOLS = [
     toolAntiFilter: true,
   },
 ];
+/** @typedef {OpenRecord | string | number | boolean | null | undefined} NativeJsonValue  A value in a provider's JSON. */
+/** @typedef {'off' | 'auto' | 'low' | 'medium' | 'high' | 'max'} NativeThinkingEffort */
+/**
+ * A thinking preset or minimum: Anthropic presets carry a budget and an effort, Gemini ones a budget and/or a level,
+ * and Anthropic's explicit off is { type: 'disabled' }.
+ * @typedef {{ type?: 'disabled', budget?: number, effort?: string, level?: string }} NativeThinkingPreset
+ */
+/**
+ * One converted content part: Gemini's { text } or { inlineData }, Anthropic's { type: 'text', text } or
+ * { type: 'image', source }.
+ * @typedef {object} NativeMessagePart
+ * @property {'text' | 'image'} [type]
+ * @property {string} [text]
+ * @property {{ mimeType: string, data: string }} [inlineData]
+ * @property {{ type: 'base64', media_type: string, data: string }} [source]
+ */
+/** @typedef {{ role: string, parts: NativeMessagePart[] }} GeminiTurn */
+/** @typedef {{ role: string, content: NativeMessagePart[] }} AnthropicTurn */
+/** @typedef {GeminiTurn | AnthropicTurn} NativeTurn */
+/**
+ * A Gemini function-declaration schema node converted from JSON Schema.
+ * @typedef {object} GeminiToolSchema
+ * @property {string} [type]
+ * @property {string} [description]
+ * @property {unknown[]} [enum]
+ * @property {string[]} [required]
+ * @property {GeminiToolSchema} [items]
+ * @property {{ [key: string]: GeminiToolSchema }} [properties]
+ */
+/** @typedef {{ name: string, description?: string, parameters?: GeminiToolSchema }} GeminiFunctionDeclaration */
+/**
+ * @typedef {object} GeminiToolsConfig
+ * @property {{ functionDeclarations: GeminiFunctionDeclaration[] }[]} tools
+ * @property {{ functionCallingConfig: { mode: 'NONE' | 'ANY', allowedFunctionNames?: string[] } }} [toolConfig]
+ */
+/**
+ * @typedef {object} AnthropicWire
+ * @property {string} model
+ * @property {AnthropicTurn[]} messages
+ * @property {boolean} stream
+ * @property {NativeMessagePart[]} [system]
+ * @property {string[]} [stop_sequences]
+ * @property {{ type: 'disabled' | 'adaptive' | 'enabled', display?: 'summarized', budget_tokens?: number }} [thinking]
+ * @property {{ effort?: string, format?: { type: 'json_schema', schema: unknown } }} [output_config]
+ * @property {number} [max_tokens]
+ * @property {number} [temperature]
+ * @property {number} [top_p]
+ * @property {number} [top_k]
+ */
+/**
+ * @typedef {object} GeminiGenerationConfig
+ * @property {string[]} [stopSequences]
+ * @property {number} [maxOutputTokens]
+ * @property {number} [temperature]
+ * @property {number} [topP]
+ * @property {number} [topK]
+ * @property {number} [frequencyPenalty]
+ * @property {number} [presencePenalty]
+ * @property {{ includeThoughts: boolean, thinkingLevel?: string, thinkingBudget?: number }} [thinkingConfig]
+ * @property {string} [responseMimeType]
+ * @property {unknown} [responseJsonSchema]
+ */
+/**
+ * @typedef {object} GeminiWire
+ * @property {GeminiTurn[]} contents
+ * @property {GeminiGenerationConfig} generationConfig
+ * @property {{ category: string, threshold: string }[]} safetySettings
+ * @property {{ parts: NativeMessagePart[] }} [systemInstruction]
+ * @property {GeminiToolsConfig['tools']} [tools]
+ * @property {GeminiToolsConfig['toolConfig']} [toolConfig]
+ */
+/**
+ * An OpenAI tool call as a native reply carries it: whole calls have an id, type and name; stream deltas carry their
+ * index and announce the id, type and name only in their first chunk.
+ * @typedef {object} NativeToolCall
+ * @property {number} [index]
+ * @property {string} [id]
+ * @property {'function'} [type]
+ * @property {{ name?: string, arguments: string }} function
+ */
+/**
+ * The Gemini function call a stream is assembling into OpenAI tool-call deltas.
+ * @typedef {object} GeminiActiveToolCall
+ * @property {number} index
+ * @property {string} id
+ * @property {string} name
+ * @property {boolean} announced
+ * @property {string} openedField The string argument being streamed, once one is open.
+ * @property {string} emitted That argument's text sent so far.
+ * @property {boolean} closed
+ */
+/** @typedef {{ nextIndex: number, active: GeminiActiveToolCall | null, sawToolCalls: boolean }} GeminiToolState */
+/**
+ * @typedef {object} NativeCompletionMessage
+ * @property {'assistant'} role
+ * @property {string} content
+ * @property {string} reasoning_content
+ * @property {string} [reasoning_signature]
+ * @property {NativeToolCall[]} [tool_calls]
+ */
+/** @typedef {{ prompt_tokens: number, completion_tokens: number, total_tokens: number }} NativeUsage */
+/**
+ * A native reply or stream frame as an OpenAI chat completion.
+ * @typedef {object} NativeCompletion
+ * @property {undefined} [error]
+ * @property {string} id
+ * @property {'chat.completion'} object
+ * @property {string} model
+ * @property {{ index: 0, message: NativeCompletionMessage, finish_reason: string }[]} choices
+ * @property {NativeUsage | null} usage
+ */
+/** @typedef {{ error: unknown } | NativeCompletion} NativeCompletionResult  A failure carries the provider's error. */
+/** @param {unknown} protocol */
 function providerProtocolRow(protocol) {
   return (
     PROVIDER_PROTOCOLS.find(function (row) {
@@ -28,25 +141,31 @@ function providerProtocolRow(protocol) {
   );
 }
 // A stored protocol the table does not know is read as OpenAI compatible.
+/** @param {unknown} protocol */
 function normalizeProviderProtocol(protocol) {
   return providerProtocolRow(protocol) ? protocol : 'openai';
 }
+/** @param {unknown} protocol */
 function providerProtocolIsNative(protocol) {
   var row = providerProtocolRow(protocol);
   return !!(row && row.native);
 }
+/** @param {unknown} protocol */
 function providerProtocolFixedApiUrl(protocol) {
   var row = providerProtocolRow(protocol);
   return row && row.fixedApiUrl ? row.defaultApiUrl : '';
 }
+/** @param {unknown} protocol */
 function providerProtocolDefaultApiUrl(protocol) {
   var row = providerProtocolRow(protocol);
   return (row && row.defaultApiUrl) || '';
 }
+/** @param {unknown} protocol */
 function providerProtocolVersionSegment(protocol) {
   var row = providerProtocolRow(protocol);
   return (row && row.versionSegment) || '';
 }
+/** @param {unknown} protocol */
 function providerSupportsToolAntiFilter(protocol) {
   var row = providerProtocolRow(protocol);
   return !!(row && row.toolAntiFilter);
@@ -54,6 +173,10 @@ function providerSupportsToolAntiFilter(protocol) {
 // The base every native request, model listing and connectivity test is built on. Relay consoles show only
 // the bare origin, so a native address whose last path segment is not an API version gets the official one
 // appended (RisuAI does the same for custom Anthropic URLs); an existing version segment is kept as typed.
+/**
+ * @param {unknown} protocol
+ * @param {unknown} apiUrl
+ */
 function providerApiBase(protocol, apiUrl) {
   var base = normalizeApiBase(apiUrl),
     segment = providerProtocolVersionSegment(protocol);
@@ -73,6 +196,7 @@ const ANTHROPIC_API_VERSION = '2023-06-01';
 // Manual budget >= 1024 and < max_tokens. These four budgets are application presets, not API enums.
 // 4.6+ uses adaptive thinking and effort: https://platform.claude.com/docs/en/build-with-claude/effort
 // auto omits configuration; off explicitly disables it (always-on models may reject it).
+/** @type {{ [effort in NativeThinkingEffort]: NativeThinkingPreset | null }} */
 const ANTHROPIC_THINKING_PRESETS = {
   off: { type: 'disabled' },
   auto: null,
@@ -86,6 +210,7 @@ const ANTHROPIC_THINKING_PRESETS = {
 // Preset budgets fit Flash/Flash-Lite <=24576 and Pro <=32768; low also meets Lite's 512 minimum.
 // 3.x prefers levels; medium is unavailable on 3 Pro, so map it to low. max maps to high.
 // off still sends budget 0: never silently replace an explicit off with MINIMAL (which may think).
+/** @type {{ [effort in NativeThinkingEffort]: NativeThinkingPreset }} */
 const GEMINI_THINKING_PRESETS = {
   off: { budget: 0 },
   auto: { budget: -1 },
@@ -111,9 +236,13 @@ const GEMINI_MAX_STOP_SEQUENCES = 5;
 // SillyTavern 1.19.0 src/prompt-converters.js default promptPlaceholder.
 const NATIVE_PROMPT_PLACEHOLDER = '[Start a new chat]';
 
+/**
+ * @param {NativeJsonValue} schema
+ * @returns {GeminiToolSchema | undefined}
+ */
 function geminiToolSchema(schema) {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return undefined;
-  var out = {},
+  var /** @type {GeminiToolSchema} */ out = {},
     rawType = typeof schema.type === 'string' ? schema.type.toUpperCase() : '';
   if (rawType) out.type = rawType;
   if (typeof schema.description === 'string' && schema.description) out.description = schema.description;
@@ -124,6 +253,7 @@ function geminiToolSchema(schema) {
     if (items) out.items = items;
   }
   if (schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties)) {
+    /** @type {{ [key: string]: GeminiToolSchema }} */
     var props = {};
     Object.keys(schema.properties).forEach(function (key) {
       var prop = geminiToolSchema(schema.properties[key]);
@@ -136,19 +266,29 @@ function geminiToolSchema(schema) {
   return out;
 }
 // Checked 2026-11-20: https://ai.google.dev/api/caching (FunctionDeclaration, FunctionCallingConfig)
+/**
+ * @param {unknown} tools
+ * @param {OpenRecord | string | null | undefined} toolChoice
+ * @returns {GeminiToolsConfig | null}
+ */
 function geminiToolsFromOpenAI(tools, toolChoice) {
-  var declarations = (Array.isArray(tools) ? tools : [])
-    .map(function (tool) {
-      var fn = tool && tool.type === 'function' && tool.function && typeof tool.function === 'object' ? tool.function : null;
-      if (!fn || !fn.name) return null;
-      var decl = { name: String(fn.name) };
-      if (typeof fn.description === 'string' && fn.description) decl.description = fn.description;
-      var params = geminiToolSchema(fn.parameters);
-      if (params) decl.parameters = params;
-      return decl;
-    })
-    .filter(Boolean);
+  var declarations = /** @type {GeminiFunctionDeclaration[]} */ (
+    (Array.isArray(tools) ? tools : [])
+      .map(function (tool) {
+        var fn =
+          tool && tool.type === 'function' && tool.function && typeof tool.function === 'object' ? tool.function : null;
+        if (!fn || !fn.name) return null;
+        /** @type {GeminiFunctionDeclaration} */
+        var decl = { name: String(fn.name) };
+        if (typeof fn.description === 'string' && fn.description) decl.description = fn.description;
+        var params = geminiToolSchema(fn.parameters);
+        if (params) decl.parameters = params;
+        return decl;
+      })
+      .filter(Boolean)
+  );
   if (!declarations.length) return null;
+  /** @type {GeminiToolsConfig} */
   var out = { tools: [{ functionDeclarations: declarations }] };
   if (toolChoice === 'none') out.toolConfig = { functionCallingConfig: { mode: 'NONE' } };
   else if (toolChoice === 'required') out.toolConfig = { functionCallingConfig: { mode: 'ANY' } };
@@ -172,6 +312,7 @@ function geminiToolsFromOpenAI(tools, toolChoice) {
   return out;
 }
 
+/** @param {unknown} model */
 function anthropicModelFeatures(model) {
   var name = String(model || '').toLowerCase(),
     // Minor versions are one or two digits; a dated suffix (claude-sonnet-4-20250514) means x.0.
@@ -195,6 +336,11 @@ function anthropicModelFeatures(model) {
 // Internal disableThinking requests minimize latency instead of sending an unsupported off setting.
 // Checked 2026-09-25: https://platform.claude.com/docs/en/build-with-claude/thinking and
 // https://ai.google.dev/gemini-api/docs/generate-content/thinking. Explicit user off stays unchanged.
+/**
+ * @param {string} protocol
+ * @param {unknown} model
+ * @returns {NativeThinkingPreset | null}
+ */
 function nativeProviderMinimumThinking(protocol, model) {
   if (protocol === 'anthropic')
     return anthropicModelFeatures(model).cannotDisableThinking ? ANTHROPIC_THINKING_PRESETS.low : null;
@@ -208,11 +354,21 @@ function nativeProviderMinimumThinking(protocol, model) {
   var minimal = /^gemini-3(?:\.(?:0|1|5|6))?-flash(?:-|$)/.test(name);
   return { level: minimal ? 'MINIMAL' : 'LOW' };
 }
+/**
+ * @param {string} protocol
+ * @param {boolean} thinkingEnabled
+ * @param {unknown} model
+ */
 function protocolSupportsPrefill(protocol, thinkingEnabled, model) {
   return (
     protocol !== 'gemini' && (protocol !== 'anthropic' || (!thinkingEnabled && !anthropicModelFeatures(model).adaptive))
   );
 }
+/**
+ * @param {OpenRecord} body
+ * @param {AppProviderRoute} route
+ * @returns {NativeThinkingEffort}
+ */
 function nativeProviderThinkingEffort(body, route) {
   if (body.__yeyuThinkingMode === 'minimum') return 'low';
   if (body.__yeyuThinkingMode === 'disabled' || providerThinkingDisableDialect(body)) return 'off';
@@ -222,6 +378,10 @@ function nativeProviderThinkingEffort(body, route) {
   if (effort === 'xhigh') effort = 'max';
   return Object.prototype.hasOwnProperty.call(ANTHROPIC_THINKING_PRESETS, effort) ? effort : 'auto';
 }
+/**
+ * @param {Partial<AppProviderRoute>} route A route, or a provider record with its key.
+ * @param {boolean} [accept] Ask for JSON instead of sending it.
+ */
 function nativeProviderHeaders(route, accept) {
   var headers = new Headers((route && route.headers) || {}),
     protocol = route && route.protocol;
@@ -237,22 +397,41 @@ function nativeProviderHeaders(route, accept) {
   }
   return headers;
 }
+/**
+ * @param {unknown} messages OpenAI chat messages.
+ * @param {string} protocol
+ * @param {{ userName?: string, charName?: string }} [names]
+ */
 function nativeProviderMessages(messages, protocol, names) {
   names = names || {};
-  var rows = JSON.parse(JSON.stringify(messages || [])),
-    system = [],
-    turns = [];
+  var /** @type {OpenRecord[]} */ rows = JSON.parse(JSON.stringify(messages || [])),
+    /** @type {NativeMessagePart[]} */ system = [],
+    /** @type {NativeTurn[]} */ turns = [];
   // SillyTavern src/prompt-converters.js: example_* names become the user/character name wherever they appear.
   // Other names prefix only chat turns: Claude drops them from system messages and prefixes the rest without a
   // check; Gemini prefixes every non-leading message unless the text already starts with the name.
+  /**
+   * @param {OpenRecord} message
+   * @param {string} text
+   * @param {boolean} [leading]
+   */
   function speaker(message, text, leading) {
+    // names was defaulted above, before speaker is first called.
     var example =
-      message.name === 'example_user' ? names.userName : message.name === 'example_assistant' ? names.charName : null;
+      message.name === 'example_user'
+        ? /** @type {NonNullable<typeof names>} */ (names).userName
+        : message.name === 'example_assistant'
+          ? /** @type {NonNullable<typeof names>} */ (names).charName
+          : null;
     if (example !== null) return example && !text.startsWith(example + ': ') ? example + ': ' + text : text;
     if (!message.name || leading || (protocol !== 'gemini' && message.role === 'system')) return text;
     return protocol === 'gemini' && text.startsWith(message.name + ': ') ? text : message.name + ': ' + text;
   }
   // Media without a data URL, input_audio, and non-image media on Claude are dropped, as the converters do.
+  /**
+   * @param {OpenRecord} part
+   * @returns {NativeMessagePart | null}
+   */
   function mediaPart(part) {
     var media = part.image_url || part.video_url || part.audio_url,
       url = media && media.url,
@@ -263,40 +442,47 @@ function nativeProviderMessages(messages, protocol, names) {
     return { type: 'image', source: { type: 'base64', media_type: match[1], data: match[2] } };
   }
   while (rows.length && rows[0].role === 'system' && (protocol !== 'gemini' || rows.length > 1)) {
-    var row = rows.shift(),
+    // The loop runs while rows is not empty.
+    var row = /** @type {OpenRecord} */ (rows.shift()),
       text = speaker(row, String(row.content || ''), true);
     system.push(protocol === 'gemini' ? { text: text } : { type: 'text', text: text });
   }
   if (protocol !== 'gemini' && !rows.length) rows.push({ role: 'user', content: NATIVE_PROMPT_PLACEHOLDER });
   rows.forEach(function (message) {
-    var source = Array.isArray(message.content)
+    var /** @type {OpenRecord[]} */ source = Array.isArray(message.content)
         ? message.content
         : [{ type: 'text', text: String(message.content || '') }],
-      parts = source
-        .map(function (part) {
-          if (part.type !== 'text') return mediaPart(part);
-          var text = speaker(message, String(part.text || ''));
-          return protocol === 'gemini' ? { text: text } : { type: 'text', text: text || '\u200b' };
-        })
-        .filter(Boolean),
+      parts = /** @type {NativeMessagePart[]} */ (
+        source
+          .map(function (part) {
+            if (part.type !== 'text') return mediaPart(part);
+            var text = speaker(message, String(part.text || ''));
+            return protocol === 'gemini' ? { text: text } : { type: 'text', text: text || '\u200b' };
+          })
+          .filter(Boolean)
+      ),
       role = message.role === 'assistant' ? (protocol === 'gemini' ? 'model' : 'assistant') : 'user',
       previous = turns[turns.length - 1];
     if (previous && previous.role === role) {
       if (protocol === 'gemini')
         parts.forEach(function (part) {
-          var text = previous.parts.find(function (value) {
+          var text = /** @type {GeminiTurn} */ (previous).parts.find(function (value) {
             return typeof value.text === 'string';
           });
-          if (typeof part.text !== 'string') previous.parts.push(part);
+          if (typeof part.text !== 'string') /** @type {GeminiTurn} */ (previous).parts.push(part);
           else if (part.text && text) text.text += '\n\n' + part.text;
-          else if (part.text) previous.parts.push(part);
+          else if (part.text) /** @type {GeminiTurn} */ (previous).parts.push(part);
         });
-      else previous.content.push.apply(previous.content, parts);
+      else
+        /** @type {AnthropicTurn} */ (previous).content.push.apply(
+          /** @type {AnthropicTurn} */ (previous).content,
+          parts
+        );
     } else turns.push(protocol === 'gemini' ? { role: role, parts: parts } : { role: role, content: parts });
   });
   if (protocol !== 'gemini') {
     for (var index = 0; index < turns.length; index++) {
-      var turn = turns[index],
+      var turn = /** @type {AnthropicTurn} */ (turns[index]),
         images = turn.content.filter(function (part) {
           return part.type === 'image';
         });
@@ -304,7 +490,10 @@ function nativeProviderMessages(messages, protocol, names) {
       var next = index + 1;
       while (next < turns.length && turns[next].role !== 'user') next++;
       if (next === turns.length) turns.push({ role: 'user', content: [] });
-      turns[next].content.push.apply(turns[next].content, images);
+      /** @type {AnthropicTurn} */ (turns[next]).content.push.apply(
+        /** @type {AnthropicTurn} */ (turns[next]).content,
+        images
+      );
       turn.content = turn.content.filter(function (part) {
         return part.type !== 'image';
       });
@@ -312,6 +501,11 @@ function nativeProviderMessages(messages, protocol, names) {
   }
   return { system: system, turns: turns };
 }
+/**
+ * @param {AppProviderRoute} route
+ * @param {OpenRecord} body The OpenAI request body.
+ * @returns {{ url: string, headers: Headers, body: AnthropicWire | GeminiWire }}
+ */
 function nativeProviderRequest(route, body) {
   var protocol = route.protocol,
     messages = nativeProviderMessages(body.messages, protocol, body.__yeyuPromptNames),
@@ -322,14 +516,15 @@ function nativeProviderRequest(route, body) {
     thinkingAllowed = caps.thinking !== false,
     stops = typeof body.stop === 'string' ? [body.stop] : Array.isArray(body.stop) ? body.stop.slice() : [],
     base = providerApiBase(protocol, route.apiUrl),
-    wire,
-    url;
+    /** @type {AnthropicWire | GeminiWire} */ wire,
+    /** @type {string} */ url;
   if (protocol === 'anthropic') {
     var features = anthropicModelFeatures(body.model),
       preset = ANTHROPIC_THINKING_PRESETS[effort];
     wire = {
       model: body.model,
-      messages: messages.turns,
+      // nativeProviderMessages builds Anthropic turns for this protocol.
+      messages: /** @type {AnthropicTurn[]} */ (messages.turns),
       stream: !!body.stream,
     };
     if (messages.system.length) wire.system = messages.system;
@@ -370,11 +565,12 @@ function nativeProviderRequest(route, body) {
     url = base + '/messages';
   } else {
     var model = String(body.model || route.model || '').replace(/^models\//, ''),
-      config = {},
+      /** @type {GeminiGenerationConfig} */ config = {},
       geminiPreset = minimum || GEMINI_THINKING_PRESETS[effort],
       levels = /^gemini-[3-9](?:[.-]|$)/i.test(model);
     wire = {
-      contents: messages.turns,
+      // nativeProviderMessages builds Gemini turns for this protocol.
+      contents: /** @type {GeminiTurn[]} */ (messages.turns),
       generationConfig: config,
       safetySettings: GEMINI_SAFETY_CATEGORIES.map(function (category) {
         return { category: category, threshold: GEMINI_SAFETY_THRESHOLD };
@@ -383,13 +579,13 @@ function nativeProviderRequest(route, body) {
     if (messages.system.length) wire.systemInstruction = { parts: messages.system };
     if (stops.length) config.stopSequences = stops.slice(0, GEMINI_MAX_STOP_SEQUENCES);
     if (body.max_tokens > 0) config.maxOutputTokens = body.max_tokens;
-    [
+    /** @type {[string, 'temperature' | 'topP' | 'topK' | 'frequencyPenalty' | 'presencePenalty'][]} */ ([
       ['temperature', 'temperature'],
       ['top_p', 'topP'],
       ['top_k', 'topK'],
       ['frequency_penalty', 'frequencyPenalty'],
       ['presence_penalty', 'presencePenalty'],
-    ].forEach(function (pair) {
+    ]).forEach(function (pair) {
       if (body[pair[0]] != null) config[pair[1]] = body[pair[0]];
     });
     if (thinkingAllowed || effort === 'off') {
@@ -419,6 +615,12 @@ function nativeProviderRequest(route, body) {
   }
   return { url: url, headers: nativeProviderHeaders(route), body: wire };
 }
+/**
+ * @param {number} status
+ * @param {string} text The provider's error text.
+ * @param {OpenRecord} body
+ * @param {AppProviderRoute} route
+ */
 function rejectedNativeProviderCapability(status, text, body, route) {
   // Negotiation stays request-local. Translate only named native keys to existing capability names.
   // There is one native off dialect: never cycle OpenAI dialects into the same rejected native request.
@@ -438,6 +640,7 @@ function rejectedNativeProviderCapability(status, text, body, route) {
   if (thinkingNamed && (effort !== 'auto' || route.protocol === 'gemini')) probe.thinking = { type: 'enabled' };
   return rejectedProviderCapability(status, mapped, probe);
 }
+/** @param {string | null | undefined} reason */
 function nativeProviderFinishReason(reason) {
   reason = String(reason || '').toLowerCase();
   return ['end_turn', 'stop_sequence', 'stop'].includes(reason) ? 'stop' : reason === 'max_tokens' ? 'length' : reason;
@@ -457,10 +660,16 @@ const PROVIDER_INTERCEPT_FINISH_REASONS = [
   'image_prohibited_content',
   'image_recitation',
 ];
+/** @param {string | null | undefined} reason */
 function providerInterceptedFinishReason(reason) {
   reason = String(reason || '').toLowerCase();
   return PROVIDER_INTERCEPT_FINISH_REASONS.includes(reason) ? reason : '';
 }
+/**
+ * @param {string} protocol
+ * @param {OpenRecord | null | undefined} usage The provider's usage object.
+ * @returns {NativeUsage | null}
+ */
 function nativeProviderUsage(protocol, usage) {
   if (!usage) return null;
   var prompt =
@@ -480,21 +689,29 @@ function nativeProviderUsage(protocol, usage) {
   };
 }
 // Readers serialize the error object into error.responseText, so the raw feedback stays there for diagnosis.
+/** @param {OpenRecord} feedback Gemini's promptFeedback. */
 function geminiBlockError(feedback) {
   var message = 'Gemini 拦截（' + feedback.blockReason + '）';
   if (feedback.blockReasonMessage) message += '：' + feedback.blockReasonMessage;
   return { message: message, promptFeedback: feedback };
 }
 // Gemini 有时整个响应（流式时指整条流）都没有候选，也没有 promptFeedback.blockReason；原始响应留在错误里供排查。
+/** @param {OpenRecord} json */
 function geminiNoCandidateError(json) {
   return {
     message: 'Gemini 未返回候选' + (json && json.modelVersion ? '（' + json.modelVersion + '）' : ''),
     response: json,
   };
 }
+/** @param {OpenRecord} json */
 function geminiHasCandidates(json) {
   return !!(json && Array.isArray(json.candidates) && json.candidates.length);
 }
+/**
+ * @param {string} protocol
+ * @param {OpenRecord} stop Claude's message or message_delta.delta, or Gemini's candidate.
+ * @param {boolean} hasContent
+ */
 function nativeProviderStopError(protocol, stop, hasContent) {
   if (hasContent) return null;
   if (protocol === 'anthropic') {
@@ -514,12 +731,18 @@ function nativeProviderStopError(protocol, stop, hasContent) {
     candidate: stop,
   };
 }
+/** @param {unknown} value */
 function geminiEncodeJsonStringFragment(value) {
   return JSON.stringify(String(value == null ? '' : value)).slice(1, -1);
 }
+/**
+ * @param {OpenRecord} call Gemini's functionCall part.
+ * @param {GeminiToolState} toolState
+ * @returns {NativeToolCall[]}
+ */
 function geminiStreamFunctionCallDeltas(call, toolState) {
   if (!call || typeof call !== 'object') return [];
-  var deltas = [],
+  var /** @type {NativeToolCall[]} */ deltas = [],
     name = typeof call.name === 'string' && call.name ? call.name : '',
     active = toolState.active;
   if (!active || active.closed || (name && active.name && name !== active.name)) {
@@ -541,16 +764,21 @@ function geminiStreamFunctionCallDeltas(call, toolState) {
     if (!active.name && name) active.name = name;
     if (!active.id && call.id) active.id = String(call.id);
   }
+  // Both closures below run only after active is set above.
+  /** @param {string} argsChunk */
   function pushChunk(argsChunk) {
-    var entry = { index: active.index, function: { arguments: argsChunk } };
-    if (!active.announced) {
-      active.announced = true;
-      entry.id = active.id;
+    /** @type {NativeToolCall} */
+    var entry = { index: /** @type {GeminiActiveToolCall} */ (active).index, function: { arguments: argsChunk } };
+    if (!(/** @type {GeminiActiveToolCall} */ (active).announced)) {
+      /** @type {GeminiActiveToolCall} */ (active).announced = true;
+      entry.id = /** @type {GeminiActiveToolCall} */ (active).id;
       entry.type = 'function';
-      if (active.name) entry.function.name = active.name;
+      if (/** @type {GeminiActiveToolCall} */ (active).name)
+        entry.function.name = /** @type {GeminiActiveToolCall} */ (active).name;
     }
     deltas.push(entry);
   }
+  /** @type {NativeJsonValue[]} */
   var partials = Array.isArray(call.partialArgs) ? call.partialArgs : [];
   if (partials.length) {
     partials.forEach(function (fragment) {
@@ -559,12 +787,12 @@ function geminiStreamFunctionCallDeltas(call, toolState) {
       if (!match || typeof fragment.stringValue !== 'string') return;
       var field = match[1],
         piece = fragment.stringValue;
-      if (!active.openedField) {
-        active.openedField = field;
-        active.emitted = piece;
+      if (!(/** @type {GeminiActiveToolCall} */ (active).openedField)) {
+        /** @type {GeminiActiveToolCall} */ (active).openedField = field;
+        /** @type {GeminiActiveToolCall} */ (active).emitted = piece;
         pushChunk('{' + JSON.stringify(field) + ':"' + geminiEncodeJsonStringFragment(piece));
-      } else if (active.openedField === field) {
-        active.emitted += piece;
+      } else if (/** @type {GeminiActiveToolCall} */ (active).openedField === field) {
+        /** @type {GeminiActiveToolCall} */ (active).emitted += piece;
         pushChunk(geminiEncodeJsonStringFragment(piece));
       }
     });
@@ -617,6 +845,10 @@ function geminiStreamFunctionCallDeltas(call, toolState) {
   }
   return deltas;
 }
+/**
+ * @param {GeminiToolState} toolState
+ * @returns {NativeToolCall | null}
+ */
 function geminiFlushOpenToolCallDelta(toolState) {
   var active = toolState && toolState.active;
   if (!active || !active.openedField || active.closed) return null;
@@ -624,16 +856,25 @@ function geminiFlushOpenToolCallDelta(toolState) {
   return { index: active.index, function: { arguments: '"}' } };
 }
 // streamChunk: one frame of a stream, where a usage-only frame without candidates is normal.
+/**
+ * @param {string} protocol
+ * @param {OpenRecord} json The native reply, or one stream frame.
+ * @param {boolean} [hasContent] Earlier frames already carried content.
+ * @param {boolean} [streamChunk]
+ * @param {GeminiToolState} [toolState]
+ * @returns {NativeCompletionResult}
+ */
 function nativeProviderCompletion(protocol, json, hasContent, streamChunk, toolState) {
-  if (json.error) return json;
+  if (json.error) return /** @type {{ error: unknown }} */ (json);
   if (protocol === 'gemini' && json.promptFeedback && json.promptFeedback.blockReason)
     return { error: geminiBlockError(json.promptFeedback) };
   if (protocol === 'gemini' && !streamChunk && !geminiHasCandidates(json))
     return { error: geminiNoCandidateError(json) };
   var candidate = (json.candidates && json.candidates[0]) || {},
-    parts = protocol === 'anthropic' ? json.content || [] : (candidate.content && candidate.content.parts) || [],
-    message = { role: 'assistant', content: '', reasoning_content: '' },
-    toolCalls = [];
+    /** @type {OpenRecord[]} */ parts =
+      protocol === 'anthropic' ? json.content || [] : (candidate.content && candidate.content.parts) || [],
+    /** @type {NativeCompletionMessage} */ message = { role: 'assistant', content: '', reasoning_content: '' },
+    /** @type {NativeToolCall[]} */ toolCalls = [];
   parts.forEach(function (part) {
     if (part.signature || part.thoughtSignature) message.reasoning_signature = part.signature || part.thoughtSignature;
     if (protocol === 'anthropic' && part.type === 'thinking') message.reasoning_content += part.thinking || '';
@@ -686,6 +927,13 @@ function nativeProviderCompletion(protocol, json, hasContent, streamChunk, toolS
     usage: nativeProviderUsage(protocol, protocol === 'anthropic' ? json.usage : json.usageMetadata),
   };
 }
+/** @typedef {ReadableStreamDefaultController<Uint8Array>} NativeStreamController */
+/**
+ * @param {AppProviderRoute} route
+ * @param {Response} response The provider's successful response.
+ * @param {boolean} streaming
+ * @param {AbortSignal | null} [signal]
+ */
 function nativeProviderResponse(route, response, streaming, signal) {
   var headers = new Headers(response.headers),
     protocol = route.protocol;
@@ -698,15 +946,15 @@ function nativeProviderResponse(route, response, streaming, signal) {
   var decoder = new TextDecoder(),
     encoder = new TextEncoder(),
     buffer = '',
-    usage = {},
+    /** @type {OpenRecord} */ usage = {},
     hasContent = false,
     geminiCandidateSeen = false,
-    geminiLastFrame = null,
-    geminiToolState = { nextIndex: 0, active: null, sawToolCalls: false },
+    /** @type {OpenRecord | null} */ geminiLastFrame = null,
+    /** @type {GeminiToolState} */ geminiToolState = { nextIndex: 0, active: null, sawToolCalls: false },
     finished = false,
     upstream = response.body && typeof response.body.getReader === 'function' ? response.body.getReader() : null,
     upstreamCancelled = false,
-    streamController = null,
+    /** @type {NativeStreamController | null} */ streamController = null,
     enqueuedInPull = false;
   function cancelUpstream() {
     if (signal) signal.removeEventListener('abort', onAbort);
@@ -714,7 +962,9 @@ function nativeProviderResponse(route, response, streaming, signal) {
     upstreamCancelled = true;
     try {
       Promise.resolve(upstream.cancel()).catch(function () {});
-    } catch (_) {}
+    } catch {
+      // Best-effort teardown: the target may already be closed.
+    }
   }
   function onAbort() {
     if (finished) return;
@@ -725,34 +975,56 @@ function nativeProviderResponse(route, response, streaming, signal) {
         var abortError = new Error('已取消');
         abortError.name = 'AbortError';
         streamController.error(abortError);
-      } catch (_) {}
+      } catch {
+        // The stream may already be closed or errored.
+      }
     }
   }
+  /**
+   * @param {NativeStreamController} controller
+   * @param {Uint8Array} bytes
+   */
   function enqueueBytes(controller, bytes) {
     enqueuedInPull = true;
     controller.enqueue(bytes);
   }
+  /**
+   * @param {NativeStreamController} controller
+   * @param {unknown} value
+   */
   function emit(controller, value) {
     enqueueBytes(controller, encoder.encode('data: ' + JSON.stringify(value) + '\n\n'));
   }
+  /** @param {NativeStreamController} controller */
   function closeStream(controller) {
     if (!finished) finished = true;
     cancelUpstream();
     try {
       controller.close();
-    } catch (_) {}
+    } catch {
+      // Best-effort teardown: the target may already be closed.
+    }
   }
+  /**
+   * @param {NativeStreamController} controller
+   * @param {unknown} error
+   */
   function failStream(controller, error) {
     if (finished) return;
     finished = true;
     cancelUpstream();
     controller.error(error);
   }
+  /** @param {NativeStreamController} controller */
   function end(controller) {
     if (finished) return;
     finished = true;
     enqueueBytes(controller, encoder.encode('data: [DONE]\n\n'));
   }
+  /**
+   * @param {NativeStreamController} controller
+   * @param {string} raw One SSE event.
+   */
   function event(controller, raw) {
     if (finished || !raw.trim()) return;
     var data = raw
@@ -772,18 +1044,19 @@ function nativeProviderResponse(route, response, streaming, signal) {
     var json;
     try {
       json = JSON.parse(data);
-    } catch (_) {
+    } catch {
       // One malformed SSE frame does not invalidate the rest of a native response.
       return;
     }
     if (!json || typeof json !== 'object') return;
-    var delta = {},
+    var /** @type {Partial<NativeCompletionMessage>} */ delta = {},
       finish = '',
-      mappedUsage = null;
+      /** @type {NativeUsage | null} */ mappedUsage = null;
     if (json.error || json.type === 'error' || (json.promptFeedback && json.promptFeedback.blockReason)) {
       emit(controller, {
         status: json.status,
-        error: json.error ||
+        error:
+          json.error ||
           (json.type === 'error' ? { message: providerErrorText(json) } : geminiBlockError(json.promptFeedback)),
       });
       end(controller);
@@ -798,11 +1071,12 @@ function nativeProviderResponse(route, response, streaming, signal) {
         end(controller);
         return;
       }
-      var choice = completion.choices[0];
+      // A failure's error is always set, so this is the completion.
+      var choice = /** @type {NativeCompletion} */ (completion).choices[0];
       delta = choice.message;
       if (delta.tool_calls && delta.tool_calls.length) geminiToolState.sawToolCalls = true;
       finish = choice.finish_reason;
-      mappedUsage = completion.usage;
+      mappedUsage = /** @type {NativeCompletion} */ (completion).usage;
     } else {
       if (json.type === 'message_start') Object.assign(usage, json.message && json.message.usage);
       if (json.type === 'content_block_start') {
@@ -841,6 +1115,10 @@ function nativeProviderResponse(route, response, streaming, signal) {
       });
     if (finish) end(controller);
   }
+  /**
+   * @param {NativeStreamController} controller
+   * @param {boolean} flush The body has ended.
+   */
   function consume(controller, flush) {
     if (!streaming) {
       var json;
@@ -942,6 +1220,10 @@ function nativeProviderResponse(route, response, streaming, signal) {
   return new Response(stream, { status: response.status, statusText: response.statusText, headers: headers });
 }
 
+/**
+ * @param {AppProviderRoute} route
+ * @param {{ signal?: AbortSignal, timeoutMs?: number }} [options]
+ */
 async function testProviderConnectivity(route, options) {
   options = options || {};
   var controller = new AbortController(),
@@ -966,7 +1248,12 @@ async function testProviderConnectivity(route, options) {
         : route.protocol === 'gemini'
           ? GEMINI_THINKING_PRESETS[effort]
           : null;
-  if (effort !== 'off') body.max_tokens = Math.max(4096, (preset && preset.budget > 0 ? preset.budget : 0) + 1024);
+  // Every preset but Anthropic's off and auto (null) has a budget.
+  if (effort !== 'off')
+    body.max_tokens = Math.max(
+      4096,
+      (preset && /** @type {number} */ (preset.budget) > 0 ? /** @type {number} */ (preset.budget) : 0) + 1024
+    );
   var started = Date.now(),
     timer = timeoutMs
       ? setTimeout(function () {
@@ -975,12 +1262,16 @@ async function testProviderConnectivity(route, options) {
         }, timeoutMs)
       : 0;
   try {
-    var resp = await fetchCompatibleCompletion(requestRoute, body, controller.signal),
+    var /** @type {Response | undefined} */ resp = await fetchCompatibleCompletion(
+        requestRoute,
+        body,
+        controller.signal
+      ),
       json = await resp.json(),
       result = completionFromJsonResponse(json);
     if (controller.signal.aborted) throw new DOMException('已取消', 'AbortError');
     if (!result.content.trim()) {
-      var empty = new Error('API 返回空响应');
+      var empty = /** @type {Error & { status?: number, responseText?: string }} */ (new Error('API 返回空响应'));
       empty.status = resp.status;
       empty.responseText = JSON.stringify(json);
       throw empty;
@@ -997,7 +1288,8 @@ async function testProviderConnectivity(route, options) {
       markGenerationInterruption(timeoutError, 'connection_timeout');
       throw timeoutError;
     }
-    if (resp && !error.status) error.status = resp.status;
+    if (resp && !(/** @type {{ status?: number }} */ (error).status))
+      /** @type {{ status?: number }} */ (error).status = resp.status;
     throw error;
   } finally {
     if (timer) clearTimeout(timer);

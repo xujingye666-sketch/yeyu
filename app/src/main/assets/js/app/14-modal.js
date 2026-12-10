@@ -7,6 +7,12 @@ function appPageForModal(id) {
     return appPageIds[page] === id;
   });
 }
+// The chat page carries the character's backdrop with it; the other pages are opaque surfaces.
+function appPageLayers(page) {
+  return page === 'chat'
+    ? [$('app')].concat(Array.from(document.querySelectorAll('.bg-layer')))
+    : [$(appPageIds[page])];
+}
 function currentAppPage() {
   return document.body.dataset.page || 'chat';
 }
@@ -17,22 +23,39 @@ function switchAppPage(page) {
     cancelProviderProbes();
   if (previousPage === 'presets' && page !== 'presets' && typeof hidePresetRoundPreview === 'function')
     hidePresetRoundPreview();
-  if (previousPage !== page) finishUiMotions();
+  var nav = $('bottom-nav'),
+    buttons = nav.querySelectorAll('[data-page]'),
+    indicator = nav.querySelector('.bn-indicator'),
+    switching = previousPage !== page;
+  // A turn still under way continues from where it is drawn; everything else settles first.
+  if (switching)
+    finishUiMotions(null, function (node) {
+      return node !== indicator;
+    });
   if (typeof closeAppSelect === 'function') closeAppSelect(false);
   if (typeof closeChatTools === 'function') closeChatTools(false);
   if (typeof closeSessionManager === 'function') closeSessionManager();
   if (window.innerWidth <= 768) setSidebarOpen(false);
-  document.body.dataset.page = page;
-  Object.keys(appPageIds).forEach(function (key) {
-    var panel = $(appPageIds[key]);
-    panel.classList.toggle('open', key === page);
-    panel.setAttribute('aria-hidden', String(key !== page));
-  });
-  document.querySelectorAll('#bottom-nav [data-page]').forEach(function (button) {
-    var active = button.dataset.page === page;
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-current', active ? 'page' : 'false');
-  });
+  function commit() {
+    document.body.dataset.page = page;
+    Object.keys(appPageIds).forEach(function (key) {
+      var panel = $(appPageIds[key]);
+      panel.classList.toggle('open', key === page);
+      panel.setAttribute('aria-hidden', String(key !== page));
+    });
+    buttons.forEach(function (button) {
+      var active = button.dataset.page === page;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-current', active ? 'page' : 'false');
+    });
+  }
+  // The pages turn as a strip in the navigation's order, in step with its pill.
+  if (switching) {
+    var order = Array.from(buttons, function (button) {
+      return button.dataset.page;
+    });
+    turnUiPages(indicator, order.map(appPageLayers), order.indexOf(previousPage), order.indexOf(page), commit);
+  } else commit();
   var target = $(appPageIds[page]);
   if (target) {
     if (!target.dataset.loaded) {
@@ -51,9 +74,6 @@ function switchAppPage(page) {
     scheduleAutoGrowTextareas(target);
     if (typeof syncAppSelects === 'function') syncAppSelects(target);
     target.querySelector('.modal-hd').focus({ preventScroll: true });
-    if (previousPage !== page) revealUiContent(target.querySelector('.modal-body'), 0);
-  } else if (previousPage !== page) {
-    revealUiContent($('chat-messages'), 0);
   }
   if (page === 'chat' && typeof risuRefreshFrameAppearance === 'function')
     requestAnimationFrame(function () {

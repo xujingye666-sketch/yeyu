@@ -13,6 +13,10 @@ var WHEEL_SCHEME_SPIN_MS = 2400,
   _wheelSchemeRequestItem = null,
   _wheelSchemeBiographyLive = wheelSchemeBiographyLiveState(),
   _wheelSchemeStatsExpanded = false,
+  // The feed markup last written and how many turns it showed (-1 right after opening the game).
+  _wheelSchemeFeedHtml = '',
+  _wheelSchemeStatsMarkup = '',
+  _wheelSchemeShownTurns = -1,
   _wheelSchemeFeedView = {
     following: true,
     writtenTop: -1,
@@ -260,9 +264,10 @@ function wheelSchemeLatestTurnChanges(scheme, progress) {
   });
   return changes;
 }
-function wheelSchemeTurnBadgeHtml(number) {
-  return '<span class="wheel-game-turn-badge">第 ' + Math.max(1, Number(number) || 1) + ' 转</span>';
+function wheelSchemeTurnLabel(number) {
+  return '第 ' + Math.max(1, Number(number) || 1) + ' 转';
 }
+// Changes read as one line of plain text: each stat's name, then its signed delta in accent ink.
 function wheelSchemeRecordChangesHtml(record) {
   var changes = Array.isArray(record.changedStats)
     ? record.changedStats.filter(function (stat) {
@@ -278,7 +283,7 @@ function wheelSchemeRecordChangesHtml(record) {
         return (
           '<li>' +
           esc(String(stat.name || stat.id || '')) +
-          '<b>' +
+          ' <b>' +
           esc(wheelSchemeDeltaText(Number(stat.delta))) +
           '</b></li>'
         );
@@ -290,104 +295,106 @@ function wheelSchemeRecordChangesHtml(record) {
 function wheelSchemeRecordHtml(record) {
   record = record || {};
   return (
-    '<div class="wheel-game-record"><div class="wheel-game-record-result"><span>' +
+    '<div class="wheel-game-record"><h3 class="wheel-game-record-result"><span>' +
     esc(String(record.wheelName || record.wheelId || '转盘')) +
     '</span><strong>' +
     esc(String(record.label || record.optionId || '结果')) +
-    '</strong></div>' +
+    '</strong></h3>' +
     (record.note ? '<p>' + esc(String(record.note)) + '</p>' : '') +
     wheelSchemeRecordChangesHtml(record) +
     '</div>'
   );
 }
+// One chronicle entry per turn: a light turn number, then each wheel's result, note and changes.
 function wheelSchemeTurnHtml(turn) {
   return (
-    '<article class="wheel-game-turn">' +
-    wheelSchemeTurnBadgeHtml(turn && turn.number) +
+    '<article class="wheel-game-turn"><span class="wheel-game-turn-no">' +
+    wheelSchemeTurnLabel(turn && turn.number) +
+    '</span>' +
     ((turn && turn.records) || []).map(wheelSchemeRecordHtml).join('') +
     '</article>'
   );
 }
-// The first three visible stats are attribute blocks, the rest compact tags that stay within two rows until
-// the panel is expanded; the latest turn's changes are marked on both. Collapsed values abbreviate to 万,
-// the expanded panel shows every tag and every value in full.
+// A figure that abbreviates to 万/亿 carries both forms; the panel's expanded state picks which one shows,
+// so expanding swaps text without rebuilding the ledger.
+function wheelSchemeFigureHtml(compact, full) {
+  return compact === full
+    ? esc(full)
+    : '<span class="wheel-game-compact">' +
+        esc(compact) +
+        '</span><span class="wheel-game-full">' +
+        esc(full) +
+        '</span>';
+}
+// The stats are a ledger of name and value rows. The first WHEEL_SCHEME_STATS_COLLAPSED rows show until the
+// panel is expanded; the latest turn's changes carry a signed delta in accent ink.
+var WHEEL_SCHEME_STATS_COLLAPSED = 6;
 function wheelSchemeStatsHtml(scheme, progress) {
   var stats = YeyuWheelScheme.visibleStats(scheme, progress.stats || {});
   if (!stats.length) return '<p class="wheel-game-stats-empty">这个方案没有可见数值</p>';
   var changes = wheelSchemeLatestTurnChanges(scheme, progress),
-    full = _wheelSchemeStatsExpanded,
-    abbreviated = stats.some(function (stat) {
-      return (
-        wheelSchemeCompactNumber(stat.value) !== YeyuWheelScheme.formatNumber(stat.value) ||
-        (changes.has(stat.id) &&
-          wheelSchemeDeltaText(changes.get(stat.id)) !== wheelSchemeDeltaText(changes.get(stat.id), true))
-      );
-    }),
-    rest = stats.slice(3),
-    value = function (stat) {
-      return esc(full ? YeyuWheelScheme.formatNumber(stat.value) : wheelSchemeCompactNumber(stat.value));
-    },
-    delta = function (stat) {
-      return changes.has(stat.id)
-        ? '<span class="wheel-game-delta">' + esc(wheelSchemeDeltaText(changes.get(stat.id), full)) + '</span>'
-        : '';
-    },
-    blocks = stats
-      .slice(0, 3)
-      .map(function (stat) {
+    folds = stats.length > WHEEL_SCHEME_STATS_COLLAPSED,
+    rows = stats
+      .map(function (stat, index) {
+        var compact = wheelSchemeCompactNumber(stat.value),
+          full = YeyuWheelScheme.formatNumber(stat.value),
+          delta = changes.has(stat.id) ? changes.get(stat.id) : null;
+        if (compact !== full) folds = true;
+        if (delta != null && wheelSchemeDeltaText(delta) !== wheelSchemeDeltaText(delta, true)) folds = true;
         return (
-          '<div class="wheel-game-attr"><div class="wheel-game-attr-hd"><span>' +
-          esc(stat.name) +
-          '</span>' +
-          delta(stat) +
-          '</div><strong>' +
-          value(stat) +
-          '</strong></div>'
-        );
-      })
-      .join(''),
-    tags = rest
-      .map(function (stat) {
-        return (
-          '<li class="wheel-game-tag' +
-          (changes.has(stat.id) ? ' changed' : '') +
-          '"><span>' +
+          '<li' +
+          (index >= WHEEL_SCHEME_STATS_COLLAPSED ? ' class="wheel-game-stat-more"' : '') +
+          '><span>' +
           esc(stat.name) +
           '</span><b>' +
-          value(stat) +
+          wheelSchemeFigureHtml(compact, full) +
           '</b>' +
-          delta(stat) +
+          (delta == null
+            ? ''
+            : '<span class="wheel-game-delta">' +
+              wheelSchemeFigureHtml(wheelSchemeDeltaText(delta), wheelSchemeDeltaText(delta, true)) +
+              '</span>') +
           '</li>'
         );
       })
-      .join(''),
-    toggle =
-      rest.length || abbreviated
-        ? '<button type="button" class="wheel-game-stats-toggle" aria-expanded="' +
-          full +
-          '" onclick="toggleWheelSchemeStats()">' +
-          (full ? '收起' : '全部 ' + stats.length + ' 项') +
-          '</button>'
-        : '<span class="wheel-game-stats-count">' + stats.length + ' 项</span>';
+      .join('');
   return (
     '<div class="wheel-game-stats-hd"><h2>数值</h2>' +
-    toggle +
-    '</div><div class="wheel-game-attrs" style="--wheel-attr-count:' +
-    Math.min(3, stats.length) +
-    '">' +
-    blocks +
-    '</div>' +
-    (rest.length
-      ? '<ul class="wheel-game-tags" aria-label="其余数值"' + (full ? ' data-expanded' : '') + '>' + tags + '</ul>'
-      : '')
+    (folds
+      ? '<button type="button" class="wheel-game-stats-toggle" data-count="' +
+        stats.length +
+        '" onclick="toggleWheelSchemeStats()"></button>'
+      : '<span class="wheel-game-stats-count">' + stats.length + ' 项</span>') +
+    '</div><ul class="wheel-game-ledger" aria-label="数值">' +
+    rows +
+    '</ul>'
   );
 }
+// The expanded state lives on the panel, so a rebuilt ledger and the toggle's label and arrow follow it.
+function showWheelSchemeStatsExpansion(panel) {
+  var toggle = panel.querySelector('.wheel-game-stats-toggle');
+  panel.toggleAttribute('data-expanded', _wheelSchemeStatsExpanded);
+  if (!toggle) return;
+  toggle.setAttribute('aria-expanded', String(_wheelSchemeStatsExpanded));
+  toggle.textContent = _wheelSchemeStatsExpanded ? '收起' : '全部 ' + toggle.dataset.count + ' 项';
+}
 function toggleWheelSchemeStats() {
-  var item = activeWheelSchemeItem(),
-    panel = $('wheel-game-stats');
-  if (!item || !panel) return false;
+  var panel = $('wheel-game-stats'),
+    ledger = panel && panel.querySelector('.wheel-game-ledger');
+  if (!activeWheelSchemeItem() || !ledger) return false;
+  // A reversal starts from the height on screen, measured before the running motion lets go of it.
+  var before = ledger.getBoundingClientRect().height;
+  finishUiMotion(ledger);
   _wheelSchemeStatsExpanded = !_wheelSchemeStatsExpanded;
-  panel.innerHTML = wheelSchemeStatsHtml(normalizedWheelScheme(item), item.progress);
+  showWheelSchemeStatsExpansion(panel);
+  var after = ledger.getBoundingClientRect().height;
+  if (Math.abs(after - before) > 1)
+    runUiMotion(
+      ledger,
+      [{ node: ledger, frames: [{ height: before + 'px' }, { height: after + 'px' }] }],
+      '--motion-normal',
+      pinWheelSchemeFeed
+    );
   pinWheelSchemeFeed();
   return true;
 }
@@ -545,7 +552,12 @@ function wheelSchemeStageHtml(scheme, progress) {
         : '人物志生成曾被中断。') +
       '</p><button type="button" class="btn primary" id="wheel-game-regenerate-biography" onclick="regenerateWheelSchemeBiography()">重新生成人物志</button></div>'
     );
-  if (progress.biography) return '<p class="wheel-game-finished">对局已结束，人物志在上方。</p>';
+  if (progress.biography)
+    return (
+      '<div class="wheel-game-finished"><p>对局已结束，人物志在上方。</p><button type="button" class="btn" onclick="restartActiveWheelSchemeGame()"' +
+      (_wheelSchemeBusy ? ' disabled' : '') +
+      '>再开一局</button></div>'
+    );
   if (progress.automaticError)
     return (
       '<div class="wheel-game-recovery"><strong>方案无法继续</strong><p>' +
@@ -585,7 +597,9 @@ function wheelSchemeStageHtml(scheme, progress) {
       .map(function (row) {
         var chance = total > 0 ? (row.weight / total) * 100 : 0;
         return (
-          '<li><span>' +
+          '<li style="--wheel-chance:' +
+          chance.toFixed(2) +
+          '%"><span>' +
           esc(row.option.label || row.option.id) +
           '</span><span class="wheel-game-option-chance">' +
           (chance < 1 ? '&lt;1' : Math.round(chance)) +
@@ -594,21 +608,19 @@ function wheelSchemeStageHtml(scheme, progress) {
       })
       .join('');
   return (
-    '<div class="wheel-game-stage-card"><div class="wheel-game-stage-hd">' +
-    wheelSchemeTurnBadgeHtml(Number(progress.turnCount) + 1) +
-    '<h2>' +
+    '<div class="wheel-game-stage-card"><div class="wheel-game-stage-hd"><h2>' +
     esc(wheel.name || wheel.id) +
-    '</h2></div><p>' +
+    '</h2><span>' +
+    wheelSchemeTurnLabel(Number(progress.turnCount) + 1) +
+    '</span></div><p>' +
     esc(wheel.description || '转动后由本机决定这一转的结果。') +
     '</p><ul class="wheel-game-option-list" aria-label="本轮可能结果与概率">' +
     options +
-    '</ul><div class="wheel-game-stage-actions"><button type="button" class="btn text" id="wheel-game-restart" onclick="restartActiveWheelSchemeGame()"' +
-    (_wheelSchemeBusy ? ' disabled' : '') +
-    '>重新开始</button><button type="button" class="btn primary" id="wheel-game-spin" onclick="spinWheelScheme()"' +
+    '</ul><button type="button" class="btn primary" id="wheel-game-spin" onclick="spinWheelScheme()"' +
     (_wheelSchemeBusy ? ' disabled' : '') +
     '>' +
     (_wheelSchemeBusy ? '正在保存结果…' : '转动轮盘') +
-    '</button></div></div>'
+    '</button></div>'
   );
 }
 // The engine keeps a game going on a broken formula by using the fixed weight or value;
@@ -636,6 +648,46 @@ function paintWheelSchemeGameColor(item) {
   ['wheel-game-view', 'wheel-scheme-spin-modal'].forEach(function (id) {
     applyPaletteScopeSeeds($(id), colors);
   });
+}
+// Rewrites the ledger only when its markup changed and keeps the reader's place in it, so a spin does not
+// throw an expanded ledger back to its top.
+function writeWheelSchemeStats(panel, html) {
+  if (html !== _wheelSchemeStatsMarkup) {
+    var ledger = panel.querySelector('.wheel-game-ledger'),
+      top = ledger ? ledger.scrollTop : 0;
+    finishUiMotions(panel);
+    panel.innerHTML = html;
+    _wheelSchemeStatsMarkup = html;
+    ledger = panel.querySelector('.wheel-game-ledger');
+    if (ledger) ledger.scrollTop = top;
+  }
+  showWheelSchemeStatsExpansion(panel);
+}
+// Rewrites the feed only when its markup changed, so repaints that change nothing keep its nodes, and lets
+// a turn added to the open game enter with a light rise.
+function writeWheelSchemeFeed(feed, html, turnCount) {
+  var added = _wheelSchemeShownTurns >= 0 && turnCount > _wheelSchemeShownTurns;
+  _wheelSchemeShownTurns = turnCount;
+  if (html !== _wheelSchemeFeedHtml) {
+    finishUiMotions(feed);
+    feed.innerHTML = html;
+    _wheelSchemeFeedHtml = html;
+  }
+  var entering = added && Array.from(feed.querySelectorAll('.wheel-game-turn')).pop();
+  if (!entering) return;
+  runUiMotion(
+    entering,
+    [
+      {
+        node: entering,
+        frames: [
+          { opacity: 0, transform: 'translateY(6px)' },
+          { opacity: 1, transform: 'none' },
+        ],
+      },
+    ],
+    '--motion-normal'
+  );
 }
 function renderWheelSchemeGame() {
   var item = activeWheelSchemeItem(),
@@ -665,7 +717,8 @@ function renderWheelSchemeGame() {
       : turns
         ? '已走 ' + turns + ' 转'
         : '尚未开始';
-  $('wheel-game-stats').innerHTML = wheelSchemeStatsHtml(scheme, progress);
+  $('wheel-game-restart').disabled = _wheelSchemeBusy;
+  writeWheelSchemeStats($('wheel-game-stats'), wheelSchemeStatsHtml(scheme, progress));
   var html =
     '<p class="wheel-game-opening">' +
     esc(scheme.description || '转动每一轮，由结果共同写成这一次人生。') +
@@ -687,7 +740,7 @@ function renderWheelSchemeGame() {
         ? ''
         : '<button type="button" class="btn" id="wheel-game-regenerate-biography" onclick="regenerateWheelSchemeBiography()">重新生成</button>') +
       '</div></article>';
-  feed.innerHTML = html;
+  writeWheelSchemeFeed(feed, html, (progress.turns || []).length);
   $('wheel-game-stage').innerHTML = wheelSchemeStageHtml(scheme, progress);
   // A released feed keeps the reader's place through the rebuild.
   if (_wheelSchemeFeedView.following) pinWheelSchemeFeed();
@@ -710,6 +763,7 @@ function openWheelSchemeGame(item) {
   if (!item) return false;
   if (_wheelSchemeGameId !== item.id) _wheelSchemeStatsExpanded = false;
   _wheelSchemeGameId = item.id;
+  _wheelSchemeShownTurns = -1;
   var view = $('wheel-game-view');
   bindWheelSchemeFeedFollow($('wheel-game-feed'));
   _wheelSchemeFeedView.following = true;
@@ -738,7 +792,7 @@ async function startWheelSchemeGame(id) {
     renderWheelSchemeLibrary();
     openWheelSchemeGame(item);
     return true;
-  } catch (error) {
+  } catch {
     toast('新对局保存失败，原进度保持不变', 'err');
     return false;
   }
@@ -765,7 +819,7 @@ async function restartWheelSchemeGame(id) {
     renderWheelSchemeLibrary();
     openWheelSchemeGame(item);
     return true;
-  } catch (error) {
+  } catch {
     toast('重新开始失败，原进度已保留', 'err');
     return false;
   }
@@ -894,7 +948,9 @@ async function beginWheelSchemeBiography(item, replaceExisting) {
     progress.biographyError = String((error && error.message) || error);
     try {
       await saveData('wheels', { urgent: true });
-    } catch (_) {}
+    } catch {
+      // The error is already recorded in memory; persisting it is best-effort.
+    }
     toast('人物志尚未完成，可重新生成', 'err');
     return false;
   } finally {
@@ -934,7 +990,7 @@ async function finishWheelSchemeWithoutOption() {
   item.progress.updatedAt = Date.now();
   try {
     await saveData('wheels', { urgent: true });
-  } catch (error) {
+  } catch {
     toast('结束状态保存失败，请重试', 'err');
     return false;
   }
@@ -961,7 +1017,7 @@ function spinWheelScheme() {
     spinning: false,
   };
   $('wheel-scheme-spin-title').textContent = wheel.name || wheel.id;
-  $('wheel-scheme-spin-turn').textContent = '第 ' + (Number(progress.turnCount) + 1) + ' 转';
+  $('wheel-scheme-spin-turn').textContent = wheelSchemeTurnLabel(Number(progress.turnCount) + 1);
   $('wheel-scheme-spin-result').textContent = '';
   $('wheel-scheme-spin-result').hidden = true;
   $('wheel-scheme-spin-confirm').hidden = true;
@@ -1072,7 +1128,7 @@ function prepareWheelSchemeSound() {
         function () {}
       );
     return Promise.all([running, sound.loading]).then(function () {});
-  } catch (_) {
+  } catch {
     return Promise.resolve();
   }
 }
@@ -1084,7 +1140,7 @@ function playWheelSchemeSound(name) {
   // A fresh tooth replaces its predecessor; settling silences the last tooth before the latch lands.
   sound.voices.forEach(function (active) {
     if (name === 'settle' || active._wheelSchemeName === 'tick') {
-      try { active.stop(); } catch (_) {}
+      try { active.stop(); } catch { /* Best-effort teardown: the target may already be closed. */ }
       sound.voices.delete(active);
     }
   });
@@ -1105,7 +1161,9 @@ function releaseWheelSchemeSound() {
   sound.voices.forEach(function (voice) {
     try {
       voice.stop();
-    } catch (_) {}
+    } catch {
+      // Best-effort teardown: the target may already be closed.
+    }
   });
   sound.voices.clear();
   if (sound.context && sound.context.state === 'running') sound.context.suspend().catch(function () {});
@@ -1216,7 +1274,7 @@ async function commitWheelSchemeSpin(item, optionId) {
     if (result.progress.status === 'finished' || !result.progress.currentWheelId)
       return await beginWheelSchemeBiography(item);
     return true;
-  } catch (error) {
+  } catch {
     item.progress = before;
     toast('这一转没有保存成功，请重新转动', 'err');
     return false;
@@ -1244,7 +1302,7 @@ async function copyWheelSchemeBiography() {
     }
     toast('人物志已复制', 'ok');
     return true;
-  } catch (error) {
+  } catch {
     toast('复制失败，请长按人物志正文选择复制', 'err');
     return false;
   }

@@ -37,7 +37,7 @@ function createModelStub() {
     request.on('data', chunk => { raw += chunk; });
     request.on('end', () => {
       let body = {};
-      try { body = JSON.parse(raw || '{}'); } catch (_) {}
+      try { body = JSON.parse(raw || '{}'); } catch { /* Not JSON: keep the fallback value. */ }
       if (!String(request.url).endsWith('/chat/completions') || body.stream !== true || state.mainRequests) {
         state.auxiliaryRequests += 1;
         response.writeHead(200, {'content-type': 'application/json'});
@@ -108,7 +108,7 @@ let fixture;
     const view = await page.evaluate(async () => {
       const char = getChar();
       const session = getActiveSession(char.id);
-      const stored = await YeyuRepository.load();
+      const stored = await YeyuRepository.readAll();
       const storedDrafts = await YeyuRepository.loadStreamDrafts(sanitizeStoredStreamDraft);
       const summary = rows => rows.map(row => ({role: row.role, content: row.content, incomplete: row.generationMeta?.incomplete === true}));
       return {

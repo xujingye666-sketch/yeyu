@@ -69,7 +69,7 @@ let browser,server;
   try {await promptTemplateRecordReceive(char,session,session.msgs[1]);} finally {renderChat=paint;}
   check(statisticPaints===0,'statistics await current body without scheduling chat repaint');
   check(D.settings.stscript.globalVars.LAST_RECEIVE_CHARS==='Template fixture HTML'.length,'receive rendered characters');
-  const saved=(await YeyuRepository.load()).data;
+  const saved=(await YeyuRepository.readAll()).data;
   check(saved.settings.stscript.globalVars.LAST_RECEIVE_TOKENS===estTokens('Template fixture HTML'),'statistics persisted');
   run=await promptTemplatePrepareGeneration(char,session,1,{});check(_promptTemplateRegexes.message.size===1,'message sticky next generation');
   await promptTemplatePrepareGeneration(char,session,1,{});check(!_promptTemplateRegexes.message.size,'message sticky expires');

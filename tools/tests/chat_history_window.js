@@ -6,8 +6,9 @@ const {waitForAppReady} = require('./helpers/app-ready');
 const { capturePageDiagnostics } = require('./helpers/page-diagnostics');
 
 const TOTAL = 320,
-  COMPRESSED_THROUGH_SEQ = 250,
-  DEFAULT_START = TOTAL - 200,
+  COMPRESSED_THROUGH_SEQ = 305,
+  DEFAULT_WINDOW = 30,
+  DEFAULT_START = TOTAL - DEFAULT_WINDOW,
   TALL_INDEX = 200;
 
 (async () => {
@@ -120,11 +121,11 @@ const TOTAL = 320,
         };
       });
 
-    // ① Compression no longer hides anything: the window is purely the 200-message render budget,
+    // ① Compression no longer hides anything: the window is purely the 30-message render budget,
     // and the boundary shows up as a divider between the summarized and the still-verbatim part.
     const opened = await sessionState();
-    assert.strictEqual(opened.compressed, COMPRESSED_THROUGH_SEQ, '摘要边界应覆盖前 250 条');
-    assert.strictEqual(opened.start, DEFAULT_START, '默认窗口只由性能决定，取最近 200 条');
+    assert.strictEqual(opened.compressed, COMPRESSED_THROUGH_SEQ, '摘要边界应覆盖前 ' + COMPRESSED_THROUGH_SEQ + ' 条');
+    assert.strictEqual(opened.start, DEFAULT_START, '默认窗口只由性能决定，取最近 30 条');
     assert.strictEqual(
       await page.locator('[data-msg-idx="' + DEFAULT_START + '"]').count(),
       1,
@@ -317,8 +318,8 @@ const TOTAL = 320,
       const ct = $('chat-messages');
       return Math.round(ct.scrollHeight - ct.clientHeight - ct.scrollTop);
     });
-    assert.strictEqual(backAtEnd.start, DEFAULT_START, '回到对话末尾后窗口回到默认的最近 200 条');
-    assert.strictEqual(backAtEnd.rendered, 200, '回到对话末尾后页面上的消息数回到 200 条');
+    assert.strictEqual(backAtEnd.start, DEFAULT_START, '回到对话末尾后窗口回到默认的最近 30 条');
+    assert.strictEqual(backAtEnd.rendered, DEFAULT_WINDOW, '回到对话末尾后页面上的消息数回到 30 条');
     assert.ok(Math.abs(endGap) <= 4, '回到对话末尾必须停在最新一条：' + endGap);
 
     // ⑨ A reader who left part-way up their history keeps that window when they come back: dropping
@@ -342,8 +343,8 @@ const TOTAL = 320,
     await page.evaluate(() => switchSession('history-window-session'));
     await page.waitForTimeout(600);
     const reentered = await sessionState();
-    assert.strictEqual(reentered.start, DEFAULT_START, '在最新一条离开再回来，窗口回到默认的最近 200 条');
-    assert.strictEqual(reentered.rendered, 200, '重新进入会话后页面上的消息数回到 200 条');
+    assert.strictEqual(reentered.start, DEFAULT_START, '在最新一条离开再回来，窗口回到默认的最近 30 条');
+    assert.strictEqual(reentered.rendered, DEFAULT_WINDOW, '重新进入会话后页面上的消息数回到 30 条');
 
     assert.deepStrictEqual(
       { pageErrors: diagnostics.pageErrors, consoleErrors: diagnostics.consoleErrors },

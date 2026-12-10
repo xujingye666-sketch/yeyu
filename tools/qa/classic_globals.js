@@ -115,7 +115,7 @@ function generateClassicGlobals(projectRoot = root) {
   return { globals, files };
 }
 
-module.exports = { ecmaVersion, generateClassicGlobals, parseScript };
+module.exports = { ecmaVersion, generateClassicGlobals, parseScript, visitNodes };
 
 if (require.main === module) {
   process.stdout.write(`${JSON.stringify(generateClassicGlobals(), null, 2)}\n`);

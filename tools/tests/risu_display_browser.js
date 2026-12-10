@@ -375,7 +375,7 @@ let server;
     window.__risuStreamSend = doSendMessage('stream please');
   });
   await page.waitForFunction(() => _generationState !== 'idle' && (() => {
-    try { window.__risuStreamPush('Opening line. PANEL'); return true; } catch (_) { return false; }
+    try { window.__risuStreamPush('Opening line. PANEL'); return true; } catch { return false; }
   })());
   await page.waitForFunction(() => {
     const frame = document.querySelector('#stream-msg iframe.risu-display-frame');

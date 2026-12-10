@@ -333,18 +333,38 @@ function closeOpenMessageActions() {
   toggleMessageActions(Number(row.dataset.msgIdx));
   return true;
 }
-function init(options) {
-  options = options || {};
+// The first paint drew only the open conversation. Once it is on screen, the rest of the open character's
+// conversations are read, and what depends on them is drawn again: the session list, and a branch return
+// card in view (it names its source branch). The sidebar lists, collapsed on a phone, are drawn then too.
+function finishStartupRead() {
+  var charId = D.currentCharId;
+  return ensureChatBoxes(charId)
+    .then(
+      function () {
+        var char = getChar();
+        if (!char || char.id !== charId) return;
+        renderSessions();
+        var session = getActiveSession(char.id),
+          msgs = (session && session.msgs) || [];
+        if (msgs.slice(getHistoryRenderStart(session, msgs)).some(isBranchReturnMessage)) renderChat();
+      },
+      function (error) {
+        console.warn('打开角色的其余对话读取失败', error);
+      }
+    )
+    .then(function () {
+      renderCharList();
+      renderPersonaList();
+      renderWBSidebar();
+      renderWheelSchemeLibrary();
+    });
+}
+function init() {
   renderAppVersion();
   applyConfiguredTheme();
   applyMessageStyle();
   setupDZ('drop-zone', 'file-input', handleFileImport);
   setupDZ('wb-drop', 'wb-file', importWBFile);
-
-  renderCharList();
-  renderPersonaList();
-  renderWBSidebar();
-  renderWheelSchemeLibrary();
 
   var initialChar = getChar();
   renderChat();
@@ -353,8 +373,9 @@ function init(options) {
     applyCharBackground(initialChar);
     scrollChatToBottomAfterRender();
   }
+  var startupRead = finishStartupRead();
   if (typeof initStreamDraftRecovery === 'function')
-    initStreamDraftRecovery().catch(function () {
+    initStreamDraftRecovery(startupRead).catch(function () {
       _streamDraftProtectionWarning = '草稿保护暂不可用';
     });
   if (!D.characters.length) {
@@ -477,7 +498,7 @@ loadDataAsync()
     console.error('应用启动失败', error);
     D = defaults();
     try {
-      init({ readOnly: true });
+      init();
       showStorageRecoveryScreen(error);
     } catch (initError) {
       document.body.innerHTML =

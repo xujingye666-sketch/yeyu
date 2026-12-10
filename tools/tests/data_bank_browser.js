@@ -34,7 +34,7 @@ let browser, server;
   assert.ok(!loads.some(url => /pdf-4|pdf-worker|readability-0/.test(url)), 'extractors load only on use');
   const result = await page.evaluate(async ({ pdf, epub, epubBoundaries, article }) => {
     const check = (value, label) => { if (!value) throw new Error(label); };
-    const rejects = async (action, label) => { let failed = false; try { await action(); } catch (error) { failed = true; } check(failed, label); };
+    const rejects = async (action, label) => { let failed = false; try { await action(); } catch { failed = true; } check(failed, label); };
     const script = async text => (await executeStscript(text, { handleParserErrors: false, handleExecutionErrors: false })).pipe;
     D = defaults(); D.settings.useMemory = false; D.settings.maxContextTokens = 0;
     Object.assign(D.settings, { embeddingEnabled: true, embeddingApiUrl: 'https://fixture.invalid/v1', embeddingApiKey: 'fixture-only', embeddingModel: 'fixture' });
@@ -83,7 +83,7 @@ let browser, server;
     check(await script('/vector-files-state true') === 'true', 'files toggle');
     const beforePurge = requests.length; await script('/databank-purge'); await script('/db-ingest');
     check(requests.length > beforePurge && await script('/db-get GLOBAL') === 'apple global', 'purge derived data only');
-    const saved = (await YeyuRepository.load()).data;
+    const saved = (await YeyuRepository.readAll()).data;
     const owners = [saved.settings, saved.chats[char.id].sessions[0], saved.characters[0]];
     check(owners.every(owner => owner.dataBankAttachments.length === 1 && owner.dataBankAttachments[0].mediaKey && !('text' in owner.dataBankAttachments[0]) && !('data_url' in owner.dataBankAttachments[0])), 'three owners persist references only');
     D = saved; char = D.characters[0]; session = D.chats[char.id].sessions[0]; context = dataBankCurrent();

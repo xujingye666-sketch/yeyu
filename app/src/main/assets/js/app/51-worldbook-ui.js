@@ -115,6 +115,20 @@ function scheduleWBCategoryPrewarm(cat) {
     index = 0,
     entries = cached.entries,
     namesOnly = wbCategoryLocalizesNamesOnly(cat);
+  // Search matches the entry's texts first, then every keyword and alias list.
+  function searchText(entry) {
+    var values = ['name', 'localizedName', 'comment', 'content'].map(function (field) {
+      return entry && entry[field];
+    });
+    ['keys', 'keyAliases', 'secondary_keys', 'secondaryKeyAliases'].forEach(function (field) {
+      values = values.concat((entry && entry[field]) || []);
+    });
+    return values
+      .map(function (value) {
+        return String(value || '').toLowerCase();
+      })
+      .join('\n');
+  }
   function pump() {
     if (
       _wbRenderCache.revision !== revision ||
@@ -124,29 +138,7 @@ function scheduleWBCategoryPrewarm(cat) {
       return;
     }
     var end = Math.min(entries.length, index + 64);
-    for (var i = index; i < end; i++) {
-      var entry = entries[i],
-        values = [
-          entry && entry.name,
-          entry && entry.localizedName,
-          entry && entry.comment,
-          entry && entry.content,
-        ].concat(
-          (entry && entry.keys) || [],
-          (entry && entry.keyAliases) || [],
-          (entry && entry.secondary_keys) || [],
-          (entry && entry.secondaryKeyAliases) || []
-        );
-      cached.rows.push({
-        entry: entry,
-        index: i,
-        searchText: values
-          .map(function (value) {
-            return String(value || '').toLowerCase();
-          })
-          .join('\n'),
-      });
-    }
+    for (var i = index; i < end; i++) cached.rows.push({ entry: entries[i], index: i, searchText: searchText(entries[i]) });
     for (var j = index; j < end; j++) {
       var row = entries[j];
       if (entryLocalizationNeedsWork(row, namesOnly)) cached.localizationPending++;
@@ -193,6 +185,33 @@ function wbRowsForRange(cat, entries, start, end) {
     return { entry: entry, index: start + index };
   });
 }
+// The badges after an entry's position, in display order; `silent` marks an entry that no keyword can trigger.
+var WB_ENTRY_BADGES = [
+  function (e) {
+    return e.constant ? '<span class="is-info">常驻</span>' : '';
+  },
+  function (e) {
+    return e.vectorized ? '<span class="is-info">向量</span>' : '';
+  },
+  function (e) {
+    return e.ignoreBudget ? '<span class="is-warning">忽略预算</span>' : '';
+  },
+  function (_e, silent) {
+    return silent ? '<span class="is-danger">不会触发：没有有效关键词</span>' : '';
+  },
+  function (e) {
+    return e.selective ? '<span class="is-warning">使用次级筛选</span>' : '';
+  },
+  function (e) {
+    return e.probability < 100 ? '<span>概率 ' + Number(e.probability || 0) + '%</span>' : '';
+  },
+  function (e) {
+    return !e.enabled ? '<span class="is-danger">已停用</span>' : '';
+  },
+  function (e) {
+    return e._fromChar ? '<span>来自角色：' + esc(e._fromChar) + '</span>' : '';
+  },
+];
 function wbEntryRenderHtml(cat, row) {
   var e = row.entry || {},
     i = row.index,
@@ -246,14 +265,9 @@ function wbEntryRenderHtml(cat, row) {
     '<span class="wb-meta"><span>' +
     esc(positionText) +
     '</span>' +
-    (e.constant ? '<span class="is-info">常驻</span>' : '') +
-    (e.vectorized ? '<span class="is-info">向量</span>' : '') +
-    (e.ignoreBudget ? '<span class="is-warning">忽略预算</span>' : '') +
-    (willNotTrigger ? '<span class="is-danger">不会触发：没有有效关键词</span>' : '') +
-    (e.selective ? '<span class="is-warning">使用次级筛选</span>' : '') +
-    (e.probability < 100 ? '<span>概率 ' + Number(e.probability || 0) + '%</span>' : '') +
-    (!e.enabled ? '<span class="is-danger">已停用</span>' : '') +
-    (e._fromChar ? '<span>来自角色：' + esc(e._fromChar) + '</span>' : '') +
+    WB_ENTRY_BADGES.map(function (badge) {
+      return badge(e, willNotTrigger);
+    }).join('') +
     '</span></button><button type="button" class="btn text sm danger wb-entry-delete" data-wb-action="delete-entry' +
     target +
     ' aria-label="删除条目 ' +
@@ -393,6 +407,12 @@ async function addWBCategory(charId) {
   return cat;
 }
 
+// A category's scope choices: [mode, title, explanation].
+var WB_BIND_MODES = [
+  ['none', '暂不生效', '保留分类和条目，但聊天时不会使用。'],
+  ['global', '全局生效', '所有角色都能使用，包括以后新建的角色。'],
+  ['selected', '绑定指定角色', '只有下面勾选的角色能够使用。'],
+];
 async function bindCategory(catId) {
   if (blockDuringGeneration('修改世界书范围')) return;
   var cat = D.worldBook.categories.find(function (c) {
@@ -412,13 +432,21 @@ async function bindCategory(catId) {
   $('app-prompt-message').innerHTML =
     '<div class="wb-bind-heading">分类：<b>' +
     esc(wbCategoryDisplayName(cat)) +
-    '</b></div><div class="import-mode-options wb-bind-modes"><label class="import-mode-option"><input type="radio" name="wb-bind-mode" value="none"' +
-    (mode === 'none' ? ' checked' : '') +
-    '><span><strong>暂不生效</strong><small>保留分类和条目，但聊天时不会使用。</small></span></label><label class="import-mode-option"><input type="radio" name="wb-bind-mode" value="global"' +
-    (mode === 'global' ? ' checked' : '') +
-    '><span><strong>全局生效</strong><small>所有角色都能使用，包括以后新建的角色。</small></span></label><label class="import-mode-option"><input type="radio" name="wb-bind-mode" value="selected"' +
-    (mode === 'selected' ? ' checked' : '') +
-    '><span><strong>绑定指定角色</strong><small>只有下面勾选的角色能够使用。</small></span></label></div><div id="wb-bind-character-list" class="wb-bind-character-list">' +
+    '</b></div><div class="import-mode-options wb-bind-modes">' +
+    WB_BIND_MODES.map(function (row) {
+      return (
+        '<label class="import-mode-option"><input type="radio" name="wb-bind-mode" value="' +
+        row[0] +
+        '"' +
+        (mode === row[0] ? ' checked' : '') +
+        '><span><strong>' +
+        row[1] +
+        '</strong><small>' +
+        row[2] +
+        '</small></span></label>'
+      );
+    }).join('') +
+    '</div><div id="wb-bind-character-list" class="wb-bind-character-list">' +
     charOptions +
     '</div><div class="hint wb-bind-advice">选择「全局生效」时忽略角色勾选。</div>';
   $('app-prompt-field').style.display = 'none';
@@ -442,14 +470,22 @@ async function bindCategory(catId) {
     appPromptResolver = resolve;
   });
   if (!ok) return;
-  var selectedMode = document.querySelector('input[name="wb-bind-mode"]:checked'),
-    nextMode = selectedMode ? selectedMode.value : 'none',
-    selectedIds =
-      nextMode === 'selected'
-        ? Array.from(document.querySelectorAll('#wb-bind-character-list input:checked')).map(function (input) {
-            return input.value;
-          })
-        : [];
+  function chosenScope() {
+    var selectedMode = document.querySelector('input[name="wb-bind-mode"]:checked'),
+      chosenMode = selectedMode ? selectedMode.value : 'none';
+    return {
+      mode: chosenMode,
+      ids:
+        chosenMode === 'selected'
+          ? Array.from(document.querySelectorAll('#wb-bind-character-list input:checked')).map(function (input) {
+              return input.value;
+            })
+          : [],
+    };
+  }
+  var scope = chosenScope(),
+    nextMode = scope.mode,
+    selectedIds = scope.ids;
   if (nextMode === 'selected' && !selectedIds.length) {
     toast('请至少选择一个角色，或改为“暂不生效”', 'info');
     return bindCategory(catId);
@@ -506,36 +542,101 @@ function wbOptionalCategoryNumber(value, min, max) {
   if (!Number.isFinite(number) || Math.floor(number) !== number || number < min || number > max) return undefined;
   return number;
 }
+// A category's own overrides, in the order they are stored. A blank number or the first choice of a
+// switch removes the override, so the category follows the world book settings again.
+var WB_CATEGORY_NUMBER_SETTINGS = [
+  {
+    key: 'scan_depth',
+    id: 'wb-category-scan-depth',
+    label: '回看消息数量',
+    min: 1,
+    max: 100,
+    step: 1,
+    placeholder: '跟随全局设置',
+    hint: '1–100，留空跟随世界书设置。',
+  },
+  {
+    key: 'token_budget',
+    id: 'wb-category-token-budget',
+    label: '单次加入量上限（Token）',
+    min: 0,
+    max: 262144,
+    step: 256,
+    placeholder: '只使用全局上限',
+    hint: '0–262144，0 或留空不额外限制，仍遵守全局上限。',
+  },
+];
+var WB_CATEGORY_SWITCH_SETTINGS = [
+  {
+    key: 'recursive',
+    id: 'wb-category-recursive',
+    label: '递归扫描',
+    choices: ['跟随全局设置', '为这个分类开启', '为这个分类关闭'],
+    hint: '本分类已激活条目的正文能否继续触发其他条目；选开启或关闭时覆盖全局开关。',
+  },
+  {
+    key: 'caseSensitive',
+    id: 'wb-category-case-sensitive',
+    label: '英文关键词大小写',
+    choices: ['未单独指定（默认不区分）', '区分大小写', '不区分大小写'],
+    hint: '本分类条目的默认值；条目自己指定时以条目为准。',
+  },
+];
 async function editWBCategorySettings(catId) {
   if (blockDuringGeneration('修改世界书分类设置')) return;
   var cat = (D.worldBook.categories || []).find(function (row) {
     return row && row.id === catId;
   });
   if (!cat) return;
-  var settings = cat.settings && typeof cat.settings === 'object' && !Array.isArray(cat.settings) ? cat.settings : {},
-    recursive = settings.recursive == null ? '' : String(!!settings.recursive),
-    sensitive = settings.caseSensitive == null ? '' : String(!!settings.caseSensitive);
+  var settings = cat.settings && typeof cat.settings === 'object' && !Array.isArray(cat.settings) ? cat.settings : {};
+  function settingsHtml() {
+    var numbers = WB_CATEGORY_NUMBER_SETTINGS.map(function (field) {
+        return (
+          '<div class="fg"><label>' +
+          field.label +
+          '</label><input id="' +
+          field.id +
+          '" type="number" min="' +
+          field.min +
+          '" max="' +
+          field.max +
+          '" step="' +
+          field.step +
+          '" value="' +
+          (settings[field.key] == null ? '' : escAttr(settings[field.key])) +
+          '" placeholder="' +
+          field.placeholder +
+          '"><div class="hint">' +
+          field.hint +
+          '</div></div>'
+        );
+      }),
+      switches = WB_CATEGORY_SWITCH_SETTINGS.map(function (field) {
+        var current = settings[field.key] == null ? '' : String(!!settings[field.key]);
+        return (
+          '<div class="fg"><label>' +
+          field.label +
+          '</label><select id="' +
+          field.id +
+          '">' +
+          ['', 'true', 'false']
+            .map(function (value, index) {
+              return (
+                '<option value="' + value + '"' + (current === value ? ' selected' : '') + '>' + field.choices[index] + '</option>'
+              );
+            })
+            .join('') +
+          '</select><div class="hint">' +
+          field.hint +
+          '</div></div>'
+        );
+      });
+    return '<div class="fg-row">' + numbers.join('') + '</div>' + switches.join('');
+  }
   appPromptMode = 'confirm';
   $('app-prompt-title').textContent = '分类设置 · ' + wbCategoryDisplayName(cat);
   $('app-prompt-message').classList.add('app-prompt-rich');
-  $('app-prompt-message').innerHTML =
-    '<div class="fg-row"><div class="fg"><label>回看消息数量</label><input id="wb-category-scan-depth" type="number" min="1" max="100" step="1" value="' +
-    (settings.scan_depth == null ? '' : escAttr(settings.scan_depth)) +
-    '" placeholder="跟随全局设置"><div class="hint">1–100，留空跟随世界书设置。</div></div><div class="fg"><label>单次加入量上限（Token）</label><input id="wb-category-token-budget" type="number" min="0" max="262144" step="256" value="' +
-    (settings.token_budget == null ? '' : escAttr(settings.token_budget)) +
-    '" placeholder="只使用全局上限"><div class="hint">0–262144，0 或留空不额外限制，仍遵守全局上限。</div></div></div><div class="fg"><label>递归扫描</label><select id="wb-category-recursive"><option value=""' +
-    (recursive === '' ? ' selected' : '') +
-    '>跟随全局设置</option><option value="true"' +
-    (recursive === 'true' ? ' selected' : '') +
-    '>为这个分类开启</option><option value="false"' +
-    (recursive === 'false' ? ' selected' : '') +
-    '>为这个分类关闭</option></select><div class="hint">本分类已激活条目的正文能否继续触发其他条目；选开启或关闭时覆盖全局开关。</div></div><div class="fg"><label>英文关键词大小写</label><select id="wb-category-case-sensitive"><option value=""' +
-    (sensitive === '' ? ' selected' : '') +
-    '>未单独指定（默认不区分）</option><option value="true"' +
-    (sensitive === 'true' ? ' selected' : '') +
-    '>区分大小写</option><option value="false"' +
-    (sensitive === 'false' ? ' selected' : '') +
-    '>不区分大小写</option></select><div class="hint">本分类条目的默认值；条目自己指定时以条目为准。</div></div>';
+  $('app-prompt-message').innerHTML = settingsHtml();
   $('app-prompt-field').style.display = 'none';
   $('app-prompt-ok').textContent = '保存分类设置';
   openModal('app-prompt-modal');
@@ -543,25 +644,26 @@ async function editWBCategorySettings(catId) {
     appPromptResolver = resolve;
   });
   if (!confirmed) return;
-  var scan = wbOptionalCategoryNumber($('wb-category-scan-depth') && $('wb-category-scan-depth').value, 1, 100),
-    budget = wbOptionalCategoryNumber($('wb-category-token-budget') && $('wb-category-token-budget').value, 0, 262144);
-  if (scan === undefined || budget === undefined) {
+  var numbers = WB_CATEGORY_NUMBER_SETTINGS.map(function (field) {
+    return wbOptionalCategoryNumber($(field.id) && $(field.id).value, field.min, field.max);
+  });
+  if (numbers.includes(undefined)) {
     toast('分类设置中的数量必须是允许范围内的整数', 'err');
     return editWBCategorySettings(catId);
   }
   var oldHadSettings = Object.prototype.hasOwnProperty.call(cat, 'settings'),
     oldSettings = oldHadSettings ? copyJsonData(cat.settings) : undefined,
     next = Object.assign({}, settings),
-    recursiveValue = $('wb-category-recursive') ? $('wb-category-recursive').value : '',
-    sensitiveValue = $('wb-category-case-sensitive') ? $('wb-category-case-sensitive').value : '';
-  if (scan == null) delete next.scan_depth;
-  else next.scan_depth = scan;
-  if (budget == null) delete next.token_budget;
-  else next.token_budget = budget;
-  if (!recursiveValue) delete next.recursive;
-  else next.recursive = recursiveValue === 'true';
-  if (!sensitiveValue) delete next.caseSensitive;
-  else next.caseSensitive = sensitiveValue === 'true';
+    values = numbers.concat(
+      WB_CATEGORY_SWITCH_SETTINGS.map(function (field) {
+        var value = $(field.id) ? $(field.id).value : '';
+        return value ? value === 'true' : null;
+      })
+    );
+  WB_CATEGORY_NUMBER_SETTINGS.concat(WB_CATEGORY_SWITCH_SETTINGS).forEach(function (field, index) {
+    if (values[index] == null) delete next[field.key];
+    else next[field.key] = values[index];
+  });
   cat.settings = Object.keys(next).length ? next : null;
   try {
     await persistWorldBookChange({ urgent: true });
@@ -645,6 +747,14 @@ function toggleWBCategory(catId) {
   wbViewState.pendingRestore = true;
   renderWBAll();
 }
+// The rows a category lists for a query: the matching rows, or once indexed all of them; null while the
+// index is still being built (a search then waits, the plain list reads the entries directly).
+function wbListedRows(derived, query) {
+  return query ? wbFilteredRows(derived, query) : derived.ready ? derived.rows : null;
+}
+function wbListedRowCount(cat, rows) {
+  return rows ? rows.length : (cat.entries || []).length;
+}
 function appendWBEntryBatch(catId, query, start, end) {
   var cat = (D.worldBook.categories || []).find(function (row) {
       return row && String(row.id) === String(catId);
@@ -652,23 +762,27 @@ function appendWBEntryBatch(catId, query, start, end) {
     ct = $('wb-cat-list');
   if (!cat || !ct || wbViewState.query !== query) return false;
   var derived = scheduleWBCategoryPrewarm(cat),
-    entries = query ? wbFilteredRows(derived, query) : derived.ready ? derived.rows : null;
+    entries = wbListedRows(derived, query);
   if (query && !entries) return false;
-  var totalRows = entries ? entries.length : (cat.entries || []).length,
-    category = Array.from(ct.querySelectorAll('.wb-category[data-cat-id]')).find(function (node) {
-      return node.dataset.catId === String(catId);
-    }),
-    body =
-      category &&
-      Array.from(category.children).find(function (node) {
-        return node.classList.contains('wb-cat-body');
+  // The category's load-more row, which only ever closes its body.
+  function loadMoreRow() {
+    var category = Array.from(ct.querySelectorAll('.wb-category[data-cat-id]')).find(function (node) {
+        return node.dataset.catId === String(catId);
       }),
-    last = body && body.lastElementChild,
-    more = last && last.classList.contains('wb-load-more') ? last : null,
+      body =
+        category &&
+        Array.from(category.children).find(function (node) {
+          return node.classList.contains('wb-cat-body');
+        }),
+      last = body && body.lastElementChild;
+    return last && last.classList.contains('wb-load-more') ? last : null;
+  }
+  var totalRows = wbListedRowCount(cat, entries),
+    more = loadMoreRow(),
     rendered = Number(more && more.dataset.wbRenderedCount),
     from = Math.min(start, totalRows),
     to = Math.min(end, totalRows);
-  if (!body || !more || rendered !== from || to <= from) return false;
+  if (!more || rendered !== from || to <= from) return false;
   more.insertAdjacentHTML(
     'beforebegin',
     wbRowsForRange(cat, entries, from, to)
@@ -706,7 +820,9 @@ function loadMoreWBEntries(catId) {
 // ===== WB Entry CRUD =====
 function openWBSection(section) {
   var target = $('wb-' + section),
-    changed = target && getComputedStyle(target).display === 'none';
+    previous = document.querySelector('#wb-modal [data-wb-tab].active'),
+    next = document.querySelector('#wb-modal [data-wb-tab="' + section + '"]');
+  var returning = previous === next && target && getComputedStyle(target).display === 'none';
   ['browse', 'import', 'settings'].forEach(function (x) {
     var p = $('wb-' + x);
     if (p) p.style.display = x === section ? '' : 'none';
@@ -718,7 +834,8 @@ function openWBSection(section) {
   });
   if (section === 'browse') renderWBAll();
   if (section === 'settings') loadWBSettings();
-  if (changed) revealUiContent(target);
+  if (returning) revealUiContent(target, 0);
+  else revealUiTab(previous, next, target);
 }
 async function openWBEditor(preselectedCatId) {
   if (!(D.worldBook.categories || []).length) {
@@ -930,7 +1047,9 @@ function wbDelayUntilRecursionFromEditor() {
   if (input.dataset.originalValue !== '' && display === input.dataset.originalDisplay) {
     try {
       return JSON.parse(input.dataset.originalValue);
-    } catch (_) {}
+    } catch {
+      // Not JSON: keep the fallback value.
+    }
   }
   return Math.floor(Math.max(0, wbNumber(display, 0)));
 }
@@ -988,6 +1107,68 @@ function refreshWBCatSelect() {
   sel.innerHTML = h || '<option value=\"\">无分类</option>';
 }
 
+// The selective-logic spellings the editor's choices stand for; anything else shows as AND ANY ('0').
+var WB_SELECTIVE_LOGIC_CHOICES = new Map([
+  ['1', '1'],
+  ['notall', '1'],
+  ['2', '2'],
+  ['notany', '2'],
+  ['3', '3'],
+  ['andall', '3'],
+  ['all', '3'],
+]);
+function wbOptionalBooleanText(value) {
+  return value == null ? '' : String(!!value);
+}
+// How the entry editor shows a stored entry, field by field in the order they are filled: [element id,
+// property, value]. A row without an id fills a group of fields through its own setter.
+var WB_ENTRY_EDITOR_VIEW = [
+  ['wb-name', 'value', (e) => e.name || ''],
+  ['wb-keys', 'value', (e) => (e.keys || []).join(', ')],
+  ['wb-content', 'value', (e) => e.content || ''],
+  ['wb-comment', 'value', (e) => e.comment || ''],
+  ['wb-trigger-mode', 'value', (e) => wbTriggerModeForEntry(e)],
+  ['wb-position', 'value', (e) => wbPosition(e.position)],
+  ['wb-depth', 'value', (e) => wbDepth(e.depth)],
+  ['wb-order', 'value', (e) => e.order ?? 100],
+  ['wb-outlet-name', 'value', (e) => String(e.outletName || '')],
+  ['wb-ignore-budget', 'checked', (e) => e.ignoreBudget === true],
+  ['wb-probability', 'value', (e) => e.probability ?? 100],
+  ['wb-use-probability', 'checked', (e) => e.useProbability !== false],
+  ['wb-case-sensitive', 'value', (e) => wbOptionalBooleanText(e.caseSensitive)],
+  ['wb-match-whole-words', 'value', (e) => wbOptionalBooleanText(e.matchWholeWords)],
+  ['wb-role', 'value', (e) => (['system', 'user', 'assistant'].includes(String(e.role || '')) ? String(e.role) : 'system')],
+  ['', '', (e) => setWBDelayUntilRecursionEditor(e.delayUntilRecursion)],
+  ['wb-selective', 'checked', (e) => !!e.selective],
+  ['wb-secondary', 'value', (e) => (e.secondary_keys || []).join(', ')],
+  [
+    'wb-selective-logic',
+    'value',
+    (e) =>
+      WB_SELECTIVE_LOGIC_CHOICES.get(
+        String(e.selectiveLogic == null ? 0 : e.selectiveLogic)
+          .toLowerCase()
+          .replace(/[\s_-]+/g, '')
+      ) || '0',
+  ],
+  ['wb-entry-scan-depth', 'value', (e) => (e.scanDepth == null ? '' : String(Math.max(0, wbNumber(e.scanDepth, 0))))],
+  ['', '', (e) => setWBScanSourceEditor(e)],
+  ['', '', (e) => setWBTriggerEditor(e.triggers)],
+  ['wb-prevent-recursion', 'checked', (e) => !!e.preventRecursion],
+  ['wb-exclude-recursion', 'checked', (e) => !!e.excludeRecursion],
+  ['wb-character-filter', 'value', (e) => wbCharacterFilterNames(e.characterFilter).join(', ')],
+  ['wb-character-filter-tags', 'value', (e) => wbCharacterFilterTags(e.characterFilter).join(', ')],
+  ['wb-character-filter-exclude', 'checked', (e) => !!(e.characterFilter && e.characterFilter.isExclude)],
+  ['wb-sticky', 'value', (e) => Math.max(0, Number(e.sticky) || 0)],
+  ['wb-cooldown', 'value', (e) => Math.max(0, Number(e.cooldown) || 0)],
+  ['wb-delay', 'value', (e) => Math.max(0, Number(e.delay) || 0)],
+  ['wb-group', 'value', (e) => String(e.group || '')],
+  ['wb-group-weight', 'value', (e) => Math.max(1, Number(e.groupWeight) || 100)],
+  ['wb-group-override', 'checked', (e) => !!e.groupOverride],
+  ['wb-use-group-scoring', 'value', (e) => wbOptionalBooleanText(e.useGroupScoring)],
+  ['wb-automation-id', 'value', (e) => String(e.automationId || '')],
+  ['wb-enabled', 'checked', (e) => e.enabled !== false],
+];
 function editWBEntry(catId, entryIdx) {
   const cat = D.worldBook.categories.find((c) => c.id === catId);
   if (!cat) return;
@@ -999,52 +1180,10 @@ function editWBEntry(catId, entryIdx) {
   wbViewState.focusEntryId = String(e.id || '');
   $('wb-edit-id').value = entryIdx;
   $('wb-edit-cat-id').value = catId;
-  $('wb-name').value = e.name || '';
-  $('wb-keys').value = (e.keys || []).join(', ');
-  $('wb-content').value = e.content || '';
-  $('wb-comment').value = e.comment || '';
-  $('wb-trigger-mode').value = wbTriggerModeForEntry(e);
-  $('wb-position').value = wbPosition(e.position);
-  $('wb-depth').value = wbDepth(e.depth);
-  $('wb-order').value = e.order ?? 100;
-  $('wb-outlet-name').value = String(e.outletName || '');
-  $('wb-ignore-budget').checked = e.ignoreBudget === true;
-  $('wb-probability').value = e.probability ?? 100;
-  $('wb-use-probability').checked = e.useProbability !== false;
-  $('wb-case-sensitive').value = e.caseSensitive == null ? '' : String(!!e.caseSensitive);
-  $('wb-match-whole-words').value = e.matchWholeWords == null ? '' : String(!!e.matchWholeWords);
-  $('wb-role').value = ['system', 'user', 'assistant'].includes(String(e.role || '')) ? String(e.role) : 'system';
-  setWBDelayUntilRecursionEditor(e.delayUntilRecursion);
-  $('wb-selective').checked = !!e.selective;
-  $('wb-secondary').value = (e.secondary_keys || []).join(', ');
-  var selectiveLogic = String(e.selectiveLogic == null ? 0 : e.selectiveLogic)
-    .toLowerCase()
-    .replace(/[\s_-]+/g, '');
-  $('wb-selective-logic').value =
-    selectiveLogic === '1' || selectiveLogic === 'notall'
-      ? '1'
-      : selectiveLogic === '2' || selectiveLogic === 'notany'
-        ? '2'
-        : selectiveLogic === '3' || selectiveLogic === 'andall' || selectiveLogic === 'all'
-          ? '3'
-          : '0';
-  $('wb-entry-scan-depth').value = e.scanDepth == null ? '' : String(Math.max(0, wbNumber(e.scanDepth, 0)));
-  setWBScanSourceEditor(e);
-  setWBTriggerEditor(e.triggers);
-  $('wb-prevent-recursion').checked = !!e.preventRecursion;
-  $('wb-exclude-recursion').checked = !!e.excludeRecursion;
-  $('wb-character-filter').value = wbCharacterFilterNames(e.characterFilter).join(', ');
-  $('wb-character-filter-tags').value = wbCharacterFilterTags(e.characterFilter).join(', ');
-  $('wb-character-filter-exclude').checked = !!(e.characterFilter && e.characterFilter.isExclude);
-  $('wb-sticky').value = Math.max(0, Number(e.sticky) || 0);
-  $('wb-cooldown').value = Math.max(0, Number(e.cooldown) || 0);
-  $('wb-delay').value = Math.max(0, Number(e.delay) || 0);
-  $('wb-group').value = String(e.group || '');
-  $('wb-group-weight').value = Math.max(1, Number(e.groupWeight) || 100);
-  $('wb-group-override').checked = !!e.groupOverride;
-  $('wb-use-group-scoring').value = e.useGroupScoring == null ? '' : String(!!e.useGroupScoring);
-  $('wb-automation-id').value = String(e.automationId || '');
-  $('wb-enabled').checked = e.enabled !== false;
+  WB_ENTRY_EDITOR_VIEW.forEach(function (row) {
+    if (!row[0]) row[2](e);
+    else $(row[0])[row[1]] = row[2](e);
+  });
   syncWBProbabilityState();
   syncWBPositionState();
   refreshWBCatSelect();
@@ -1064,152 +1203,181 @@ function editWBEntry(catId, entryIdx) {
 function saveWBEntry() {
   return runModalSave('wb-modal', commitWBEntryEditor);
 }
-async function commitWBEntryEditor() {
-  if (blockDuringGeneration('保存世界书条目')) return;
-  const editIdx = $('wb-edit-id').value;
-  const catId = $('wb-cat-select').value || $('wb-edit-cat-id').value || D.worldBook.categories[0]?.id;
-  if (!catId) {
-    toast('请先创建分类', 'err');
-    return;
+// Saving the entry editor: the form is checked, the entry is built over the stored one so every field
+// the editor does not own is kept, and it is committed to its category. A failed save restores the
+// categories and leaves the form as it was.
+var commitWBEntryEditor = (function () {
+  var DEPTH_DECORATORS = ['depth', 'instruct_depth', 'reverse_depth', 'reverse_instruct_depth'],
+    DEPTH_FIELDS = ['decoratorDepth', 'instructDepth', 'reverseDepth', 'reverseInstructDepth'];
+  function trimmedText(id) {
+    return String($(id).value || '').trim();
   }
-  const cat = D.worldBook.categories.find((c) => c.id === catId);
-  if (!cat) {
-    toast('分类不存在', 'err');
-    return;
+  function optionalBoolean(id) {
+    return $(id).value === '' ? null : $(id).value === 'true';
   }
-
-  const keys = $('wb-keys').value.trim();
-  // Blank-only content is rejected, but saved content keeps its own leading and trailing whitespace.
-  const content = $('wb-content').value;
-  const triggerMode = $('wb-trigger-mode').value;
-  const position = $('wb-position').value;
-  const outletName = String($('wb-outlet-name').value || '').trim();
-  if (!content.trim()) {
-    toast('请填写内容', 'err');
-    return;
+  function wholeNumber(id, min, fallback) {
+    return Math.floor(Math.max(min, wbNumber($(id).value, fallback)));
   }
-  if (!keys && triggerMode === 'keyword') {
-    toast('请填写关键词，或把触发策略改为常驻或向量', 'err');
-    return;
-  }
-  if (position === 'outlet' && !outletName) {
-    toast('加入位置选为命名出口时必须填写出口名称', 'err');
-    return;
-  }
-
-  const origCatId = $('wb-edit-cat-id').value,
-    origIdx = parseInt(editIdx);
-  const origCat = origCatId ? D.worldBook.categories.find((c) => c.id === origCatId) : null;
-  const original = origCat && origIdx >= 0 && origIdx < origCat.entries.length ? origCat.entries[origIdx] : null;
-  var submittedDepth = wbDepth($('wb-depth').value),
-    submittedRole = ['system', 'user', 'assistant'].includes($('wb-role').value) ? $('wb-role').value : 'system',
-    submittedScanDepth = wbEntryScanDepthFromEditor(),
-    submittedWholeWords = $('wb-match-whole-words').value === '' ? null : $('wb-match-whole-words').value === 'true';
-  // Editing keeps every stored field the editor does not own. When a visible value changes,
-  // remove the old decorator group that would otherwise keep overriding the edited value.
-  const entry = Object.assign(
-    original ? copyJsonData(original) : { id: uid() },
-    {
-      keys: wbEditorKeyList(keys),
-      content,
-      name: $('wb-name').value.trim(),
-      comment: $('wb-comment').value.trim(),
-      position: position,
-      depth: submittedDepth,
-      order: wbNumber($('wb-order').value, 100),
-      outletName: outletName,
-      ignoreBudget: $('wb-ignore-budget').checked,
-      probability: wbClamp(wbNumber($('wb-probability').value, 100), 0, 100),
-      useProbability: $('wb-use-probability').checked,
-      caseSensitive: $('wb-case-sensitive').value === '' ? null : $('wb-case-sensitive').value === 'true',
-      matchWholeWords: submittedWholeWords,
-      delayUntilRecursion: wbDelayUntilRecursionFromEditor(),
-      role: submittedRole,
-      constant: triggerMode === 'constant',
-      vectorized: triggerMode === 'vector',
-      selective: $('wb-selective').checked,
-      secondary_keys: wbEditorKeyList($('wb-secondary').value),
-      selectiveLogic: wbNumber($('wb-selective-logic').value, 0),
-      scanDepth: submittedScanDepth,
-      triggers: wbTriggerListFromEditor(),
-      preventRecursion: $('wb-prevent-recursion').checked,
-      excludeRecursion: $('wb-exclude-recursion').checked,
-      characterFilter: wbCharacterFilterFromEditor(),
-      sticky: Math.floor(Math.max(0, wbNumber($('wb-sticky').value, 0))),
-      cooldown: Math.floor(Math.max(0, wbNumber($('wb-cooldown').value, 0))),
-      delay: Math.floor(Math.max(0, wbNumber($('wb-delay').value, 0))),
-      group: String($('wb-group').value || '').trim(),
-      groupWeight: Math.floor(Math.max(1, wbNumber($('wb-group-weight').value, 100))),
-      groupOverride: !!String($('wb-group').value || '').trim() && $('wb-group-override').checked,
-      useGroupScoring: $('wb-use-group-scoring').value === '' ? null : $('wb-use-group-scoring').value === 'true',
-      enabled: $('wb-enabled').checked,
-      automationId: String($('wb-automation-id').value || '').trim(),
-    },
-    wbScanSourcesFromEditor()
-  );
-  if (original) {
-    var removeDecoratorGroups = function (names) {
-      var remove = new Set(names),
-        groups = [],
-        current = null;
-      (Array.isArray(entry.decoratorLines) ? entry.decoratorLines : []).forEach(function (line) {
-        var match = String(line || '')
-            .trim()
-            .match(/^(@@@?)([a-z_]+)/i),
-          row = {
-            line: line,
-            name: match ? String(match[2] || '').toLowerCase() : '',
-            fallback: !!(match && match[1] === '@@@'),
-          };
-        if (row.fallback && current) current.push(row);
-        else {
-          current = [row];
-          groups.push(current);
-        }
-      });
-      entry.decoratorLines = groups
-        .filter(function (group) {
-          return !group.some(function (row) {
-            return remove.has(row.name);
-          });
-        })
-        .reduce(function (all, group) {
-          return all.concat(
-            group.map(function (row) {
-              return row.line;
-            })
-          );
-        }, []);
+  // The target category and the required fields, or null once the user has been told what is missing.
+  function readCheckedForm() {
+    const catId = $('wb-cat-select').value || $('wb-edit-cat-id').value || D.worldBook.categories[0]?.id;
+    if (!catId) {
+      toast('请先创建分类', 'err');
+      return null;
+    }
+    const cat = D.worldBook.categories.find((c) => c.id === catId);
+    if (!cat) {
+      toast('分类不存在', 'err');
+      return null;
+    }
+    const form = {
+      catId: catId,
+      cat: cat,
+      keys: $('wb-keys').value.trim(),
+      // Blank-only content is rejected, but saved content keeps its own leading and trailing whitespace.
+      content: $('wb-content').value,
+      triggerMode: $('wb-trigger-mode').value,
+      position: $('wb-position').value,
+      outletName: trimmedText('wb-outlet-name'),
     };
-    var originalPosition = wbPosition(original.position),
-      placementChanged = position !== originalPosition,
-      depthChanged = submittedDepth !== wbDepth(original.depth),
-      roleChanged = submittedRole !== String(original.role || 'system'),
+    if (!form.content.trim()) {
+      toast('请填写内容', 'err');
+      return null;
+    }
+    if (!form.keys && form.triggerMode === 'keyword') {
+      toast('请填写关键词，或把触发策略改为常驻或向量', 'err');
+      return null;
+    }
+    if (form.position === 'outlet' && !form.outletName) {
+      toast('加入位置选为命名出口时必须填写出口名称', 'err');
+      return null;
+    }
+    return form;
+  }
+  // Where the editor opened its entry; `entry` is null for a new entry or one no longer at that place.
+  function openedEntry() {
+    const catId = $('wb-edit-cat-id').value,
+      index = parseInt($('wb-edit-id').value);
+    const cat = catId ? D.worldBook.categories.find((c) => c.id === catId) : null;
+    return {
+      catId: catId,
+      index: index,
+      cat: cat,
+      entry: cat && index >= 0 && index < cat.entries.length ? cat.entries[index] : null,
+    };
+  }
+  // The submitted values that decide which stored decorators still apply.
+  function readPlacement() {
+    return {
+      depth: wbDepth($('wb-depth').value),
+      role: ['system', 'user', 'assistant'].includes($('wb-role').value) ? $('wb-role').value : 'system',
+      scanDepth: wbEntryScanDepthFromEditor(),
+      wholeWords: optionalBoolean('wb-match-whole-words'),
+    };
+  }
+  function buildEntry(form, original, placement) {
+    return Object.assign(
+      original ? copyJsonData(original) : { id: uid() },
+      {
+        keys: wbEditorKeyList(form.keys),
+        content: form.content,
+        name: $('wb-name').value.trim(),
+        comment: $('wb-comment').value.trim(),
+        position: form.position,
+        depth: placement.depth,
+        order: wbNumber($('wb-order').value, 100),
+        outletName: form.outletName,
+        ignoreBudget: $('wb-ignore-budget').checked,
+        probability: wbClamp(wbNumber($('wb-probability').value, 100), 0, 100),
+        useProbability: $('wb-use-probability').checked,
+        caseSensitive: optionalBoolean('wb-case-sensitive'),
+        matchWholeWords: placement.wholeWords,
+        delayUntilRecursion: wbDelayUntilRecursionFromEditor(),
+        role: placement.role,
+        constant: form.triggerMode === 'constant',
+        vectorized: form.triggerMode === 'vector',
+        selective: $('wb-selective').checked,
+        secondary_keys: wbEditorKeyList($('wb-secondary').value),
+        selectiveLogic: wbNumber($('wb-selective-logic').value, 0),
+        scanDepth: placement.scanDepth,
+        triggers: wbTriggerListFromEditor(),
+        preventRecursion: $('wb-prevent-recursion').checked,
+        excludeRecursion: $('wb-exclude-recursion').checked,
+        characterFilter: wbCharacterFilterFromEditor(),
+        sticky: wholeNumber('wb-sticky', 0, 0),
+        cooldown: wholeNumber('wb-cooldown', 0, 0),
+        delay: wholeNumber('wb-delay', 0, 0),
+        group: trimmedText('wb-group'),
+        groupWeight: wholeNumber('wb-group-weight', 1, 100),
+        groupOverride: !!trimmedText('wb-group') && $('wb-group-override').checked,
+        useGroupScoring: optionalBoolean('wb-use-group-scoring'),
+        enabled: $('wb-enabled').checked,
+        automationId: trimmedText('wb-automation-id'),
+      },
+      wbScanSourcesFromEditor()
+    );
+  }
+  // Drops each decorator group (a @@ line with its @@@ fallbacks) that names one of `names`.
+  function removeDecoratorGroups(entry, names) {
+    var remove = new Set(names),
+      groups = [],
+      current = null;
+    (Array.isArray(entry.decoratorLines) ? entry.decoratorLines : []).forEach(function (line) {
+      var match = String(line || '')
+          .trim()
+          .match(/^(@@@?)([a-z_]+)/i),
+        row = {
+          line: line,
+          name: match ? String(match[2] || '').toLowerCase() : '',
+          fallback: !!(match && match[1] === '@@@'),
+        };
+      if (row.fallback && current) current.push(row);
+      else {
+        current = [row];
+        groups.push(current);
+      }
+    });
+    entry.decoratorLines = groups
+      .filter(function (group) {
+        return !group.some(function (row) {
+          return remove.has(row.name);
+        });
+      })
+      .reduce(function (all, group) {
+        return all.concat(
+          group.map(function (row) {
+            return row.line;
+          })
+        );
+      }, []);
+  }
+  // When a visible value changes, the old decorator group that would otherwise keep overriding it goes.
+  function dropOverriddenDecorators(entry, original, position, placement) {
+    var placementChanged = position !== wbPosition(original.position),
+      depthChanged = placement.depth !== wbDepth(original.depth),
+      roleChanged = placement.role !== String(original.role || 'system'),
       scanChanged =
-        submittedScanDepth !== (original.scanDepth == null ? null : Math.max(0, wbNumber(original.scanDepth, 0)));
+        placement.scanDepth !== (original.scanDepth == null ? null : Math.max(0, wbNumber(original.scanDepth, 0)));
     if (placementChanged) {
-      removeDecoratorGroups(['position', 'depth', 'instruct_depth', 'reverse_depth', 'reverse_instruct_depth']);
-      delete entry.decoratorDepth;
-      delete entry.instructDepth;
-      delete entry.reverseDepth;
-      delete entry.reverseInstructDepth;
-      delete entry.characterPosition;
-      delete entry.characterPositionFallbacks;
+      removeDecoratorGroups(entry, ['position'].concat(DEPTH_DECORATORS));
+      DEPTH_FIELDS.concat(['characterPosition', 'characterPositionFallbacks']).forEach(function (field) {
+        delete entry[field];
+      });
       entry.sourcePosition = position;
     } else if (depthChanged) {
-      removeDecoratorGroups(['depth', 'instruct_depth', 'reverse_depth', 'reverse_instruct_depth']);
-      delete entry.decoratorDepth;
-      delete entry.instructDepth;
-      delete entry.reverseDepth;
-      delete entry.reverseInstructDepth;
+      removeDecoratorGroups(entry, DEPTH_DECORATORS);
+      DEPTH_FIELDS.forEach(function (field) {
+        delete entry[field];
+      });
     }
-    if (roleChanged) removeDecoratorGroups(['role']);
+    if (roleChanged) removeDecoratorGroups(entry, ['role']);
     if (scanChanged) {
-      removeDecoratorGroups(['scan_depth', 'instruct_scan_depth']);
+      removeDecoratorGroups(entry, ['scan_depth', 'instruct_scan_depth']);
       delete entry.instructScanDepth;
     }
   }
-  if (original) {
+  // Keeps the imported original and the localized aliases of keywords that are still there.
+  function keepOriginalSources(entry, original) {
     entry._raw = original._raw || original;
     [
       ['keys', 'keyAliases', 'keyAliasMap'],
@@ -1221,43 +1389,58 @@ async function commitWBEntryEditor() {
       entry[fields[2]] = pruned.map;
     });
   }
+  return async function commitWBEntryEditor() {
+    if (blockDuringGeneration('保存世界书条目')) return;
+    const form = readCheckedForm();
+    if (!form) return;
+    const catId = form.catId,
+      cat = form.cat,
+      opened = openedEntry(),
+      original = opened.entry,
+      placement = readPlacement(),
+      entry = buildEntry(form, original, placement);
+    if (original) {
+      dropOverriddenDecorators(entry, original, form.position, placement);
+      keepOriginalSources(entry, original);
+    }
 
-  var beforeCategories = copyJsonData(D.worldBook.categories),
-    updated = !!original;
-  if (updated) {
-    if (origCatId === catId) {
-      origCat.entries[origIdx] = entry;
+    var beforeCategories = copyJsonData(D.worldBook.categories),
+      updated = !!original;
+    if (updated) {
+      if (opened.catId === catId) {
+        opened.cat.entries[opened.index] = entry;
+      } else {
+        opened.cat.entries.splice(opened.index, 1);
+        cat.entries.push(entry);
+      }
     } else {
-      origCat.entries.splice(origIdx, 1);
       cat.entries.push(entry);
     }
-  } else {
-    cat.entries.push(entry);
-  }
 
-  try {
-    await persistWorldBookChange();
-  } catch (error) {
-    D.worldBook.categories = beforeCategories;
-    toast('条目保存失败，编辑内容仍保留：' + error.message, 'err');
-    return;
-  }
-  toast(updated ? '条目已更新' : '条目已添加', 'ok');
-  wbViewState.expanded.add(String(catId));
-  wbViewState.focusCatId = String(catId);
-  wbViewState.focusEntryId = String(entry.id || '');
-  $('wb-edit-id').value = String(
-    cat.entries.findIndex(function (row) {
-      return row && row.id === entry.id;
-    })
-  );
-  $('wb-edit-cat-id').value = catId;
-  $('wb-add-status').innerHTML = '<p class="status-line ok">' + uiIcon('check') + ' 已保存，可继续编辑</p>';
-  renderWBSidebar();
-  updateChatUI();
-  setWBFooterEditing(true);
-  rememberUnsavedEditorBaseline('wb-modal');
-}
+    try {
+      await persistWorldBookChange();
+    } catch (error) {
+      D.worldBook.categories = beforeCategories;
+      toast('条目保存失败，编辑内容仍保留：' + error.message, 'err');
+      return;
+    }
+    toast(updated ? '条目已更新' : '条目已添加', 'ok');
+    wbViewState.expanded.add(String(catId));
+    wbViewState.focusCatId = String(catId);
+    wbViewState.focusEntryId = String(entry.id || '');
+    $('wb-edit-id').value = String(
+      cat.entries.findIndex(function (row) {
+        return row && row.id === entry.id;
+      })
+    );
+    $('wb-edit-cat-id').value = catId;
+    $('wb-add-status').innerHTML = '<p class="status-line ok">' + uiIcon('check') + ' 已保存，可继续编辑</p>';
+    renderWBSidebar();
+    updateChatUI();
+    setWBFooterEditing(true);
+    rememberUnsavedEditorBaseline('wb-modal');
+  };
+})();
 
 async function deleteWBEntry(catId, entryIdx) {
   if (blockDuringGeneration('删除世界书条目')) return;
@@ -1278,139 +1461,164 @@ async function deleteWBEntry(catId, entryIdx) {
   toast('条目已删除', 'info');
 }
 
-function renderWBAll() {
-  var q = ($('wb-cat-search')?.value || '').toLowerCase();
-  var ct = $('wb-cat-list');
-  if (!ct) return;
-  ensureWBListEvents();
-  if (wbViewState.query !== q) {
-    wbViewState.query = q;
-    wbViewState.renderLimits = new Map();
+// The world book list: every category with its scope and status, and for an open category (or any
+// category matching a search) its actions and entries, rendered in batches.
+var renderWBAll = (function () {
+  function scopeText(isGlobal, boundIds) {
+    if (isGlobal) return '全局';
+    if (!boundIds.length) return '未生效';
+    return boundIds.length === 1 ? '绑定 ' + getCharName(boundIds[0]) : '已绑定 ' + boundIds.length + ' 个角色';
   }
-  var cats = D.worldBook.categories || [];
-  if (!cats.length) {
-    ct.innerHTML =
-      '<div class="ui-empty"><strong>还没有世界书</strong><p>新建分类后添加条目，或在「导入」页导入世界书 JSON。</p></div>';
-    return;
+  // The character a character-card category came from, even after that character was deleted.
+  function sourceName(cat) {
+    if (cat.sourceType !== 'character_card') return '';
+    if (
+      (D.characters || []).find(function (char) {
+        return char && char.id === cat.ownerCharId;
+      })
+    )
+      return getCharName(cat.ownerCharId);
+    return String(
+      (cat.entries || []).find(function (entry) {
+        return entry && entry._fromChar;
+      })?._fromChar || '已删除角色'
+    );
   }
-  var h = '',
-    renderedCategories = 0;
-  cats.forEach(function (cat) {
-    var derived = scheduleWBCategoryPrewarm(cat),
-      entries = q ? wbFilteredRows(derived, q) : derived.ready ? derived.rows : null,
-      indexPending = !!q && !derived.ready,
-      isOpen = wbViewState.expanded.has(String(cat.id)),
-      showEntries = isOpen || !!q,
-      localizationPending = derived.ready ? derived.localizationPending : 0,
-      cleanableBlank = derived.ready ? derived.cleanableBlank : 0,
-      boundIds = worldBookCategoryBoundCharIds(cat),
-      isGlobal = (D.worldBook.globalCategoryIds || []).includes(cat.id),
-      scopeText = isGlobal
-        ? '全局'
-        : boundIds.length
-          ? boundIds.length === 1
-            ? '绑定 ' + getCharName(boundIds[0])
-            : '已绑定 ' + boundIds.length + ' 个角色'
-          : '未生效',
-      sourceName =
-        cat.sourceType === 'character_card'
-          ? (D.characters || []).find(function (char) {
-              return char && char.id === cat.ownerCharId;
-            })
-            ? getCharName(cat.ownerCharId)
-            : String(
-                (cat.entries || []).find(function (entry) {
-                  return entry && entry._fromChar;
-                })?._fromChar || '已删除角色'
-              )
-          : '',
-      target = ' data-cat-id="' + escAttr(cat.id) + '"';
-    if (q && !indexPending && !entries.length) return;
-    renderedCategories++;
-    h +=
+  function headerHtml(cat, view, target) {
+    return (
       '<section class="wb-category"' +
       target +
       '><div class="wb-cat-hd' +
-      (showEntries ? ' open' : '') +
+      (view.showEntries ? ' open' : '') +
       '" data-wb-action="toggle"' +
       target +
       ' role="button" tabindex="0" aria-expanded="' +
-      showEntries +
+      view.showEntries +
       '"><span class="cat-arrow" aria-hidden="true"></span><span class="cat-main"><span class="cat-name">' +
       esc(wbCategoryDisplayName(cat)) +
       '</span><span class="cat-meta">' +
       (cat.entries || []).length +
       ' 条 · <span class="cat-scope' +
-      (isGlobal || boundIds.length ? '' : ' is-off') +
+      (view.isGlobal || view.boundIds.length ? '' : ' is-off') +
       '">' +
-      esc(scopeText) +
+      esc(view.scopeText) +
       '</span>' +
-      (sourceName ? ' · 来自角色卡：' + esc(sourceName) : '') +
-      (localizationPending ? ' · <span class="cat-flag">待补全汉化 ' + localizationPending + '</span>' : '') +
-      (cleanableBlank ? ' · <span class="cat-flag">空白导入记录 ' + cleanableBlank + '</span>' : '') +
-      '</span></span></div>';
-    if (!showEntries) {
-      h += '</section>';
+      (view.sourceName ? ' · 来自角色卡：' + esc(view.sourceName) : '') +
+      (view.localizationPending ? ' · <span class="cat-flag">待补全汉化 ' + view.localizationPending + '</span>' : '') +
+      (view.cleanableBlank ? ' · <span class="cat-flag">空白导入记录 ' + view.cleanableBlank + '</span>' : '') +
+      '</span></span></div>'
+    );
+  }
+  function actionsHtml(view, target) {
+    function button(className, action, label, title) {
+      return (
+        '<button type="button" class="' +
+        className +
+        '" data-wb-action="' +
+        action +
+        '"' +
+        target +
+        (title ? ' title="' + title + '"' : '') +
+        '>' +
+        label +
+        '</button>'
+      );
+    }
+    return (
+      '<div class="wb-cat-actions">' +
+      button('btn text accent sm', 'add-entry', '添加条目') +
+      button('btn text sm', 'bind', '作用范围') +
+      button('btn text sm', 'category-settings', '分类设置') +
+      button('btn text sm', 'rename', '重命名') +
+      (view.localizationPending
+        ? button('btn text sm', 'localize', '补全汉化 ' + view.localizationPending, '只重新处理未完成的中文名称和触发词')
+        : '') +
+      (view.cleanableBlank
+        ? button('btn text sm danger', 'clean', '清理空白 ' + view.cleanableBlank, '仅清理由角色卡导入且语义全空的旧条目')
+        : '') +
+      button('btn text sm danger', 'delete-category', '删除分类') +
+      '</div>'
+    );
+  }
+  function entriesHtml(cat, view, query, target) {
+    if (view.indexPending) return '<p class="wb-cat-note">正在建立搜索索引…</p>';
+    if (view.derived.ready && !view.entries.length) return '<p class="wb-cat-note">这个分类还没有条目。</p>';
+    var limit = wbViewState.renderLimits.get(wbRenderLimitKey(cat.id, query)) || WB_RENDER_BATCH_SIZE,
+      totalRows = wbListedRowCount(cat, view.entries),
+      visibleRows = wbRowsForRange(cat, view.entries, 0, Math.min(limit, totalRows)),
+      h = '';
+    visibleRows.forEach(function (row) {
+      h += wbEntryRenderHtml(cat, row);
+    });
+    if (totalRows > visibleRows.length)
+      h +=
+        '<div class="wb-load-more" data-wb-rendered-count="' +
+        visibleRows.length +
+        '"><button type="button" class="btn text sm" data-wb-action="load-more"' +
+        target +
+        '>加载更多（已显示 ' +
+        visibleRows.length +
+        ' / ' +
+        totalRows +
+        '）</button></div>';
+    return h;
+  }
+  // The category's markup, or '' when a search has no match in it.
+  function categoryHtml(cat, query) {
+    var derived = scheduleWBCategoryPrewarm(cat),
+      view = {
+        derived: derived,
+        entries: wbListedRows(derived, query),
+        indexPending: !!query && !derived.ready,
+        showEntries: wbViewState.expanded.has(String(cat.id)) || !!query,
+        localizationPending: derived.ready ? derived.localizationPending : 0,
+        cleanableBlank: derived.ready ? derived.cleanableBlank : 0,
+        boundIds: worldBookCategoryBoundCharIds(cat),
+      };
+    view.isGlobal = (D.worldBook.globalCategoryIds || []).includes(cat.id);
+    view.scopeText = scopeText(view.isGlobal, view.boundIds);
+    view.sourceName = sourceName(cat);
+    var target = ' data-cat-id="' + escAttr(cat.id) + '"';
+    if (query && !view.indexPending && !view.entries.length) return '';
+    var h = headerHtml(cat, view, target);
+    if (!view.showEntries) return h + '</section>';
+    return (
+      h +
+      '<div class="wb-cat-body open">' +
+      actionsHtml(view, target) +
+      entriesHtml(cat, view, query, target) +
+      '</div></section>'
+    );
+  }
+  return function renderWBAll() {
+    var q = ($('wb-cat-search')?.value || '').toLowerCase();
+    var ct = $('wb-cat-list');
+    if (!ct) return;
+    ensureWBListEvents();
+    if (wbViewState.query !== q) {
+      wbViewState.query = q;
+      wbViewState.renderLimits = new Map();
+    }
+    var cats = D.worldBook.categories || [];
+    if (!cats.length) {
+      ct.innerHTML =
+        '<div class="ui-empty"><strong>还没有世界书</strong><p>新建分类后添加条目，或在「导入」页导入世界书 JSON。</p></div>';
       return;
     }
-    h +=
-      '<div class="wb-cat-body open"><div class="wb-cat-actions"><button type="button" class="btn text accent sm" data-wb-action="add-entry"' +
-      target +
-      '>添加条目</button><button type="button" class="btn text sm" data-wb-action="bind"' +
-      target +
-      '>作用范围</button><button type="button" class="btn text sm" data-wb-action="category-settings"' +
-      target +
-      '>分类设置</button><button type="button" class="btn text sm" data-wb-action="rename"' +
-      target +
-      '>重命名</button>' +
-      (localizationPending
-        ? '<button type="button" class="btn text sm" data-wb-action="localize"' +
-          target +
-          ' title="只重新处理未完成的中文名称和触发词">补全汉化 ' +
-          localizationPending +
-          '</button>'
-        : '') +
-      (cleanableBlank
-        ? '<button type="button" class="btn text sm danger" data-wb-action="clean"' +
-          target +
-          ' title="仅清理由角色卡导入且语义全空的旧条目">清理空白 ' +
-          cleanableBlank +
-          '</button>'
-        : '') +
-      '<button type="button" class="btn text sm danger" data-wb-action="delete-category"' +
-      target +
-      '>删除分类</button></div>';
-    if (indexPending) {
-      h += '<p class="wb-cat-note">正在建立搜索索引…</p>';
-    } else if (derived.ready && !entries.length) {
-      h += '<p class="wb-cat-note">这个分类还没有条目。</p>';
-    } else {
-      var limitKey = wbRenderLimitKey(cat.id, q),
-        limit = wbViewState.renderLimits.get(limitKey) || WB_RENDER_BATCH_SIZE,
-        totalRows = entries ? entries.length : (cat.entries || []).length,
-        visibleRows = wbRowsForRange(cat, entries, 0, Math.min(limit, totalRows));
-      visibleRows.forEach(function (row) {
-        h += wbEntryRenderHtml(cat, row);
-      });
-      if (totalRows > visibleRows.length)
-        h +=
-          '<div class="wb-load-more" data-wb-rendered-count="' +
-          visibleRows.length +
-          '"><button type="button" class="btn text sm" data-wb-action="load-more"' +
-          target +
-          '>加载更多（已显示 ' +
-          visibleRows.length +
-          ' / ' +
-          totalRows +
-          '）</button></div>';
-    }
-    h += '</div></section>';
-  });
-  if (q && !renderedCategories)
-    h = '<div class="ui-empty"><strong>没有匹配的条目</strong><p>换个关键词，或清空搜索查看全部分类。</p></div>';
-  ct.innerHTML = h;
-  restoreWBViewState();
-}
+    var h = '',
+      renderedCategories = 0;
+    cats.forEach(function (cat) {
+      var html = categoryHtml(cat, q);
+      if (!html) return;
+      renderedCategories++;
+      h += html;
+    });
+    if (q && !renderedCategories)
+      h = '<div class="ui-empty"><strong>没有匹配的条目</strong><p>换个关键词，或清空搜索查看全部分类。</p></div>';
+    ct.innerHTML = h;
+    restoreWBViewState();
+  };
+})();
 
 async function clearWB() {
   if (blockDuringGeneration('清空世界书')) return;

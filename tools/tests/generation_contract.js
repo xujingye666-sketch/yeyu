@@ -89,7 +89,7 @@ runStreamPage(async scenario => {
         max_tokens: 321, temperature: 'unset', frequency_penalty: 'same_as_preset', presence_penalty: 0.5, top_p: 0.8, top_k: 40,
         custom_include_body: {seed: 7}, custom_exclude_body: ['top_p'], custom_include_headers: {Authorization: 'Custom token', 'X-Test': 'yes'},
       }};
-      const options = cardFrontendGenerationRequestOptions(requestBase, {openai_max_tokens: 100}, new AbortController(), {}, live, {id: 'request'});
+      const options = cardFrontendGenerationRequestOptions(requestBase, {openai_max_tokens: 100}, new AbortController(), {id: 'request'});
       assert.strictEqual(options.routeOverride.apiUrl, 'https://preset.invalid/v1');
       assert.strictEqual(options.routeOverride.apiKey, 'preset-key');
       assert.strictEqual(options.routeOverride.model, 'custom-model');
@@ -104,14 +104,14 @@ runStreamPage(async scenario => {
     } finally {
       cardFrontendRemoveEvent(live, eventName, receive);
     }
-    const fallback = cardFrontendGenerationRequestOptions({custom_api: {proxy_preset: '不存在', apiurl: 'https://fallback.invalid/v1/', key: 'fallback-key'}}, {}, new AbortController(), {}, live, {id: 'fallback'});
+    const fallback = cardFrontendGenerationRequestOptions({custom_api: {proxy_preset: '不存在', apiurl: 'https://fallback.invalid/v1/', key: 'fallback-key'}}, {}, new AbortController(), {id: 'fallback'});
     assert.strictEqual(fallback.routeOverride.apiUrl, 'https://fallback.invalid/v1');
     assert.strictEqual(fallback.routeOverride.apiKey, 'fallback-key');
-    const emptyPreset = cardFrontendGenerationRequestOptions({custom_api: {proxy_preset: '空代理', apiurl: 'https://fallback.invalid/v1', key: 'fallback-key'}}, {}, new AbortController(), {}, live, {id: 'empty'});
+    const emptyPreset = cardFrontendGenerationRequestOptions({custom_api: {proxy_preset: '空代理', apiurl: 'https://fallback.invalid/v1', key: 'fallback-key'}}, {}, new AbortController(), {id: 'empty'});
     assert.strictEqual(emptyPreset.routeOverride.apiUrl, '');
     assert.strictEqual(emptyPreset.routeOverride.apiKey, '');
     assert.strictEqual(emptyPreset.allowEmptyApiKey, true);
-    const schemaOptions = cardFrontendGenerationRequestOptions({json_schema: {name: 'scene', description: '场景', value: {type: 'object'}, strict: false}}, {}, new AbortController(), {}, live, {id: 'strict-schema'});
+    const schemaOptions = cardFrontendGenerationRequestOptions({json_schema: {name: 'scene', description: '场景', value: {type: 'object'}, strict: false}}, {}, new AbortController(), {id: 'strict-schema'});
     assert.strictEqual(schemaOptions.noRetry, true);
     assert.deepStrictEqual(Array.from(cardFrontendGetProxyPresetNames()), ['命中代理', '空代理']);
 

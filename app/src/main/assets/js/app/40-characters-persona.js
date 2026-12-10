@@ -94,7 +94,7 @@ function characterCardDateText(value) {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
   try {
     return new Date(seconds * 1000).toLocaleString();
-  } catch (_) {
+  } catch {
     return '';
   }
 }
@@ -620,6 +620,15 @@ async function deleteCharacterData(id, options) {
     return char.id === id;
   });
   if (!target) return false;
+  var successor = D.currentCharId === id ? D.characters.find(function (char) {
+    return char.id !== id;
+  }) : null;
+  if (!chatBoxHeld(id) || (successor && !chatBoxHeld(successor.id))) {
+    await ensureChatBoxes([id, successor && successor.id]);
+    if (!D.characters.includes(target)) return false;
+    if (typeof _generationState !== 'undefined' && _generationState !== 'idle')
+      throw new Error('请先停止生成，再删除角色');
+  }
   var deleteOwnedBooks = options.deleteOwnedBooks === true,
     ownedBooks = (D.worldBook.categories || []).filter(function (cat) {
       return cat && cat.sourceType === 'character_card' && cat.ownerCharId === id;
@@ -696,7 +705,7 @@ async function deleteCharacterData(id, options) {
   } catch (saveError) {
     journal.rollback();
     ownedData.release();
-    if (deletingCurrent) applyCharBackground(getChar(), false);
+    if (deletingCurrent) applyCharBackground(getChar());
     throw saveError;
   }
   ownedData.commit();
@@ -713,7 +722,7 @@ async function deleteCharacterData(id, options) {
   updateChatUI();
   var nextChar = getChar(),
     nextCharId = (nextChar && nextChar.id) || '';
-  await applyCharBackground(nextChar, false);
+  await applyCharBackground(nextChar);
   if (String(D.currentCharId || '') === String(nextCharId)) updateChatUI();
   return true;
 }
@@ -857,7 +866,7 @@ async function toggleFavorite(id) {
   ch.favorite = !ch.favorite;
   try {
     await saveData('characters');
-  } catch (error) {
+  } catch {
     ch.favorite = !ch.favorite;
     toast('收藏状态保存失败', 'err');
     return;
@@ -897,11 +906,14 @@ async function duplicateCharacter(id) {
   toast('角色已复制', 'ok');
 }
 
+// The latest selection wins: an earlier one still waiting on a conversation read gives way to it.
+var _selectCharacterRequests = 0;
 async function selectCharacter(id) {
   if (D.currentCharId === id) {
     if (window.innerWidth <= 768) setSidebarOpen(false);
     return;
   }
+  var selectRequest = ++_selectCharacterRequests;
   if (typeof qrStopAndAwait === 'function') await qrStopAndAwait();
   else if (typeof stopStscriptRun === 'function') stopStscriptRun();
   if (typeof presetTaskCall === 'function') await presetTaskCall('onGenerationStopped');
@@ -909,15 +921,31 @@ async function selectCharacter(id) {
   rememberCurrentChatPosition();
   releaseCardScriptWorkersExcept(id);
   invalidateBackgroundThemeRequest();
-  setThemeProgress(true, '正在加载角色');
+  // The loading veil only appears when entering takes long enough to notice; the chat paints without
+  // waiting for the background to crossfade.
+  var veil = setTimeout(function () {
+    if (D.currentCharId === id) setThemeProgress(true, '正在加载角色');
+  }, 180);
+  try {
+    if (!chatBoxHeld(id)) await ensureChatBoxes([id]);
+  } catch (error) {
+    clearTimeout(veil);
+    toast('角色对话读取失败：' + error.message, 'err');
+    return;
+  }
+  if (selectRequest !== _selectCharacterRequests || D.currentCharId !== previousCharId) {
+    clearTimeout(veil);
+    return;
+  }
   D.currentCharId = id;
   if (typeof adoptChatViewportReading === 'function') adoptChatViewportReading('select-character');
   try {
     await saveData('meta', { urgent: true });
   } catch (error) {
+    clearTimeout(veil);
     D.currentCharId = previousCharId;
     if (typeof adoptChatViewportReading === 'function') adoptChatViewportReading('select-character-revert');
-    await applyCharBackground(getChar(), false);
+    await applyCharBackground(getChar());
     setThemeProgress(false);
     toast('角色切换保存失败：' + error.message, 'err');
     return;
@@ -929,17 +957,26 @@ async function selectCharacter(id) {
     setSidebarOpen(false);
   }
   const ch = getChar();
-  if (ch) await applyCharBackground(ch, true);
-  if (D.currentCharId !== id) return;
+  if (ch)
+    applyCharBackground(ch).catch(function (error) {
+      console.warn('角色背景适配失败', error);
+    });
   // Display regex is warmed before the first paint, so the chat opens with the transformed
   // text instead of blanking the bodies a hiding script would otherwise have leaked.
   if (typeof prepareRegexScriptDisplayTexts === 'function') {
     var entrySession = getActiveSession(id);
-    await prepareRegexScriptDisplayTexts(ch, (entrySession && entrySession.msgs) || []);
+    try {
+      await prepareRegexScriptDisplayTexts(ch, (entrySession && entrySession.msgs) || []);
+    } finally {
+      clearTimeout(veil);
+    }
     if (D.currentCharId !== id) return;
   }
+  clearTimeout(veil);
+  setThemeProgress(false);
   renderChat();
   updateChatUI();
+  revealChatForeground();
   // A newly imported/copied character owns one lazily-created blank session.
   // Ask for the greeting on first entry, but never interrupt existing conversations.
   const sess = ch ? getActiveSession(ch.id) : null;

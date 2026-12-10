@@ -74,8 +74,14 @@ try {
         }
         & npm run lint
     }
+    Invoke-Checked "TypeScript strict types" { & npm run typecheck }
     Invoke-Checked "Browser test runtime readiness" {
         & node -e "require('./tools/tests/source').loadPlaywright().chromium.launch().then(browser => browser.close(), error => { console.error(error); process.exit(1); })"
+    }
+    Invoke-Checked "Packaged web assets" {
+        & node tools/packaging/build_web_assets.js --out .tmp/test-web-assets
+        # Browser tests run against what the APK ships rather than the source tree.
+        $env:YEYU_TEST_ASSETS = Join-Path $root ".tmp/test-web-assets"
     }
     Invoke-Checked "Declared JavaScript regressions" { Invoke-TestScheduler }
     if ($Gate -eq "Release") {

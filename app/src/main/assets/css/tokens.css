@@ -46,8 +46,6 @@
   /* A surface's title outranks everything it contains, and a surface opened from a control never outranks
      the bar it came from: popovers title themselves at label size, the chat identity sits one step above that. */
   --type-page-title:17px;--type-identity:16px;--type-section:15px;--type-item:14px;--type-body:14px;--type-control:13px;--type-label:13px;--type-help:12px;--type-meta:11px;
-  /* The wheel game's attribute blocks (workflows.css .wheel-game-attr): the one number the page is built around. */
-  --type-stat:22px;
   --line-body:1.6;--line-compact:1.4;
   --type-chat:15px;--line-chat:1.78;
   /* Bubble text is set at the regular weight in the UI face; immersive text sits on the picture in the
@@ -70,7 +68,11 @@
 
   --textarea-min-h:60px;--textarea-max-h:min(34dvh,260px);--textarea-long-max-h:min(52dvh,440px);
   --motion-fast:120ms;--motion-normal:200ms;--motion-panel:280ms;--motion-theme:460ms;
-  --motion-ease:cubic-bezier(.2,.8,.2,1);--motion-exit:cubic-bezier(.4,0,1,1);--motion-spring:cubic-bezier(.2,.9,.25,1.06);
+  --motion-ease:cubic-bezier(.2,.8,.2,1);--motion-exit:cubic-bezier(.4,0,1,1);
+  /* Large surfaces (drawer, sheets, dialogs) settle on a damped curve with a long, still tail and no overshoot. */
+  --motion-panel-ease:cubic-bezier(.32,.72,0,1);
+  /* A press lands within the fast step and lets go over the normal one; wide controls give less. */
+  --press-scale:.94;--press-scale-wide:.98;--press-transition:var(--motion-normal) var(--motion-ease);
   --ui-fast:var(--motion-fast);--transition:var(--motion-normal) var(--motion-ease);
   --sidebar-w:320px;color-scheme:dark;
 }

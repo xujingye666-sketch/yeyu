@@ -167,14 +167,14 @@ let expectedStorageFailure = false;
     const originalPut = IDBObjectStore.prototype.put;
     const originalSetItem = Storage.prototype.setItem;
     let writes = 0;
-    IDBObjectStore.prototype.put = function(value, key) {
+    IDBObjectStore.prototype.put = function() {
       if (this.name === 'app_meta') {
         writes++;
         throw new DOMException('synthetic IndexedDB transaction failure', 'QuotaExceededError');
       }
       return originalPut.apply(this, arguments);
     };
-    Storage.prototype.setItem = function(key, value) {
+    Storage.prototype.setItem = function(key) {
       if (key === FALLBACK_KEY) throw new DOMException('synthetic recovery snapshot failure', 'QuotaExceededError');
       return originalSetItem.apply(this, arguments);
     };
@@ -229,7 +229,7 @@ let expectedStorageFailure = false;
     toast = function() { window.__dryRunToastCalls++; window.__dryRunToastArgs.push(Array.from(arguments)); return originalToast.apply(this, arguments); };
   });
   const drySweep = await page.evaluate(async () => {
-    const char = getChar(), session = getActiveSession(char.id), input = document.getElementById('user-input');
+    const input = document.getElementById('user-input');
     const effects = () => JSON.stringify({
       data: D, input: input && input.value,
       toastCalls: window.__dryRunToastCalls,
@@ -311,7 +311,7 @@ let expectedStorageFailure = false;
   assert.strictEqual(await page.evaluate(async () => {
     let writes = 0;
     const original = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function(value) { if (this.name === 'app_meta') writes++; return original.apply(this, arguments); };
+    IDBObjectStore.prototype.put = function() { if (this.name === 'app_meta') writes++; return original.apply(this, arguments); };
     try { await runStscript('/sysprompt 系统档二'); } finally { IDBObjectStore.prototype.put = original; }
     return writes;
   }), 0, '关闭状态选择系统提示词不能触发保存');
@@ -430,7 +430,7 @@ let expectedStorageFailure = false;
   assert.strictEqual(await page.evaluate(() => resolveApiRoute('chat').model), 'm2-profile');
 
   assert.deepStrictEqual(await page.evaluate(async () => {
-    const data = (await YeyuRepository.load()).data;
+    const data = (await YeyuRepository.readAll()).data;
     return {
       activeProviderId: data.settings.activeProviderId,
       activeProfileMatches: data.settings.activeConnectionProfileId === data.settings.modelPresets.find(row => row.name === '临时连接').id,

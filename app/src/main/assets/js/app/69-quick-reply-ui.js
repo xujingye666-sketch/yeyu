@@ -187,7 +187,6 @@ function renderQuickReplyManager() {
   var root = $('qr-manager');
   if (!root) return;
   var state = qrState(),
-    bound = qrBoundSets(),
     selected = root.getAttribute('data-set') || (state.sets[0] && state.sets[0].name) || '';
   var editing = root.getAttribute('data-edit') || '';
   if (selected && !qrFindSet(selected)) selected = (state.sets[0] && state.sets[0].name) || '';
@@ -285,7 +284,7 @@ function renderQuickReplyManager() {
         (editing ? '' : ' hidden') +
         '></div></section>'
       : '');
-  if (set && editing) qrManagerEdit(set.name, editing, true);
+  if (set && editing) qrManagerEdit(set.name, editing);
 }
 function qrManagerSelect(name) {
   var root = $('qr-manager');
@@ -449,7 +448,7 @@ async function qrManagerDeleteEntry(setName, id) {
     toast('删除条目失败：' + error.message, 'err');
   }
 }
-function qrManagerEdit(setName, id, keep) {
+function qrManagerEdit(setName, id) {
   var set = qrFindSet(setName),
     item = qrEntryById(set, id),
     editor = $('qr-entry-editor'),

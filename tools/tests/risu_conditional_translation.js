@@ -173,7 +173,7 @@ function translateEachPart(input) {
     assert.ok(message.content.includes('安静心情的中文'), '新选中的场景必须写入译文');
     assert.ok(!message.content.includes('静かな気分'), '新选中场景的原文必须被译文替换');
     assert.strictEqual(message.original_content, original, '再次翻译不得覆盖已保存的原文');
-    const stored = (await YeyuRepository.load()).data.chats['risu-1'].sessions[0].msgs[0];
+    const stored = (await YeyuRepository.readAll()).data.chats['risu-1'].sessions[0].msgs[0];
     assert.strictEqual(stored.content, message.content, '译文必须经过真实存储写入');
     assert.strictEqual(stored.original_content, original, '原文副本必须经过真实存储写入');
 
@@ -181,7 +181,7 @@ function translateEachPart(input) {
     await restoreOriginalMessage(0);
     assert.strictEqual(message.content, original, '恢复原文必须回到完整原文');
     assert.strictEqual(message.original_content, undefined, '恢复原文后不再保留原文副本');
-    const restored = (await YeyuRepository.load()).data.chats['risu-1'].sessions[0].msgs[0];
+    const restored = (await YeyuRepository.readAll()).data.chats['risu-1'].sessions[0].msgs[0];
     assert.strictEqual(restored.content, original, '恢复原文必须持久化');
     assert.strictEqual(restored.original_content, undefined);
   }

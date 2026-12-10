@@ -75,15 +75,12 @@ function draftKeys(dump) {
   return dump.app_meta.map(([key]) => String(key)).filter(key => key.startsWith(DRAFT_PREFIX));
 }
 
-// The sessions store keeps every character's conversations in one record.
+// The sessions store keeps one record per conversation next to its index record.
 function storedMessage(dump, seq) {
-  for (const [, chats] of dump.sessions) {
-    for (const box of Object.values(chats)) {
-      for (const session of box.sessions || []) {
-        const message = (session.msgs || []).find(row => row.seq === seq);
-        if (message) return message;
-      }
-    }
+  for (const [key, session] of dump.sessions) {
+    if (!Array.isArray(key) || key[0] !== 'session') continue;
+    const message = (session.msgs || []).find(row => row.seq === seq);
+    if (message) return message;
   }
   throw new Error('stored message missing: seq ' + seq);
 }

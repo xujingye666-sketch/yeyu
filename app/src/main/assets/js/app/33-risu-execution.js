@@ -53,6 +53,23 @@ function risuAbortError() {
   error.name = 'AbortError';
   return error;
 }
+// Aborts `controller` as soon as any of the given signals aborts, at once for one that already has; empty entries
+// are skipped. Returns the function that stops following them.
+function risuFollowSignals(controller, signals) {
+  var sources = signals.filter(Boolean),
+    stop = function () {
+      controller.abort();
+    };
+  sources.forEach(function (source) {
+    if (source.aborted) stop();
+    else source.addEventListener('abort', stop, { once: true });
+  });
+  return function () {
+    sources.forEach(function (source) {
+      source.removeEventListener('abort', stop);
+    });
+  };
+}
 function cancelRisuExecutions(session) {
   if (session) _risuSessionEpochs.set(session, (_risuSessionEpochs.get(session) || 0) + 1);
   else _risuCancelEpoch++;
@@ -82,6 +99,10 @@ function syncRisuExecutionSessions() {
     });
     if (!live || (session !== current && session !== generating)) releaseRisuExecutionSession(session);
   });
+}
+// Whether the chat on screen is this session of this card.
+function risuChatShown(char, session) {
+  return getChar() === char && getActiveSession(char.id) === session;
 }
 function risuScriptError(error) {
   if (error && error.name === 'AbortError') return;
@@ -131,31 +152,25 @@ async function risuComputeInWorker(kind, input, char, session, options) {
       options.state && options.state.ecosystem === 'risu'
         ? options.state
         : createRisuMacroState(char, session, { commit: false }),
-    controller = new AbortController(),
-    signal = options.signal,
-    stop = function () {
-      controller.abort();
-    };
+    controller = new AbortController();
   controller.risuSession = session;
   _risuExecutions.add(controller);
-  if (signal) {
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener('abort', stop, { once: true });
-  }
+  var unfollow = risuFollowSignals(controller, [options.signal]);
   try {
     var snapshot =
       kind === 'protect-translation' ? {} : risuSnapshotCBS(char, options.contextSession || session, state, options);
     snapshot.commandPlaceholders = !!(options.effect && /^(?:command|v2Command)$/.test(options.effect.type));
     if (Array.isArray(options.branchTrace)) snapshot.branchTrace = [];
-    var result = await (kind === 'lore'
-      ? YeyuRisuRegexRuntime.resolveLorebook(input, snapshot, { signal: controller.signal })
-      : kind === 'protect-translation'
-        ? YeyuRisuRegexRuntime.protectTranslation(input, snapshot, { signal: controller.signal })
-        : kind === 'visible-spans'
-          ? YeyuRisuRegexRuntime.visibleSpans(input, snapshot, { signal: controller.signal })
-          : kind === 'cbs-batch'
-            ? YeyuRisuRegexRuntime.evaluateCBSBatch(input, snapshot, { signal: controller.signal })
-            : YeyuRisuRegexRuntime.evaluateCBS(String(input || ''), snapshot, { signal: controller.signal }));
+    // Any other kind evaluates one CBS text.
+    var method = new Map([
+        ['lore', 'resolveLorebook'],
+        ['protect-translation', 'protectTranslation'],
+        ['visible-spans', 'visibleSpans'],
+        ['cbs-batch', 'evaluateCBSBatch'],
+      ]).get(kind),
+      result = await (method
+        ? YeyuRisuRegexRuntime[method](input, snapshot, { signal: controller.signal })
+        : YeyuRisuRegexRuntime.evaluateCBS(String(input || ''), snapshot, { signal: controller.signal }));
     if (controller.signal.aborted) throw risuAbortError();
     for (var effect of result.effects) {
       if (effect.type !== 'setChatVariable') continue;
@@ -173,7 +188,7 @@ async function risuComputeInWorker(kind, input, char, session, options) {
     return result;
   } finally {
     _risuExecutions.delete(controller);
-    if (signal) signal.removeEventListener('abort', stop);
+    unfollow();
   }
 }
 async function risuRenderCBSInWorker(text, char, session, options) {
@@ -217,10 +232,7 @@ function risuRequeueDisplayWork(session, yielded) {
     batch.entries.forEach(function (entry) {
       if (!risuDisplayEntryCurrent(entry)) return;
       var message = entry.message;
-      if (
-        session.msgs.indexOf(message) < 0 ||
-        JSON.stringify([entry.raw, message.content, risuMessageTemplate(message)]) !== entry.source
-      ) {
+      if (session.msgs.indexOf(message) < 0 || risuDisplaySourceKey(entry.raw, message) !== entry.source) {
         entry.state = null;
         return;
       }
@@ -270,245 +282,277 @@ async function risuWithExecution(char, session, options, action) {
     }
   }
 }
-async function risuExecuteTransaction(char, session, options, action) {
-  options = options || {};
-  var controller = new AbortController(),
-    sourceSignal = options.signal,
-    stop = function () {
-      controller.abort();
-    },
-    previewState = options.previewState,
-    sourceSession = previewState ? previewState.session : session,
-    sourceCharacter = previewState ? previewState.character : char,
-    sourceMessages = risuOfficialMessages(sourceSession),
-    state = createRisuMacroState(sourceCharacter, sourceSession, { random: options.random }),
-    messages = sourceMessages.map(function (message) {
-      return {
-        role: message.role === 'assistant' ? 'char' : message.role,
-        data: options.readOnly ? risuMessageText(message) : risuMessageTemplate(message),
-        _pendingEffectsFrom: message.pendingMacroEffects ? Number(message.pendingMacroEffects.from) || 0 : null,
-        time: message.time,
-        _seq: message.seq,
+// A Risu transaction: scripts run against copies of the conversation, the card and the persona, and only a writing
+// transaction that ends normally lays what they changed onto the live data, under one journal and one save. The
+// record `tx` holds the copies and everything the scripts stage until then.
+var risuExecuteTransaction = (function () {
+  function openTransaction(char, session, options, controller) {
+    var previewState = options.previewState,
+      sourceSession = previewState ? previewState.session : session,
+      sourceCharacter = previewState ? previewState.character : char,
+      sourceMessages = risuOfficialMessages(sourceSession),
+      tx = {
+        char: char,
+        session: session,
+        options: options,
+        controller: controller,
+        sourceSession: sourceSession,
+        sourceMessages: sourceMessages,
+        state: createRisuMacroState(sourceCharacter, sourceSession, { random: options.random }),
+        messages: sourceMessages.map(function (message) {
+          return {
+            role: message.role === 'assistant' ? 'char' : message.role,
+            data: options.readOnly ? risuMessageText(message) : risuMessageTemplate(message),
+            _pendingEffectsFrom: message.pendingMacroEffects ? Number(message.pendingMacroEffects.from) || 0 : null,
+            time: message.time,
+            _seq: message.seq,
+          };
+        }),
+        // Only a writing transaction replaces messages, so only it compares the whole conversation. A
+        // display that may write its own variables compares just the variables it would overwrite.
+        sourceRevision: options.readOnly ? null : JSON.stringify(session),
+        variableRevision:
+          options.readOnly && options.displayVars && !options.preview ? JSON.stringify(session.risu || null) : null,
+        dirtyCharacter: new Set(),
+        dirtyPersona: false,
+        dirtyAuthorNote: false,
+        authorNote: String((sourceSession.risu && sourceSession.risu.authorNote) || ''),
+        refreshRequest: '',
+        pendingInput: null,
+        characterCopy: options.preview ? structuredClone(sourceCharacter) : Object.assign({}, sourceCharacter),
+        persona: getActivePersona(char.id) || {},
+        // 本事务里出的图：随提交写入 session.risu.inlays，撤销或预览时一并丢弃。
+        stagedInlays: {},
+        stagedViewScreenImage: null,
       };
-    }),
-    // Only a writing transaction replaces messages, so only it compares the whole conversation. A
-    // display that may write its own variables compares just the variables it would overwrite.
-    sourceRevision = options.readOnly ? null : JSON.stringify(session),
-    variableRevision =
-      options.readOnly && options.displayVars && !options.preview ? JSON.stringify(session.risu || null) : null,
-    dirtyCharacter = new Set(),
-    dirtyPersona = false,
-    dirtyAuthorNote = false,
-    authorNote = String((sourceSession.risu && sourceSession.risu.authorNote) || ''),
-    refreshRequest = '',
-    pendingInput = null,
-    characterCopy = options.preview ? structuredClone(sourceCharacter) : Object.assign({}, sourceCharacter),
-    persona = getActivePersona(char.id) || {},
-    // 本事务里出的图：随提交写入 session.risu.inlays，撤销或预览时一并丢弃。
-    stagedInlays = {},
-    stagedViewScreenImage = null,
-    personaCopy = options.preview
-      ? structuredClone((previewState && previewState.persona) || persona)
-      : Object.assign({}, persona),
-    ownership = options.target || bindGenerationTargetOwnership({ charId: char.id, sessionId: session.id }, session);
-  state.personaOverride = personaCopy;
-  if (sourceSignal) {
-    if (sourceSignal.aborted) controller.abort();
-    sourceSignal.addEventListener('abort', stop, { once: true });
+    tx.personaCopy = options.preview
+      ? structuredClone((previewState && previewState.persona) || tx.persona)
+      : Object.assign({}, tx.persona);
+    tx.ownership = options.target || bindGenerationTargetOwnership({ charId: char.id, sessionId: session.id }, session);
+    tx.state.personaOverride = tx.personaCopy;
+    return tx;
   }
-  controller.risuSession = session;
-  _risuExecutions.add(controller);
-  function assertLive() {
-    if (controller.signal.aborted) throw risuAbortError();
-    var box = D.chats && D.chats[char.id];
-    if (D.characters.indexOf(char) < 0 || !box || box.sessions.indexOf(session) < 0) throw risuAbortError();
-    assertGenerationTargetOwnership(ownership, session);
-    if (!options.target && (D.currentCharId !== char.id || getActiveSession(char.id) !== session))
-      throw risuAbortError();
+  // The host the scripts call. Its capability families follow, in the order they join it.
+  function transactionContext(tx) {
+    var char = tx.char,
+      session = tx.session,
+      options = tx.options,
+      state = tx.state,
+      controller = tx.controller,
+      characterCopy = tx.characterCopy;
+    function assertLive() {
+      if (controller.signal.aborted) throw risuAbortError();
+      var box = D.chats && D.chats[char.id];
+      if (D.characters.indexOf(char) < 0 || !box || box.sessions.indexOf(session) < 0) throw risuAbortError();
+      assertGenerationTargetOwnership(tx.ownership, session);
+      if (!options.target && (D.currentCharId !== char.id || getActiveSession(char.id) !== session))
+        throw risuAbortError();
+    }
+    function getVar(key) {
+      key = String(key);
+      var value = state.vars['$' + key],
+        defaults = risuDefaultVariables(char);
+      // Trigger resolves temporary variables before applying its final "null" sentinel.
+      return value == null
+        ? Object.prototype.hasOwnProperty.call(defaults, key)
+          ? defaults[key]
+          : undefined
+        : String(value);
+    }
+    function setVar(key, value) {
+      assertLive();
+      if (options.readOnly && !options.displayVars) throw new Error('此脚本不能写入聊天变量');
+      state.vars['$' + key] = String(value);
+      state.changedVars.add('$' + key);
+    }
+    var context = {
+      preview: options.preview === true,
+      previewOptions: options,
+      random: state.random,
+      previewSkipped: function (label) {
+        var marker = '[预览未执行：Risu ' + label + ']';
+        if (options.previewNotes && !options.previewNotes.includes(marker)) options.previewNotes.push(marker);
+        return marker;
+      },
+      signal: controller.signal,
+      controller: controller,
+      assertLive: assertLive,
+      state: state,
+      char: char,
+      characterSnapshot: characterCopy,
+      session: session,
+      sessionSnapshot: tx.sourceSession,
+      lowLevelAccess: risuCardSources(char).card.lowLevelAccess === true,
+      messages: tx.messages,
+      getMessages: function () {
+        return context.messages;
+      },
+      setMessages: function (rows) {
+        assertLive();
+        context.messages = rows;
+      },
+      getVar: getVar,
+      getGlobalVar: function (key) {
+        return Object.prototype.hasOwnProperty.call(state.globalVars, key) ? String(state.globalVars[key]) : 'null';
+      },
+      setVar: setVar,
+      regexTest: function (input, pattern, flags) {
+        return YeyuRisuRegexRuntime.test(input, pattern, flags, { signal: controller.signal });
+      },
+      regexMatch: function (input, pattern, flags) {
+        return YeyuRisuRegexRuntime.match(input, pattern, flags, { signal: controller.signal });
+      },
+      regexSplit: function (input, pattern, flags) {
+        return YeyuRisuRegexRuntime.primitive({
+          operation: 'split',
+          input: input,
+          pattern: pattern,
+          flags: flags,
+          signal: controller.signal,
+        });
+      },
+      regexReplace: function (input, pattern, flags, specification) {
+        return YeyuRisuRegexRuntime.replace(input, pattern, flags, specification, { signal: controller.signal });
+      },
+      render: function (value, extra) {
+        assertLive();
+        risuRefreshMacroMessages(context);
+        return risuRenderCBSInWorker(
+          value,
+          characterCopy,
+          risuExecutionSessionView(context),
+          Object.assign({ state: state, signal: controller.signal }, extra || {})
+        );
+      },
+      firstMessage: char.first_mes || '',
+      alternateGreetings: char.alternate_greetings || [],
+      greetingIndex: openingAlternateGreetingIndex(
+        char,
+        (session.msgs || []).find(function (message) {
+          return message.opening;
+        })
+      ),
+    };
+    return Object.assign(
+      context,
+      editorMethods(tx),
+      dialogMethods(tx, context),
+      requestMethods(tx, context),
+      scriptMethods(tx, context)
+    );
   }
-  function getVar(key) {
-    key = String(key);
-    var value = state.vars['$' + key],
-      defaults = risuDefaultVariables(char);
-    // Trigger resolves temporary variables before applying its final "null" sentinel.
-    return value == null
-      ? Object.prototype.hasOwnProperty.call(defaults, key)
-        ? defaults[key]
-        : undefined
-      : String(value);
+  // The card, persona and note fields scripts edit, on the transaction's copies.
+  function editorMethods(tx) {
+    var characterCopy = tx.characterCopy;
+    return {
+      getCharacterDescription: function () {
+        return characterCopy.description || '';
+      },
+      setCharacterDescription: function (value) {
+        characterCopy.description = String(value);
+        tx.dirtyCharacter.add('description');
+      },
+      getPersonaDescription: function () {
+        return tx.personaCopy.desc || '';
+      },
+      setPersonaDescription: function (value) {
+        tx.personaCopy.desc = String(value);
+        tx.dirtyPersona = true;
+      },
+      getReplaceGlobalNote: function () {
+        return characterCopy.post_history_instructions || '';
+      },
+      setReplaceGlobalNote: function (value) {
+        characterCopy.post_history_instructions = String(value);
+        tx.dirtyCharacter.add('post_history_instructions');
+      },
+      getAuthorNote: function () {
+        return tx.authorNote;
+      },
+      setAuthorNote: function (value) {
+        tx.authorNote = String(value);
+        tx.dirtyAuthorNote = true;
+      },
+      patchCharacter: function (values) {
+        Object.keys(values).forEach(function (key) {
+          characterCopy[key] = values[key];
+          tx.dirtyCharacter.add(key);
+        });
+      },
+      requestRefresh: function (reloadDisplay) {
+        tx.refreshRequest = reloadDisplay ? 'reload' : tx.refreshRequest || 'render';
+      },
+      diagnostic: function (error) {
+        tx.state.diagnostics.push(error);
+      },
+    };
   }
-  function setVar(key, value) {
-    assertLive();
-    if (options.readOnly && !options.displayVars) throw new Error('此脚本不能写入聊天变量');
-    state.vars['$' + key] = String(value);
-    state.changedVars.add('$' + key);
+  // Dialogs and requests to the chat around the conversation.
+  function dialogMethods(tx, context) {
+    var options = tx.options,
+      assertLive = context.assertLive;
+    return {
+      alert: async function (value) {
+        assertLive();
+        if (options.preview) return context.previewSkipped('脚本弹窗');
+        window.alert(String(value));
+        assertLive();
+      },
+      alertInput: async function (value) {
+        assertLive();
+        if (options.preview) return context.previewSkipped('脚本输入弹窗');
+        var answer = window.prompt(String(value));
+        assertLive();
+        return answer == null ? '' : answer;
+      },
+      alertSelect: async function (values, title) {
+        assertLive();
+        if (options.preview) return context.previewSkipped('脚本选择弹窗');
+        var answer = window.prompt(
+          String(title || '') +
+            '\n' +
+            values
+              .map(function (value, index) {
+                return index + ': ' + value;
+              })
+              .join('\n')
+        );
+        assertLive();
+        if (answer == null || answer === '') return '';
+        if (/^\d+$/.test(answer) && Number(answer) < values.length) return String(values[Number(answer)]);
+        if (values.includes(answer)) return String(answer);
+        throw new Error('请选择列表中的选项');
+      },
+      updateGUI: function () {
+        assertLive();
+        context.requestRefresh(true);
+      },
+      updateChatAt: function () {
+        assertLive();
+        context.requestRefresh(false);
+      },
+      setInput: function (value) {
+        assertLive();
+        tx.pendingInput = String(value);
+      },
+    };
   }
-  var context = {
-    preview: options.preview === true,
-    previewOptions: options,
-    random: state.random,
-    previewSkipped: function (label) {
-      var marker = '[预览未执行：Risu ' + label + ']';
-      if (options.previewNotes && !options.previewNotes.includes(marker)) options.previewNotes.push(marker);
-      return marker;
-    },
-    signal: controller.signal,
-    controller: controller,
-    assertLive: assertLive,
-    state: state,
-    char: char,
-    characterSnapshot: characterCopy,
-    session: session,
-    sessionSnapshot: sourceSession,
-    lowLevelAccess: risuCardSources(char).card.lowLevelAccess === true,
-    messages: messages,
-    getMessages: function () {
-      return context.messages;
-    },
-    setMessages: function (rows) {
-      assertLive();
-      context.messages = rows;
-    },
-    getVar: getVar,
-    getGlobalVar: function (key) {
-      return Object.prototype.hasOwnProperty.call(state.globalVars, key) ? String(state.globalVars[key]) : 'null';
-    },
-    setVar: setVar,
-    regexTest: function (input, pattern, flags) {
-      return YeyuRisuRegexRuntime.test(input, pattern, flags, { signal: controller.signal });
-    },
-    regexMatch: function (input, pattern, flags) {
-      return YeyuRisuRegexRuntime.match(input, pattern, flags, { signal: controller.signal });
-    },
-    regexSplit: function (input, pattern, flags) {
-      return YeyuRisuRegexRuntime.primitive({
-        operation: 'split',
-        input: input,
-        pattern: pattern,
-        flags: flags,
-        signal: controller.signal,
-      });
-    },
-    regexReplace: function (input, pattern, flags, specification) {
-      return YeyuRisuRegexRuntime.replace(input, pattern, flags, specification, { signal: controller.signal });
-    },
-    render: function (value, extra) {
-      assertLive();
-      risuRefreshMacroMessages(context);
-      return risuRenderCBSInWorker(
-        value,
-        characterCopy,
-        risuExecutionSessionView(context),
-        Object.assign({ state: state, signal: controller.signal }, extra || {})
-      );
-    },
-    firstMessage: char.first_mes || '',
-    alternateGreetings: char.alternate_greetings || [],
-    greetingIndex: openingAlternateGreetingIndex(
-      char,
-      (session.msgs || []).find(function (message) {
-        return message.opening;
-      })
-    ),
-    getCharacterDescription: function () {
-      return characterCopy.description || '';
-    },
-    setCharacterDescription: function (value) {
-      characterCopy.description = String(value);
-      dirtyCharacter.add('description');
-    },
-    getPersonaDescription: function () {
-      return personaCopy.desc || '';
-    },
-    setPersonaDescription: function (value) {
-      personaCopy.desc = String(value);
-      dirtyPersona = true;
-    },
-    getReplaceGlobalNote: function () {
-      return characterCopy.post_history_instructions || '';
-    },
-    setReplaceGlobalNote: function (value) {
-      characterCopy.post_history_instructions = String(value);
-      dirtyCharacter.add('post_history_instructions');
-    },
-    getAuthorNote: function () {
-      return authorNote;
-    },
-    setAuthorNote: function (value) {
-      authorNote = String(value);
-      dirtyAuthorNote = true;
-    },
-    patchCharacter: function (values) {
-      Object.keys(values).forEach(function (key) {
-        characterCopy[key] = values[key];
-        dirtyCharacter.add(key);
-      });
-    },
-    requestRefresh: function (reloadDisplay) {
-      refreshRequest = reloadDisplay ? 'reload' : refreshRequest || 'render';
-    },
-    diagnostic: function (error) {
-      state.diagnostics.push(error);
-    },
-    alert: async function (value) {
-      assertLive();
-      if (options.preview) return context.previewSkipped('脚本弹窗');
-      window.alert(String(value));
-      assertLive();
-    },
-    alertInput: async function (value) {
-      assertLive();
-      if (options.preview) return context.previewSkipped('脚本输入弹窗');
-      var answer = window.prompt(String(value));
-      assertLive();
-      return answer == null ? '' : answer;
-    },
-    alertSelect: async function (values, title) {
-      assertLive();
-      if (options.preview) return context.previewSkipped('脚本选择弹窗');
-      var answer = window.prompt(
-        String(title || '') +
-          '\n' +
-          values
-            .map(function (value, index) {
-              return index + ': ' + value;
-            })
-            .join('\n')
-      );
-      assertLive();
-      if (answer == null || answer === '') return '';
-      if (/^\d+$/.test(answer) && Number(answer) < values.length) return String(values[Number(answer)]);
-      if (values.includes(answer)) return String(answer);
-      throw new Error('请选择列表中的选项');
-    },
-    updateGUI: function () {
-      assertLive();
-      context.requestRefresh(true);
-    },
-    updateChatAt: function () {
-      assertLive();
-      context.requestRefresh(false);
-    },
-    setInput: function (value) {
-      assertLive();
-      pendingInput = String(value);
-    },
-    runLLM: async function (prompt, settings, signal) {
+  // Model, speech and image requests. A preview sends none of them.
+  function requestMethods(tx, context) {
+    var char = tx.char,
+      session = tx.session,
+      options = tx.options,
+      controller = tx.controller,
+      assertLive = context.assertLive;
+    async function runLLM(prompt, settings, signal) {
       assertLive();
       if (options.preview) return context.previewSkipped('脚本模型调用');
       settings = settings || {};
       if (settings.model && settings.model !== 'model')
         throw new Error('此卡片需要 Risu submodel；夜欲尚未配置该卡外模型');
       var rows = Array.isArray(prompt) ? prompt : await risuParseChatML(prompt, context.render);
-      var requestController = new AbortController();
-      function stopRequest() {
-        requestController.abort();
-      }
-      var signals = [controller.signal, signal].filter(Boolean);
-      signals.forEach(function (source) {
-        if (source.aborted) stopRequest();
-        else source.addEventListener('abort', stopRequest, { once: true });
-      });
+      var requestController = new AbortController(),
+        unfollow = risuFollowSignals(requestController, [controller.signal, signal]);
       try {
         var result = await callDeepSeek(rows, null, {
           transient: true,
@@ -519,86 +563,88 @@ async function risuExecuteTransaction(char, session, options, action) {
         if (requestController.signal.aborted) throw risuAbortError();
         return result.content;
       } finally {
-        signals.forEach(function (source) {
-          source.removeEventListener('abort', stopRequest);
-        });
+        unfollow();
       }
-    },
-  };
-  context.runAxLLM = context.runLLM;
-  context.speak = async function (text) {
-    assertLive();
-    if (options.preview) return context.previewSkipped('语音朗读');
-    if (options.readOnly) return '';
-    return speechCommand(text, char);
-  };
-  context.stagedInlays = stagedInlays;
-  context.setViewScreenImage = function (entry) {
-    assertLive();
-    stagedViewScreenImage = entry;
-  };
-  // trigger runImgGen/v2ImgGen 与 Lua generateImage：成功返回 {{inlay::id}}；失败提示后返回空串，由调用方按上游写入
-  // 失败值；取消照常抛出（meta.signal 为 Lua 调用的取消信号）。预览不发请求；只读的显示事务每次重绘都会执行，不出图。
-  context.runImage = async function (prompt, _negative, meta) {
-    assertLive();
-    if (options.preview) return context.previewSkipped('脚本出图');
-    if (options.readOnly) return '';
-    var requestController = new AbortController(),
-      stopRequest = function () {
-        requestController.abort();
-      },
-      signals = [controller.signal, meta && meta.signal].filter(Boolean),
-      entry;
-    signals.forEach(function (source) {
-      if (source.aborted) stopRequest();
-      else source.addEventListener('abort', stopRequest, { once: true });
-    });
-    try {
-      entry = await generateRisuInlayImage(char, session, prompt, requestController.signal);
-    } catch (error) {
-      if (requestController.signal.aborted || (error && error.name === 'AbortError')) throw risuAbortError();
-      risuReportImageError(error);
-      return '';
-    } finally {
-      signals.forEach(function (source) {
-        source.removeEventListener('abort', stopRequest);
-      });
     }
-    assertLive();
-    stagedInlays[entry.id] = entry;
-    return '{{inlay::' + entry.id + '}}';
-  };
-  context.lore = risuLorebookCreateTransaction(characterCopy, sourceSession);
-  context.getLorebooks = function () {
-    return context.lore.getGlobalLorebooks();
-  };
-  context.setLorebooks = function (rows) {
-    if (options.readOnly) throw new Error('此脚本不能写入世界书');
-    context.lore.setGlobalLorebooks(rows);
-    var extensions = Object.assign({}, characterCopy.extensions || {});
-    extensions.yeyu = Object.assign({}, extensions.yeyu || {}, {
-      risuLorebookState: context.lore.getGlobalLorebooks(),
-    });
-    context.patchCharacter({ extensions: extensions });
-  };
-  context.testLorebook = function () {
-    return context.lore.test({ messages: context.messages, macroState: state, signal: controller.signal });
-  };
-  context.command = function (text, extra) {
-    return YeyuRisuCommand.run(
-      text,
-      Object.assign({}, context, extra || {}, {
-        sendAIprompt: async function (_value, meta) {
-          context.messages = meta.messages;
-          if (options.preview) {
-            context.previewSkipped('脚本嵌套生成');
-            return { messages: context.messages, sendAIprompt: false };
-          }
-          return risuSendWithinExecution(context);
-        },
-      })
-    );
-  };
+    return {
+      runLLM: runLLM,
+      runAxLLM: runLLM,
+      speak: async function (text) {
+        assertLive();
+        if (options.preview) return context.previewSkipped('语音朗读');
+        if (options.readOnly) return '';
+        return speechCommand(text, char);
+      },
+      stagedInlays: tx.stagedInlays,
+      setViewScreenImage: function (entry) {
+        assertLive();
+        tx.stagedViewScreenImage = entry;
+      },
+      // trigger runImgGen/v2ImgGen 与 Lua generateImage：成功返回 {{inlay::id}}；失败提示后返回空串，由调用方按上游写入
+      // 失败值；取消照常抛出（meta.signal 为 Lua 调用的取消信号）。预览不发请求；只读的显示事务每次重绘都会执行，不出图。
+      runImage: async function (prompt, _negative, meta) {
+        assertLive();
+        if (options.preview) return context.previewSkipped('脚本出图');
+        if (options.readOnly) return '';
+        var requestController = new AbortController(),
+          unfollow = risuFollowSignals(requestController, [controller.signal, meta && meta.signal]),
+          entry;
+        try {
+          entry = await generateRisuInlayImage(char, session, prompt, requestController.signal);
+        } catch (error) {
+          if (requestController.signal.aborted || (error && error.name === 'AbortError')) throw risuAbortError();
+          risuReportImageError(error);
+          return '';
+        } finally {
+          unfollow();
+        }
+        assertLive();
+        tx.stagedInlays[entry.id] = entry;
+        return '{{inlay::' + entry.id + '}}';
+      },
+    };
+  }
+  // The lorebook, nested commands and Lua.
+  function scriptMethods(tx, context) {
+    var options = tx.options,
+      characterCopy = tx.characterCopy;
+    return {
+      lore: risuLorebookCreateTransaction(characterCopy, tx.sourceSession),
+      getLorebooks: function () {
+        return context.lore.getGlobalLorebooks();
+      },
+      setLorebooks: function (rows) {
+        if (options.readOnly) throw new Error('此脚本不能写入世界书');
+        context.lore.setGlobalLorebooks(rows);
+        var extensions = Object.assign({}, characterCopy.extensions || {});
+        extensions.yeyu = Object.assign({}, extensions.yeyu || {}, {
+          risuLorebookState: context.lore.getGlobalLorebooks(),
+        });
+        context.patchCharacter({ extensions: extensions });
+      },
+      testLorebook: function () {
+        return context.lore.test({ messages: context.messages, macroState: tx.state, signal: tx.controller.signal });
+      },
+      command: function (text, extra) {
+        return YeyuRisuCommand.run(
+          text,
+          Object.assign({}, context, extra || {}, {
+            sendAIprompt: async function (_value, meta) {
+              context.messages = meta.messages;
+              if (options.preview) {
+                context.previewSkipped('脚本嵌套生成');
+                return { messages: context.messages, sendAIprompt: false };
+              }
+              return risuSendWithinExecution(context);
+            },
+          })
+        );
+      },
+      runLua: function (code, mode, extra) {
+        return risuExecuteLua(context, code, mode, extra);
+      },
+    };
+  }
   function writeVariables(risu, key, changed, values, mutation) {
     if (!changed.size) return;
     risu[key] = risu[key] || {};
@@ -607,111 +653,165 @@ async function risuExecuteTransaction(char, session, options, action) {
       risu[key][name] = values[name];
     });
   }
-  context.runLua = function (code, mode, extra) {
-    return risuExecuteLua(context, code, mode, extra);
-  };
-  try {
-    assertLive();
-    var assetContext = await risuDisplayAssetContext(options.preview ? characterCopy : char);
-    state.assetContext = options.deferAssetUrls ? risuDeferredCBSAssetContext(assetContext) : assetContext;
-    assertLive();
+  function captureSessionRisu(session, mutation) {
+    session.risu = session.risu || {};
+    mutation.capture(
+      session.risu,
+      ['scriptstate', 'globalVariables', 'authorNote', 'localLore', 'inlays', 'viewScreenImage'],
+      true
+    );
+    return session.risu;
+  }
+  // The next stage of a prompt preview starts from the conversation this one would have committed, templates
+  // included, so it renders the history exactly as the send's next transaction does.
+  function promptPreviewState(tx, context) {
+    var previewSession = risuExecutionSessionView(context);
+    previewSession.msgs = previewSession.msgs
+      .filter(function (message) {
+        return message.opening;
+      })
+      .concat(risuTransactionMessages(context, structuredClone(tx.sourceMessages), previewSession, null));
+    return {
+      session: previewSession,
+      character: tx.characterCopy,
+      persona: tx.personaCopy,
+    };
+  }
+  // Lays a writing transaction onto the live conversation, card and persona under one sealed journal.
+  function applyWrites(tx, context) {
+    var char = tx.char,
+      session = tx.session,
+      sourceMessages = tx.sourceMessages;
+    if (JSON.stringify(session) !== tx.sourceRevision) throw new Error('Risu 执行期间对话已改变，请重试');
+    var changedIndex = sourceMessages.findIndex(function (message, index) {
+      var row = context.messages[index];
+      return (
+        !row ||
+        row._seq !== message.seq ||
+        (row.role === 'char' ? 'assistant' : row.role) !== message.role ||
+        (row._history ? row._history.source : row.data) !== risuMessageTemplate(message)
+      );
+    });
+    var mutation = changedIndex < 0 ? createMutationJournal() : beginMessageMutation(char, session, null, ['risu']);
+    if (changedIndex >= 0)
+      invalidateCacheContexts(char.id, session.msgs.indexOf(sourceMessages[changedIndex]), true, session.id);
+    mutation.capture(session, ['risu'], true);
+    if (session.risu) captureSessionRisu(session, mutation);
+    mutation.capture(char, Array.from(tx.dirtyCharacter), true);
+    if (tx.dirtyPersona) mutation.capture(tx.persona, ['desc'], true);
+    var opening = (session.msgs || []).filter(function (message) {
+      return message.opening;
+    });
+    var rewriteMessages = function () {
+      var nextMessages = opening.concat(risuTransactionMessages(context, sourceMessages, session, mutation));
+      for (var messageIndex = 0; messageIndex < nextMessages.length; messageIndex++) {
+        if (session.msgs[messageIndex] === nextMessages[messageIndex]) continue;
+        var oldIndex = session.msgs.indexOf(nextMessages[messageIndex], messageIndex);
+        if (oldIndex >= 0) mutation.splice(session.msgs, oldIndex, 1);
+        mutation.splice(session.msgs, messageIndex, 0, [nextMessages[messageIndex]]);
+      }
+      if (session.msgs.length > nextMessages.length)
+        mutation.splice(session.msgs, nextMessages.length, session.msgs.length - nextMessages.length);
+    };
+    if (changedIndex >= 0)
+      rollbackMemoryAroundRewrite(char.id, session, sourceMessages.slice(changedIndex), rewriteMessages);
+    else rewriteMessages();
+    writeSessionRisu(tx, context, mutation);
+    tx.dirtyCharacter.forEach(function (key) {
+      char[key] = tx.characterCopy[key];
+    });
+    if (tx.dirtyPersona) tx.persona.desc = tx.personaCopy.desc;
+    mutation.seal();
+    if (typeof tx.options.onCommit === 'function') tx.options.onCommit(mutation.rollback);
+    return mutation;
+  }
+  // What the transaction keeps in session.risu: variables, author's note, local lorebook and staged images.
+  function writeSessionRisu(tx, context, mutation) {
+    var session = tx.session,
+      state = tx.state;
+    if (state.changedVars.size || state.changedGlobals.size) {
+      var writableRisu = captureSessionRisu(session, mutation);
+      writeVariables(writableRisu, 'scriptstate', state.changedVars, state.vars, mutation);
+      writeVariables(writableRisu, 'globalVariables', state.changedGlobals, state.globalVars, mutation);
+    }
+    if (tx.dirtyAuthorNote) {
+      captureSessionRisu(session, mutation).authorNote = tx.authorNote;
+    }
+    var loreSnapshot = context.lore.snapshot();
+    if (loreSnapshot.localChanged) {
+      var loreRisu = captureSessionRisu(session, mutation);
+      if (!Array.isArray(loreRisu.localLore)) loreRisu.localLore = [];
+      mutation.splice(loreRisu.localLore, 0, loreRisu.localLore.length, loreSnapshot.localLore);
+    }
+    if (Object.keys(tx.stagedInlays).length) {
+      var inlayRisu = captureSessionRisu(session, mutation);
+      inlayRisu.inlays = Object.assign({}, inlayRisu.inlays, tx.stagedInlays);
+    }
+    if (tx.stagedViewScreenImage) captureSessionRisu(session, mutation).viewScreenImage = tx.stagedViewScreenImage;
+  }
+  // A display writes only its chat variables, saved on their own.
+  async function commitDisplayVariables(tx) {
+    var session = tx.session,
+      state = tx.state,
+      options = tx.options;
+    if (JSON.stringify(session.risu || null) !== tx.variableRevision) throw new Error('Risu 显示期间对话已改变，请重试');
+    var displayMutation = createMutationJournal();
+    displayMutation.capture(session, ['risu'], true);
+    session.risu = session.risu || {};
+    displayMutation.capture(session.risu, ['scriptstate'], true);
+    writeVariables(session.risu, 'scriptstate', state.changedVars, state.vars, displayMutation);
+    displayMutation.seal();
+    if (options.onDisplayResultReady) options.onDisplayResultReady();
+    try {
+      await saveData('sessions');
+    } catch (error) {
+      displayMutation.rollback();
+      throw error;
+    }
+  }
+  // What scripts asked of the chat besides the conversation: diagnostics, the input box and a repaint.
+  function deliverRequests(tx, context) {
+    var char = tx.char,
+      session = tx.session,
+      refreshRequest = tx.refreshRequest;
+    tx.state.diagnostics.forEach(risuScriptError);
+    if (tx.pendingInput !== null && risuChatShown(char, session)) {
+      $('user-input').value = tx.pendingInput;
+      $('user-input').dispatchEvent(new Event('input'));
+    }
+    // A reload asked for during the transaction drops cached displays and repaints only once its writes are
+    // saved; a transaction that failed, stopped or was only previewed leaves the chat as it is. A transaction
+    // with save:false leaves the reload, repaint included, pending for its caller to apply after saving.
+    var reloadPending = refreshRequest === 'reload' && tx.options.save === false;
+    if (reloadPending) context.displayReloadPending = true;
+    else if (refreshRequest === 'reload') risuDropDisplayCache();
+    if (refreshRequest && !reloadPending && risuChatShown(char, session)) renderChat();
+  }
+  async function runTransaction(tx, context, action) {
+    var char = tx.char,
+      options = tx.options;
+    context.assertLive();
+    var assetContext = await risuDisplayAssetContext(options.preview ? tx.characterCopy : char);
+    tx.state.assetContext = options.deferAssetUrls ? risuDeferredCBSAssetContext(assetContext) : assetContext;
+    context.assertLive();
     if (!options.readOnly) await risuHistoryRenderRows(context, false);
     if (options.assertDisplayCurrent) options.assertDisplayCurrent();
     var result = await action(context);
-    assertLive();
+    context.assertLive();
     if (options.assertDisplayCurrent) options.assertDisplayCurrent();
-    // The next stage of a prompt preview starts from the conversation this one would have committed, templates
-    // included, so it renders the history exactly as the send's next transaction does.
     if (options.preview && options.promptPreview) {
       await risuHistoryProject(context);
-      assertLive();
-      var previewSession = risuExecutionSessionView(context);
-      previewSession.msgs = previewSession.msgs
-        .filter(function (message) {
-          return message.opening;
-        })
-        .concat(risuTransactionMessages(context, structuredClone(sourceMessages), previewSession, null));
-      options.previewState = {
-        session: previewSession,
-        character: characterCopy,
-        persona: personaCopy,
-      };
+      context.assertLive();
+      options.previewState = promptPreviewState(tx, context);
       return result;
     }
     if (!options.readOnly) {
       await risuHistoryProject(context);
-      assertLive();
-      if (JSON.stringify(session) !== sourceRevision) throw new Error('Risu 执行期间对话已改变，请重试');
-      var changedIndex = sourceMessages.findIndex(function (message, index) {
-        var row = context.messages[index];
-        return (
-          !row ||
-          row._seq !== message.seq ||
-          (row.role === 'char' ? 'assistant' : row.role) !== message.role ||
-          (row._history ? row._history.source : row.data) !== risuMessageTemplate(message)
-        );
-      });
-      var mutation = changedIndex < 0 ? createMutationJournal() : beginMessageMutation(char, session, null, ['risu']);
-      if (changedIndex >= 0)
-        invalidateCacheContexts(char.id, session.msgs.indexOf(sourceMessages[changedIndex]), true, session.id);
-      mutation.capture(session, ['risu'], true);
-      function captureSessionRisu() {
-        session.risu = session.risu || {};
-        mutation.capture(
-          session.risu,
-          ['scriptstate', 'globalVariables', 'authorNote', 'localLore', 'inlays', 'viewScreenImage'],
-          true
-        );
-        return session.risu;
-      }
-      if (session.risu) captureSessionRisu();
-      mutation.capture(char, Array.from(dirtyCharacter), true);
-      if (dirtyPersona) mutation.capture(persona, ['desc'], true);
-      var opening = (session.msgs || []).filter(function (message) {
-        return message.opening;
-      });
-      var rewriteMessages = function () {
-        var nextMessages = opening.concat(risuTransactionMessages(context, sourceMessages, session, mutation));
-        for (var messageIndex = 0; messageIndex < nextMessages.length; messageIndex++) {
-          if (session.msgs[messageIndex] === nextMessages[messageIndex]) continue;
-          var oldIndex = session.msgs.indexOf(nextMessages[messageIndex], messageIndex);
-          if (oldIndex >= 0) mutation.splice(session.msgs, oldIndex, 1);
-          mutation.splice(session.msgs, messageIndex, 0, [nextMessages[messageIndex]]);
-        }
-        if (session.msgs.length > nextMessages.length)
-          mutation.splice(session.msgs, nextMessages.length, session.msgs.length - nextMessages.length);
-      };
-      if (changedIndex >= 0)
-        rollbackMemoryAroundRewrite(char.id, session, sourceMessages.slice(changedIndex), rewriteMessages);
-      else rewriteMessages();
-      if (state.changedVars.size || state.changedGlobals.size) {
-        var writableRisu = captureSessionRisu();
-        writeVariables(writableRisu, 'scriptstate', state.changedVars, state.vars, mutation);
-        writeVariables(writableRisu, 'globalVariables', state.changedGlobals, state.globalVars, mutation);
-      }
-      if (dirtyAuthorNote) {
-        captureSessionRisu().authorNote = authorNote;
-      }
-      var loreSnapshot = context.lore.snapshot();
-      if (loreSnapshot.localChanged) {
-        var loreRisu = captureSessionRisu();
-        if (!Array.isArray(loreRisu.localLore)) loreRisu.localLore = [];
-        mutation.splice(loreRisu.localLore, 0, loreRisu.localLore.length, loreSnapshot.localLore);
-      }
-      if (Object.keys(stagedInlays).length) {
-        var inlayRisu = captureSessionRisu();
-        inlayRisu.inlays = Object.assign({}, inlayRisu.inlays, stagedInlays);
-      }
-      if (stagedViewScreenImage) captureSessionRisu().viewScreenImage = stagedViewScreenImage;
-      dirtyCharacter.forEach(function (key) {
-        char[key] = characterCopy[key];
-      });
-      if (dirtyPersona) persona.desc = personaCopy.desc;
-      mutation.seal();
-      if (typeof options.onCommit === 'function') options.onCommit(mutation.rollback);
+      context.assertLive();
+      var mutation = applyWrites(tx, context);
       try {
         if (options.save !== false)
-          await saveData(dirtyCharacter.size || dirtyPersona ? ['sessions', 'characters', 'personas'] : 'sessions', {
+          await saveData(tx.dirtyCharacter.size || tx.dirtyPersona ? ['sessions', 'characters', 'personas'] : 'sessions', {
             urgent: true,
           });
       } catch (error) {
@@ -722,44 +822,32 @@ async function risuExecuteTransaction(char, session, options, action) {
     // A preview is evaluated exactly like a display and then forgotten: its variable writes, messages,
     // notices and emotion never leave the transaction.
     if (options.preview) return result;
-    if (options.readOnly && options.displayVars && state.changedVars.size) {
-      if (JSON.stringify(session.risu || null) !== variableRevision) throw new Error('Risu 显示期间对话已改变，请重试');
-      var displayMutation = createMutationJournal();
-      displayMutation.capture(session, ['risu'], true);
-      session.risu = session.risu || {};
-      displayMutation.capture(session.risu, ['scriptstate'], true);
-      writeVariables(session.risu, 'scriptstate', state.changedVars, state.vars, displayMutation);
-      displayMutation.seal();
-      if (options.onDisplayResultReady) options.onDisplayResultReady();
-      try {
-        await saveData('sessions');
-      } catch (error) {
-        displayMutation.rollback();
-        throw error;
-      }
-    } else if (options.onDisplayResultReady) options.onDisplayResultReady();
-    state.diagnostics.forEach(risuScriptError);
-    if (pendingInput !== null && getChar() === char && getActiveSession(char.id) === session) {
-      $('user-input').value = pendingInput;
-      $('user-input').dispatchEvent(new Event('input'));
-    }
-    // A reload asked for during the transaction drops cached displays and repaints only once its writes are
-    // saved; a transaction that failed, stopped or was only previewed leaves the chat as it is. A transaction
-    // with save:false leaves the reload, repaint included, pending for its caller to apply after saving.
-    var reloadPending = refreshRequest === 'reload' && options.save === false;
-    if (reloadPending) context.displayReloadPending = true;
-    else if (refreshRequest === 'reload') risuDropDisplayCache();
-    if (refreshRequest && !reloadPending && getChar() === char && getActiveSession(char.id) === session) renderChat();
+    if (options.readOnly && options.displayVars && tx.state.changedVars.size) await commitDisplayVariables(tx);
+    else if (options.onDisplayResultReady) options.onDisplayResultReady();
+    deliverRequests(tx, context);
     if (context.emotionEffects)
-      context.appliedEmotion = await risuApplyEmotionEffects(char, session, context.emotionEffects);
+      context.appliedEmotion = await risuApplyEmotionEffects(char, tx.session, context.emotionEffects);
     return result;
-  } finally {
-    controller.abort();
-    _risuExecutions.delete(controller);
-    if (options.preview && !options.promptPreview) risuReleasePromptPreview(options);
-    if (sourceSignal) sourceSignal.removeEventListener('abort', stop);
   }
-}
+  async function risuExecuteTransaction(char, session, options, action) {
+    options = options || {};
+    var controller = new AbortController(),
+      tx = openTransaction(char, session, options, controller),
+      unfollow = risuFollowSignals(controller, [options.signal]);
+    controller.risuSession = session;
+    _risuExecutions.add(controller);
+    var context = transactionContext(tx);
+    try {
+      return await runTransaction(tx, context, action);
+    } finally {
+      controller.abort();
+      _risuExecutions.delete(controller);
+      if (options.preview && !options.promptPreview) risuReleasePromptPreview(options);
+      unfollow();
+    }
+  }
+  return risuExecuteTransaction;
+})();
 
 // The conversation a transaction leaves behind: each row goes back onto its original message with the rendered
 // text and the retained template, and a row a script added becomes a new message of `session`. A commit writes onto
@@ -887,13 +975,7 @@ async function risuProcessScriptContext(context, text, mode, options) {
   // The dedicated regex Worker evaluates CBS against a serializable Risu snapshot.
   var result = await risuRunRegex(context, text, mode, options);
   context.assertLive();
-  (result.diagnostics || []).forEach(function (error) {
-    context.diagnostic(error);
-  });
-  if (options.history) {
-    options.history.template = result.template;
-    options.history.input = result.inputHistory;
-  }
+  risuRecordRegexResult(context, result, options.history);
   return result.data;
 }
 // Lua edit hooks and display triggers run between rows and may read what an earlier row wrote, so a
@@ -911,56 +993,56 @@ function risuModeRunsHooks(char, mode) {
     );
   });
 }
-// rows: [{ text, options: { role, chatIndex, message } }] in the order they take effect. A failing row
-// fails the whole pass, as a single row's pass does, unless `onRowError` is given: then the failure
-// stays with that row, as if the row had run in its own transaction. Its writes are undone, its text
-// comes back undefined, `onRowError(index, error)` receives the error and later rows carry on.
-async function risuProcessScriptRows(context, rows, mode, onRowError) {
-  context.assertLive();
-  if (!risuModeRunsHooks(context.char, mode)) return risuRunRegexRows(context, rows, mode, onRowError);
-  var texts = [];
-  for (var index = 0; index < rows.length; index++) {
-    var row = rows[index];
-    if (!onRowError) {
-      texts.push(await risuProcessScriptContext(context, row.text, mode, row.options));
-      continue;
+var risuProcessScriptRows = (function () {
+  // rows: [{ text, options: { role, chatIndex, message } }] in the order they take effect. A failing row
+  // fails the whole pass, as a single row's pass does, unless `onRowError` is given: then the failure
+  // stays with that row, as if the row had run in its own transaction. Its writes are undone, its text
+  // comes back undefined, `onRowError(index, error)` receives the error and later rows carry on.
+  async function risuProcessScriptRows(context, rows, mode, onRowError) {
+    context.assertLive();
+    if (!risuModeRunsHooks(context.char, mode)) return risuRunRegexRows(context, rows, mode, onRowError);
+    var texts = [];
+    for (var index = 0; index < rows.length; index++) {
+      var row = rows[index],
+        saved = onRowError ? risuSaveRowState(context) : null;
+      try {
+        texts.push(await risuProcessScriptContext(context, row.text, mode, row.options));
+      } catch (error) {
+        if (!saved) throw error;
+        // A cancelled or displaced transaction ends the whole pass; anything else belongs to this row.
+        context.assertLive();
+        risuRestoreRowState(context, saved);
+        texts.push(undefined);
+        onRowError(index, error);
+      }
     }
-    var saved = risuSaveRowState(context);
-    try {
-      texts.push(await risuProcessScriptContext(context, row.text, mode, row.options));
-    } catch (error) {
-      // A cancelled or displaced transaction ends the whole pass; anything else belongs to this row.
-      context.assertLive();
-      risuRestoreRowState(context, saved);
-      texts.push(undefined);
-      onRowError(index, error);
-    }
+    return texts;
   }
-  return texts;
-}
-function risuSaveRowState(context) {
-  return {
-    vars: Object.assign({}, context.state.vars),
-    changedVars: Array.from(context.state.changedVars),
-    diagnostics: context.state.diagnostics.length,
-    emotions: (context.emotionEffects || []).length,
-    messages: context.messages,
-  };
-}
-function risuRestoreRowState(context, saved) {
-  var state = context.state;
-  Object.keys(state.vars).forEach(function (key) {
-    delete state.vars[key];
-  });
-  Object.assign(state.vars, saved.vars);
-  state.changedVars.clear();
-  saved.changedVars.forEach(function (key) {
-    state.changedVars.add(key);
-  });
-  state.diagnostics.length = saved.diagnostics;
-  if (context.emotionEffects) context.emotionEffects.length = saved.emotions;
-  context.messages = saved.messages;
-}
+  function risuSaveRowState(context) {
+    return {
+      vars: Object.assign({}, context.state.vars),
+      changedVars: Array.from(context.state.changedVars),
+      diagnostics: context.state.diagnostics.length,
+      emotions: (context.emotionEffects || []).length,
+      messages: context.messages,
+    };
+  }
+  function risuRestoreRowState(context, saved) {
+    var state = context.state;
+    Object.keys(state.vars).forEach(function (key) {
+      delete state.vars[key];
+    });
+    Object.assign(state.vars, saved.vars);
+    state.changedVars.clear();
+    saved.changedVars.forEach(function (key) {
+      state.changedVars.add(key);
+    });
+    state.diagnostics.length = saved.diagnostics;
+    if (context.emotionEffects) context.emotionEffects.length = saved.emotions;
+    context.messages = saved.messages;
+  }
+  return risuProcessScriptRows;
+})();
 async function risuPrepareInput(char, session, text, target) {
   if (!isRisuCharacter(char)) return String(text);
   return risuWithExecution(char, session, { target: target }, async function (context) {
@@ -1071,6 +1153,15 @@ async function risuCommitOutput(char, session, message, target, options) {
 function risuMessageDisplaySource(text, message) {
   return message && text === message.content ? risuMessageTemplate(message) : String(text || '');
 }
+// What a display script result was computed from: the text shown and the message it stands for.
+function risuDisplaySourceKey(raw, message) {
+  return JSON.stringify([raw, message.content, risuMessageTemplate(message)]);
+}
+// Without display regexes or triggers a card's display is its text's CBS alone.
+function risuCardHasDisplayScripts(char) {
+  var sources = risuCardSources(char);
+  return !!(sources.regex.length || sources.triggers.length);
+}
 function risuPersonaDisplayState(char) {
   var persona = getActivePersona(char.id);
   if (!persona) return persona;
@@ -1099,13 +1190,7 @@ async function risuEvaluateDisplayMessages(char, session, messages, isCurrent, s
     displayEntries = messages.map(function (message) { return _risuCBSDisplayCache.get(message); });
   controller.risuSession = session;
   _risuExecutions.add(controller);
-  var stop = function () {
-    controller.abort();
-  };
-  if (signal) {
-    if (signal.aborted) stop();
-    else signal.addEventListener('abort', stop, { once: true });
-  }
+  var unfollow = risuFollowSignals(controller, [signal]);
   try {
     var state = createRisuMacroState(char, session, { commit: false });
     // Asset macros stay for the message frame to resolve, as they do for display scripts, so the text is
@@ -1164,49 +1249,29 @@ async function risuEvaluateDisplayMessages(char, session, messages, isCurrent, s
     });
   } finally {
     _risuExecutions.delete(controller);
-    if (signal) signal.removeEventListener('abort', stop);
+    unfollow();
   }
 }
 function risuDisplayEnvironment(char, session) {
   var env = _risuDisplayRenderEnvironment;
   return env && env.char === char && env.session === session ? env : chatSearchEnvironment(char, session);
 }
-function risuDisplayCBS(text, char, session, message, options) {
-  var raw = risuMessageDisplaySource(text, message);
-  if (!YeyuRisuCBS.hasMacros(raw)) return raw;
-  if (!message) {
+// A text's CBS display, cached per message. A text a render finds stale joins the session's open batch, which one
+// Worker request evaluates after the render; until then the text keeps showing what it showed before.
+var risuDisplayCBS = (function () {
+  // A text shown without a message keeps one stand-in message per session, so its display is cached like a
+  // message's.
+  function looseMessage(session, raw, role) {
     var loose = _risuLooseDisplayMessages.get(session);
-    if (!loose || loose.content !== raw || loose.role !== (options && options.role)) {
-      loose = { content: raw, role: options && options.role };
+    if (!loose || loose.content !== raw || loose.role !== role) {
+      loose = { content: raw, role: role };
       _risuLooseDisplayMessages.set(session, loose);
     }
-    message = loose;
+    return loose;
   }
-  var env = risuDisplayEnvironment(char, session),
-    revision = _risuDisplayCache;
-  var existing = _risuCBSDisplayCache.get(message);
-  if (
-    existing &&
-    existing.raw === raw &&
-    existing.env === env &&
-    existing.revision === revision &&
-    (!_risuDisplayClockReads.has(message) || existing.clockEpoch === _risuDisplayClockEpoch)
-  ) {
-    if (!(options && options.prewarm) && existing.batch) existing.batch.rerender = true;
-    return risuRememberDisplaySource(message, existing.text, existing.inputHistory, existing);
-  }
-  var entry = {
-    raw: raw,
-    env: env,
-    revision: revision,
-    message: message,
-    clockEpoch: _risuDisplayClockEpoch,
-    text: existing ? existing.text : '',
-    inputHistory: existing && existing.inputHistory,
-  };
-  _risuCBSDisplayCache.set(message, entry);
-  var batch = _risuCBSDisplayBatches.get(session);
-  if (!batch || batch.env !== env || batch.revision !== revision) {
+  function openBatch(char, session, env, revision) {
+    var batch = _risuCBSDisplayBatches.get(session);
+    if (batch && batch.env === env && batch.revision === revision) return batch;
     batch = {
       env: env,
       revision: revision,
@@ -1215,67 +1280,102 @@ function risuDisplayCBS(text, char, session, message, options) {
       cancelEpoch: _risuCancelEpoch,
     };
     _risuCBSDisplayBatches.set(session, batch);
-    batch.promise = Promise.resolve().then(async function () {
-      if (_risuCBSDisplayBatches.get(session) === batch) _risuCBSDisplayBatches.delete(session);
-      var entries = batch.entries.filter(function (entry) {
-        return _risuCBSDisplayCache.get(entry.message) === entry;
-      });
-      function current() {
-        return (
-          revision === _risuDisplayCache &&
-          batch.epoch === (_risuSessionEpochs.get(session) || 0) &&
-          batch.cancelEpoch === _risuCancelEpoch &&
-          chatSearchEnvironment(char, session) === env
-        );
-      }
-      if (!entries.length) return;
-      if (!current()) {
-        entries.forEach(function (entry) {
-          if (_risuCBSDisplayCache.get(entry.message) === entry) _risuCBSDisplayCache.delete(entry.message);
-        });
-        return false;
-      }
-      try {
-        var values = await risuEvaluateDisplayMessages(
-          char,
-          session,
-          entries.map(function (entry) {
-            return entry.message;
-          }),
-          current,
-          undefined,
-          entries.map(function (entry) {
-            return entry.raw;
-          })
-        );
-        entries.forEach(function (entry, index) {
-          if (_risuCBSDisplayCache.get(entry.message) === entry) entry.text = values[index];
-          entry.batch = null;
-          entry.promise = null;
-        });
-      } catch (error) {
-        if (error.name === 'AbortError') {
-          entries.forEach(function (entry) {
-            if (_risuCBSDisplayCache.get(entry.message) === entry) _risuCBSDisplayCache.delete(entry.message);
-          });
-          return false;
-        }
-        entries.forEach(function (entry) {
-          entry.text = entry.raw;
-          entry.batch = null;
-          entry.promise = null;
-        });
-        risuScriptError(error);
-      }
-      if (batch.rerender && current() && getChar() === char && getActiveSession(char.id) === session) renderChat(true);
+    batch.promise = Promise.resolve().then(function () {
+      return runBatch(char, session, batch);
     });
+    return batch;
   }
-  batch.entries.push(entry);
-  entry.batch = batch;
-  if (!(options && options.prewarm)) batch.rerender = true;
-  entry.promise = batch.promise;
-  return risuRememberDisplaySource(message, entry.text, entry.inputHistory, entry);
-}
+  // Settles to false when the batch was overtaken before it could run or while it ran: its entries are dropped
+  // and the next render asks for them again.
+  async function runBatch(char, session, batch) {
+    var env = batch.env,
+      revision = batch.revision;
+    if (_risuCBSDisplayBatches.get(session) === batch) _risuCBSDisplayBatches.delete(session);
+    var entries = batch.entries.filter(function (entry) {
+      return _risuCBSDisplayCache.get(entry.message) === entry;
+    });
+    function current() {
+      return (
+        revision === _risuDisplayCache &&
+        batch.epoch === (_risuSessionEpochs.get(session) || 0) &&
+        batch.cancelEpoch === _risuCancelEpoch &&
+        chatSearchEnvironment(char, session) === env
+      );
+    }
+    function dropEntries() {
+      entries.forEach(function (entry) {
+        if (_risuCBSDisplayCache.get(entry.message) === entry) _risuCBSDisplayCache.delete(entry.message);
+      });
+      return false;
+    }
+    if (!entries.length) return;
+    if (!current()) return dropEntries();
+    try {
+      var values = await risuEvaluateDisplayMessages(
+        char,
+        session,
+        entries.map(function (entry) {
+          return entry.message;
+        }),
+        current,
+        undefined,
+        entries.map(function (entry) {
+          return entry.raw;
+        })
+      );
+      entries.forEach(function (entry, index) {
+        if (_risuCBSDisplayCache.get(entry.message) === entry) entry.text = values[index];
+        entry.batch = null;
+        entry.promise = null;
+      });
+    } catch (error) {
+      if (error.name === 'AbortError') return dropEntries();
+      entries.forEach(function (entry) {
+        entry.text = entry.raw;
+        entry.batch = null;
+        entry.promise = null;
+      });
+      risuScriptError(error);
+    }
+    if (batch.rerender && current() && risuChatShown(char, session)) renderChat(true);
+  }
+  function risuDisplayCBS(text, char, session, message, options) {
+    options = options || {};
+    var raw = risuMessageDisplaySource(text, message);
+    if (!YeyuRisuCBS.hasMacros(raw)) return raw;
+    if (!message) message = looseMessage(session, raw, options.role);
+    var env = risuDisplayEnvironment(char, session),
+      revision = _risuDisplayCache,
+      existing = _risuCBSDisplayCache.get(message);
+    if (
+      existing &&
+      existing.raw === raw &&
+      existing.env === env &&
+      existing.revision === revision &&
+      (!_risuDisplayClockReads.has(message) || existing.clockEpoch === _risuDisplayClockEpoch)
+    ) {
+      if (!options.prewarm && existing.batch) existing.batch.rerender = true;
+      return risuRememberDisplaySource(message, existing.text, existing.inputHistory, existing);
+    }
+    var entry = {
+      raw: raw,
+      env: env,
+      revision: revision,
+      message: message,
+      clockEpoch: _risuDisplayClockEpoch,
+      text: existing ? existing.text : '',
+      inputHistory: existing && existing.inputHistory,
+    };
+    _risuCBSDisplayCache.set(message, entry);
+    var batch = openBatch(char, session, env, revision);
+    batch.entries.push(entry);
+    entry.batch = batch;
+    if (!options.prewarm) batch.rerender = true;
+    entry.promise = batch.promise;
+    return risuRememberDisplaySource(message, entry.text, entry.inputHistory, entry);
+  }
+  return risuDisplayCBS;
+})();
 function risuRememberDisplaySource(message, text, history, owner) {
   if (message) {
     var existing = _risuDisplaySources.get(message), template = risuMessageTemplate(message);
@@ -1352,54 +1452,69 @@ function risuNoteDisplayWrites(session, before, after) {
 function risuDisplayEntryCurrent(entry) {
   return _risuDisplayCache.get(entry.message) === entry;
 }
-function risuDisplayText(text, char, session, message, options) {
-  options = options || {};
-  var stream = _risuStreamDisplay;
-  if (stream && stream.char === char && stream.session === session && stream.message === (message || null))
-    return risuStreamDisplayText(text, char, session, message, stream);
-  var sources = risuCardSources(char);
-  if (!message || (!sources.regex.length && !sources.triggers.length))
-    return risuDisplayCBS(text, char, session, message, options);
-  var raw = risuMessageDisplaySource(text, message),
-    state = risuDisplayScriptState(char, session, true),
-    source = JSON.stringify([raw, message.content, risuMessageTemplate(message)]),
-    previous = _risuDisplayCache.get(message);
-  if (previous && previous.source === source && risuDisplayStateMatches(session, previous.state, state)) {
-    previous.state = state;
-    // Until the card's display scripts answer, a CBS placeholder follows the latest CBS text, which may
-    // itself have been pending when the entry was created.
-    if (previous.pending && previous.placeholder === 'cbs')
-      previous.text = risuDisplayCBS(text, char, session, message, options);
-    return risuRememberDisplaySource(message, previous.text, previous.history ||
-      (previous.placeholder === 'cbs' && (_risuCBSDisplayCache.get(message) || {}).inputHistory), previous);
+var risuDisplayText = (function () {
+  function rememberEntry(message, entry) {
+    return risuRememberDisplaySource(
+      message,
+      entry.text,
+      entry.history || (entry.placeholder === 'cbs' && (_risuCBSDisplayCache.get(message) || {}).inputHistory),
+      entry
+    );
   }
   // While the scripts recompute, a message whose text did not change keeps its last display instead of
-  // collapsing to the unprocessed text and back; a reply just committed starts from its preview.
-  var preview = _risuDisplayPreviews.get(message),
-    stale = previous && previous.source === source && !(previous.pending && previous.placeholder === 'cbs'),
-    entry = {
-      state: state,
-      source: source,
-      message: message,
-      raw: raw,
-      options: Object.assign({}, options, { message: message, chatIndex: risuChatIndex(session, message), history: {} }),
-      pending: true,
-      placeholder: 'cbs',
-    };
-  _risuDisplayPreviews.delete(message);
-  if (preview && preview.source === source && preview.state === state) {
-    entry.placeholder = 'preview';
-    entry.text = preview.text;
-  } else if (stale) {
-    entry.placeholder = 'stale';
-    entry.text = previous.text;
-    entry.history = previous.history;
-  } else entry.text = risuDisplayCBS(text, char, session, message, options);
-  _risuDisplayCache.set(message, entry);
-  risuQueueDisplayEntry(char, session, entry);
-  return risuRememberDisplaySource(message, entry.text, entry.history ||
-    (entry.placeholder === 'cbs' && (_risuCBSDisplayCache.get(message) || {}).inputHistory), entry);
-}
+  // collapsing to the unprocessed text and back; a reply just committed starts from its preview. Returns
+  // false when neither applies and the entry shows its CBS text.
+  function seedPlaceholder(entry, previous, preview) {
+    if (preview && preview.source === entry.source && preview.state === entry.state) {
+      entry.placeholder = 'preview';
+      entry.text = preview.text;
+      return true;
+    }
+    if (previous && previous.source === entry.source && !(previous.pending && previous.placeholder === 'cbs')) {
+      entry.placeholder = 'stale';
+      entry.text = previous.text;
+      entry.history = previous.history;
+      return true;
+    }
+    return false;
+  }
+  function risuDisplayText(text, char, session, message, options) {
+    options = options || {};
+    var stream = _risuStreamDisplay;
+    if (stream && stream.char === char && stream.session === session && stream.message === (message || null))
+      return risuStreamDisplayText(text, char, session, message, stream);
+    var scripted = risuCardHasDisplayScripts(char);
+    if (!message || !scripted) return risuDisplayCBS(text, char, session, message, options);
+    var raw = risuMessageDisplaySource(text, message),
+      state = risuDisplayScriptState(char, session, true),
+      source = risuDisplaySourceKey(raw, message),
+      previous = _risuDisplayCache.get(message);
+    if (previous && previous.source === source && risuDisplayStateMatches(session, previous.state, state)) {
+      previous.state = state;
+      // Until the card's display scripts answer, a CBS placeholder follows the latest CBS text, which may
+      // itself have been pending when the entry was created.
+      if (previous.pending && previous.placeholder === 'cbs')
+        previous.text = risuDisplayCBS(text, char, session, message, options);
+      return rememberEntry(message, previous);
+    }
+    var preview = _risuDisplayPreviews.get(message),
+      entry = {
+        state: state,
+        source: source,
+        message: message,
+        raw: raw,
+        options: Object.assign({}, options, { message: message, chatIndex: risuChatIndex(session, message), history: {} }),
+        pending: true,
+        placeholder: 'cbs',
+      };
+    _risuDisplayPreviews.delete(message);
+    if (!seedPlaceholder(entry, previous, preview)) entry.text = risuDisplayCBS(text, char, session, message, options);
+    _risuDisplayCache.set(message, entry);
+    risuQueueDisplayEntry(char, session, entry);
+    return rememberEntry(message, entry);
+  }
+  return risuDisplayText;
+})();
 // Every message a render finds stale joins the session's open display pass; the pass closes when it
 // starts running.
 function risuQueueDisplayEntry(char, session, entry) {
@@ -1473,7 +1588,7 @@ function risuRunDisplayBatch(batch) {
         entry.pending = false;
       });
       failures.forEach(risuScriptError);
-      if (changed.length && getChar() === char && getActiveSession(char.id) === session)
+      if (changed.length && risuChatShown(char, session))
         risuRepaintDisplays(char, session, changed);
     })
     .catch(function (error) {
@@ -1481,9 +1596,7 @@ function risuRunDisplayBatch(batch) {
       // stop or release ended it.
       if (batch.yielded) return;
       // What is on screen stays; the next render asks for these messages again.
-      batch.entries.forEach(function (entry) {
-        if (risuDisplayEntryCurrent(entry)) entry.state = null;
-      });
+      risuDropDisplayWork([batch]);
       risuScriptError(error);
     });
 }
@@ -1527,28 +1640,26 @@ function risuRepaintDisplays(char, session, messages) {
   requestCardScriptRerender();
 }
 // A message's display evaluated as the committed chat will evaluate it, without writing anything: the
-// text stands where its message is, or will be appended, so history macros read it in place. `cbsOnly`
-// evaluates just the text's CBS, as for a card without display scripts.
-async function risuPreviewDisplay(char, session, message, raw, signal, cbsOnly) {
-  var sources = risuCardSources(char),
+// text `request.raw` stands where `request.message` is, or will be appended, so history macros read it in place.
+// `cbsOnly` evaluates just the text's CBS, as for a card without display scripts.
+async function risuPreviewDisplay(request, signal, cbsOnly) {
+  var char = request.char,
+    session = request.session,
+    message = request.message,
+    raw = request.raw,
+    scripted = risuCardHasDisplayScripts(char),
     placed = Object.assign({}, message || { role: 'assistant', time: Date.now() }, { content: raw }),
     msgs = (session.msgs || []).slice(),
     at = message ? msgs.indexOf(message) : -1;
   delete placed.risu;
   if (at >= 0) msgs[at] = placed;
   else msgs.push(placed);
-  if (cbsOnly || (!sources.regex.length && !sources.triggers.length))
+  if (cbsOnly || !scripted)
     return (
       await risuEvaluateDisplayMessages(char, Object.assign({}, session, { msgs: msgs }), [placed], null, signal, [raw])
     )[0];
   var controller = new AbortController(),
-    stop = function () {
-      controller.abort();
-    };
-  if (signal) {
-    if (signal.aborted) stop();
-    else signal.addEventListener('abort', stop, { once: true });
-  }
+    unfollow = risuFollowSignals(controller, [signal]);
   try {
     return await risuWithExecution(
       char,
@@ -1576,7 +1687,7 @@ async function risuPreviewDisplay(char, session, message, raw, signal, cbsOnly) 
       }
     );
   } finally {
-    if (signal) signal.removeEventListener('abort', stop);
+    unfollow();
   }
 }
 // A streaming reply is displayed through the same chain as the committed reply, so images and card
@@ -1631,18 +1742,16 @@ function risuRunStreamPreview(previews) {
   previews.waiting.delete(slot);
   previews.running = new AbortController();
   var signal = previews.running.signal;
-  risuPreviewDisplay(request.char, request.session, request.message, request.raw, signal)
+  risuPreviewDisplay(request, signal)
     .catch(function (error) {
       if (error && error.name === 'AbortError') throw error;
       console.warn('Risu 流式显示求值失败', error);
       // A failed preview leaves the stream its text instead of an empty bubble: the text's CBS alone, or the
       // text as written when that fails too. The next text is previewed as usual.
-      return risuPreviewDisplay(request.char, request.session, request.message, request.raw, signal, true).catch(
-        function (fallbackError) {
-          if (fallbackError && fallbackError.name === 'AbortError') throw fallbackError;
-          return request.raw;
-        }
-      );
+      return risuPreviewDisplay(request, signal, true).catch(function (fallbackError) {
+        if (fallbackError && fallbackError.name === 'AbortError') throw fallbackError;
+        return request.raw;
+      });
     })
     .then(
       function (text) {
@@ -1669,15 +1778,14 @@ function dropRisuStreamPreviews(owner) {
 // committed render starts from the text the stream ended on instead of the unprocessed reply. The
 // committed display pass still runs, writes its variables and repaints only if its text differs.
 async function risuPrimeDisplay(char, session, message, text, signal) {
-  var sources = risuCardSources(char);
-  if (!sources.regex.length && !sources.triggers.length) {
+  if (!risuCardHasDisplayScripts(char)) {
     await prepareRisuDisplayTexts(char, session, [message]);
     return;
   }
   var raw = risuMessageDisplaySource(text, message),
     state = risuDisplayScriptState(char, session),
-    source = JSON.stringify([raw, message.content, risuMessageTemplate(message)]),
-    display = await risuPreviewDisplay(char, session, message, raw, signal);
+    source = risuDisplaySourceKey(raw, message),
+    display = await risuPreviewDisplay({ char: char, session: session, message: message, raw: raw }, signal);
   _risuDisplayPreviews.set(message, { state: state, source: source, text: display });
 }
 // The greeting picker must show what the conversation will show: the same CBS evaluation under the
@@ -1688,12 +1796,11 @@ async function risuGreetingDisplayText(char, session, text, openingIndex) {
   var raw = String(text == null ? '' : text);
   if (!isRisuCharacter(char) || !session) return Promise.resolve(raw);
   var options = {
-      role: 'assistant',
-      chatIndex: -1,
-      message: { role: 'assistant', content: raw, opening: true, openingIndex: Number(openingIndex) || 0 },
-    },
-    sources = risuCardSources(char);
-  if (!sources.regex.length && !sources.triggers.length) return risuRenderCBSInWorker(raw, char, session, options);
+    role: 'assistant',
+    chatIndex: -1,
+    message: { role: 'assistant', content: raw, opening: true, openingIndex: Number(openingIndex) || 0 },
+  };
+  if (!risuCardHasDisplayScripts(char)) return risuRenderCBSInWorker(raw, char, session, options);
   return risuWithExecution(char, session, { readOnly: true, displayVars: true, preview: true }, function (context) {
     return risuProcessScriptContext(context, raw, 'editdisplay', options);
   })
@@ -1910,8 +2017,7 @@ function risuShuffleEmotionNames(names) {
 function risuAssertEmotionClassificationOwner(char, session, target, message, source) {
   assertGenerationTargetOwnership(target, session);
   if (
-    getChar() !== char ||
-    getActiveSession(char.id) !== session ||
+    !risuChatShown(char, session) ||
     !Number.isInteger(target.messageIndex) ||
     session.msgs[target.messageIndex] !== message ||
     risuMessageText(message) !== source
@@ -2035,7 +2141,7 @@ function risuInlayScreenPending(session, message) {
   return !!(session && message) && _risuInlayScreenRuns.has(risuInlayScreenKey(session, message));
 }
 function risuRefreshInlayScreen(char, session) {
-  if (getChar() === char && getActiveSession(char.id) === session) renderChat();
+  if (risuChatShown(char, session)) renderChat();
 }
 async function risuGenerateInlayScreen(char, session, message, target, outerSignal) {
   var generation = risuInlayImageGeneration(char),
@@ -2053,33 +2159,29 @@ async function risuGenerateInlayScreen(char, session, message, target, outerSign
     // 出图在回复提交之后（保存阶段）进行，登记为临时请求，输入区的停止键才能取消它。
     controller = new AbortController(),
     signal = controller.signal,
-    abort = function () {
-      controller.abort();
-    },
-    releaseController = registerTransientRequestController(controller);
-  if (outerSignal && outerSignal.aborted) abort();
-  else if (outerSignal) outerSignal.addEventListener('abort', abort, { once: true });
+    releaseController = registerTransientRequestController(controller),
+    unfollow = risuFollowSignals(controller, [outerSignal]),
+    // 同一原因（如没有图片来源）只提示一次。
+    failures = new Map();
+  async function generateSlot(slot) {
+    try {
+      return await generateRisuInlayImage(char, session, generation.prompt.split('{{slot}}').join(slot), signal);
+    } catch (error) {
+      if (!(error && error.name === 'AbortError')) failures.set(String((error && error.message) || error), error);
+      return null;
+    }
+  }
   _risuInlayScreenRuns.add(runKey);
   risuRefreshInlayScreen(char, session);
   setGenerationStatusLabel('正在生成图片');
   try {
-    // 同一原因（如没有图片来源）只提示一次。
-    var results = [],
-      failures = new Map();
+    var results = [];
     try {
-      for (var slot of slots) {
-        var entry = null;
-        if (!signal.aborted)
-          try {
-            entry = await generateRisuInlayImage(char, session, generation.prompt.split('{{slot}}').join(slot), signal);
-          } catch (error) {
-            if (!(error && error.name === 'AbortError')) failures.set(String((error && error.message) || error), error);
-          }
-        results.push(entry);
-      }
+      // 停止后剩下的标签不再出图，结果为空。
+      for (var slot of slots) results.push(signal.aborted ? null : await generateSlot(slot));
     } finally {
       releaseController();
-      if (outerSignal) outerSignal.removeEventListener('abort', abort);
+      unfollow();
     }
     failures.forEach(risuReportImageError);
     await risuWithExecution(char, session, { target: target }, async function (context) {
@@ -2159,12 +2261,8 @@ async function risuGenerateViewScreenImage(char, session, message, target, outer
   var source = risuMessageText(message),
     seq = message.seq,
     controller = new AbortController(),
-    abort = function () {
-      controller.abort();
-    },
-    releaseController = registerTransientRequestController(controller);
-  if (outerSignal && outerSignal.aborted) abort();
-  else if (outerSignal) outerSignal.addEventListener('abort', abort, { once: true });
+    releaseController = registerTransientRequestController(controller),
+    unfollow = risuFollowSignals(controller, [outerSignal]);
   setGenerationStatusLabel('正在生成图片');
   try {
     var entry = await risuCreateViewScreenImage(char, session, message, generation, controller);
@@ -2178,7 +2276,7 @@ async function risuGenerateViewScreenImage(char, session, message, target, outer
     if (!(error && error.name === 'AbortError')) risuReportImageError(error);
   } finally {
     releaseController();
-    if (outerSignal) outerSignal.removeEventListener('abort', abort);
+    unfollow();
   }
 }
 async function risuAfterGeneration(target, options, value) {
@@ -2188,23 +2286,24 @@ async function risuAfterGeneration(target, options, value) {
     }),
     session = generationSessionForTarget(target),
     message = session && Number.isInteger(target.messageIndex) ? session.msgs[target.messageIndex] : null,
-    signal = options && options.controller && options.controller.signal,
+    controller = options && options.controller,
+    signal = controller && controller.signal,
     complete = !!(char && session && message && !(messageActiveGenerationMeta(message) || {}).incomplete);
-  // 上游先换 inlay，再处理 sendAIprompt 的重发。
-  if (complete && risuInlayImageGeneration(char) && !target.risuNonStreamInlayHandled)
-    await risuGenerateInlayScreen(char, session, message, target, signal);
-  if (target.risuSendAIprompt) {
+  // The card asked to send again: the target starts over as a new reply.
+  function sendAgain() {
     if (isGenerationCancelled()) throw risuAbortError();
     target.risuSendAIprompt = false;
     target.mode = 'new';
-    delete target.messageIndex;
-    delete target.messageSeq;
-    delete target.risuStarted;
-    delete target.risuStartResult;
-    delete target.risuOutputEmotionHandled;
+    ['messageIndex', 'messageSeq', 'risuStarted', 'risuStartResult', 'risuOutputEmotionHandled'].forEach(function (key) {
+      delete target[key];
+    });
     setGenerationState('preparing');
-    return doAPICall({ target: target, controller: options && options.controller });
+    return doAPICall({ target: target, controller: controller });
   }
+  // 上游先换 inlay，再处理 sendAIprompt 的重发。
+  if (complete && risuInlayImageGeneration(char) && !target.risuNonStreamInlayHandled)
+    await risuGenerateInlayScreen(char, session, message, target, signal);
+  if (target.risuSendAIprompt) return sendAgain();
   if (complete && risuViewScreenImageGeneration(char))
     await risuGenerateViewScreenImage(char, session, message, target, signal);
   if (!complete || !risuEmotionClassificationEnabled(char)) return value;
@@ -2239,205 +2338,213 @@ function risuLuaEntries(char, triggers) {
     })
     .filter(Boolean);
 }
-async function risuLuaRpc(context, call) {
-  context.assertLive();
-  if (call.signal && call.signal.aborted) throw risuAbortError();
-  if (call.scope.roleId !== context.char.id || call.scope.sessionId !== context.session.id) throw risuAbortError();
-  var args = call.args,
-    result;
-  if (context.preview && call.method === 'request')
-    return JSON.stringify({ status: 0, data: context.previewSkipped('Lua 网络请求') });
-  if (context.preview && call.method === 'alertConfirm') {
-    context.previewSkipped('Lua 确认弹窗');
-    return false;
+// The Lua host. A session runs its card's Lua in one engine that keeps its globals between runs, a prompt preview
+// in engines of its own; the transaction running the code answers the engine's host calls.
+var { risuLuaRpc, risuExecuteLua } = (function () {
+  function luaText(value) {
+    return String(value == null ? '' : value);
   }
-  switch (call.method) {
-    case 'getTokens':
-      result = estTokens(String(args[0] == null ? '' : args[0]));
-      break;
-    case 'alertError':
-    case 'alertNormal':
-      result = await context.alert(args[0]);
-      break;
-    case 'alertInput':
-      result = await context.alertInput(args[0]);
-      break;
-    case 'alertSelect':
-      result = await context.alertSelect(args[0]);
-      break;
-    case 'alertConfirm':
-      result = window.confirm(String(args[0]));
-      break;
-    case 'simpleLLM':
-      try {
-        result = {
-          success: true,
-          result: await context.runLLM(
-            [{ role: 'user', content: String(args[0] == null ? '' : args[0]) }],
-            null,
-            call.signal
-          ),
-        };
-      } catch (error) {
-        if (error.name === 'AbortError') throw error;
-        result = { success: false, result: 'Error: ' + String(error.message) };
-      }
-      break;
-    case 'LLMMain':
-    case 'axLLMMain': {
-      var rows = JSON.parse(args[0]).map(function (row) {
-        return {
-          role: row.role === 'user' ? 'user' : ['sys', 'system'].includes(row.role) ? 'system' : 'assistant',
-          content: String(row.content || ''),
-        };
-      });
-      try {
-        if (args[1]) rows = await risuLuaMultimodalRows(context, rows, call.signal);
-        result = JSON.stringify({
-          success: true,
-          result: await context.runLLM(
-            rows,
-            Object.assign({}, args[2] ? JSON.parse(args[2]) : {}, {
-              model: call.method === 'axLLMMain' ? 'submodel' : 'model',
-            }),
-            call.signal
-          ),
-        });
-      } catch (error) {
-        if (error.name === 'AbortError') throw error;
-        result = JSON.stringify({ success: false, result: String(error.message) });
-      }
-      break;
-    }
-    case 'generateImage':
-      result = (await context.runImage(args[0], args[1], { signal: call.signal })) || 'Error: Image generation failed';
-      break;
-    case 'getCharacterImage':
-    case 'getPersonaImage': {
-      var inlays = await risuImageInlayContext(context.char, undefined, null, []),
-        kind = call.method === 'getCharacterImage' ? 'char' : 'user',
-        item = kind === 'char' ? context.char : getActivePersona(context.char.id);
-      result = inlays[kind] ? risuImageInlayToken(kind, item, 'avatar_image') : '';
-      break;
-    }
-    case 'loadLoreBooksMain': {
-      var pending = args[1] || {},
-        view = risuExecutionSessionView(context),
-        loreState = createRisuMacroState(context.characterSnapshot, view, { random: context.state.random });
-      view.risu.localLore = pending.lore || view.risu.localLore;
-      Object.keys(pending.vars || {}).forEach(function (key) {
-        loreState.vars['$' + key] = String(pending.vars[key]);
-      });
-      loreState.messages = ((pending.chat && pending.chat.message) || context.messages).map(function (row) {
-        return { role: row.role === 'char' ? 'assistant' : row.role, content: row.data };
-      });
-      result = JSON.stringify(
-        await risuLorebookCreateTransaction(context.characterSnapshot, view).loadActive(
-          args[0],
-          Number(D.settings.maxContextTokens) || Infinity,
-          {
-            messages: (pending.chat && pending.chat.message) || context.messages,
-            macroState: loreState,
-            signal: call.signal,
-          }
-        )
-      );
-      break;
-    }
-    case 'request': {
-      var url = new URL(String(args[0]));
-      if (url.protocol !== 'https:') throw new Error('Risu request 仅支持 HTTPS');
-      var response = await fetch(url.href, { signal: call.signal });
-      result = JSON.stringify({ status: response.status, data: await response.text() });
-      break;
-    }
-    case 'hash': {
-      var bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(args[0])));
-      result = Array.from(new Uint8Array(bytes), function (value) {
-        return value.toString(16).padStart(2, '0');
-      }).join('');
-      break;
-    }
-    default:
-      throw new Error('Risu 宿主能力尚未接入：' + call.method);
+  function tokenCount(context, args) {
+    return estTokens(luaText(args[0]));
   }
-  context.assertLive();
-  if (call.signal && call.signal.aborted) throw risuAbortError();
-  return result;
-}
-function risuLuaMultimodalRows(context, rows, signal) {
-  var imageAssets = new Set();
-  return risuLuaMultimodalRowsWithImages(context, rows, signal, imageAssets).finally(function () {
-    releaseStoredImageDisplayReads(imageAssets);
-  });
-}
-async function risuLuaMultimodalRowsWithImages(context, rows, signal, imageAssets) {
-  // 先找出要转成多模态 part 的 inlay，只读入这些图片。
-  var plans = rows.map(function (row) {
-      var ids = [],
-        text = row.content.replace(RISU_INLAY_TOKEN_PATTERN, function (_all, type, id) {
-          if (row.role !== 'assistant' || type === 'inlayeddata') ids.push(id);
-          return '';
-        });
-      return { row: row, ids: ids, text: text };
-    }),
-    inlayMap = await risuImageInlayContext(
-      context.char,
-      context.session,
-      context.stagedInlays,
-      plans.flatMap(function (plan) {
-        return plan.ids;
+  function alertNormal(context, args) {
+    return context.alert(args[0]);
+  }
+  function alertInput(context, args) {
+    return context.alertInput(args[0]);
+  }
+  function alertSelect(context, args) {
+    return context.alertSelect(args[0]);
+  }
+  function alertConfirm(context, args) {
+    return window.confirm(String(args[0]));
+  }
+  async function simpleLLM(context, args, call) {
+    try {
+      return {
+        success: true,
+        result: await context.runLLM([{ role: 'user', content: luaText(args[0]) }], null, call.signal),
+      };
+    } catch (error) {
+      if (error.name === 'AbortError') throw error;
+      return { success: false, result: 'Error: ' + String(error.message) };
+    }
+  }
+  async function mainLLM(context, args, call) {
+    var rows = JSON.parse(args[0]).map(function (row) {
+      return {
+        role: row.role === 'user' ? 'user' : ['sys', 'system'].includes(row.role) ? 'system' : 'assistant',
+        content: String(row.content || ''),
+      };
+    });
+    try {
+      if (args[1]) rows = await multimodalRows(context, rows, call.signal);
+      return JSON.stringify({
+        success: true,
+        result: await context.runLLM(
+          rows,
+          Object.assign({}, args[2] ? JSON.parse(args[2]) : {}, {
+            model: call.method === 'axLLMMain' ? 'submodel' : 'model',
+          }),
+          call.signal
+        ),
+      });
+    } catch (error) {
+      if (error.name === 'AbortError') throw error;
+      return JSON.stringify({ success: false, result: String(error.message) });
+    }
+  }
+  async function generateImage(context, args, call) {
+    return (await context.runImage(args[0], args[1], { signal: call.signal })) || 'Error: Image generation failed';
+  }
+  async function avatarImage(context, args, call) {
+    var inlays = await risuImageInlayContext(context.char, undefined, null, []),
+      kind = call.method === 'getCharacterImage' ? 'char' : 'user',
+      item = kind === 'char' ? context.char : getActivePersona(context.char.id);
+    return inlays[kind] ? risuImageInlayToken(kind, item, 'avatar_image') : '';
+  }
+  async function loadLoreBooksMain(context, args, call) {
+    var pending = args[1] || {},
+      view = risuExecutionSessionView(context),
+      loreState = createRisuMacroState(context.characterSnapshot, view, { random: context.state.random });
+    view.risu.localLore = pending.lore || view.risu.localLore;
+    Object.keys(pending.vars || {}).forEach(function (key) {
+      loreState.vars['$' + key] = String(pending.vars[key]);
+    });
+    loreState.messages = ((pending.chat && pending.chat.message) || context.messages).map(function (row) {
+      return { role: row.role === 'char' ? 'assistant' : row.role, content: row.data };
+    });
+    return JSON.stringify(
+      await risuLorebookCreateTransaction(context.characterSnapshot, view).loadActive(
+        args[0],
+        Number(D.settings.maxContextTokens) || Infinity,
+        {
+          messages: (pending.chat && pending.chat.message) || context.messages,
+          macroState: loreState,
+          signal: call.signal,
+        }
+      )
+    );
+  }
+  async function httpsRequest(context, args, call) {
+    var url = new URL(String(args[0]));
+    if (url.protocol !== 'https:') throw new Error('Risu request 仅支持 HTTPS');
+    var response = await fetch(url.href, { signal: call.signal });
+    return JSON.stringify({ status: response.status, data: await response.text() });
+  }
+  async function sha256Hex(context, args) {
+    var bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(args[0])));
+    return Array.from(new Uint8Array(bytes), function (value) {
+      return value.toString(16).padStart(2, '0');
+    }).join('');
+  }
+  // Host calls by method name, each answered as (context, args, call).
+  var hostMethods = new Map([
+    ['getTokens', tokenCount],
+    ['alertError', alertNormal],
+    ['alertNormal', alertNormal],
+    ['alertInput', alertInput],
+    ['alertSelect', alertSelect],
+    ['alertConfirm', alertConfirm],
+    ['simpleLLM', simpleLLM],
+    ['LLMMain', mainLLM],
+    ['axLLMMain', mainLLM],
+    ['generateImage', generateImage],
+    ['getCharacterImage', avatarImage],
+    ['getPersonaImage', avatarImage],
+    ['loadLoreBooksMain', loadLoreBooksMain],
+    ['request', httpsRequest],
+    ['hash', sha256Hex],
+  ]);
+  async function risuLuaRpc(context, call) {
+    context.assertLive();
+    if (call.signal && call.signal.aborted) throw risuAbortError();
+    if (call.scope.roleId !== context.char.id || call.scope.sessionId !== context.session.id) throw risuAbortError();
+    if (context.preview && call.method === 'request')
+      return JSON.stringify({ status: 0, data: context.previewSkipped('Lua 网络请求') });
+    if (context.preview && call.method === 'alertConfirm') {
+      context.previewSkipped('Lua 确认弹窗');
+      return false;
+    }
+    var method = hostMethods.get(call.method);
+    if (!method) throw new Error('Risu 宿主能力尚未接入：' + call.method);
+    var result = await method(context, call.args, call);
+    context.assertLive();
+    if (call.signal && call.signal.aborted) throw risuAbortError();
+    return result;
+  }
+  function multimodalRows(context, rows, signal) {
+    var imageAssets = new Set();
+    return multimodalRowsWithImages(context, rows, signal, imageAssets).finally(function () {
+      releaseStoredImageDisplayReads(imageAssets);
+    });
+  }
+  async function multimodalRowsWithImages(context, rows, signal, imageAssets) {
+    // 先找出要转成多模态 part 的 inlay，只读入这些图片。
+    var plans = rows.map(function (row) {
+        var ids = [],
+          text = row.content.replace(RISU_INLAY_TOKEN_PATTERN, function (_all, type, id) {
+            if (row.role !== 'assistant' || type === 'inlayeddata') ids.push(id);
+            return '';
+          });
+        return { row: row, ids: ids, text: text };
       }),
-      function () {
+      inlayMap = await risuImageInlayContext(
+        context.char,
+        context.session,
+        context.stagedInlays,
+        plans.flatMap(function (plan) {
+          return plan.ids;
+        }),
+        function () {
+          context.assertLive();
+          if ((signal && signal.aborted) || (context.signal && context.signal.aborted)) throw risuAbortError();
+          return true;
+        },
+        imageAssets
+      ),
+      result = [];
+    for (var plan of plans) {
+      var row = plan.row,
+        ids = plan.ids,
+        text = plan.text,
+        parts = [{ type: 'text', text: text }];
+      for (var id of ids) {
+        var inlay = inlayMap[id];
+        if (!inlay) throw new Error('卡片引用的 inlay 图片不存在：' + id);
+        var response = await fetch(inlay.url, { signal: signal || context.signal }),
+          blob = await response.blob();
+        var dataUrl = await new Promise(function (resolve, reject) {
+          var reader = new FileReader();
+          reader.onload = function () {
+            resolve(reader.result);
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
         context.assertLive();
-        if ((signal && signal.aborted) || (context.signal && context.signal.aborted)) throw risuAbortError();
-        return true;
-      },
-      imageAssets
-    ),
-    result = [];
-  for (var plan of plans) {
-    var row = plan.row,
-      ids = plan.ids,
-      text = plan.text,
-      parts = [{ type: 'text', text: text }];
-    for (var id of ids) {
-      var inlay = inlayMap[id];
-      if (!inlay) throw new Error('卡片引用的 inlay 图片不存在：' + id);
-      var response = await fetch(inlay.url, { signal: signal || context.signal }),
-        blob = await response.blob();
-      var dataUrl = await new Promise(function (resolve, reject) {
-        var reader = new FileReader();
-        reader.onload = function () {
-          resolve(reader.result);
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
-      context.assertLive();
-      parts.push({ type: 'image_url', image_url: { url: dataUrl } });
+        parts.push({ type: 'image_url', image_url: { url: dataUrl } });
+      }
+      result.push(Object.assign({}, row, { content: ids.length ? parts : text }));
     }
-    result.push(Object.assign({}, row, { content: ids.length ? parts : text }));
+    return result;
   }
-  return result;
-}
-async function risuExecuteLua(context, code, mode, extra) {
-  extra = extra || {};
-  if (!String(code || '').trim()) return { messages: context.messages, stopSending: false };
-  var previewOptions = context.previewOptions || {},
-    owners = context.preview
-      ? previewOptions.previewLuaOwners || (previewOptions.previewLuaOwners = new Map())
-      : _risuLuaSessions,
-    owner = owners.get(context.session);
-  // Lua globals live inside the session's running engine and cannot be copied, so a preview starts from a new
-  // engine. That only differs from the send once earlier real runs have left globals behind.
-  if (context.preview && !owner && _risuLuaSessions.has(context.session) && previewOptions.previewNotes) {
-    var luaNote = '卡片 Lua 脚本在预览中从全新环境运行，不带此前运行留下的 Lua 全局变量；依赖它们的内容发送时可能不同。';
-    if (!previewOptions.previewNotes.includes(luaNote)) previewOptions.previewNotes.push(luaNote);
-  }
-  if (context.preview && typeof generationPromptNoteScriptRan === 'function')
-    generationPromptNoteScriptRan(previewOptions.previewNotes);
-  if (!owner) {
+  // The engine `context` runs in, created on first use.
+  function luaOwner(context) {
+    var previewOptions = context.previewOptions || {},
+      owners = context.preview
+        ? previewOptions.previewLuaOwners || (previewOptions.previewLuaOwners = new Map())
+        : _risuLuaSessions,
+      owner = owners.get(context.session);
+    // Lua globals live inside the session's running engine and cannot be copied, so a preview starts from a new
+    // engine. That only differs from the send once earlier real runs have left globals behind.
+    if (context.preview && !owner && _risuLuaSessions.has(context.session) && previewOptions.previewNotes) {
+      var luaNote = '卡片 Lua 脚本在预览中从全新环境运行，不带此前运行留下的 Lua 全局变量；依赖它们的内容发送时可能不同。';
+      if (!previewOptions.previewNotes.includes(luaNote)) previewOptions.previewNotes.push(luaNote);
+    }
+    if (context.preview && typeof generationPromptNoteScriptRan === 'function')
+      generationPromptNoteScriptRan(previewOptions.previewNotes);
+    if (owner) return owner;
     owner = { context: null, runtime: null };
     owner.runtime = YeyuRisuLua.createRuntime({
       defaultTimeoutMs: 30000,
@@ -2447,59 +2554,45 @@ async function risuExecuteLua(context, code, mode, extra) {
       },
     });
     owners.set(context.session, owner);
+    return owner;
   }
-  owner.context = context;
-  var vars = {};
-  Object.keys(context.state.vars).forEach(function (key) {
-    vars[key.slice(1)] = context.state.vars[key];
-  });
-  Object.assign(vars, extra.localVariables || {});
-  var defaults = risuDefaultVariables(context.char),
-    persona = (typeof getActivePersona === 'function' && getActivePersona(context.char.id)) || {},
-    source = risuCardSources(context.characterSnapshot),
-    result;
-  try {
-    risuRefreshMacroMessages(context);
-    result = await owner.runtime.run({
-      scope: { roleId: context.char.id, sessionId: context.session.id, scriptId: String(extra.scriptId || 'trigger') },
-      mode: mode,
-      code: code,
-      data: extra.data,
-      meta: extra.meta || {},
-      signal: context.signal,
-      lowLevelAccess: extra.lowLevelAccess === true,
-      state: {
-        chat: { message: extra.messages || context.messages, note: context.getAuthorNote() },
-        loreAvailable: true,
-        lore: context.lore.getLocalLorebooks(),
-        globalLore: context.lore.getGlobalLorebooks(),
-        backgroundWritable: true,
-        vars: vars,
-        globalVars: context.state.globalVars,
-        defaultVariables: Object.keys(defaults).map(function (key) {
-          return [key, defaults[key]];
-        }),
-        character: {
-          name: context.characterSnapshot.name,
-          desc: context.getCharacterDescription(),
-          firstMessage: context.characterSnapshot.first_mes || '',
-          backgroundHTML: source.card.backgroundHTML || '',
-        },
-        persona: { name: persona.name || '用户', prompt: context.getPersonaDescription() },
-        cbsContext: risuSnapshotCBS(context.characterSnapshot, risuExecutionSessionView(context), context.state, {}),
+  // What the engine reads of the transaction for one run, once its macro messages are current.
+  function luaState(context, extra, input) {
+    return {
+      chat: { message: extra.messages || context.messages, note: context.getAuthorNote() },
+      loreAvailable: true,
+      lore: context.lore.getLocalLorebooks(),
+      globalLore: context.lore.getGlobalLorebooks(),
+      backgroundWritable: true,
+      vars: input.vars,
+      globalVars: context.state.globalVars,
+      defaultVariables: Object.keys(input.defaults).map(function (key) {
+        return [key, input.defaults[key]];
+      }),
+      character: {
+        name: context.characterSnapshot.name,
+        desc: context.getCharacterDescription(),
+        firstMessage: context.characterSnapshot.first_mes || '',
+        backgroundHTML: input.source.card.backgroundHTML || '',
       },
-    });
-    context.assertLive();
-    for (var key of Object.keys(result.changed.vars || {})) {
-      if (extra.setVar) await extra.setVar(key, result.state.vars[key]);
-      else context.setVar(key, result.state.vars[key]);
-    }
+      persona: { name: input.persona.name || '用户', prompt: context.getPersonaDescription() },
+      cbsContext: risuSnapshotCBS(context.characterSnapshot, risuExecutionSessionView(context), context.state, {}),
+    };
+  }
+  // Lua character field -> card field, in the order the card takes them.
+  var characterFields = [
+    ['name', 'name'],
+    ['desc', 'description'],
+    ['firstMessage', 'first_mes'],
+  ];
+  // Everything a run changed besides its variables goes back into the transaction.
+  function applyLuaChanges(context, result) {
     if (result.changed.chat) context.messages = result.state.chat.message;
     var character = result.changed.character || {},
       values = {};
-    if (Object.prototype.hasOwnProperty.call(character, 'name')) values.name = character.name;
-    if (Object.prototype.hasOwnProperty.call(character, 'desc')) values.description = character.desc;
-    if (Object.prototype.hasOwnProperty.call(character, 'firstMessage')) values.first_mes = character.firstMessage;
+    characterFields.forEach(function (field) {
+      if (Object.prototype.hasOwnProperty.call(character, field[0])) values[field[1]] = character[field[0]];
+    });
     if (Object.keys(values).length) context.patchCharacter(values);
     if ((result.signals || []).length)
       context.requestRefresh(
@@ -2514,15 +2607,53 @@ async function risuExecuteLua(context, code, mode, extra) {
       context.patchCharacter({ extensions: extensions });
     }
     if (result.changed.lore) context.lore.setLocalLorebooks(result.state.lore);
-    return {
-      messages: result.changed.chat ? result.state.chat.message : extra.messages || context.messages,
-      stopSending: result.stopSending,
-      result: result.result,
-    };
-  } finally {
-    owner.context = null;
   }
-}
+  async function risuExecuteLua(context, code, mode, extra) {
+    extra = extra || {};
+    if (!String(code || '').trim()) return { messages: context.messages, stopSending: false };
+    var owner = luaOwner(context);
+    owner.context = context;
+    var vars = {};
+    Object.keys(context.state.vars).forEach(function (key) {
+      vars[key.slice(1)] = context.state.vars[key];
+    });
+    Object.assign(vars, extra.localVariables || {});
+    var input = {
+        vars: vars,
+        defaults: risuDefaultVariables(context.char),
+        persona: (typeof getActivePersona === 'function' && getActivePersona(context.char.id)) || {},
+        source: risuCardSources(context.characterSnapshot),
+      },
+      result;
+    try {
+      risuRefreshMacroMessages(context);
+      result = await owner.runtime.run({
+        scope: { roleId: context.char.id, sessionId: context.session.id, scriptId: String(extra.scriptId || 'trigger') },
+        mode: mode,
+        code: code,
+        data: extra.data,
+        meta: extra.meta || {},
+        signal: context.signal,
+        lowLevelAccess: extra.lowLevelAccess === true,
+        state: luaState(context, extra, input),
+      });
+      context.assertLive();
+      for (var key of Object.keys(result.changed.vars || {})) {
+        if (extra.setVar) await extra.setVar(key, result.state.vars[key]);
+        else context.setVar(key, result.state.vars[key]);
+      }
+      applyLuaChanges(context, result);
+      return {
+        messages: result.changed.chat ? result.state.chat.message : extra.messages || context.messages,
+        stopSending: result.stopSending,
+        result: result.result,
+      };
+    } finally {
+      owner.context = null;
+    }
+  }
+  return { risuLuaRpc, risuExecuteLua };
+})();
 function risuReleasePromptPreview(options) {
   if (!options || !options.previewLuaOwners) return;
   options.previewLuaOwners.forEach(function (owner) {
@@ -2545,134 +2676,142 @@ async function risuRunLuaHooks(context, mode, text, options) {
   }
   return text;
 }
-// A regex pass whose mode has no script only renders the text's CBS, and text without CBS syntax
-// (a macro, or a `<user>`-style tag the parser turns into one) renders as itself.
-function risuRegexPassNeedsWorker(scripts, mode, text) {
-  return (
-    YeyuRisuCBS.hasMacros(text) ||
-    scripts.some(function (script) {
-      return script && script.type === mode && script.in !== '';
-    })
-  );
-}
-function risuApplyRegexEffects(context, effects) {
-  for (var effect of effects || []) {
-    if (effect.type === 'setChatVariable') context.setVar(effect.name, effect.value);
-    else if (effect.type === 'inject' && context.messages[effect.chatIndex])
-      context.messages[effect.chatIndex].data = effect.data;
-    else if (effect.type === 'emotion') (context.emotionEffects || (context.emotionEffects = [])).push(effect);
-  }
-}
-async function risuRunRegex(context, text, mode, options) {
-  var scripts = risuCardSources(context.char).regex;
-  if (!risuRegexPassNeedsWorker(scripts, mode, text))
-    return { data: String(text), template: String(text), effects: [], diagnostics: [] };
-  risuRefreshMacroMessages(context);
-  var index = options.chatIndex == null ? -1 : options.chatIndex,
-    role = options.role === 'assistant' ? 'char' : options.role,
-    previous = context.char.first_mes || '';
-  for (var i = Math.min(index - 1, context.messages.length - 1); i >= 0; i--) {
-    if (context.messages[i].role === role) {
-      previous = context.messages[i].data;
-      break;
-    }
-  }
-  var result = await YeyuRisuRegexRuntime.run({
-    data: text,
-    scripts: scripts,
-    mode: mode,
-    context: {
-      chatIndex: index,
-      previousSameRole: previous,
-      emotions: (context.state.assetContext && context.state.assetContext.emotions) || [],
-    },
-    cbsContext: risuSnapshotCBS(
-      context.characterSnapshot,
-      risuExecutionSessionView(context),
-      context.state,
-      Object.assign({}, options, {
-        mode: mode,
-        rmVar: mode === 'editdisplay' || mode === 'editprocess',
-        trackHistory: !!options.history,
+// Regex passes run in the regex Worker; their effects and diagnostics land in the transaction.
+var { risuRunRegex, risuRunRegexRows, risuRecordRegexResult } = (function () {
+  // A regex pass whose mode has no script only renders the text's CBS, and text without CBS syntax
+  // (a macro, or a `<user>`-style tag the parser turns into one) renders as itself.
+  function risuRegexPassNeedsWorker(scripts, mode, text) {
+    return (
+      YeyuRisuCBS.hasMacros(text) ||
+      scripts.some(function (script) {
+        return script && script.type === mode && script.in !== '';
       })
-    ),
-    signal: context.signal,
-  });
-  context.assertLive();
-  if (result.stopped) throw risuAbortError();
-  risuApplyRegexEffects(context, result.effects);
-  return result;
-}
-// A failed row of a batched regex request, as the single request for that row would have failed.
-function risuRegexRowFailure(result) {
-  if (!result || !result.error) return risuAbortError();
-  var detail = result.error;
-  return new YeyuRisuRegexRuntime.Error(
-    detail.code === 'RISU_REGEX_TIMEOUT' ? detail.code : 'RISU_REGEX_EXECUTION',
-    detail.message,
-    detail
-  );
-}
-// Many rows of one mode in one Worker request, equivalent to risuRunRegex on each row in order: the
-// Worker applies each row's variable writes and injections before the next row, and the same
-// effects then reach this transaction in the same order. Row failures follow risuProcessScriptRows.
-async function risuRunRegexRows(context, rows, mode, onRowError) {
-  var scripts = risuCardSources(context.char).regex,
-    results = rows.map(function (row) {
-      return risuRegexPassNeedsWorker(scripts, mode, row.text)
-        ? null
-        : { data: String(row.text), effects: [], diagnostics: [] };
-    }),
-    pending = [];
-  results.forEach(function (result, index) {
-    if (!result) pending.push(index);
-  });
-  if (pending.length) {
-    risuRefreshMacroMessages(context);
-    var view = risuExecutionSessionView(context),
-      computed = await YeyuRisuRegexRuntime.runBatch({
-        rows: pending.map(function (index) {
-          var options = rows[index].options || {};
-          return {
-            data: String(rows[index].text),
-            chatIndex: options.chatIndex == null ? -1 : options.chatIndex,
-            position: risuCBSPosition(context.characterSnapshot, view, options),
-          };
-        }),
-        scripts: scripts,
-        mode: mode,
-        firstMessage: context.char.first_mes || '',
-        emotions: (context.state.assetContext && context.state.assetContext.emotions) || [],
-        cbsContext: risuSnapshotCBS(context.characterSnapshot, view, context.state, {
-          mode: mode,
-          rmVar: mode === 'editdisplay' || mode === 'editprocess',
-          trackHistory: rows.some(function (row) { return !!(row.options && row.options.history); }),
-        }),
-        // Without row isolation the first failure fails the pass, so rows after a timeout are not worth
-        // running.
-        stopAtTimeout: !onRowError,
-        signal: context.signal,
-      });
-    context.assertLive();
-    computed.forEach(function (result, offset) {
-      results[pending[offset]] = result;
-    });
+    );
   }
-  return results.map(function (result, index) {
-    if (!result || result.error || result.stopped) {
-      var failure = risuRegexRowFailure(result);
-      if (!onRowError) throw failure;
-      onRowError(index, failure);
-      return undefined;
+  function risuApplyRegexEffects(context, effects) {
+    for (var effect of effects || []) {
+      if (effect.type === 'setChatVariable') context.setVar(effect.name, effect.value);
+      else if (effect.type === 'inject' && context.messages[effect.chatIndex])
+        context.messages[effect.chatIndex].data = effect.data;
+      else if (effect.type === 'emotion') (context.emotionEffects || (context.emotionEffects = [])).push(effect);
     }
-    risuApplyRegexEffects(context, result.effects);
+  }
+  // A regex pass's diagnostics join the transaction, and `history`, when given, receives the pass's retained template.
+  function risuRecordRegexResult(context, result, history) {
     (result.diagnostics || []).forEach(function (error) {
       context.diagnostic(error);
     });
-    if (rows[index].options && rows[index].options.history) {
-      rows[index].options.history.template = result.template;
-      rows[index].options.history.input = result.inputHistory;
+    if (history) {
+      history.template = result.template;
+      history.input = result.inputHistory;
     }
-    return result.data;
-  });
-}
+  }
+  async function risuRunRegex(context, text, mode, options) {
+    var scripts = risuCardSources(context.char).regex;
+    if (!risuRegexPassNeedsWorker(scripts, mode, text))
+      return { data: String(text), template: String(text), effects: [], diagnostics: [] };
+    risuRefreshMacroMessages(context);
+    var index = options.chatIndex == null ? -1 : options.chatIndex,
+      role = options.role === 'assistant' ? 'char' : options.role,
+      previous = context.char.first_mes || '';
+    for (var i = Math.min(index - 1, context.messages.length - 1); i >= 0; i--) {
+      if (context.messages[i].role === role) {
+        previous = context.messages[i].data;
+        break;
+      }
+    }
+    var result = await YeyuRisuRegexRuntime.run({
+      data: text,
+      scripts: scripts,
+      mode: mode,
+      context: {
+        chatIndex: index,
+        previousSameRole: previous,
+        emotions: (context.state.assetContext && context.state.assetContext.emotions) || [],
+      },
+      cbsContext: risuSnapshotCBS(
+        context.characterSnapshot,
+        risuExecutionSessionView(context),
+        context.state,
+        Object.assign({}, options, {
+          mode: mode,
+          rmVar: mode === 'editdisplay' || mode === 'editprocess',
+          trackHistory: !!options.history,
+        })
+      ),
+      signal: context.signal,
+    });
+    context.assertLive();
+    if (result.stopped) throw risuAbortError();
+    risuApplyRegexEffects(context, result.effects);
+    return result;
+  }
+  // A failed row of a batched regex request, as the single request for that row would have failed.
+  function risuRegexRowFailure(result) {
+    if (!result || !result.error) return risuAbortError();
+    var detail = result.error;
+    return new YeyuRisuRegexRuntime.Error(
+      detail.code === 'RISU_REGEX_TIMEOUT' ? detail.code : 'RISU_REGEX_EXECUTION',
+      detail.message,
+      detail
+    );
+  }
+  // Many rows of one mode in one Worker request, equivalent to risuRunRegex on each row in order: the
+  // Worker applies each row's variable writes and injections before the next row, and the same
+  // effects then reach this transaction in the same order. Row failures follow risuProcessScriptRows.
+  async function risuRunRegexRows(context, rows, mode, onRowError) {
+    var scripts = risuCardSources(context.char).regex,
+      results = rows.map(function (row) {
+        return risuRegexPassNeedsWorker(scripts, mode, row.text)
+          ? null
+          : { data: String(row.text), effects: [], diagnostics: [] };
+      }),
+      pending = [];
+    results.forEach(function (result, index) {
+      if (!result) pending.push(index);
+    });
+    if (pending.length) {
+      risuRefreshMacroMessages(context);
+      var view = risuExecutionSessionView(context),
+        computed = await YeyuRisuRegexRuntime.runBatch({
+          rows: pending.map(function (index) {
+            var options = rows[index].options || {};
+            return {
+              data: String(rows[index].text),
+              chatIndex: options.chatIndex == null ? -1 : options.chatIndex,
+              position: risuCBSPosition(context.characterSnapshot, view, options),
+            };
+          }),
+          scripts: scripts,
+          mode: mode,
+          firstMessage: context.char.first_mes || '',
+          emotions: (context.state.assetContext && context.state.assetContext.emotions) || [],
+          cbsContext: risuSnapshotCBS(context.characterSnapshot, view, context.state, {
+            mode: mode,
+            rmVar: mode === 'editdisplay' || mode === 'editprocess',
+            trackHistory: rows.some(function (row) { return !!(row.options && row.options.history); }),
+          }),
+          // Without row isolation the first failure fails the pass, so rows after a timeout are not worth
+          // running.
+          stopAtTimeout: !onRowError,
+          signal: context.signal,
+        });
+      context.assertLive();
+      computed.forEach(function (result, offset) {
+        results[pending[offset]] = result;
+      });
+    }
+    return results.map(function (result, index) {
+      if (!result || result.error || result.stopped) {
+        var failure = risuRegexRowFailure(result);
+        if (!onRowError) throw failure;
+        onRowError(index, failure);
+        return undefined;
+      }
+      risuApplyRegexEffects(context, result.effects);
+      risuRecordRegexResult(context, result, rows[index].options && rows[index].options.history);
+      return result.data;
+    });
+  }
+  return { risuRunRegex, risuRunRegexRows, risuRecordRegexResult };
+})();

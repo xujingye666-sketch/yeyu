@@ -51,7 +51,7 @@ let server;
       while (_generationState !== 'idle' || _cardScriptTextPending.size) {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
-      const stored = (await YeyuRepository.load()).data.chats[char.id].sessions[0];
+      const stored = (await YeyuRepository.readAll()).data.chats[char.id].sessions[0];
       const reply = session.msgs.at(-1);
       const presetRollback = [];
       for (const action of ['apply', 'save', 'delete']) {

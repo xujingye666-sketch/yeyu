@@ -177,7 +177,7 @@ let browser, server;
   await page.waitForFunction(() => getActiveSession('risu-greeting-preview').risu?.scriptstate?.$shown === 'GREETB');
   const greetingShown = await page.evaluate(async () => {
     const box = D.chats['risu-greeting-preview'], [old, opened] = box.sessions;
-    const stored = (await YeyuRepository.load()).data.chats['risu-greeting-preview'].sessions;
+    const stored = (await YeyuRepository.readAll()).data.chats['risu-greeting-preview'].sessions;
     const result = {old: old.risu, opened: opened.risu.scriptstate, storedOld: stored[0].risu, storedOpened: stored[1].risu.scriptstate};
     saveData = window.__greetingFixture.save;
     releaseRisuExecutionSession(opened);
@@ -226,6 +226,7 @@ let browser, server;
       function onStart(id) setChatVar(id, 'luaCBS', cbs('{{upper::lua}}')); setChatVar(id, 'luaNote', getAuthorsNote(id)) end
       function onOutput(id) setState(id, 'luaState', {ready=true}) end
       function manualLua(id) setChatVar(id, 'luaManual', tostring(getChatLength(id))) end
+      function constructor(id) setChatVar(id, 'luaConstructor', 'called') end
       listenEdit('editInput', function(id, text, meta) return text .. ' LUA_INPUT' end)
       listenEdit('editRequest', function(id, rows, meta) for _,row in ipairs(rows) do if row.role == 'user' then row.content = row.content .. ' LUA_REQUEST' end end return rows end)
       listenEdit('editOutput', function(id, text, meta) return text .. ' LUA_OUTPUT' end)
@@ -237,6 +238,7 @@ let browser, server;
   await page.waitForFunction(()=>document.querySelector('#chat-messages').textContent.includes('LUA_OUTPUT LUA_DISPLAY'));
   const luaResult=await page.evaluate(async()=>{
     await runRisuManualTrigger('manualLua');
+    await runRisuManualTrigger('constructor');
     const session=getActiveSession(getChar().id);
     return {vars:session.risu.scriptstate,effective:risuMessageText(session.msgs.at(-1)),count:risuOfficialMessages(session).length};
   });
@@ -244,6 +246,7 @@ let browser, server;
   assert.equal(luaResult.vars.$luaNote,'RISU_AUTHOR_NOTE');
   assert.equal(JSON.parse(luaResult.vars.$__luaState).ready,true);
   assert.equal(luaResult.vars.$luaManual,String(luaResult.count));
+  assert.equal(luaResult.vars.$luaConstructor,'called','a manual trigger named constructor runs its own Lua function');
   assert(luaResult.effective.includes('LUA_OUTPUT'));
   assert(requests.at(-1).messages.some(row=>String(row.content).includes('LUA_SEND LUA_INPUT_REQUEST LUA_REQUEST')),'Lua edit hooks precede each mode’s regex pass');
   assert(requests.at(-1).messages.some(row=>String(row.content).includes('RISU_AUTHOR_NOTE')));
@@ -258,7 +261,7 @@ let browser, server;
   ));
   assert.equal(await page.evaluate(()=>runRisuManualTrigger('commands')),true);
   const commandResult=await page.evaluate(async()=>{
-    const session=getActiveSession(getChar().id), stored=(await YeyuRepository.load()).data.chats[getChar().id].sessions.find(row=>row.id===session.id);
+    const session=getActiveSession(getChar().id), stored=(await YeyuRepository.readAll()).data.chats[getChar().id].sessions.find(row=>row.id===session.id);
     return {value:session.risu.scriptstate.$commandValue,nested:session.risu.scriptstate.$commandNested,last:session.msgs.at(-1).content,stored:stored.msgs.at(-1).content,input:$('user-input').value};
   });
   assert.deepStrictEqual(commandResult,{value:'5',nested:'5',last:'COMMAND_ROW',stored:'COMMAND_ROW',input:'COMMAND_INPUT'});

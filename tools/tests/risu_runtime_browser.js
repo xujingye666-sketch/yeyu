@@ -256,8 +256,16 @@ let browser, server;
   const filePage=await browser.newPage();
   await filePage.goto(require('url').pathToFileURL(path.resolve(__dirname,'../../app/src/main/assets/index.html')).href);
   await filePage.waitForFunction(()=>typeof YeyuRisuModule==='object');
-  const localModule=await filePage.evaluate(async bytes=>(await YeyuRisuModule.decodeRisum(new Uint8Array(bytes))).module.name,[...risum(moduleData,[image])]);
-  assert.equal(localModule,moduleData.name,'classic script mapping decodes at an actual file URL');
+  const localModule=await filePage.evaluate(async bytes=>{
+    const decoded=await YeyuRisuModule.decodeRisum(new Uint8Array(bytes));
+    const bare=YeyuRisuModule.analyzeModule(decoded.module).counts;
+    const shell=YeyuRisuModule.analyzeModule(decoded).counts;
+    const nullAsset=YeyuRisuModule.analyzeModule({...decoded,assets:[null,...decoded.assets]}).counts;
+    const formatField=YeyuRisuModule.analyzeModule({...decoded.module,format:'risum'}).counts;
+    return {name:decoded.module.name,counts:[bare.assets,bare.decodedAssets,shell.decodedAssets,nullAsset.decodedAssets,formatField.assets]};
+  },[...risum(moduleData,[image])]);
+  assert.equal(localModule.name,moduleData.name,'classic script mapping decodes at an actual file URL');
+  assert.deepStrictEqual(localModule.counts,[2,0,1,1,2],'a bare module, even one with a format field, has no decoded assets and a null asset entry is skipped');
   await filePage.close();
   console.log(JSON.stringify({importClick:true,sendClick:true,cbsRequest:true,cbsDisplay:true,quotesAndComments:true,pickRedrawPromptReload:true,randomIndependent:true,rawPreserved:true,variableIsolation:true,officialOpeningIndex:true,displayAppendCache:true,displayReloadReparse:true,reload:true,fileUrlDecode:true,provider:'local synthetic SSE',viewport:'450x974'}));
 })().catch(error=>{console.error(error.stack||error);process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server)await new Promise(resolve=>server.close(resolve));});

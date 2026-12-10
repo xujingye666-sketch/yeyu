@@ -1,18 +1,131 @@
+// Media records of the repository: inline media detached into the media store, and orphan cleanup.
+/**
+ * Media one stored session references: mediaKey -> mediaHash.
+ * @typedef {Record<string, string>} RepoMediaRefs
+ */
+/** @typedef {'message-image' | 'inlay'} RepoImageKind */
+/**
+ * Something that carries media fields: an attachment owner or row, a media asset, a card.
+ * @typedef {OpenRecord} RepoMediaHolder
+ */
+/**
+ * A session image entry {id, mediaKey, mediaHash, mime, ...}; `blob` holds its bytes until they are stored.
+ * @typedef {OpenRecord} RepoImageEntry
+ */
+/**
+ * @callback RepoImageVisitor
+ * @param {RepoImageEntry} entry
+ * @param {RepoImageKind} kind
+ * @param {unknown} id
+ * @returns {RepoImageEntry}  The entry itself when unchanged.
+ */
+/**
+ * What can reference media records. `chatIndex` covers the sessions the page has not read.
+ * @typedef {Object} RepoMediaOwners
+ * @property {RepoMeta} [meta]
+ * @property {RepoCharacter[]} [characters]
+ * @property {RepoPersona[]} [personas]
+ * @property {RepoChats} [chats]
+ * @property {RepoChatIndex | null} [chatIndex]
+ */
+/**
+ * A conversation session being written, whose media detachMedia moves out.
+ * @typedef {{charId: string, session: RepoStoredSession | null | undefined}} RepoDetachWrite
+ */
+/**
+ * @typedef {Object} RepoImageUpdate
+ * @property {RepoImageEntry} target
+ * @property {true} image
+ * @property {Blob} blob
+ * @property {string} key
+ * @property {string} hash
+ * @property {undefined} [attachment]
+ * @property {undefined} [asset]
+ */
+/**
+ * @typedef {Object} RepoAttachmentUpdate
+ * @property {RepoMediaHolder} target
+ * @property {true} attachment
+ * @property {string | null} text
+ * @property {string | null} data
+ * @property {string} key
+ * @property {string} hash
+ * @property {undefined} [image]
+ * @property {undefined} [asset]
+ */
+/**
+ * @typedef {Object} RepoAssetUpdate
+ * @property {RepoMediaHolder} target
+ * @property {true} asset
+ * @property {string | undefined} data
+ * @property {string} key
+ * @property {string} hash
+ * @property {Blob | null} blob
+ * @property {undefined} [image]
+ * @property {undefined} [attachment]
+ */
+/**
+ * @typedef {Object} RepoFieldUpdate
+ * @property {RepoMediaHolder} target
+ * @property {string} field
+ * @property {string} data
+ * @property {string} key
+ * @property {string} hash
+ * @property {undefined} [image]
+ * @property {undefined} [attachment]
+ * @property {undefined} [asset]
+ */
+/**
+ * A detached medium to record on the live object once the save committed. The set flag tells the kind:
+ * `image` a session image, `attachment` a data bank attachment, `asset` a character media asset; with
+ * none, an image field of a character or persona.
+ * @typedef {RepoImageUpdate | RepoAttachmentUpdate | RepoAssetUpdate | RepoFieldUpdate} RepoMediaUpdate
+ */
+/**
+ * @typedef {Object} RepoDetached
+ * @property {RepoMeta} meta
+ * @property {(RepoStoredSession | null | undefined)[]} sessions  The sessions of the writes given, detached, in order.
+ * @property {RepoCharacter[]} characters
+ * @property {RepoPersona[]} personas
+ * @property {Record<string, Blob>} media  Media records to put, by key.
+ * @property {Record<string, string>} hashes
+ * @property {RepoMediaUpdate[]} updates
+ */
+/**
+ * Outcome of a best-effort media cleanup. No tag: a failed cleanup has a non-empty cleanupError.
+ * @typedef {{removed: number, cleanupError: ''} | {removed: 0, cleanupError: string}} RepoMediaCleanup
+ */
+/**
+ * @typedef {Object} RepoMediaModule
+ * @property {(blob: Blob) => Promise<string>} blobToDataUrl
+ * @property {(kind: RepoImageKind, id: unknown, blob: Blob) => {mediaKey: string, mediaHash: string}} storedImageFields
+ * @property {(session: RepoStoredSession | null | undefined) => RepoMediaRefs} sessionMediaRefs
+ * @property {(parts: RepoParts, dirty: RepoSection[] | undefined, sessionWrites: RepoDetachWrite[]) => RepoDetached} detachMedia
+ * @property {(updates: RepoMediaUpdate[]) => void} applyMediaUpdates
+ * @property {(characters: RepoCharacter[], personas: RepoPersona[], keys: IDBValidKey[], parts?: RepoMediaOwners) => void} collectPersistedMediaHashes
+ * @property {(detached: RepoMediaOwners) => Set<unknown>} referencedMedia
+ * @property {() => Promise<RepoMediaCleanup>} cleanupMediaBestEffort
+ */
 (function (g) {
   'use strict';
-  var modules = g.YeyuRepositoryModules,
+  // Required: the check below throws unless db and state are installed; chats installs itself before
+  // any save runs cleanupMedia.
+  var modules = /** @type {Required<RepoModules>} */ (g.YeyuRepositoryModules),
     db = modules && modules.db,
     state = modules && modules.state;
   if (!db || !state) throw new Error('repository-db.js 必须先加载');
   var request = db.request,
     transactionDone = db.transactionDone,
     hashValue = db.hashValue;
+  /** @param {unknown} v */
   function isDataImage(v) {
     return typeof v === 'string' && /^data:image\//i.test(v);
   }
+  /** @param {unknown} v */
   function isDataMedia(v) {
     return typeof v === 'string' && /^data:(?:image|audio|video)\//i.test(v);
   }
+  /** @param {unknown} v */
   function dataUrlToBlob(v) {
     var m = String(v).match(/^data:([^,]*),(.*)$/s);
     if (!m) throw new Error('媒体 data URL 格式无效');
@@ -28,11 +141,13 @@
     }
     return new Blob([a], { type: type });
   }
+  /** @type {RepoMediaModule['blobToDataUrl']} */
   function blobToDataUrl(blob) {
     return new Promise(function (resolve, reject) {
       var r = new FileReader();
       r.onload = function () {
-        resolve(r.result);
+        // readAsDataURL yields a string.
+        resolve(/** @type {string} */ (r.result));
       };
       r.onerror = function () {
         reject(r.error);
@@ -40,14 +155,26 @@
       r.readAsDataURL(blob);
     });
   }
+  /** @param {unknown} value */
   function mediaKeyPart(value) {
     return String(value == null || value === '' ? 'unknown' : value).replace(/[^a-zA-Z0-9_-]/g, function (ch) {
       return '~' + ch.charCodeAt(0).toString(16).padStart(4, '0');
     });
   }
+  /**
+   * @param {string} type
+   * @param {unknown} id
+   * @param {unknown} field
+   */
   function mediaKey(type, id, field) {
     return mediaKeyPart(type) + ':' + mediaKeyPart(id) + ':' + mediaKeyPart(field);
   }
+  /**
+   * @param {string | null | undefined} candidate  A stored media key, if any.
+   * @param {string} signature
+   * @param {string} fallback
+   * @returns {string}
+   */
   function knownMediaKey(candidate, signature, fallback) {
     candidate = String(candidate || '');
     if (candidate && state.persistedMediaHashes.get(candidate) === signature) return candidate;
@@ -59,6 +186,7 @@
   // kind 区分来源：message-image 是消息当前候选的 images[] 与其余候选的 swipeImages[][]，inlay 是 Risu
   // session.risu.inlays{id: 条目} 和 viewScreenImage。键与签名只由 id 和 Blob 的大小、类型决定，
   // 同步可得，分支按 JSON 复制后仍指向同一份。
+  /** @type {RepoMediaModule['storedImageFields']} */
   function storedImageFields(kind, id, blob) {
     return {
       mediaKey: mediaKey(kind, id, 'image'),
@@ -67,9 +195,18 @@
   }
   // 拆存与引用汇总共用的唯一 walker：visit(entry, kind, id) 返回替换后的条目，原样返回表示不变；
   // 有条目被替换时只沿路径浅拷贝（会话、msgs、消息、候选分格、inlay 表），原对象不动。
+  /**
+   * @param {RepoStoredSession | null | undefined} session
+   * @param {RepoImageVisitor} visit
+   * @returns {RepoStoredSession | null | undefined}
+   */
   function mapSessionImages(session, visit) {
     if (!session || typeof session !== 'object') return session;
     var out = session;
+    /**
+     * @param {unknown} list
+     * @param {RepoImageKind} kind
+     */
     function mapList(list, kind) {
       if (!Array.isArray(list)) return list;
       var next = list;
@@ -131,9 +268,13 @@
     }
     return out;
   }
+  /**
+   * @param {RepoMediaOwners} parts
+   * @param {(entry: RepoImageEntry, kind: RepoImageKind, id: unknown) => void} callback
+   */
   function eachSessionImage(parts, callback) {
     Object.values((parts && parts.chats) || {}).forEach(function (box) {
-      ((box && box.sessions) || []).forEach(function (session) {
+      ((box && box.sessions) || []).forEach(function (/** @type {RepoStoredSession | null | undefined} */ session) {
         mapSessionImages(session, function (entry, kind, id) {
           callback(entry, kind, id);
           return entry;
@@ -141,17 +282,54 @@
       });
     });
   }
-  // 还有条目挂着内存 Blob（或 JSON 复制留下的空壳）时需要一次拆存。
-  function hasUnstoredSessionImages(parts) {
-    var pending = false;
-    eachSessionImage(parts, function (entry) {
-      if (Object.prototype.hasOwnProperty.call(entry, 'blob')) pending = true;
+  // The media one stored session references, as {mediaKey: mediaHash}: its images and its attachments.
+  /** @type {RepoMediaModule['sessionMediaRefs']} */
+  function sessionMediaRefs(session) {
+    /** @type {RepoMediaRefs} */
+    var refs = {};
+    /** @param {RepoMediaHolder | null | undefined} entry */
+    function remember(entry) {
+      if (entry && entry.mediaKey) refs[String(entry.mediaKey)] = String(entry.mediaHash || '');
+    }
+    mapSessionImages(session, function (entry) {
+      remember(entry);
+      return entry;
     });
-    return pending;
+    eachOwnerAttachment(session, remember);
+    return refs;
   }
+  // Every session's media as the chat index records it, for sessions this page has not read.
+  /**
+   * @param {RepoChatIndex | null | undefined} chatIndex
+   * @param {(key: string, hash: string) => void} callback
+   */
+  function eachIndexedSessionMedia(chatIndex, callback) {
+    var boxes = (chatIndex && chatIndex.boxes) || {};
+    Object.values(boxes).forEach(function (box) {
+      var entry = box || {},
+        maps = entry.whole ? [entry.media || {}] : Object.values(entry.media || {});
+      maps.forEach(function (refs) {
+        Object.keys(refs || {}).forEach(function (key) {
+          callback(key, refs[key]);
+        });
+      });
+    });
+  }
+  /**
+   * @param {RepoMediaHolder | null | undefined} owner
+   * @param {(row: RepoMediaHolder | null | undefined) => void} callback
+   */
+  function eachOwnerAttachment(owner, callback) {
+    if (owner && Array.isArray(owner.dataBankAttachments)) owner.dataBankAttachments.forEach(callback);
+  }
+  /**
+   * @param {RepoMediaOwners} parts
+   * @param {(row: RepoMediaHolder | null | undefined) => void} callback
+   */
   function eachDataBankAttachment(parts, callback) {
+    /** @param {RepoMediaHolder | null | undefined} owner */
     function visit(owner) {
-      (owner && Array.isArray(owner.dataBankAttachments) ? owner.dataBankAttachments : []).forEach(callback);
+      eachOwnerAttachment(owner, callback);
     }
     visit(parts && parts.meta && parts.meta.settings);
     ((parts && parts.characters) || []).forEach(visit);
@@ -159,13 +337,18 @@
       ((box && box.sessions) || []).forEach(visit);
     });
   }
-  function detachMedia(parts, dirty) {
+  // Detaches the Data URLs and in-memory Blobs of the dirty sections into media records. Only the
+  // conversations in `sessionWrites` ([{charId, session}]) are detached: they are the ones being written.
+  /** @type {RepoMediaModule['detachMedia']} */
+  function detachMedia(parts, dirty, sessionWrites) {
+    /** @type {Record<string, Blob>} */
     var media = Object.create(null),
+      /** @type {Record<string, string>} */
       hashes = Object.create(null),
+      /** @type {RepoMediaUpdate[]} */
       updates = [],
       touchCharacters = !dirty || dirty.includes('characters'),
-      touchPersonas = !dirty || dirty.includes('personas'),
-      touchSessions = !dirty || dirty.includes('sessions');
+      touchPersonas = !dirty || dirty.includes('personas');
     var chars = (parts.characters || []).map(function (src) {
       var x = Object.assign({}, src);
       delete x._mediaBlobs;
@@ -175,7 +358,7 @@
           var data = x[f];
           if (!isDataImage(data)) return;
           var sig = hashValue(data),
-            sharedIndex = (x.media_assets || []).findIndex(function (asset) {
+            sharedIndex = (x.media_assets || []).findIndex(function (/** @type {RepoMediaHolder | null} */ asset) {
               return asset && (asset.data_url || asset.dataUrl) === data;
             }),
             fallback =
@@ -211,7 +394,14 @@
           if (touchCharacters && !storedBlob && (bytes || blob || isDataMedia(data))) {
             var sig =
                 bytes || blob
-                  ? String(a.mediaHash || hashValue(data || String((bytes || blob).length || (blob && blob.size) || 0)))
+                  ? // A Blob has no length; its size is read next.
+                    String(
+                      a.mediaHash ||
+                        hashValue(
+                          data ||
+                            String(/** @type {{length?: number}} */ (bytes || blob).length || (blob && blob.size) || 0)
+                        )
+                    )
                   : hashValue(data),
               fallback = mediaKey('character', x.id, 'asset_' + String(a.id || index) + '_' + index),
               sharedField = Object.keys(x._mediaHash || {}).find(function (field) {
@@ -261,6 +451,13 @@
       }
       return x;
     });
+    /**
+     * @template {RepoMediaHolder | null | undefined} T
+     * @param {T} owner
+     * @param {RepoSection} section
+     * @param {string} ownerId
+     * @returns {T}
+     */
     function detachAttachments(owner, section, ownerId) {
       if (!owner || !Array.isArray(owner.dataBankAttachments)) return owner;
       return Object.assign({}, owner, {
@@ -285,6 +482,7 @@
       });
     }
     // 会话图片：内存 Blob 写入 media Store，存档副本只留键与签名；空壳 blob 字段一并去掉。
+    /** @type {RepoImageVisitor} */
     function detachImage(entry, kind, id) {
       var blob = entry.blob instanceof Blob ? entry.blob : null;
       if (!Object.prototype.hasOwnProperty.call(entry, 'blob')) return entry;
@@ -304,26 +502,17 @@
     var meta = Object.assign({}, parts.meta, {
         settings: detachAttachments(parts.meta && parts.meta.settings, 'meta', 'global'),
       }),
-      chats = {};
-    Object.keys(parts.chats || {}).forEach(function (charId) {
-      var box = parts.chats[charId];
-      if (!box || !Array.isArray(box.sessions)) {
-        chats[charId] = box;
-        return;
-      }
-      chats[charId] = Object.assign({}, box, {
-        sessions: ((box && box.sessions) || []).map(function (session) {
-          var row = detachAttachments(session, 'sessions', charId + ':' + session.id);
-          return touchSessions ? mapSessionImages(row, detachImage) : row;
-        }),
+      sessions = (sessionWrites || []).map(function (write) {
+        var session = write.session;
+        if (!session || typeof session !== 'object') return session;
+        return mapSessionImages(detachAttachments(session, 'sessions', write.charId + ':' + session.id), detachImage);
       });
-    });
     chars = chars.map(function (char) {
       return detachAttachments(char, 'characters', char.id);
     });
     return {
       meta: meta,
-      chats: chats,
+      sessions: sessions,
       characters: chars,
       personas: personas,
       media: media,
@@ -331,6 +520,7 @@
       updates: updates,
     };
   }
+  /** @type {RepoMediaModule['applyMediaUpdates']} */
   function applyMediaUpdates(updates) {
     (updates || []).forEach(function (update) {
       try {
@@ -369,9 +559,12 @@
         if (target[update.field] !== update.data) return;
         target._media = Object.assign({}, target._media, { [update.field]: update.key });
         target._mediaHash = Object.assign({}, target._mediaHash, { [update.field]: update.hash });
-      } catch (_) {}
+      } catch {
+        // The target was replaced meanwhile; it keeps its inline data.
+      }
     });
   }
+  /** @type {RepoMediaModule['collectPersistedMediaHashes']} */
   function collectPersistedMediaHashes(characters, personas, keys, parts) {
     var keySet = new Set((keys || []).map(String)),
       next = new Map();
@@ -393,12 +586,12 @@
       if (row && row.mediaKey && row.mediaHash && keySet.has(String(row.mediaKey)))
         next.set(String(row.mediaKey), String(row.mediaHash));
     });
-    eachSessionImage(parts, function (entry) {
-      if (entry.mediaKey && entry.mediaHash && keySet.has(String(entry.mediaKey)))
-        next.set(String(entry.mediaKey), String(entry.mediaHash));
+    eachIndexedSessionMedia(parts && parts.chatIndex, function (key, hash) {
+      if (key && hash && keySet.has(String(key))) next.set(String(key), String(hash));
     });
     state.persistedMediaHashes = next;
   }
+  /** @type {RepoMediaModule['referencedMedia']} */
   function referencedMedia(detached) {
     var refs = new Set();
     (detached.characters || []).concat(detached.personas || []).forEach(function (x) {
@@ -417,12 +610,16 @@
     eachSessionImage(detached, function (entry) {
       if (entry.mediaKey) refs.add(entry.mediaKey);
     });
+    eachIndexedSessionMedia(detached.chatIndex, function (key) {
+      refs.add(key);
+    });
     return refs;
   }
-  async function cleanupMedia(idb) {
+  /** @returns {Promise<number>} */
+  async function cleanupMedia() {
     // Read owners and delete bytes in the same transaction: an unsaved in-memory
     // change (including a different partition's pending edit) cannot retire a Blob.
-    var tx = idb.transaction(['app_meta', 'characters', 'personas', 'sessions', 'media'], 'readwrite'),
+    var tx = await db.transaction(['app_meta', 'characters', 'personas', 'sessions', 'media'], 'readwrite'),
       done = transactionDone(tx),
       store = tx.objectStore('media');
     done.catch(function () {});
@@ -430,10 +627,11 @@
         request(tx.objectStore('app_meta').get('state')),
         request(tx.objectStore('characters').get('all')),
         request(tx.objectStore('personas').get('all')),
-        request(tx.objectStore('sessions').get('all')),
+        modules.chats.readIndex(tx),
         request(store.getAllKeys()),
       ]),
       keys = values[4],
+      /** @type {IDBValidKey[]} */
       removedKeys = [];
     if (
       !values[0] ||
@@ -446,7 +644,7 @@
       await done;
       throw new Error('媒体引用数据不完整，暂未清理');
     }
-    var refs = referencedMedia({ meta: values[0], characters: values[1], personas: values[2], chats: values[3] });
+    var refs = referencedMedia({ meta: values[0], characters: values[1], personas: values[2], chatIndex: values[3] });
     keys.forEach(function (k) {
       if (!refs.has(k)) {
         store.delete(k);
@@ -459,17 +657,21 @@
     });
     return removedKeys.length;
   }
-  async function cleanupMediaBestEffort(idb) {
+  /** @type {RepoMediaModule['cleanupMediaBestEffort']} */
+  async function cleanupMediaBestEffort() {
     try {
-      return { removed: await cleanupMedia(idb), cleanupError: '' };
+      return { removed: await cleanupMedia(), cleanupError: '' };
     } catch (error) {
-      return { removed: 0, cleanupError: String((error && error.message) || error || '媒体清理失败') };
+      return {
+        removed: 0,
+        cleanupError: String((error && /** @type {Partial<Error>} */ (error).message) || error || '媒体清理失败'),
+      };
     }
   }
   modules.media = {
     blobToDataUrl: blobToDataUrl,
     storedImageFields: storedImageFields,
-    hasUnstoredSessionImages: hasUnstoredSessionImages,
+    sessionMediaRefs: sessionMediaRefs,
     detachMedia: detachMedia,
     applyMediaUpdates: applyMediaUpdates,
     collectPersistedMediaHashes: collectPersistedMediaHashes,

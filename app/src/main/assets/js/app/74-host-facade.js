@@ -54,7 +54,9 @@ function hostFacadeVariable(live, args) {
       parsed;
     try {
       parsed = JSON.parse(old);
-    } catch (_) {}
+    } catch {
+      // Not JSON: keep the fallback value.
+    }
     if (Array.isArray(parsed)) {
       parsed.push(value);
       result = parsed;

@@ -20,13 +20,10 @@ function escapeRegexText(value) {
 }
 function browserLanguagePrefix() {
   return (
-    (
-      (typeof navigator !== 'undefined' &&
-        String(navigator.language || '')
-          .trim()
-          .toLowerCase()) ||
-      'en'
-    ).split(/[-_]/)[0] || 'en'
+    String(navigator.language || '')
+      .trim()
+      .toLowerCase()
+      .split(/[-_]/)[0] || 'en'
   );
 }
 function trimmedUniqueStrings(values) {
@@ -75,7 +72,6 @@ const GENERATION_INTERRUPTIONS = {
   provider_error: { persisted: true, draftState: 'network_error', label: '供应商在回复途中报错，回复可能没写完' },
   app_suspended: { persisted: true, label: '应用离开前台时生成中断，回复可能没写完' },
   context_changed: { persisted: true, label: '对话内容变化后生成中断，回复可能没写完' },
-  first_output_timeout: { retry: true },
   empty_tool_call: { retry: true },
 };
 function generationInterruptionKind(kind) {
@@ -114,7 +110,7 @@ function safeColor(s) {
   return window.YeyuPure.safeColor(s);
 }
 function pureApi() {
-  return (typeof window !== 'undefined' && window.YeyuPure) || (typeof YeyuPure !== 'undefined' ? YeyuPure : null);
+  return window.YeyuPure;
 }
 function characterBindingOptions(chars, bound) {
   return chars
@@ -138,17 +134,16 @@ function uiIcon(name) {
   );
 }
 function remoteImageUrl(s) {
-  var p = pureApi();
-  return p ? p.remoteImageUrl(s) : '';
+  return window.YeyuPure.remoteImageUrl(s);
 }
 function normalizeRemoteCardUrl(value) {
-  var source = String(value || '')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/\s+/g, '')
-    .trim();
-  return remoteImageUrl(source) || '';
+  return remoteImageUrl(
+    String(value || '')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/\s+/g, '')
+  );
 }
 function ensureImportMeta(char) {
   if (!char.importMeta || typeof char.importMeta !== 'object') char.importMeta = {};
@@ -165,20 +160,19 @@ function characterPromptName(char) {
   );
 }
 function normalizedNameAliases(char) {
-  var p = pureApi(),
-    values = [char && char.name, char && char.localizedName].concat((char && char.nameAliases) || []);
-  return p && p.uniqueTextList ? p.uniqueTextList(values, 40) : values.filter(Boolean);
+  var values = [char && char.name, char && char.localizedName].concat((char && char.nameAliases) || []);
+  return window.YeyuPure.uniqueTextList(values, 40);
 }
 function ensureCharacterIntelligence(char) {
   if (!char) return char;
-  var p = pureApi();
   if (!Array.isArray(char.nameAliases)) char.nameAliases = normalizedNameAliases(char);
   if (!Array.isArray(char.participantRegistry) || char.participantRegistryVersion !== 4) {
-    char.participantRegistry = p && p.extractParticipantRegistry ? p.extractParticipantRegistry(char) : [];
+    char.participantRegistry = window.YeyuPure.extractParticipantRegistry(char);
     char.participantRegistryVersion = 4;
   }
-  if (char.localizedName && char.nameAliases.indexOf(char.localizedName) < 0) char.nameAliases.push(char.localizedName);
-  if (char.name && char.nameAliases.indexOf(char.name) < 0) char.nameAliases.push(char.name);
+  [char.localizedName, char.name].forEach(function (name) {
+    if (name && char.nameAliases.indexOf(name) < 0) char.nameAliases.push(name);
+  });
   return char;
 }
 function characterNameGlossary(char) {
@@ -208,8 +202,7 @@ function preserveRemoteImageField(char, field, sourceField) {
     return false;
   }
   if (remoteImageUrl(raw)) {
-    var meta = ensureImportMeta(char);
-    meta[sourceField] = raw;
+    ensureImportMeta(char)[sourceField] = raw;
     char[field] = '';
     return true;
   }
@@ -230,17 +223,17 @@ function findCardMediaAsset(assets, wanted) {
   wanted = String(wanted || '').trim();
   if (!wanted) return null;
   var remote = normalizeRemoteCardUrl(wanted),
-    folded = cardAssetNameKey(wanted).toLowerCase(),
-    rows = assets || [],
-    exact = rows.find(function (asset) {
+    folded = cardAssetNameKey(wanted).toLowerCase();
+  return (
+    (assets || []).find(function (asset) {
       if (!asset) return false;
       var source = normalizeRemoteCardUrl(asset.sourceUrl) || String(asset.sourceUrl || '').trim();
       if (remote && source === remote) return true;
       if (source && source === wanted) return true;
       var name = String(asset.name || '').trim();
       return !!name && cardAssetNameKey(name).toLowerCase() === folded;
-    });
-  return exact || null;
+    }) || null
+  );
 }
 function safeCardMediaSource(value, kind, allowBlob) {
   var source = String(value || '').trim(),
@@ -276,137 +269,95 @@ function cardAssetOwnerId(asset, owner) {
   if (owner && typeof owner === 'object' && owner.id) return String(owner.id);
   if (typeof owner === 'string' && owner) return owner;
   var row =
-    typeof D !== 'undefined' && D && Array.isArray(D.characters)
+    D && Array.isArray(D.characters)
       ? D.characters.find(function (char) {
           return char && Array.isArray(char.media_assets) && char.media_assets.indexOf(asset) >= 0;
         })
       : null;
   return row ? String(row.id || '') : '';
 }
+// Forgets an asset's object URL and returns it. A retired URL may still be on screen, so it is only
+// revoked by the next flush; revokeCardAssetObjectUrl releases it at once.
 function retireCardAssetObjectUrl(asset) {
-  if (!asset || !asset.objectUrl) return;
-  _retiredCardAssetObjectUrls.add(asset.objectUrl);
+  var url = asset.objectUrl;
+  if (url) _retiredCardAssetObjectUrls.add(url);
   _cardAssetObjectUrls.delete(asset);
   delete asset.objectUrl;
   delete asset.objectUrlSource;
   delete asset.objectUrlOwnerId;
+  return url;
 }
 function revokeCardAssetObjectUrl(asset) {
   if (!asset) return;
-  var url = asset.objectUrl;
-  if (url) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch (_) {}
-    _retiredCardAssetObjectUrls.delete(url);
-  }
-  _cardAssetObjectUrls.delete(asset);
-  delete asset.objectUrl;
-  delete asset.objectUrlSource;
-  delete asset.objectUrlOwnerId;
+  var url = retireCardAssetObjectUrl(asset);
+  if (!url) return;
+  URL.revokeObjectURL(url);
+  _retiredCardAssetObjectUrls.delete(url);
 }
 function flushRetiredCardAssetObjectUrls() {
   _retiredCardAssetObjectUrls.forEach(function (url) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch (_) {}
+    URL.revokeObjectURL(url);
   });
   _retiredCardAssetObjectUrls.clear();
 }
 function cardAssetObjectUrlsInUse() {
-  var live = new Set(),
+  var expressions = $('expression-stage'),
+    roots = [$('chat-messages'), expressions && !expressions.hidden && expressions]
+      .concat(Array.from(document.querySelectorAll('.modal-overlay.open')))
+      .filter(Boolean),
     values = [],
-    roots = [];
-  if (typeof document !== 'undefined' && document) {
-    var chat = typeof document.getElementById === 'function' ? document.getElementById('chat-messages') : null;
-    if (chat) roots.push(chat);
-    var expressions =
-      typeof document.getElementById === 'function' ? document.getElementById('expression-stage') : null;
-    if (expressions && !expressions.hidden) roots.push(expressions);
-    if (typeof document.querySelectorAll === 'function')
-      Array.from(document.querySelectorAll('.modal-overlay.open')).forEach(function (modal) {
-        roots.push(modal);
+    live = new Set();
+  (roots.length ? roots : [document]).forEach(function (root) {
+    root.querySelectorAll('[src^="blob:"],[style*="blob:"],style').forEach(function (node) {
+      var style = String(node.tagName || '').toUpperCase() === 'STYLE' ? node.textContent : '';
+      [node.getAttribute('src'), node.getAttribute('style'), style].forEach(function (value) {
+        if (String(value || '').indexOf('blob:') >= 0) values.push(String(value));
       });
-    if (!roots.length && typeof document.querySelectorAll === 'function') roots.push(document);
-  }
-  roots.forEach(function (root) {
-    if (!root || typeof root.querySelectorAll !== 'function') return;
-    Array.from(root.querySelectorAll('[src^="blob:"],[style*="blob:"],style')).forEach(function (node) {
-      ['src', 'style'].forEach(function (name) {
-        var value = node && typeof node.getAttribute === 'function' ? String(node.getAttribute(name) || '') : '';
-        if (value.indexOf('blob:') >= 0) values.push(value);
-      });
-      if (
-        node &&
-        String(node.tagName || '').toUpperCase() === 'STYLE' &&
-        String(node.textContent || '').indexOf('blob:') >= 0
-      )
-        values.push(String(node.textContent));
     });
   });
-  if (typeof tavernAudioRuntime === 'function')
-    ['bgm', 'ambient'].forEach(function (type) {
-      var source = tavernAudioRuntime(type).src;
-      if (/^blob:/i.test(String(source || ''))) values.push(String(source));
-    });
+  ['bgm', 'ambient'].forEach(function (type) {
+    var source = String(tavernAudioRuntime(type).src || '');
+    if (/^blob:/i.test(source)) values.push(source);
+  });
   _cardAssetObjectUrls.forEach(function (record) {
-    var url = String((record && record.url) || '');
     if (
-      url &&
       values.some(function (value) {
-        return value.indexOf(url) >= 0;
+        return value.indexOf(record.url) >= 0;
       })
     )
-      live.add(url);
+      live.add(record.url);
   });
   return live;
 }
 function collectStoredMediaDisplayAssets() {
   var assets = [];
-  function take(item) {
-    if (!item || !item._mediaDisplay) return;
-    Object.keys(item._mediaDisplay).forEach(function (field) {
-      if (item._mediaDisplay[field]) assets.push(item._mediaDisplay[field]);
+  ((D && D.characters) || []).concat((D && D.personas) || []).forEach(function (item) {
+    Object.values((item && item._mediaDisplay) || {}).forEach(function (asset) {
+      if (asset) assets.push(asset);
     });
-  }
-  if (typeof D !== 'undefined' && D) {
-    (D.characters || []).forEach(take);
-    (D.personas || []).forEach(take);
-  }
+  });
   return assets;
 }
-function ensureStoredMediaDisplayAsset(item, field, blob, dataUrl) {
-  if (!item) return null;
-  item._mediaDisplay = item._mediaDisplay || {};
-  var asset = item._mediaDisplay[field];
-  if (!asset) {
-    asset = {
+// A stored portrait is shown through one persistent display asset per field, fed from the stored
+// Blob when it has one and from the data: URL otherwise.
+function displayImageSrc(item, field) {
+  if (!item) return '';
+  var blob = item._mediaBlobs && item._mediaBlobs[field],
+    readable = !!blob && typeof blob.arrayBuffer === 'function',
+    sized = readable && typeof blob.size === 'number',
+    data = typeof item[field] === 'string' && /^data:image\//i.test(item[field]) ? item[field] : '';
+  if (sized || data) {
+    item._mediaDisplay = item._mediaDisplay || {};
+    var asset = (item._mediaDisplay[field] = item._mediaDisplay[field] || {
       id: 'stored_' + String(item.id || '') + '_' + field,
       kind: 'stored-media',
       field: field,
       persistDisplay: true,
-    };
-    item._mediaDisplay[field] = asset;
-  }
-  if (blob && typeof blob.arrayBuffer === 'function' && typeof blob.size === 'number') {
-    if (asset.blob !== blob) {
+    });
+    if (sized && asset.blob !== blob) {
       asset.blob = blob;
       delete asset.data_url;
-    }
-  } else if (dataUrl && asset.data_url !== dataUrl) asset.data_url = dataUrl;
-  return asset;
-}
-function displayImageSrc(item, field) {
-  if (!item) return '';
-  var blob = item._mediaBlobs && item._mediaBlobs[field],
-    data = typeof item[field] === 'string' && /^data:image\//i.test(item[field]) ? item[field] : '';
-  if ((blob && typeof blob.arrayBuffer === 'function' && typeof blob.size === 'number') || data) {
-    var asset = ensureStoredMediaDisplayAsset(
-      item,
-      field,
-      blob && typeof blob.arrayBuffer === 'function' ? blob : null,
-      blob && typeof blob.arrayBuffer === 'function' ? '' : data
-    );
+    } else if (!readable && asset.data_url !== data) asset.data_url = data;
     var src = cardAssetDisplaySrc(asset, 'portrait');
     if (src) return src;
   }
@@ -415,84 +366,77 @@ function displayImageSrc(item, field) {
 function syncCardAssetObjectUrlLifecycle(char) {
   var nextId = char ? String(char.id || '') : '',
     currentAssets = new Set(char && Array.isArray(char.media_assets) ? char.media_assets : []),
-    portraitAssets = typeof collectStoredMediaDisplayAssets === 'function' ? collectStoredMediaDisplayAssets() : [],
+    portraitAssets = collectStoredMediaDisplayAssets(),
     liveUrls = cardAssetObjectUrlsInUse(),
-    backgroundUrls = new Set(typeof backgroundObjectUrlsInUse === 'function' ? backgroundObjectUrlsInUse(char) : []);
-  if (typeof risuDisplayObjectUrlsInUse === 'function')
-    risuDisplayObjectUrlsInUse(char).forEach(function (url) {
-      liveUrls.add(url);
-    });
-  portraitAssets.forEach(function (asset) {
-    currentAssets.add(asset);
+    backgroundUrls = new Set(backgroundObjectUrlsInUse(char));
+  risuDisplayObjectUrlsInUse(char).forEach(function (url) {
+    liveUrls.add(url);
   });
   // 消息图片按所属角色记 owner，仍显示在对话里的 URL 由下面的 liveUrls 判断保留。
-  if (typeof storedImageDisplayAssets === 'function')
-    storedImageDisplayAssets().forEach(function (asset) {
-      currentAssets.add(asset);
-    });
-  Array.from(_cardAssetObjectUrls.keys()).forEach(function (asset) {
-    var record = _cardAssetObjectUrls.get(asset),
-      ownerId = String((record && record.ownerId) || asset.objectUrlOwnerId || ''),
-      url = String((record && record.url) || asset.objectUrl || '');
-    if (asset && asset.persistDisplay) {
-      if (!currentAssets.has(asset)) revokeCardAssetObjectUrl(asset);
-      return;
-    }
-    if (asset && asset.kind === 'stored-image' && asset.displayReaders) return;
-    if (backgroundUrls.has(url)) return;
-    if (ownerId !== nextId || !currentAssets.has(asset) || !liveUrls.has(url)) revokeCardAssetObjectUrl(asset);
+  portraitAssets.concat(storedImageDisplayAssets()).forEach(function (asset) {
+    currentAssets.add(asset);
+  });
+  _cardAssetObjectUrls.forEach(function (record, asset) {
+    var url = String(record.url || asset.objectUrl || ''),
+      keep = asset.persistDisplay
+        ? currentAssets.has(asset)
+        : (asset.kind === 'stored-image' && asset.displayReaders) ||
+          backgroundUrls.has(url) ||
+          (String(record.ownerId || asset.objectUrlOwnerId || '') === nextId &&
+            currentAssets.has(asset) &&
+            liveUrls.has(url));
+    if (!keep) revokeCardAssetObjectUrl(asset);
   });
   _cardAssetObjectUrlOwnerId = nextId;
   flushRetiredCardAssetObjectUrls();
 }
 function releaseAllCardAssetObjectUrls() {
-  Array.from(_cardAssetObjectUrls.keys()).forEach(revokeCardAssetObjectUrl);
+  _cardAssetObjectUrls.forEach(function (record, asset) {
+    revokeCardAssetObjectUrl(asset);
+  });
   flushRetiredCardAssetObjectUrls();
   _cardAssetObjectUrlOwnerId = '';
 }
-if (typeof window !== 'undefined' && typeof window.addEventListener === 'function')
-  window.addEventListener('pagehide', releaseAllCardAssetObjectUrls);
+window.addEventListener('pagehide', releaseAllCardAssetObjectUrls);
+// The Blob decoded from an asset's inline data: payload, kept until the stored payload changes.
+function cardAssetDataUrlBlob(asset) {
+  var local = cardAssetLocalMediaSource(asset),
+    cached = _cardAssetDataUrlBlobs.get(asset);
+  if (cached && cached.data === local) return cached.blob;
+  var match = local.match(/^data:([^,]*);base64,([a-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  try {
+    var binary = atob(match[2].replace(/\s+/g, '')),
+      bytes = new Uint8Array(binary.length);
+    for (var index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+    rememberCardAssetByteDimensions(asset, bytes);
+    var blob = new Blob([bytes], { type: match[1] || 'application/octet-stream' });
+    _cardAssetDataUrlBlobs.set(asset, { data: local, blob: blob });
+    return blob;
+  } catch {
+    return null;
+  }
+}
 function cardAssetDisplaySrc(asset, owner) {
   if (!asset) return '';
   rememberCardAssetByteDimensions(asset);
-  var source = asset.blob instanceof Blob ? asset.blob : asset.bytes instanceof Uint8Array ? asset.bytes : null,
-    local = cardAssetLocalMediaSource(asset);
-  if (!source && local) {
-    var cached = _cardAssetDataUrlBlobs.get(asset);
-    if (cached && cached.data === local) source = cached.blob;
-    else {
-      var match = local.match(/^data:([^,]*);base64,([a-z0-9+/=\s]+)$/i);
-      if (match) {
-        try {
-          var binary = atob(match[2].replace(/\s+/g, '')),
-            bytes = new Uint8Array(binary.length);
-          for (var index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-          rememberCardAssetByteDimensions(asset, bytes);
-          source = new Blob([bytes], { type: match[1] || 'application/octet-stream' });
-          _cardAssetDataUrlBlobs.set(asset, { data: local, blob: source });
-        } catch (_) {
-          source = null;
-        }
-      }
-    }
-  }
+  var source =
+    asset.blob instanceof Blob
+      ? asset.blob
+      : asset.bytes instanceof Uint8Array
+        ? asset.bytes
+        : cardAssetDataUrlBlob(asset);
   if (!source) return '';
   if (asset.objectUrl && asset.objectUrlSource !== source) retireCardAssetObjectUrl(asset);
-  var ownerId = cardAssetOwnerId(asset, owner);
-  if (!asset.objectUrl) {
-    var blob =
-      source instanceof Blob
-        ? source
-        : new Blob([source], {
-            type:
-              asset.mime ||
-              (typeof cardAssetMime === 'function' ? cardAssetMime(asset, asset.name) : 'application/octet-stream'),
-          });
-    asset.objectUrl = URL.createObjectURL(blob);
+  var ownerId = cardAssetOwnerId(asset, owner),
+    fresh = !asset.objectUrl;
+  if (fresh) {
+    asset.objectUrl = URL.createObjectURL(
+      source instanceof Blob ? source : new Blob([source], { type: asset.mime || cardAssetMime(asset, asset.name) })
+    );
     asset.objectUrlSource = source;
-    asset.objectUrlOwnerId = ownerId;
-    _cardAssetObjectUrls.set(asset, { url: asset.objectUrl, ownerId: ownerId });
-  } else if (ownerId && asset.objectUrlOwnerId !== ownerId) {
+  }
+  if (fresh || (ownerId && asset.objectUrlOwnerId !== ownerId)) {
     asset.objectUrlOwnerId = ownerId;
     _cardAssetObjectUrls.set(asset, { url: asset.objectUrl, ownerId: ownerId });
   }
@@ -507,22 +451,15 @@ function cardAssetLayoutBlob(asset) {
       : (cached && cached.blob) || null;
 }
 function normalizeCardMediaAssets(char) {
-  if (!char || !Array.isArray(char.media_assets)) {
-    if (char) char.media_assets = [];
-    return;
-  }
-  char.media_assets = char.media_assets
+  if (!char) return;
+  char.media_assets = (Array.isArray(char.media_assets) ? char.media_assets : [])
     .map(function (asset) {
       var a = asset && typeof asset === 'object' ? asset : {},
         local = cardAssetLocalMediaSource(a),
         source = normalizeRemoteCardUrl(a.sourceUrl) || String(a.sourceUrl || '').trim();
-      if (local) {
-        a.data_url = local;
-        delete a.dataUrl;
-      } else {
-        delete a.data_url;
-        delete a.dataUrl;
-      }
+      delete a.dataUrl;
+      if (local) a.data_url = local;
+      else delete a.data_url;
       if (source) a.sourceUrl = source;
       if (!a.id) a.id = 'asset_' + uid();
       if (!a.status)
@@ -538,6 +475,24 @@ function normalizeCardMediaAssets(char) {
     .filter(function (a) {
       return a && (a.sourceUrl || a.data_url || a.mediaKey || a.bytes instanceof Uint8Array || a.blob instanceof Blob);
     });
+}
+// Normalizes one stored session as it is read; idempotent, so a session saved by the app reads back unchanged.
+function sanitizeLoadedSession(sess) {
+  ensureMessageSequences(sess);
+  sanitizeLoadedAssistantMessages(sess);
+  ensureSessionMemoryStore(sess);
+  (sess && Array.isArray(sess.msgs) ? sess.msgs : []).forEach(function (m) {
+    if (m && m.role === 'user') {
+      delete m.cacheContext;
+      delete m.cacheContextVersion;
+      delete m.memoryRetrievalFingerprint;
+      delete m.vectorRetrievalFingerprint;
+      delete m.worldBookSnapshot;
+      delete m.worldBookMetrics;
+      delete m.worldBookInChat;
+      delete m.authorNoteContext;
+    }
+  });
 }
 function sanitizeLoadedData(data) {
   if (!Array.isArray(data.wheelSchemes)) data.wheelSchemes = [];
@@ -556,35 +511,19 @@ function sanitizeLoadedData(data) {
   (data.personas || []).forEach(function (p) {
     p.avatar_image = safeImage(p.avatar_image, false);
   });
-  if (typeof normalizePersonaBindings === 'function') normalizePersonaBindings(data);
+  normalizePersonaBindings(data);
   ((data.worldBook && data.worldBook.categories) || []).forEach(function (c) {
     c.color = safeColor(c.color);
   });
   Object.values(data.chats || {}).forEach(function (box) {
-    (box.sessions || []).forEach(function (sess) {
-      ensureMessageSequences(sess);
-      sanitizeLoadedAssistantMessages(sess);
-      ensureSessionMemoryStore(sess);
-      (sess.msgs || []).forEach(function (m) {
-        if (m && m.role === 'user') {
-          delete m.cacheContext;
-          delete m.cacheContextVersion;
-          delete m.memoryRetrievalFingerprint;
-          delete m.vectorRetrievalFingerprint;
-          delete m.worldBookSnapshot;
-          delete m.worldBookMetrics;
-          delete m.worldBookInChat;
-          delete m.authorNoteContext;
-        }
-      });
-    });
+    (box.sessions || []).forEach(sanitizeLoadedSession);
   });
   if (!data.settings) data.settings = {};
   ensureProviderSettings(data.settings);
   if (['auto', 'dark', 'light'].indexOf(data.settings.themeMode) < 0) data.settings.themeMode = 'auto';
   if (['bubble', 'immersive'].indexOf(data.settings.messageStyle) < 0) data.settings.messageStyle = 'bubble';
-  if (typeof normalizeRegexScriptCollections === 'function') normalizeRegexScriptCollections(data);
-  if (typeof upgradeStoredCompletionPresets === 'function') upgradeStoredCompletionPresets(data.settings);
+  normalizeRegexScriptCollections(data);
+  upgradeStoredCompletionPresets(data.settings);
   return data;
 }
 // A notice may offer one action ({label, run}); it then takes taps and stays long enough to reach.
@@ -619,7 +558,8 @@ function uid() {
 function getGreetings(char) {
   if (!char) return [];
   var all = [];
-  if (char.first_mes && char.first_mes.trim()) all.push(char.first_mes.trim());
+  // Like filledGreetingSlots, a non-string first_mes from an old or patched card is no greeting.
+  if (typeof char.first_mes === 'string' && char.first_mes.trim()) all.push(char.first_mes.trim());
   if (Array.isArray(char.alternate_greetings))
     char.alternate_greetings.forEach(function (x) {
       if (x && String(x).trim()) all.push(String(x).trim());
@@ -678,44 +618,38 @@ let greetingResolver = null,
   creatorNotesTranslationController = null,
   creatorNotesShowingTranslation = false;
 function decodeMarkupEntities(value) {
+  var named = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: '\u00a0',
+    ndash: '–',
+    mdash: '—',
+    hellip: '…',
+    ldquo: '“',
+    rdquo: '”',
+    lsquo: '‘',
+    rsquo: '’',
+    bull: '•',
+    rarr: '→',
+    larr: '←',
+    harr: '↔',
+  };
   return String(value || '').replace(
     /&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp|ndash|mdash|hellip|ldquo|rdquo|lsquo|rsquo|bull|rarr|larr|harr);/gi,
-    function (_, entity) {
-      var key = String(entity || '').toLowerCase();
-      if (key === 'amp') return '&';
-      if (key === 'lt') return '<';
-      if (key === 'gt') return '>';
-      if (key === 'quot') return '"';
-      if (key === 'apos') return "'";
-      if (key === 'nbsp') return '\u00a0';
-      var map = {
-        ndash: '–',
-        mdash: '—',
-        hellip: '…',
-        ldquo: '“',
-        rdquo: '”',
-        lsquo: '‘',
-        rsquo: '’',
-        bull: '•',
-        rarr: '→',
-        larr: '←',
-        harr: '↔',
-      };
-      if (map[key]) return map[key];
-      var n =
-        key.indexOf('#x') === 0 ? parseInt(key.slice(2), 16) : key.indexOf('#') === 0 ? parseInt(key.slice(1), 10) : 0;
-      return n > 0 && n <= 0x10ffff ? (String.fromCodePoint ? String.fromCodePoint(n) : String.fromCharCode(n)) : _;
+    function (match, entity) {
+      var key = entity.toLowerCase(),
+        code = key[0] !== '#' ? 0 : key[1] === 'x' ? parseInt(key.slice(2), 16) : parseInt(key.slice(1), 10);
+      if (named[key]) return named[key];
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
     }
   );
 }
 function creatorNoteSource(char) {
   if (!char) return '';
-  var multilingual =
-      char.creator_notes_multilingual &&
-      typeof char.creator_notes_multilingual === 'object' &&
-      !Array.isArray(char.creator_notes_multilingual)
-        ? char.creator_notes_multilingual
-        : {},
+  var multilingual = objectRecord(char.creator_notes_multilingual) || {},
     language = browserLanguagePrefix(),
     matched = Object.keys(multilingual).find(function (key) {
       return String(key).toLowerCase().split(/[-_]/)[0] === language;
@@ -742,41 +676,48 @@ function splitAuxiliaryTranslationChunks(text, limit) {
   if (source.trim()) out.push(source);
   return out;
 }
+// A route can send once it has an address, a model and a key; Grok subscriptions sign in instead of a key.
+function apiRouteConfigured(route) {
+  return (!!route.apiKey || route.protocol === 'grok-subscription') && !!route.apiUrl && !!route.model;
+}
+// Translates the protected note one chunk per request; a chunk cut short or left empty fails the whole note.
+async function translateCreatorNoteChunks(route, chunks, signal) {
+  var system = settingsPromptText('creatorNotesTranslationPrompt', (D && D.settings) || {}),
+    parts = [];
+  for (var i = 0; i < chunks.length; i++) {
+    if (signal.aborted) throw new Error('已取消');
+    setCreatorNotesStatus('正在翻译作者注记（' + (i + 1) + ' / ' + chunks.length + '）…');
+    var body = {
+      model: route.model,
+      stream: false,
+      messages: [
+        { role: 'system', content: system + '\n这是第 ' + (i + 1) + ' / ' + chunks.length + ' 个片段。' },
+        { role: 'user', content: chunks[i] },
+      ],
+      max_tokens: Math.min(65536, Math.max(2048, Math.ceil(chunks[i].length * 1.8))),
+    };
+    applyThinkingForRoute(body, route, { route: 'translation' });
+    var resp = await fetchCompatibleCompletion(route, body, signal),
+      json = await resp.json(),
+      choice = (json && json.choices && json.choices[0]) || {},
+      raw = cleanTranslationResult(getChatCompletionContent(json));
+    if (choice.finish_reason === 'length') throw new Error('第 ' + (i + 1) + ' 个片段被输出上限截断');
+    if (!raw.trim()) throw new Error('第 ' + (i + 1) + ' 个片段没有返回译文');
+    parts.push(raw.trim());
+  }
+  return parts;
+}
 async function translateCreatorNotesForUser(char, note) {
-  var cfg = (D && D.settings) || {},
-    route = resolveApiRoute('translation');
-  if ((!route.apiKey && route.protocol !== 'grok-subscription') || !route.apiUrl || !route.model) return '';
+  var route = resolveApiRoute('translation');
+  if (!apiRouteConfigured(route)) return '';
   var controller = new AbortController();
   creatorNotesTranslationController = controller;
-  var releaseController = typeof registerTransientRequestController === 'function' ? registerTransientRequestController(controller) : null;
+  var releaseController = registerTransientRequestController(controller);
   try {
     var protectedInput = YeyuPure.protectTranslationMarkup(decodeMarkupEntities(note)),
       chunks = splitAuxiliaryTranslationChunks(protectedInput.source, 7000),
-      system = settingsPromptText('creatorNotesTranslationPrompt', cfg),
-      parts = [];
-    for (var i = 0; i < chunks.length; i++) {
-      if (controller.signal.aborted) throw new Error('已取消');
-      setCreatorNotesStatus('正在翻译作者注记（' + (i + 1) + ' / ' + chunks.length + '）…');
-      var body = {
-        model: route.model,
-        stream: false,
-        messages: [
-          { role: 'system', content: system + '\n这是第 ' + (i + 1) + ' / ' + chunks.length + ' 个片段。' },
-          { role: 'user', content: chunks[i] },
-        ],
-      };
-      body.max_tokens = Math.min(65536, Math.max(2048, Math.ceil(chunks[i].length * 1.8)));
-      applyThinkingForRoute(body, route, { route: 'translation' });
-      var resp = await fetchCompatibleCompletion(route, body, controller.signal),
-        json = await resp.json(),
-        choice = (json && json.choices && json.choices[0]) || {},
-        raw = cleanTranslationResult(getChatCompletionContent(json));
-      if (choice.finish_reason === 'length') throw new Error('第 ' + (i + 1) + ' 个片段被输出上限截断');
-      if (!raw.trim()) throw new Error('第 ' + (i + 1) + ' 个片段没有返回译文');
-      parts.push(raw.trim());
-    }
-    var restored = YeyuPure.restoreTranslationMarkup(parts.join('\n\n'), protectedInput.slots),
-      out = restored.text,
+      parts = await translateCreatorNoteChunks(route, chunks, controller.signal),
+      out = YeyuPure.restoreTranslationMarkup(parts.join('\n\n'), protectedInput.slots).text,
       sourceComparable = YeyuPure.translationComparableText(protectedInput.source),
       outComparable = YeyuPure.translationComparableText(out);
     if (
@@ -796,23 +737,19 @@ async function translateCreatorNotesForUser(char, note) {
     }
     return out;
   } finally {
-    if (releaseController) releaseController();
+    releaseController();
     if (creatorNotesTranslationController === controller) creatorNotesTranslationController = null;
   }
 }
+// The creator notes dialog is static markup in index.html, so its elements are always there.
 function renderCreatorNotesText(text) {
-  var el = $('creator-notes-content');
-  if (!el) return;
-  el.innerHTML = md(decodeMarkupEntities(text), { role: 'assistant', safeMarkup: true });
+  $('creator-notes-content').innerHTML = md(decodeMarkupEntities(text), { role: 'assistant', safeMarkup: true });
 }
 function setCreatorNotesStatus(text) {
-  var el = $('creator-notes-status');
-  if (el) el.textContent = String(text || '');
+  $('creator-notes-status').textContent = String(text || '');
 }
 function updateCreatorNotesTranslationButton() {
-  var btn = $('creator-notes-translate-btn');
-  if (!btn) return;
-  btn.textContent = creatorNotesShowingTranslation ? '显示原文' : '翻译为中文';
+  $('creator-notes-translate-btn').textContent = creatorNotesShowingTranslation ? '显示原文' : '翻译为中文';
 }
 async function translateCreatorNotesForDisplay() {
   var char =
@@ -821,36 +758,25 @@ async function translateCreatorNotesForDisplay() {
       D.characters.find(function (c) {
         return c.id === creatorNotesCharacterId;
       }),
-    note = creatorNoteSource(char).trim(),
-    confirm = $('creator-notes-confirm'),
-    button = $('creator-notes-translate-btn');
+    note = creatorNoteSource(char).trim();
   if (!char || !note) return;
-  if (creatorNotesShowingTranslation) {
-    creatorNotesShowingTranslation = false;
-    renderCreatorNotesText(note);
-    setCreatorNotesStatus('当前显示原文。');
+  // The button toggles between the original and a saved translation without asking the model again.
+  if (creatorNotesShowingTranslation || char.creator_notes_zh) {
+    creatorNotesShowingTranslation = !creatorNotesShowingTranslation;
+    renderCreatorNotesText(creatorNotesShowingTranslation ? char.creator_notes_zh : note);
+    setCreatorNotesStatus(creatorNotesShowingTranslation ? '已显示保存的中文译文。' : '当前显示原文。');
     updateCreatorNotesTranslationButton();
     return;
   }
-  if (char.creator_notes_zh) {
-    creatorNotesShowingTranslation = true;
-    renderCreatorNotesText(char.creator_notes_zh);
-    setCreatorNotesStatus('已显示保存的中文译文。');
-    updateCreatorNotesTranslationButton();
-    return;
-  }
-  var translationRoute = resolveApiRoute('translation');
-  if (
-    (!translationRoute.apiKey && translationRoute.protocol !== 'grok-subscription') ||
-    !translationRoute.apiUrl ||
-    !translationRoute.model
-  ) {
+  if (!apiRouteConfigured(resolveApiRoute('translation'))) {
     setCreatorNotesStatus('未配置翻译接口，仍显示原文。');
     return;
   }
-  if (button) button.disabled = true;
+  $('creator-notes-translate-btn').disabled = true;
   var owner = creatorNotesResolver;
-  function active() { return creatorNotesResolver === owner && creatorNotesCharacterId === char.id; }
+  function active() {
+    return creatorNotesResolver === owner && creatorNotesCharacterId === char.id;
+  }
   setCreatorNotesStatus('正在翻译…');
   try {
     var translated = await translateCreatorNotesForUser(char, note);
@@ -870,8 +796,8 @@ async function translateCreatorNotesForDisplay() {
     }
   } finally {
     if (active()) {
-      if (button) button.disabled = false;
-      if (confirm) confirm.disabled = false;
+      $('creator-notes-translate-btn').disabled = false;
+      $('creator-notes-confirm').disabled = false;
       updateCreatorNotesTranslationButton();
     }
   }
@@ -897,10 +823,8 @@ async function showCreatorNotesBeforeChat(char) {
   });
   creatorNotesShowingTranslation = false;
   $('creator-notes-title').textContent = canonicalCharacterName(char) + ' · 作者注记';
-  var translationButton = $('creator-notes-translate-btn');
-  if (translationButton) translationButton.disabled = false;
-  var confirm = $('creator-notes-confirm');
-  if (confirm) confirm.disabled = false;
+  $('creator-notes-translate-btn').disabled = false;
+  $('creator-notes-confirm').disabled = false;
   renderCreatorNotesText(note);
   setCreatorNotesStatus('只给你看，不会发送给角色；点「翻译为中文」后才会调用翻译接口。');
   updateCreatorNotesTranslationButton();
@@ -920,12 +844,11 @@ async function confirmCreatorNotes() {
     char.creatorNotesShownAt = Date.now();
     try {
       await saveData('characters', { urgent: true });
-    } catch (error) {
+    } catch {
       toast('作者注记状态保存失败，下次仍会显示', 'info');
     }
   }
-  var modal = $('creator-notes-modal');
-  if (modal) closeModal('creator-notes-modal');
+  closeModal('creator-notes-modal');
   if (resolver) resolver(true);
 }
 var _cardAssetHydrations = new WeakMap(),
@@ -935,32 +858,15 @@ var _cardAssetHydrations = new WeakMap(),
 function cardAssetDimensions(asset) {
   return (asset && _cardAssetDimensions.get(asset)) || null;
 }
-function rememberCardAssetByteDimensions(asset, sourceBytes) {
-  var bytes = sourceBytes instanceof Uint8Array ? sourceBytes : asset && asset.bytes;
-  if (!asset || _cardAssetDimensions.has(asset) || !(bytes instanceof Uint8Array)) return cardAssetDimensions(asset);
-  var width = 0,
-    height = 0;
-  if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-    width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
-    height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
-  } else if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
-    width = bytes[6] | (bytes[7] << 8);
-    height = bytes[8] | (bytes[9] << 8);
-  } else if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    if (bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x58 && bytes.length >= 30) {
-      width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
-      height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
-    }
-  } else if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+// Width and height from a PNG, GIF, WebP (VP8X) or baseline/progressive JPEG header, without decoding
+// the image; null for anything else.
+function imageHeaderDimensions(bytes) {
+  function startsWith(offset, signature) {
+    return signature.every(function (value, index) {
+      return bytes[offset + index] === value;
+    });
+  }
+  function jpegFrameDimensions() {
     for (var offset = 2; offset + 8 < bytes.length; ) {
       if (bytes[offset] !== 0xff) {
         offset++;
@@ -968,55 +874,49 @@ function rememberCardAssetByteDimensions(asset, sourceBytes) {
       }
       var marker = bytes[offset + 1],
         length = (bytes[offset + 2] << 8) | bytes[offset + 3];
-      if (length < 2) break;
-      if (
-        (marker >= 0xc0 && marker <= 0xc3) ||
-        (marker >= 0xc5 && marker <= 0xc7) ||
-        (marker >= 0xc9 && marker <= 0xcb) ||
-        (marker >= 0xcd && marker <= 0xcf)
-      ) {
-        height = (bytes[offset + 5] << 8) | bytes[offset + 6];
-        width = (bytes[offset + 7] << 8) | bytes[offset + 8];
-        break;
-      }
+      if (length < 2) return null;
+      // Start-of-frame markers: C0-CF except DHT (C4), JPG (C8) and DAC (CC).
+      if (marker >= 0xc0 && marker <= 0xcf && [0xc4, 0xc8, 0xcc].indexOf(marker) < 0)
+        return {
+          width: (bytes[offset + 7] << 8) | bytes[offset + 8],
+          height: (bytes[offset + 5] << 8) | bytes[offset + 6],
+        };
       offset += 2 + length;
     }
+    return null;
   }
-  if (width > 0 && height > 0) _cardAssetDimensions.set(asset, { width: width, height: height });
+  if (bytes.length >= 24 && startsWith(0, [0x89, 0x50, 0x4e, 0x47]))
+    return {
+      width: ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0,
+      height: ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0,
+    };
+  if (bytes.length >= 10 && startsWith(0, [0x47, 0x49, 0x46]))
+    return { width: bytes[6] | (bytes[7] << 8), height: bytes[8] | (bytes[9] << 8) };
+  if (bytes.length >= 12 && startsWith(0, [0x52, 0x49, 0x46]) && startsWith(8, [0x57, 0x45, 0x42, 0x50]))
+    return bytes.length >= 30 && startsWith(12, [0x56, 0x50, 0x38, 0x58])
+      ? {
+          width: 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16)),
+          height: 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16)),
+        }
+      : null;
+  return bytes.length >= 4 && startsWith(0, [0xff, 0xd8]) ? jpegFrameDimensions() : null;
+}
+function rememberCardAssetByteDimensions(asset, sourceBytes) {
+  var bytes = sourceBytes instanceof Uint8Array ? sourceBytes : asset && asset.bytes;
+  if (!asset || _cardAssetDimensions.has(asset) || !(bytes instanceof Uint8Array)) return cardAssetDimensions(asset);
+  var dimensions = imageHeaderDimensions(bytes);
+  if (dimensions && dimensions.width > 0 && dimensions.height > 0) _cardAssetDimensions.set(asset, dimensions);
   return cardAssetDimensions(asset);
 }
 async function measureCardAssetBlob(asset, blob) {
   if (!asset || !blob || _cardAssetDimensions.has(asset)) return cardAssetDimensions(asset);
   var dimensions = null;
-  if (typeof createImageBitmap === 'function') {
-    try {
-      var bitmap = await createImageBitmap(blob);
-      dimensions = { width: bitmap.width, height: bitmap.height };
-      if (bitmap && typeof bitmap.close === 'function') bitmap.close();
-    } catch (_) {}
-  }
-  if (
-    !dimensions &&
-    typeof Image === 'function' &&
-    typeof URL === 'object' &&
-    URL &&
-    typeof URL.createObjectURL === 'function'
-  ) {
-    dimensions = await new Promise(function (resolve) {
-      var url = URL.createObjectURL(blob),
-        image = new Image(),
-        finish = function (value) {
-          URL.revokeObjectURL(url);
-          resolve(value);
-        };
-      image.onload = function () {
-        finish({ width: image.naturalWidth, height: image.naturalHeight });
-      };
-      image.onerror = function () {
-        finish(null);
-      };
-      image.src = url;
-    });
+  try {
+    var bitmap = await createImageBitmap(blob);
+    dimensions = { width: bitmap.width, height: bitmap.height };
+    bitmap.close();
+  } catch {
+    // Undecodable image: dimensions stay unknown.
   }
   if (dimensions && dimensions.width > 0 && dimensions.height > 0) {
     _cardAssetDimensions.set(asset, dimensions);
@@ -1024,46 +924,49 @@ async function measureCardAssetBlob(asset, blob) {
   } else _cardAssetDimensionFailures.add(asset);
   return cardAssetDimensions(asset);
 }
-function prepareCardAssetDimensions(asset) {
-  if (!asset || cardAssetDimensions(asset) || _cardAssetDimensionFailures.has(asset))
-    return Promise.resolve(cardAssetDimensions(asset));
-  var task = _cardAssetDimensionTasks.get(asset),
-    blob = typeof cardAssetLayoutBlob === 'function' && cardAssetLayoutBlob(asset);
+// One in-flight task per asset: callers asking meanwhile share it, and it is forgotten once it settles.
+function sharedCardAssetTask(tasks, asset, start) {
+  var task = tasks.get(asset);
   if (task) return task;
-  if (!blob) return Promise.resolve(null);
-  task = measureCardAssetBlob(asset, blob);
-  _cardAssetDimensionTasks.set(asset, task);
+  task = start();
+  tasks.set(asset, task);
   task.finally(function () {
-    if (_cardAssetDimensionTasks.get(asset) === task) _cardAssetDimensionTasks.delete(asset);
+    if (tasks.get(asset) === task) tasks.delete(asset);
   });
   return task;
 }
-function mediaAssetDisplayText(char, row, text, role, message, options) {
-  if (row && row.displayTextReady === true) {
-    return text;
-  }
-  return typeof regexScriptDisplayText === 'function'
-    ? regexScriptDisplayText(text, role, char, message, options)
-    : text;
+function prepareCardAssetDimensions(asset) {
+  if (!asset || cardAssetDimensions(asset) || _cardAssetDimensionFailures.has(asset))
+    return Promise.resolve(cardAssetDimensions(asset));
+  var blob = cardAssetLayoutBlob(asset);
+  if (!blob && !_cardAssetDimensionTasks.has(asset)) return Promise.resolve(null);
+  return sharedCardAssetTask(_cardAssetDimensionTasks, asset, function () {
+    return measureCardAssetBlob(asset, blob);
+  });
 }
 function mediaAssetsNeededForText(char, texts) {
   var assets = char && Array.isArray(char.media_assets) ? char.media_assets : [],
-    needed = [],
-    api = pureApi();
+    needed = [];
   (Array.isArray(texts) ? texts : [texts]).forEach(function (entry) {
-    var row = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null,
+    var row = objectRecord(entry),
       text = String(row ? row.text : entry || ''),
-      role = String((row && row.role) || 'assistant'),
-      message = (row && row.message) || null,
       options;
     if (row && row.streamPreview) options = { depth: row.depth, streamPreview: true };
     else if (row && (typeof row.depth === 'number' || Number.isInteger(row.index))) {
       options = { depth: row.depth };
       if (Number.isInteger(row.index)) options.index = row.index;
     }
-    var display = mediaAssetDisplayText(char, row, text, role, message, options),
-      refs = api && api.extractImageRefs ? api.extractImageRefs(display) : [];
-    refs.forEach(function (ref) {
+    var display =
+      row && row.displayTextReady === true
+        ? text
+        : regexScriptDisplayText(
+            text,
+            String((row && row.role) || 'assistant'),
+            char,
+            (row && row.message) || null,
+            options
+          );
+    window.YeyuPure.extractImageRefs(display).forEach(function (ref) {
       var asset = findCardMediaAsset(assets, ref && ref.url);
       if (asset && needed.indexOf(asset) < 0) needed.push(asset);
     });
@@ -1072,62 +975,54 @@ function mediaAssetsNeededForText(char, texts) {
 }
 async function hydrateReferencedCardAssets(char, texts) {
   if (!char || !Array.isArray(char.media_assets)) return false;
+  // An asset in memory only lacks its dimensions; a stored one is read from the repository first.
+  async function hydrate(asset) {
+    if (cardAssetLayoutBlob(asset)) {
+      var known = cardAssetDimensions(asset);
+      await prepareCardAssetDimensions(asset);
+      return !known && !!cardAssetDimensions(asset);
+    }
+    if (!window.YeyuRepository || typeof YeyuRepository.loadMediaBlob !== 'function') return false;
+    try {
+      var blob = await YeyuRepository.loadMediaBlob(asset.mediaKey);
+      if (blob) {
+        await measureCardAssetBlob(asset, blob);
+        asset.blob = blob;
+        delete asset.data_url;
+        delete asset.dataUrl;
+        delete asset.bytes;
+        asset.status = 'ready';
+        return true;
+      }
+      _cardAssetDimensionFailures.add(asset);
+    } catch (error) {
+      _cardAssetDimensionFailures.add(asset);
+      console.warn('素材读取失败', error);
+    }
+    return false;
+  }
   var candidates = mediaAssetsNeededForText(char, texts).filter(function (asset) {
-    var src = asset && cardAssetDisplaySrc(asset, char);
+    var src = cardAssetDisplaySrc(asset, char);
     return (
-      asset &&
       !_cardAssetDimensionFailures.has(asset) &&
-      ((!src && asset.mediaKey) || (src && !cardAssetDimensions(asset) && !!cardAssetLayoutBlob(asset)))
+      (src ? !cardAssetDimensions(asset) && !!cardAssetLayoutBlob(asset) : !!asset.mediaKey)
     );
   });
   if (!candidates.length) return false;
-  var results = await mapWithConcurrency(candidates, 4, async function (asset) {
-    var pending = _cardAssetHydrations.get(asset);
-    if (!pending) {
-      pending = (async function () {
-        var inMemory = cardAssetLayoutBlob(asset);
-        if (inMemory) {
-          var known = cardAssetDimensions(asset);
-          await prepareCardAssetDimensions(asset);
-          return !known && !!cardAssetDimensions(asset);
-        }
-        if (window.YeyuRepository && typeof YeyuRepository.loadMediaBlob === 'function') {
-          try {
-            var blob = await YeyuRepository.loadMediaBlob(asset.mediaKey);
-            if (blob) {
-              await measureCardAssetBlob(asset, blob);
-              asset.blob = blob;
-              delete asset.data_url;
-              delete asset.dataUrl;
-              delete asset.bytes;
-              asset.status = 'ready';
-              return true;
-            }
-            _cardAssetDimensionFailures.add(asset);
-          } catch (error) {
-            _cardAssetDimensionFailures.add(asset);
-            console.warn('素材读取失败', error);
-          }
-        }
-        return false;
-      })();
-      _cardAssetHydrations.set(asset, pending);
-      pending.finally(function () {
-        if (_cardAssetHydrations.get(asset) === pending) _cardAssetHydrations.delete(asset);
-      });
-    }
-    return await pending;
+  var results = await mapWithConcurrency(candidates, 4, function (asset) {
+    return sharedCardAssetTask(_cardAssetHydrations, asset, function () {
+      return hydrate(asset);
+    });
   });
   return results.some(Boolean);
 }
 async function ensureGreetingMediaReady(char) {
   if (!char || !Array.isArray(char.media_assets)) return;
   normalizeCardMediaAssets(char);
-  var texts =
-    typeof getGreetings === 'function' ? getGreetings(char) : [char.first_mes].concat(char.alternate_greetings || []);
+  var texts = getGreetings(char);
   await hydrateReferencedCardAssets(char, texts);
   var failed = mediaAssetsNeededForText(char, texts).filter(function (asset) {
-    return asset && asset.status === 'failed';
+    return asset.status === 'failed';
   }).length;
   if (failed) toast('部分开场白图片无法下载，已保留原始图片地址', 'info');
 }
@@ -1155,7 +1050,7 @@ var greetingPreviewVars = null,
 // keeps afterwards.
 function greetingPreviewSessionFor(char) {
   if (greetingPreviewSession) return greetingPreviewSession;
-  return char && typeof getActiveSession === 'function' ? getActiveSession(char.id) : null;
+  return char ? getActiveSession(char.id) : null;
 }
 function chooseGreeting(char, previewVars, previewSession) {
   cancelGreetingOverviewRequests();
@@ -1167,10 +1062,7 @@ function chooseGreeting(char, previewVars, previewSession) {
     previous(null);
   }
   greetingPreviewSession = previewSession || null;
-  greetingPreviewVars =
-    previewVars && typeof previewVars === 'object' && !Array.isArray(previewVars)
-      ? Object.assign({}, previewVars)
-      : null;
+  greetingPreviewVars = isObjectRecord(previewVars) ? Object.assign({}, previewVars) : null;
   return new Promise(function (resolve) {
     greetingResolver = resolve;
     greetingSelected = 0;
@@ -1186,12 +1078,10 @@ function chooseGreeting(char, previewVars, previewSession) {
 // How many display regexes an ordinary card would run over a greeting. Cards that run none keep the
 // immediate preview, so the dialog never shows a placeholder it does not need.
 function greetingDisplayRegexCount(char) {
-  if (typeof isRisuCharacter === 'function' && isRisuCharacter(char)) return 0;
-  if (typeof regexTransformOps !== 'function' || typeof prepareRegexScriptTexts !== 'function') return 0;
-  if (typeof regexScriptDisplayText !== 'function') return 0;
+  if (isRisuCharacter(char)) return 0;
   try {
     return regexTransformOps(char, 'assistant', 'display', 0).length;
-  } catch (_) {
+  } catch {
     return 0;
   }
 }
@@ -1222,8 +1112,7 @@ function prefetchGreetingDisplayTexts(char, all) {
     });
     renderGreetingChoices(all);
   }
-  if (typeof isRisuCharacter === 'function' && isRisuCharacter(char)) {
-    if (typeof risuGreetingDisplayText !== 'function') return;
+  if (isRisuCharacter(char)) {
     Promise.all(
       all.map(function (text, index) {
         return Promise.resolve()
@@ -1265,24 +1154,18 @@ function prefetchGreetingDisplayTexts(char, all) {
 }
 function greetingMacroPreviewState(char) {
   var session = greetingPreviewSessionFor(char),
-    vars = greetingPreviewVars
-      ? Object.assign({}, greetingPreviewVars)
-      : session && session.macroVars && typeof session.macroVars === 'object' && !Array.isArray(session.macroVars)
-        ? Object.assign({}, session.macroVars)
-        : {},
-    state = typeof createCharacterMacroState === 'function' ? createCharacterMacroState(undefined, vars) : undefined;
-  return state;
+    vars = greetingPreviewVars || objectRecord(session && session.macroVars) || {};
+  return createCharacterMacroState(undefined, Object.assign({}, vars));
 }
+// Null while the candidate still waits for its evaluated text. Cached rows have already expanded
+// macros before display regexes, just like chat.
 function greetingPreviewSource(char, text, index) {
   var cached = Object.prototype.hasOwnProperty.call(greetingDisplayCache, index) ? greetingDisplayCache[index] : null;
-  if (typeof isRisuCharacter === 'function' && isRisuCharacter(char)) return cached;
-  // Cached rows have already expanded macros before display regexes, just like chat.
-  if (cached == null && greetingDisplayRegexCount(char)) return null;
-  return cached == null
-    ? messageDisplayParts(char, greetingPreviewDisplayRow(text, index).message, {
-        macroState: greetingMacroPreviewState(char),
-      }).content
-    : cached;
+  if (cached != null || isRisuCharacter(char)) return cached;
+  if (greetingDisplayRegexCount(char)) return null;
+  return messageDisplayParts(char, greetingPreviewDisplayRow(text, index).message, {
+    macroState: greetingMacroPreviewState(char),
+  }).content;
 }
 // The picker previews what the reader will read, not how the card lays it out: the card's markup,
 // styles and scripts never reach the dialog, only the card's own greeting images as thumbnails and
@@ -1305,12 +1188,15 @@ function greetingPreviewHtml(char, displayText) {
       })
       .join(''),
     text = window.YeyuPure.readableMessageText(visible.replace(/<[^>]+>/g, ' '), { keepCodeBodies: true });
-  text = window.YeyuPure.decodeAttrText(text).replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
+  text = window.YeyuPure.decodeAttrText(text)
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   return images + esc(text);
 }
 function renderGreetingChoices(all) {
   var char = getChar(),
-    risu = typeof isRisuCharacter === 'function' && isRisuCharacter(char),
+    risu = isRisuCharacter(char),
     waiting = risu ? '正在按当前卡片选项生成预览…' : '正在生成预览…',
     empty = risu
       ? '按当前卡片选项，这条开场白没有可显示的内容；可先在聊天页的卡片选项里选好场景。'
@@ -1346,7 +1232,9 @@ function renderGreetingChoices(all) {
     .join('');
 }
 function cancelGreetingOverviewRequests() {
-  greetingOverviewRequests.forEach(function (request) { request.controller.abort(); });
+  greetingOverviewRequests.forEach(function (request) {
+    request.controller.abort();
+  });
   greetingOverviewRequests.clear();
 }
 async function translateGreetingOverview(i) {
@@ -1367,37 +1255,46 @@ async function translateGreetingOverview(i) {
     renderGreetingChoices(all);
     return;
   }
-  var cfg = D.settings,
-    route = resolveApiRoute('greetingOverview');
-  if ((!route.apiKey && route.protocol !== 'grok-subscription') || !route.apiUrl || !route.model) {
+  var route = resolveApiRoute('greetingOverview');
+  if (!apiRouteConfigured(route)) {
     toast('请先配置开场白概览的模型路由', 'err');
     return;
   }
-  var previous = greetingOverviewRequests.get(i), cache = greetingOverviewCache;
-  if (previous && previous.char === char && previous.source === src && previous.cache === cache) return previous.promise;
+  var previous = greetingOverviewRequests.get(i),
+    cache = greetingOverviewCache;
+  if (previous && previous.char === char && previous.source === src && previous.cache === cache)
+    return previous.promise;
   if (previous) previous.controller.abort();
-  var request = {char: char, source: src, cache: cache, controller: new AbortController(), promise: null};
+  var request = { char: char, source: src, cache: cache, controller: new AbortController(), promise: null };
   greetingOverviewRequests.set(i, request);
-  var releaseController = typeof registerTransientRequestController === 'function' ? registerTransientRequestController(request.controller) : null;
+  var releaseController = registerTransientRequestController(request.controller);
   function active() {
-    return !request.controller.signal.aborted && greetingOverviewRequests.get(i) === request && greetingOverviewCache === cache &&
-      getChar() === char && getGreetings(char)[i] === all[i] && greetingPreviewSource(char, all[i], i) === evaluated;
+    return (
+      !request.controller.signal.aborted &&
+      greetingOverviewRequests.get(i) === request &&
+      greetingOverviewCache === cache &&
+      getChar() === char &&
+      getGreetings(char)[i] === all[i] &&
+      greetingPreviewSource(char, all[i], i) === evaluated
+    );
   }
   toast('正在生成中文概览…', 'info');
   request.promise = (async function () {
     try {
       var glossary = characterNameGlossary(char),
-        overviewSystem =
-          settingsPromptText('greetingOverviewPrompt', cfg) +
-          (glossary ? '\n\n[名称表]\n' + glossary + '\n概览中的人物名称必须使用规范中文名。' : '');
-      var body = {
-        model: route.model,
-        stream: false,
-        messages: [
-          { role: 'system', content: overviewSystem },
-          { role: 'user', content: src },
-        ],
-      };
+        body = {
+          model: route.model,
+          stream: false,
+          messages: [
+            {
+              role: 'system',
+              content:
+                settingsPromptText('greetingOverviewPrompt', D.settings) +
+                (glossary ? '\n\n[名称表]\n' + glossary + '\n概览中的人物名称必须使用规范中文名。' : ''),
+            },
+            { role: 'user', content: src },
+          ],
+        };
       applyThinkingForRoute(body, route, { route: 'greetingOverview' });
       var resp = await fetchCompatibleCompletion(route, body, request.controller.signal),
         out = cleanGreetingOverviewResult(getChatCompletionContent(await resp.json()));
@@ -1409,7 +1306,7 @@ async function translateGreetingOverview(i) {
       if (active()) toast('中文概览失败：' + e.message, 'err');
     } finally {
       if (greetingOverviewRequests.get(i) === request) greetingOverviewRequests.delete(i);
-      if (releaseController) releaseController();
+      releaseController();
     }
   })();
   return request.promise;
@@ -1449,17 +1346,15 @@ function resolveGreetingChoice(value) {
   closeModal('greeting-modal');
 }
 function renderCardSettingsFields(char) {
-  var dependencyReport = typeof analyzeCardDependencies === 'function' ? analyzeCardDependencies(char) : { items: [] };
-  var risu = typeof isRisuCharacter === 'function' && isRisuCharacter(char),
-    hint = document.querySelector('#card-settings-modal .hint');
-  if (hint)
-    hint.textContent = risu
-      ? '查看这张 Risu 卡片的能力；尚未接入的能力会单独标明。'
-      : '查看这张卡片的依赖和运行状态；这里的开关只作用于这张卡片。';
-  if (typeof renderCardDependencyStatus === 'function') renderCardDependencyStatus(char, dependencyReport);
+  var dependencyReport = analyzeCardDependencies(char),
+    risu = isRisuCharacter(char);
+  document.querySelector('#card-settings-modal .hint').textContent = risu
+    ? '查看这张 Risu 卡片的能力；尚未接入的能力会单独标明。'
+    : '查看这张卡片的依赖和运行状态；这里的开关只作用于这张卡片。';
+  renderCardDependencyStatus(char, dependencyReport);
   // Filling the dialog before it is marked open is the one case that must ignore the visibility gate.
-  if (typeof renderCardScriptStatus === 'function') renderCardScriptStatus(char, true);
-  if (typeof renderMvuRuntimeStatus === 'function') renderMvuRuntimeStatus(char);
+  renderCardScriptStatus(char, true);
+  renderMvuRuntimeStatus(char);
   var variableHost = $('host-variable-editor');
   if (risu && variableHost) {
     variableHost.hidden = true;
@@ -1470,14 +1365,10 @@ function cancelCardSettings() {
   closeModal('card-settings-modal');
 }
 function openCardSettings() {
-  var char = typeof getChar === 'function' ? getChar() : null;
-  if (!char || typeof characterCanOpenCardSettings !== 'function' || !characterCanOpenCardSettings(char)) return;
+  var char = getChar();
+  if (!char || !characterCanOpenCardSettings(char)) return;
   renderCardSettingsFields(char);
-  if (
-    !(typeof isRisuCharacter === 'function' && isRisuCharacter(char)) &&
-    typeof renderHostVariableEditor === 'function'
-  )
-    renderHostVariableEditor();
+  if (!isRisuCharacter(char)) renderHostVariableEditor();
   openModal('card-settings-modal');
 }
 async function confirmGreetingChoice() {
@@ -1496,12 +1387,10 @@ function appendOpeningGreeting(char, sess, greet, openingIndex, mutation) {
     opening: true,
     seq: allocateMessageSeq(sess),
   };
-  if (typeof setOpeningMessageCandidate === 'function')
-    setOpeningMessageCandidate(char, sess, msg, openingIndex, greet);
-  else if (Number.isInteger(openingIndex)) msg.openingIndex = openingIndex;
+  setOpeningMessageCandidate(char, sess, msg, openingIndex, greet);
   if (mutation) mutation.splice(sess.msgs, sess.msgs.length, 0, [msg]);
   else sess.msgs.push(msg);
-  if (typeof markMessageMacroEffects === 'function') markMessageMacroEffects(char, msg);
+  markMessageMacroEffects(char, msg);
   return msg;
 }
 // Read-only preview of the candidate set an opening message would receive. Entries that must run a
@@ -1544,8 +1433,8 @@ function promptClean(text) {
 }
 
 function displayName(role) {
-  const ch = getChar && getChar();
-  const p = getActivePersona && getActivePersona();
+  const ch = getChar();
+  const p = getActivePersona();
   if (role === 'char') return ch ? canonicalCharacterName(ch) : '角色';
   return p?.name || '用户';
 }
@@ -1558,6 +1447,21 @@ function cleanGreetingOverviewResult(text) {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+// Fields a completion part or response may carry its reasoning in, in the order they are read.
+var COMPLETION_REASONING_FIELDS = ['reasoning_content', 'reasoning', 'thinking', 'analysis', 'thought'];
+var COMPLETION_REASONING_TYPE = /(?:reasoning|analysis|thinking|thought)/i;
+// 有些 OpenAI 兼容接口不填写 type，而是把思考放在 reasoning/thinking
+// 字段里，同时重复提供一个 text 字段。关闭思考时不能把这份 text 当成正文。
+function completionReasoningOnlyPart(value) {
+  return (
+    COMPLETION_REASONING_TYPE.test(String(value.type || '').toLowerCase()) ||
+    (value.content == null &&
+      value.output_text == null &&
+      COMPLETION_REASONING_FIELDS.some(function (field) {
+        return value[field] != null;
+      }))
+  );
+}
 function completionContentPart(value, includeReasoning) {
   if (value == null) return '';
   if (typeof value === 'string') return value;
@@ -1568,17 +1472,7 @@ function completionContentPart(value, includeReasoning) {
       })
       .join('');
   if (typeof value !== 'object') return '';
-  var type = String(value.type || '').toLowerCase();
-  if (!includeReasoning && /(?:reasoning|analysis|thinking|thought)/.test(type)) return '';
-  // 有些 OpenAI 兼容接口不填写 type，而是把思考放在 reasoning/thinking
-  // 字段里，同时重复提供一个 text 字段。关闭思考时不能把这份 text 当成正文。
-  var hasReasoningField =
-    value.reasoning_content != null ||
-    value.reasoning != null ||
-    value.thinking != null ||
-    value.analysis != null ||
-    value.thought != null;
-  if (!includeReasoning && hasReasoningField && value.content == null && value.output_text == null) return '';
+  if (!includeReasoning && completionReasoningOnlyPart(value)) return '';
   if (typeof value.text === 'string') return value.text;
   if (typeof value.content === 'string' || Array.isArray(value.content))
     return completionContentPart(value.content, includeReasoning);
@@ -1587,139 +1481,93 @@ function completionContentPart(value, includeReasoning) {
   if (Array.isArray(value.parts)) return completionContentPart(value.parts, includeReasoning);
   if (value.message && typeof value.message === 'object') return completionContentPart(value.message, includeReasoning);
   if (Array.isArray(value.summary)) return completionContentPart(value.summary, includeReasoning);
-  if (includeReasoning) {
-    return (
-      completionContentPart(value.reasoning_content, true) ||
-      completionContentPart(value.reasoning, true) ||
-      completionContentPart(value.thinking, true) ||
-      completionContentPart(value.analysis, true) ||
-      completionContentPart(value.thought, true)
-    );
+  if (!includeReasoning) return '';
+  for (var field of COMPLETION_REASONING_FIELDS) {
+    var reasoning = completionContentPart(value[field], true);
+    if (reasoning) return reasoning;
   }
   return '';
 }
+// The distinct non-empty texts of `values`, in order.
+function distinctCompletionTexts(values, includeReasoning) {
+  var texts = [];
+  values.forEach(function (value) {
+    var text = completionContentPart(value, includeReasoning);
+    if (text && texts.indexOf(text) < 0) texts.push(text);
+  });
+  return texts;
+}
+// The members of a part list whose type marks them as reasoning (or, with reasoning false, as answer).
+function completionTypedParts(list, reasoning) {
+  return Array.isArray(list)
+    ? list.filter(function (part) {
+        return !!part && COMPLETION_REASONING_TYPE.test(String(part.type || '')) === reasoning;
+      })
+    : [];
+}
+// Responses API style output fields, read when a response has no choices.
+function completionResponseFields(json) {
+  var data = (json && json.data) || {};
+  json = json || {};
+  return [json.output_text, json.output, json.content, json.message, data.output_text, data.output];
+}
+// Reasoning fields beside the answer: only the message carries `thought`.
+function completionReasoningFieldValues(json) {
+  var choice = json && json.choices && json.choices[0],
+    message = (choice && choice.message) || {};
+  return [message, choice, json].flatMap(function (owner, level) {
+    return COMPLETION_REASONING_FIELDS.slice(0, level ? 4 : 5).map(function (field) {
+      return owner && owner[field];
+    });
+  });
+}
 function getChatCompletionContent(json) {
-  const choice = json && json.choices && json.choices[0];
-  if (choice) {
+  var choice = json && json.choices && json.choices[0],
     // 只取最终输出；reasoning_content、analysis 和 thinking 不属于翻译或结构化正文。
-    var message = choice.message || {};
-    var content = completionContentPart(message.content, false);
-    if (content) return content;
-    content =
-      completionContentPart(choice.text, false) || completionContentPart(choice.delta && choice.delta.content, false);
-    if (content) return content;
-  }
+    answers = choice ? [(choice.message || {}).content, choice.text, choice.delta && choice.delta.content] : [];
   // 部分兼容接口使用 Responses API 风格的 output_text，不提供 choices。
-  return (
-    completionContentPart(json && json.output_text, false) ||
-    completionContentPart(json && json.output, false) ||
-    completionContentPart(json && json.content, false) ||
-    completionContentPart(json && json.message, false) ||
-    completionContentPart(json && json.data && json.data.output_text, false) ||
-    completionContentPart(json && json.data && json.data.output, false) ||
-    ''
-  );
+  return distinctCompletionTexts(answers.concat(completionResponseFields(json)), false)[0] || '';
 }
 function getCompletionReasoningContent(json) {
-  const choice = json && json.choices && json.choices[0],
+  var choice = json && json.choices && json.choices[0],
     message = (choice && choice.message) || {},
-    parts = [];
-  function add(value) {
-    var text = completionContentPart(value, true);
-    if (text && parts.indexOf(text) < 0) parts.push(text);
-  }
-  add(message.reasoning_content);
-  add(message.reasoning);
-  add(message.thinking);
-  add(message.analysis);
-  add(message.thought);
-  add(choice && choice.reasoning_content);
-  add(choice && choice.reasoning);
-  add(choice && choice.thinking);
-  add(choice && choice.analysis);
-  add(json && json.reasoning_content);
-  add(json && json.reasoning);
-  add(json && json.thinking);
-  add(json && json.analysis);
-  // 某些接口把思考块作为 content 数组的一部分，而不是单独字段。
-  add(
-    message.content && Array.isArray(message.content)
-      ? message.content.filter(function (part) {
-          return part && /(?:reasoning|analysis|thinking|thought)/i.test(String(part.type || ''));
-        })
-      : null
-  );
-  add(
-    json && Array.isArray(json.output)
-      ? json.output.filter(function (part) {
-          return part && /(?:reasoning|analysis|thinking|thought)/i.test(String(part.type || ''));
-        })
-      : null
-  );
+    // 某些接口把思考块作为 content 数组的一部分，而不是单独字段。
+    parts = distinctCompletionTexts(
+      completionReasoningFieldValues(json).concat([
+        completionTypedParts(message.content, true),
+        completionTypedParts(json && json.output, true),
+      ]),
+      true
+    );
   // 保留旧接口的兼容回退：当服务商把唯一输出放在 content 中时，结构化解析仍可尝试读取它。
-  if (!parts.length) add(message.content);
+  if (!parts.length) parts = distinctCompletionTexts([message.content], true);
   return parts.join('\n');
 }
 function getCompletionVisibleCandidateTexts(json) {
-  var candidates = [];
-  function add(value) {
-    var text = completionContentPart(value, false);
-    if (text && candidates.indexOf(text) < 0) candidates.push(text);
-  }
   var choice = json && json.choices && json.choices[0],
     message = (choice && choice.message) || {};
-  add(getChatCompletionContent(json));
-  add(message.content);
-  add(choice && choice.text);
-  add(choice && choice.delta && choice.delta.content);
-  if (Array.isArray(message.content))
-    message.content.forEach(function (part) {
-      if (!part || /(?:reasoning|analysis|thinking|thought)/i.test(String(part.type || ''))) return;
-      add(part);
-    });
-  add(json && json.output_text);
-  add(json && json.output);
-  add(json && json.content);
-  add(json && json.message);
-  add(json && json.data && json.data.output_text);
-  add(json && json.data && json.data.output);
-  if (Array.isArray(json && json.output))
-    json.output.forEach(function (part) {
-      if (!part || /(?:reasoning|analysis|thinking|thought)/i.test(String(part.type || ''))) return;
-      add(part);
-    });
-  return candidates;
+  return distinctCompletionTexts(
+    [
+      getChatCompletionContent(json),
+      message.content,
+      choice && choice.text,
+      choice && choice.delta && choice.delta.content,
+    ]
+      .concat(completionTypedParts(message.content, false), completionResponseFields(json))
+      .concat(completionTypedParts(json && json.output, false)),
+    false
+  );
 }
 function getCompletionAuxiliaryCandidateTexts(json) {
-  var candidates = [];
-  function add(value) {
-    var text = completionContentPart(value, true);
-    if (text && candidates.indexOf(text) < 0) candidates.push(text);
-  }
   var choice = json && json.choices && json.choices[0],
     message = (choice && choice.message) || {};
-  add(message.reasoning_content);
-  add(message.reasoning);
-  add(message.thinking);
-  add(message.analysis);
-  add(message.thought);
-  add(choice && choice.reasoning_content);
-  add(choice && choice.reasoning);
-  add(choice && choice.thinking);
-  add(choice && choice.analysis);
-  add(json && json.reasoning_content);
-  add(json && json.reasoning);
-  add(json && json.thinking);
-  add(json && json.analysis);
-  if (Array.isArray(message.content))
-    message.content.forEach(function (part) {
-      if (part && /(?:reasoning|analysis|thinking|thought)/i.test(String(part.type || ''))) add(part);
-    });
-  if (Array.isArray(json && json.output))
-    json.output.forEach(function (part) {
-      if (part && /(?:reasoning|analysis|thinking|thought)/i.test(String(part.type || ''))) add(part);
-    });
-  return candidates;
+  return distinctCompletionTexts(
+    completionReasoningFieldValues(json).concat(
+      completionTypedParts(message.content, true),
+      completionTypedParts(json && json.output, true)
+    ),
+    true
+  );
 }
 function stripAuxiliaryReasoningBlocks(text) {
   var value = String(text || '');
@@ -1751,20 +1599,19 @@ function stripAuxiliaryReasoningBlocks(text) {
 }
 function cleanAuxiliaryResponseText(text) {
   var value = stripAuxiliaryReasoningBlocks(sanitizeText(text || ''));
-  value = value.replace(/^\s*(?:最终答案|最终结果|最终回复|最终输出|中文译文|翻译结果|译文|final\s*(?:answer|response)|translation)\s*[:：]\s*/i, '');
+  value = value.replace(
+    /^\s*(?:最终答案|最终结果|最终回复|最终输出|中文译文|翻译结果|译文|final\s*(?:answer|response)|translation)\s*[:：]\s*/i,
+    ''
+  );
   return value.replace(/^\s*<\/?(?:assistant|response|output|final)\s*>\s*/gi, '').trim();
 }
 function importLocalizationStructuredPayload(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  var copy = Object.assign({}, value),
-    found = false;
+  if (!isObjectRecord(value)) return null;
   function normalizeRow(row, id, field) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) {
-      if (field === 'entries') return { id: id, localized_name: row };
-      return { id: id, zh: row, aliases: [] };
-    }
+    if (!isObjectRecord(row))
+      return field === 'entries' ? { id: id, localized_name: row } : { id: id, zh: row, aliases: [] };
     var next = Object.assign({}, row);
-    if (next.id == null) next.id = next.term_id != null ? next.term_id : next.key != null ? next.key : id;
+    if (next.id == null) next.id = next.term_id ?? next.key ?? id;
     if (field === 'terms' || field === 'labels') {
       next.zh =
         next.zh || next.translation || next.translated_text || next.localized_name || next.value || next.text || '';
@@ -1784,61 +1631,46 @@ function importLocalizationStructuredPayload(value) {
       });
     return null;
   }
-  ['labels', 'entries'].forEach(function (field) {
-    var normalized = rows(value[field], field);
-    if (normalized) {
-      copy[field] = normalized;
-      found = true;
-    }
+  var copy = Object.assign({}, value),
+    found = {
+      labels: rows(value.labels, 'labels'),
+      entries: rows(value.entries, 'entries'),
+      terms: rows(value.terms, 'terms') || rows(value.translations, 'terms'),
+    };
+  Object.keys(found).forEach(function (field) {
+    if (found[field]) copy[field] = found[field];
   });
-  var terms = rows(value.terms, 'terms');
-  if (!terms) terms = rows(value.translations, 'terms');
-  if (terms) {
-    copy.terms = terms;
-    found = true;
-  }
-  return found ? copy : null;
+  return found.labels || found.entries || found.terms ? copy : null;
 }
 function directStructuredPayloadForRoute(value, route) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if (!isObjectRecord(value)) return false;
   if (route === 'memorySummary') return Array.isArray(value.facts) && Array.isArray(value.scenes);
   if (route === 'importLocalization') return !!importLocalizationStructuredPayload(value);
   return true;
 }
 function structuredPayloadSchemaValid(value, schema) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (typeof schema === 'function') return schema(value) === true;
-  if (schema === 'historySummary') return typeof value.summary === 'string' && !!value.summary.trim();
-  if (schema === 'memoryStage') {
-    if (
-      typeof value.stage_summary !== 'string' ||
-      !value.stage_summary.trim() ||
-      !Array.isArray(value.long_term_entries)
-    )
-      return false;
-    return value.long_term_entries.every(function (row) {
-      return (
-        !!row &&
-        typeof row === 'object' &&
-        !Array.isArray(row) &&
-        typeof (row.type || row.category) === 'string' &&
-        !!String(row.type || row.category).trim() &&
-        typeof (row.content || row.text) === 'string' &&
-        !!String(row.content || row.text).trim()
-      );
-    });
+  function filled(text) {
+    return typeof text === 'string' && !!text.trim();
   }
-  if (schema === 'branchReturn')
+  if (!isObjectRecord(value)) return false;
+  if (typeof schema === 'function') return schema(value) === true;
+  if (schema === 'historySummary') return filled(value.summary);
+  if (schema === 'memoryStage')
     return (
-      typeof (value.branch_summary || value.stage_summary || value.returnBrief || value.return_brief) === 'string' &&
-      !!String(value.branch_summary || value.stage_summary || value.returnBrief || value.return_brief).trim()
+      filled(value.stage_summary) &&
+      Array.isArray(value.long_term_entries) &&
+      value.long_term_entries.every(function (row) {
+        return isObjectRecord(row) && filled(row.type || row.category) && filled(row.content || row.text);
+      })
     );
+  if (schema === 'branchReturn')
+    return filled(value.branch_summary || value.stage_summary || value.returnBrief || value.return_brief);
   if (schema === 'importLocalization') return !!importLocalizationStructuredPayload(value);
   return directStructuredPayloadForRoute(value, schema || '');
 }
 function coerceStructuredPayloadForRoute(value, route, depth) {
   depth = Number(depth) || 0;
-  if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 2) return null;
+  if (!isObjectRecord(value) || depth > 2) return null;
   if (route === 'importLocalization') {
     var localized = importLocalizationStructuredPayload(value);
     if (localized) return localized;
@@ -1846,10 +1678,8 @@ function coerceStructuredPayloadForRoute(value, route, depth) {
   if (directStructuredPayloadForRoute(value, route)) return value;
   // 兼容第三方接口常见的 result/data/output/response 包装。
   for (var key of ['result', 'data', 'output', 'response', 'json', 'parsed']) {
-    if (value[key] && typeof value[key] === 'object' && !Array.isArray(value[key])) {
-      var nested = coerceStructuredPayloadForRoute(value[key], route, depth + 1);
-      if (nested) return nested;
-    }
+    var nested = coerceStructuredPayloadForRoute(value[key], route, depth + 1);
+    if (nested) return nested;
   }
   // 兼容旧版总结提示词仍返回 events 的情况，不让一次供应商切换导致总结直接失败。
   if (route === 'memorySummary' && Array.isArray(value.facts) && Array.isArray(value.events)) {
@@ -1860,8 +1690,8 @@ function coerceStructuredPayloadForRoute(value, route, depth) {
         op: item.op || 'create',
         id: item.id || 'legacy_scene_' + index,
         title: item.title || item.name || '连续场景',
-        source_start: item.source_start != null ? item.source_start : item.startSeq != null ? item.startSeq : 0,
-        source_end: item.source_end != null ? item.source_end : item.endSeq != null ? item.endSeq : 0,
+        source_start: item.source_start ?? item.startSeq ?? 0,
+        source_end: item.source_end ?? item.endSeq ?? 0,
         summary: item.summary || item.content || item.event || '',
         outcome: item.outcome || '',
         open_threads: item.open_threads || item.openThreads || [],
@@ -1888,8 +1718,10 @@ function stripGeneratedBoundaryArtifacts(text) {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
-function generatedArtifactControlTags() {
-  return [
+// Patterns for the control tags a provider may leak into visible text, raw or HTML-encoded once or twice.
+function generatedArtifactTagPatterns() {
+  if (generatedArtifactTagPatterns.cache) return generatedArtifactTagPatterns.cache;
+  generatedArtifactTagPatterns.cache = [
     'thinking_mode',
     'think',
     'analysis',
@@ -1900,40 +1732,24 @@ function generatedArtifactControlTags() {
     'provider_meta',
     'provider_metadata',
     'generation_meta',
-  ];
-}
-function generatedArtifactTagPatterns() {
-  if (generatedArtifactTagPatterns.cache) return generatedArtifactTagPatterns.cache;
-  generatedArtifactTagPatterns.cache = generatedArtifactControlTags().map(function (tag) {
-    var escaped = escapeRegexText(tag),
-      encodedStart = '&(?:amp;)?lt;',
-      encodedEnd = '&(?:amp;)?gt;';
+  ].map(function (tag) {
+    var name = escapeRegexText(tag),
+      lt = '&(?:amp;)?lt;',
+      gt = '&(?:amp;)?gt;',
+      open = '<\\s*' + name + '\\b[^>]*>',
+      close = '<\\s*\\/\\s*' + name + '\\s*>',
+      entityOpen = lt + '\\s*' + name + '\\b[^&]*?' + gt,
+      entityClose = lt + '\\s*\\/\\s*' + name + '\\s*' + gt;
     return {
-      open: new RegExp('<\\s*' + escaped + '\\b[^>]*>', 'i'),
-      close: new RegExp('<\\s*\\/\\s*' + escaped + '\\s*>', 'i'),
-      entityOpen: new RegExp(encodedStart + '\\s*' + escaped + '\\b[^&]*?' + encodedEnd, 'i'),
-      entityClose: new RegExp(encodedStart + '\\s*\\/\\s*' + escaped + '\\s*' + encodedEnd, 'i'),
-      paired: new RegExp('<\\s*' + escaped + '\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*' + escaped + '\\s*>', 'gi'),
-      encoded: new RegExp(
-        encodedStart +
-          '\\s*' +
-          escaped +
-          '\\b[^&]*?' +
-          encodedEnd +
-          '[\\s\\S]*?' +
-          encodedStart +
-          '\\s*\\/\\s*' +
-          escaped +
-          '\\s*' +
-          encodedEnd,
-        'gi'
-      ),
-      openTail: new RegExp('<\\s*' + escaped + '\\b[^>]*>[\\s\\S]*$', 'i'),
-      entityOpenTail: new RegExp(encodedStart + '\\s*' + escaped + '\\b[^&]*?' + encodedEnd + '[\\s\\S]*$', 'i'),
-      orphan: new RegExp(
-        '(?:<|' + encodedStart + ')\\s*\\/?\\s*' + escaped + '\\b[^>]*?(?:>|' + encodedEnd + ')',
-        'gi'
-      ),
+      open: new RegExp(open, 'i'),
+      close: new RegExp(close, 'i'),
+      entityOpen: new RegExp(entityOpen, 'i'),
+      entityClose: new RegExp(entityClose, 'i'),
+      paired: new RegExp(open + '[\\s\\S]*?' + close, 'gi'),
+      encoded: new RegExp(entityOpen + '[\\s\\S]*?' + entityClose, 'gi'),
+      openTail: new RegExp(open + '[\\s\\S]*$', 'i'),
+      entityOpenTail: new RegExp(entityOpen + '[\\s\\S]*$', 'i'),
+      orphan: new RegExp('(?:<|' + lt + ')\\s*\\/?\\s*' + name + '\\b[^>]*?(?:>|' + gt + ')', 'gi'),
     };
   });
   return generatedArtifactTagPatterns.cache;
@@ -1970,11 +1786,7 @@ function sanitizeGeneratedVisibleContent(text, context) {
         /^\s*(?:\[\s*)?(?:内部可见范围索引\s*\/\s*不得输出|内部(?:可见范围|索引|边界)[^\r\n]*|知识边界(?:索引)?[^\r\n]*|(?:[-*]\s*)?(?:seq|index)\s*=\s*\d+[^\r\n]*(?:未列出者按未知处理|内部|可见范围)[^\r\n]*)\]?\s*$/gim,
       protocolLine =
         /^\s*(?:未列出者按未知处理。?|\[?(?:生成协议|内部轮次|调试|provider[_ ]?(?:debug|meta)|visibility[_ ]?scope)[^\r\n]*\]?)\s*$/gim;
-    clean = replaceTracked(clean, boundary);
-    clean = replaceTracked(clean, partialBoundary);
-    clean = replaceTracked(clean, indexLine);
-    clean = replaceTracked(clean, protocolLine);
-    return clean;
+    return [boundary, partialBoundary, indexLine, protocolLine].reduce(replaceTracked, clean);
   }
   var result = parts
     .map(function (part, index) {
@@ -1986,9 +1798,7 @@ function sanitizeGeneratedVisibleContent(text, context) {
     /^\s*enabled(?=\s*(?:\r?\n|$|[：:\-]))/i.test(result)
   )
     result = result.replace(/^\s*enabled\s*(?:\r?\n)?/i, '');
-  return stripGeneratedBoundaryArtifacts(result)
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return stripGeneratedBoundaryArtifacts(result);
 }
 // 生成元数据只持久化状态标记，读回时按同一规则清洗；空结果返回 null。
 function sanitizeLoadedGenerationMeta(meta) {
@@ -2016,31 +1826,27 @@ function sanitizeLoadedGenerationMeta(meta) {
 function sanitizeLoadedAssistantMessages(sess) {
   if (!sess || !Array.isArray(sess.msgs)) return false;
   var changed = false;
-  (sess.msgs || []).forEach(function (msg) {
+  // A field whose sanitized value is null is dropped; one that sanitizes differently is replaced.
+  function settle(msg, field, next) {
+    if (!next) delete msg[field];
+    else if (JSON.stringify(next) !== JSON.stringify(msg[field])) msg[field] = next;
+    else return;
+    changed = true;
+  }
+  sess.msgs.forEach(function (msg) {
     if (!msg || msg.role !== 'assistant') return;
-    if (msg.generationMeta && typeof msg.generationMeta === 'object') {
-      var next = sanitizeLoadedGenerationMeta(msg.generationMeta);
-      if (!next) {
-        delete msg.generationMeta;
-        changed = true;
-      } else if (JSON.stringify(next) !== JSON.stringify(msg.generationMeta)) {
-        msg.generationMeta = next;
-        changed = true;
-      }
-    }
+    if (msg.generationMeta && typeof msg.generationMeta === 'object')
+      settle(msg, 'generationMeta', sanitizeLoadedGenerationMeta(msg.generationMeta));
     // 候选级元数据（见 messageSwipeStashGenerationMeta）逐格按同一规则清洗，超出候选数的格子去掉。
     if (Object.prototype.hasOwnProperty.call(msg, 'swipeGenerationMeta')) {
-      var count = Array.isArray(msg.swipes) ? msg.swipes.length : 0,
-        slots = Array.isArray(msg.swipeGenerationMeta)
+      var count = Array.isArray(msg.swipes) ? msg.swipes.length : 0;
+      settle(
+        msg,
+        'swipeGenerationMeta',
+        Array.isArray(msg.swipeGenerationMeta)
           ? Array.from(msg.swipeGenerationMeta.slice(0, count), sanitizeLoadedGenerationMeta)
-          : null;
-      if (!slots) {
-        delete msg.swipeGenerationMeta;
-        changed = true;
-      } else if (JSON.stringify(slots) !== JSON.stringify(msg.swipeGenerationMeta)) {
-        msg.swipeGenerationMeta = slots;
-        changed = true;
-      }
+          : null
+      );
     }
   });
   return changed;
@@ -2048,7 +1854,7 @@ function sanitizeLoadedAssistantMessages(sess) {
 // Markdown 折叠的思考块必须和 splitAssistantResponseText 认的是同一对标记，
 // 否则换成自定义模板后，正文里会留下一段既没被拆走、也没被折叠的思考内容。
 function reasoningDisplayMarkers() {
-  var template = typeof stscriptActiveReasoningTemplate === 'function' ? stscriptActiveReasoningTemplate() : null,
+  var template = stscriptActiveReasoningTemplate(),
     prefix = String((template && template.prefix) || ''),
     suffix = String((template && template.suffix) || '');
   return prefix && suffix ? { prefix: prefix, suffix: suffix } : { prefix: '<think>', suffix: '</think>' };
@@ -2058,19 +1864,7 @@ function reasoningDisplayPattern() {
   return new RegExp(escapeRegexText(markers.prefix) + '([\\s\\S]*?)' + escapeRegexText(markers.suffix), 'gi');
 }
 function splitAssistantResponseText(text) {
-  var configured =
-      typeof stscriptParseReasoningText === 'function' ? stscriptParseReasoningText(String(text || ''), false) : null,
-    pure = window.YeyuPure,
-    parts =
-      configured ||
-      (pure && typeof pure.splitReasoningContent === 'function'
-        ? pure.splitReasoningContent(text)
-        : {
-            content: String(text || '')
-              .replace(/<think>[\s\S]*?<\/think>/gi, '')
-              .trim(),
-            reasoning: '',
-          });
+  var parts = stscriptParseReasoningText(String(text || ''), false) || window.YeyuPure.splitReasoningContent(text);
   return { content: String(parts.content || '').trim(), reasoning: String(parts.reasoning || '').trim() };
 }
 function normalizeReasoningText(text) {
@@ -2088,9 +1882,7 @@ function joinReasoningText(first, second) {
 }
 // 思考是当前候选自己的：消息级思考不属于当前候选的旧数据（见 messageLegacySwipeOwner）只显示正文里的思考标签。
 function messageOwnReasoningFields(message) {
-  return message && (typeof messageOwnsSwipeField !== 'function' || messageOwnsSwipeField(message, 'swipeReasoning'))
-    ? message
-    : null;
+  return message && messageOwnsSwipeField(message, 'swipeReasoning') ? message : null;
 }
 function assistantMessageParts(message) {
   var split = splitAssistantResponseText((message && message.content) || ''),
@@ -2134,9 +1926,12 @@ function reasoningBlockHeadHtml(live, message) {
 // The collapsed card previews one line: the newest while the model is still thinking, the opening
 // line once it is done. CSS clips it to one line; the cap only keeps the summary small.
 function reasoningPreviewLine(reasoning, latest) {
-  var lines = reasoning.split(/\r\n?|\n/).map(function (line) {
-      return line.trim();
-    }).filter(Boolean),
+  var lines = reasoning
+      .split(/\r\n?|\n/)
+      .map(function (line) {
+        return line.trim();
+      })
+      .filter(Boolean),
     line = (latest ? lines[lines.length - 1] : lines[0]) || '';
   return line.length > 160 ? line.slice(0, 160) : line;
 }
@@ -2176,7 +1971,7 @@ function createLiveReasoningTimer(timerSelector, alive) {
     ticker = 0,
     open = false;
   function stop() {
-    if (ticker && typeof clearInterval === 'function') clearInterval(ticker);
+    if (ticker) clearInterval(ticker);
     ticker = 0;
   }
   function state() {
@@ -2186,7 +1981,7 @@ function createLiveReasoningTimer(timerSelector, alive) {
   return {
     start: function () {
       if (!startedAt) startedAt = performance.now();
-      if (ticker || frozenMs || typeof setInterval !== 'function') return;
+      if (ticker || frozenMs) return;
       ticker = setInterval(function () {
         if (frozenMs || (alive && !alive())) {
           stop();
@@ -2244,8 +2039,7 @@ function cleanDisplayText(text, role, options) {
   let t = sanitizeText(text || '');
   if (role === 'assistant') {
     t = sanitizeGeneratedVisibleContent(splitAssistantResponseText(t).content, { fromProvider: true });
-    if (typeof stripMvuProtocolForDisplay === 'function')
-      t = stripMvuProtocolForDisplay(t, options.char || (typeof getChar === 'function' ? getChar() : null));
+    t = stripMvuProtocolForDisplay(t, options.char || getChar());
   }
   t = stripHiddenDisplayNotes(t);
   // HTML and media stay in the display copy until md() sanitizes and namespaces them.
@@ -2282,12 +2076,7 @@ function messageTimeHtml(ts) {
         '</span></span>'
     : '<span class="msg-time"></span>';
 }
-var estTokens =
-  typeof window !== 'undefined' && window.YeyuPure
-    ? window.YeyuPure.estTokens
-    : typeof globalThis !== 'undefined' && globalThis.YeyuPure
-      ? globalThis.YeyuPure.estTokens
-      : undefined;
+var estTokens = window.YeyuPure.estTokens;
 function trimToTokenBudget(text, maxTokens) {
   text = text || '';
   maxTokens = parseInt(maxTokens) || 0;
@@ -2314,54 +2103,41 @@ function estimateReplyTokens() {
 }
 function providerCacheHitTokens(usage) {
   if (!usage || typeof usage !== 'object') return null;
-  var nested = [usage.prompt_tokens_details, usage.input_tokens_details],
-    fields = [
-      usage.prompt_cache_hit_tokens,
-      usage.cache_read_input_tokens,
-      usage.cached_content_token_count,
-      usage.cachedContentTokenCount,
-    ];
-  nested.forEach(function (details) {
+  var fields = [
+    usage.prompt_cache_hit_tokens,
+    usage.cache_read_input_tokens,
+    usage.cached_content_token_count,
+    usage.cachedContentTokenCount,
+  ];
+  [usage.prompt_tokens_details, usage.input_tokens_details].forEach(function (details) {
     if (details && typeof details === 'object') fields.push(details.cached_tokens);
   });
-  for (var i = 0; i < fields.length; i++) {
-    if (
-      fields[i] !== undefined &&
-      fields[i] !== null &&
-      fields[i] !== '' &&
-      Number.isFinite(Number(fields[i])) &&
-      Number(fields[i]) >= 0
-    )
-      return Number(fields[i]);
-  }
-  return null;
+  var found = fields.find(function (value) {
+    return value != null && value !== '' && Number.isFinite(Number(value)) && Number(value) >= 0;
+  });
+  return found === undefined ? null : Number(found);
 }
+// Adds one request's usage to a running total. A usage that already went through this merge carries
+// prompt/completion/totalTokens; a provider usage carries prompt_tokens/completion_tokens/total_tokens.
 function mergeUsageTotals(total, usage) {
   total = total || { prompt: 0, maxPrompt: 0, completion: 0, totalTokens: 0, requestCount: 0 };
   if (!usage) return total;
   var cacheHit =
-    usage.providerCacheHitTokens != null ? Number(usage.providerCacheHitTokens) : providerCacheHitTokens(usage);
+      usage.providerCacheHitTokens != null ? Number(usage.providerCacheHitTokens) : providerCacheHitTokens(usage),
+    merged = usage.prompt_tokens == null && usage.prompt != null,
+    prompt = Number(merged ? usage.prompt : usage.prompt_tokens) || 0;
   total.requestCount = (Number(total.requestCount) || 0) + Math.max(1, Number(usage.requestCount) || 1);
   if (Number.isFinite(cacheHit) && cacheHit >= 0)
     total.providerCacheHitTokens = (Number(total.providerCacheHitTokens) || 0) + cacheHit;
-  if (usage.prompt_tokens == null && usage.prompt != null) {
-    var mergedPrompt = Number(usage.prompt) || 0;
-    total.prompt += mergedPrompt;
-    total.maxPrompt = Math.max(Number(total.maxPrompt) || 0, Number(usage.maxPrompt) || mergedPrompt);
-    total.completion += Number(usage.completion) || 0;
-    total.totalTokens += Number(usage.totalTokens) || 0;
-    return total;
-  }
-  var prompt = Number(usage.prompt_tokens) || 0;
   total.prompt += prompt;
-  total.maxPrompt = Math.max(Number(total.maxPrompt) || 0, prompt);
-  total.completion += Number(usage.completion_tokens) || 0;
-  total.totalTokens += Number(usage.total_tokens) || 0;
+  total.maxPrompt = Math.max(Number(total.maxPrompt) || 0, merged ? Number(usage.maxPrompt) || prompt : prompt);
+  total.completion += Number(merged ? usage.completion : usage.completion_tokens) || 0;
+  total.totalTokens += Number(merged ? usage.totalTokens : usage.total_tokens) || 0;
   return total;
 }
 function publishUsage(usage, target) {
   var sessionId = (target && target.sessionId) || '';
-  if (typeof _providerCacheUsageBySession !== 'undefined' && sessionId) {
+  if (sessionId) {
     delete _providerCacheUsageBySession[sessionId];
     var cacheHit = usage && Number(usage.providerCacheHitTokens);
     if (usage && usage.providerCacheHitTokens != null && Number.isFinite(cacheHit) && cacheHit >= 0)
@@ -2403,14 +2179,9 @@ function semanticSegmentBody(raw, type) {
   if (type === 'plain') body = body.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   return body.replace(/\r\n?|\n/g, '<br>');
 }
-function semanticMarkupHtml(text, role, closeOpenMarkers) {
-  var p = pureApi(),
-    linked = p && p.markdownLinks
-      ? p.markdownLinks(text, closeOpenMarkers === true)
-      : { text: String(text || ''), links: [] },
-    segments = p && p.semanticSegments
-      ? p.semanticSegments(linked.text, closeOpenMarkers === true)
-      : [{ type: 'plain', text: String(text || '') }],
+function markdownInlineHtml(text, role, closeOpenMarkers) {
+  var linked = window.YeyuPure.markdownLinks(text, closeOpenMarkers === true),
+    segments = window.YeyuPure.semanticSegments(linked.text, closeOpenMarkers === true),
     output = '',
     isAssistant = role === 'assistant';
   segments.forEach(function (seg) {
@@ -2436,9 +2207,6 @@ function semanticMarkupHtml(text, role, closeOpenMarkers) {
 }
 // Block Markdown around the semantic scanner (YeyuPure.markdownBlocks). Only fixed tags with escaped text
 // and http(s) links are generated here; card HTML never reaches this path, it stays in the sanitised fragment.
-function markdownInlineHtml(text, role, closeOpenMarkers) {
-  return semanticMarkupHtml(text, role, closeOpenMarkers);
-}
 function markdownBlocksHtml(blocks, role, closeOpenMarkers) {
   // `open` reaches only the last text of the block, where a streaming prefix is still being written.
   function listHtml(list, open) {
@@ -2526,17 +2294,13 @@ function markdownBlocksHtml(blocks, role, closeOpenMarkers) {
 }
 // edges.leadInline / trailInline: the text shares its first or last source line with an inline element.
 function semanticBlocksHtml(text, role, closeOpenMarkers, edges) {
-  var p = pureApi(),
-    source = String(text || ''),
-    blocks =
-      p && p.markdownBlocks
-        ? p.markdownBlocks(source, {
-            includeOpen: closeOpenMarkers === true,
-            leadInline: !!(edges && edges.leadInline),
-            trailInline: !!(edges && edges.trailInline),
-          })
-        : null;
-  if (!blocks || (blocks.length === 1 && blocks[0].type === 'text' && blocks[0].text === source))
+  var source = String(text || ''),
+    blocks = window.YeyuPure.markdownBlocks(source, {
+      includeOpen: closeOpenMarkers === true,
+      leadInline: !!(edges && edges.leadInline),
+      trailInline: !!(edges && edges.trailInline),
+    });
+  if (blocks.length === 1 && blocks[0].type === 'text' && blocks[0].text === source)
     return markdownInlineHtml(source, role, closeOpenMarkers);
   return markdownBlocksHtml(blocks, role, closeOpenMarkers);
 }
@@ -2546,13 +2310,16 @@ var MARKDOWN_LINE_BREAKING_TAGS =
 function markdownSharesLine(node) {
   return !!node && !(node.nodeType === 1 && MARKDOWN_LINE_BREAKING_TAGS.test(node.nodeName));
 }
+// A card image reference as chat shows it: the card's own asset when it has one (a placeholder while it
+// downloads or after it failed), otherwise the safe local or remote address the reference names.
 function cardImageHtml(ref, options) {
-  var assets = options && Array.isArray(options.mediaAssets) ? options.mediaAssets : [],
-    wanted = normalizeRemoteCardUrl(ref && ref.url) || String((ref && ref.url) || '').trim(),
-    asset = findCardMediaAsset(assets, wanted),
-    src = cardAssetDisplaySrc(asset, options && options.mediaOwnerId);
-  if (asset && asset.status === 'pending' && !src) return '<span class="card-inline-image-loading">[图片加载中]</span>';
-  if (asset && asset.status === 'failed' && !src)
+  var url = String(ref.url || ''),
+    wanted = normalizeRemoteCardUrl(url) || url.trim(),
+    asset = findCardMediaAsset(Array.isArray(options.mediaAssets) ? options.mediaAssets : [], wanted),
+    assetSrc = cardAssetDisplaySrc(asset, options.mediaOwnerId),
+    waiting = asset && !assetSrc ? asset.status : '';
+  if (waiting === 'pending') return '<span class="card-inline-image-loading">[图片加载中]</span>';
+  if (waiting === 'failed')
     return (
       '<span class="card-inline-image-missing card-inline-image-retry"><span>' +
       (ref.alt ? '“' + esc(ref.alt) + '”图片加载失败' : '图片加载失败') +
@@ -2560,41 +2327,37 @@ function cardImageHtml(ref, options) {
       jsArg(wanted) +
       ')">重新加载</button></span>'
     );
-  if (!src && safeImage(ref.url, true)) src = safeImage(ref.url, true);
-  if (!src) src = remoteImageUrl(String((ref && ref.url) || '').replace(/\s+/g, ''));
-  if (src) {
-    var dimensions = cardAssetDimensions(asset),
-      layoutBlob = asset && cardAssetLayoutBlob(asset);
-    if (asset && !dimensions && layoutBlob && !_cardAssetDimensionFailures.has(asset)) {
-      prepareCardAssetDimensions(asset).then(function () {
-        if (typeof _activeStreamRepaint === 'function' && _activeStreamRepaint()) return;
-        if (typeof requestCardScriptRerender === 'function') requestCardScriptRerender();
-      });
-      return '';
-    }
-    var size =
-        dimensions && dimensions.width > 0 && dimensions.height > 0
-          ? ' width="' + dimensions.width + '" height="' + dimensions.height + '"'
-          : '',
-      style = 'max-width:100%;height:auto;display:block;margin:.55em auto',
-      remote = remoteImageUrl(src);
-    if (ref.width) style += ';width:' + ref.width;
-    if (ref.radius) style += ';border-radius:' + ref.radius;
-    return (
-      '<img class="card-inline-image yeyu-card-media yeyu-card-image" src="' +
-      escAttr(src) +
-      '" alt="' +
-      escAttr(ref.alt || '图片') +
-      '"' +
-      (remote ? ' data-yeyu-src="' + escAttr(remote) + '"' : '') +
-      ' loading="eager" decoding="async"' +
-      size +
-      ' style="' +
-      style +
-      '">'
-    );
+  var src = assetSrc || safeImage(ref.url, true) || remoteImageUrl(url.replace(/\s+/g, ''));
+  if (!src)
+    return '<span class="card-inline-image-missing">[' + (ref.alt ? '图片：' + esc(ref.alt) : '图片') + ']</span>';
+  var dimensions = cardAssetDimensions(asset);
+  // An image whose size is still unknown waits for it, so the page never jumps when it decodes.
+  if (asset && !dimensions && !_cardAssetDimensionFailures.has(asset) && cardAssetLayoutBlob(asset)) {
+    prepareCardAssetDimensions(asset).then(function () {
+      if (typeof _activeStreamRepaint === 'function' && _activeStreamRepaint()) return;
+      requestCardScriptRerender();
+    });
+    return '';
   }
-  return '<span class="card-inline-image-missing">[' + (ref.alt ? '图片：' + esc(ref.alt) : '图片') + ']</span>';
+  return cardInlineImageTag(ref, src, dimensions);
+}
+// Known dimensions are always positive (cardAssetDimensions only keeps those).
+function cardInlineImageTag(ref, src, dimensions) {
+  var remote = remoteImageUrl(src);
+  return (
+    '<img class="card-inline-image yeyu-card-media yeyu-card-image" src="' +
+    escAttr(src) +
+    '" alt="' +
+    escAttr(ref.alt || '图片') +
+    '"' +
+    (remote ? ' data-yeyu-src="' + escAttr(remote) + '"' : '') +
+    ' loading="eager" decoding="async"' +
+    (dimensions ? ' width="' + dimensions.width + '" height="' + dimensions.height + '"' : '') +
+    ' style="max-width:100%;height:auto;display:block;margin:.55em auto' +
+    (ref.width ? ';width:' + ref.width : '') +
+    (ref.radius ? ';border-radius:' + ref.radius : '') +
+    '">'
+  );
 }
 function richDisplayUrl(value) {
   var url = window.YeyuPure.decodeAttrText(value).replace(/\s+/g, '').trim();
@@ -2602,8 +2365,9 @@ function richDisplayUrl(value) {
 }
 var RichDisplay = (function () {
   var MEDIA_TIMEOUT_MS = 15000,
-    mediaTimers = typeof WeakMap === 'function' ? new WeakMap() : null,
-    mediaWatched = typeof WeakSet === 'function' ? new WeakSet() : null;
+    mediaTimers = new WeakMap(),
+    mediaWatched = new WeakSet(),
+    remoteImageAttempts = new WeakMap();
   function hashText(value) {
     var hash = 2166136261,
       text = String(value || '');
@@ -2708,13 +2472,7 @@ var RichDisplay = (function () {
         continue;
       if (/^animation(?:-name)?$/i.test(property)) value = replaceNames(value, names.keyframes);
       if (/^font(?:-family)?$/i.test(property)) value = replaceNames(value, names.fonts);
-      rows.push(
-        property +
-          ':' +
-          value +
-          (important ? ' !important' : style.getPropertyPriority(property) ? ' !important' : '') +
-          ';'
-      );
+      rows.push(property + ':' + value + (important || style.getPropertyPriority(property) ? ' !important' : '') + ';');
     }
     return rows.join('');
   }
@@ -2824,17 +2582,14 @@ var RichDisplay = (function () {
     }
     return result;
   }
-  function mediaSource(value, kind) {
-    return safeCardMediaSource(value, kind, true);
-  }
-  function missingMedia(kind, label) {
+  function missingMedia(label) {
     var failed = document.createElement('span');
     failed.className = 'yeyu-card-media-missing';
-    failed.textContent = label || (kind === 'audio' ? '音频' : '图片') + '链接不可用';
+    failed.textContent = label;
     return failed;
   }
   function missingImage(alt) {
-    return missingMedia('image', alt ? '“' + alt + '”图片链接不可用' : '图片链接不可用');
+    return missingMedia(alt ? '“' + alt + '”图片链接不可用' : '图片链接不可用');
   }
   function missingMediaStyle() {
     // Scriptless card frames use the same rule as ordinary rich content.
@@ -2844,7 +2599,9 @@ var RichDisplay = (function () {
         rule = Array.from(sheet.cssRules).find(function (item) {
           return item.selectorText === '.yeyu-card-media-missing';
         });
-      } catch (_) {}
+      } catch {
+        // Cross-origin stylesheet: its rules cannot be read.
+      }
       if (rule) return rule.cssText;
     }
     return '';
@@ -2917,18 +2674,17 @@ var RichDisplay = (function () {
     });
     Array.from(fragment.querySelectorAll('a')).forEach(function (link) {
       var href = String(link.getAttribute('href') || '');
-      if (href && href[0] !== '#' && !richDisplayUrl(href)) {
+      if (!href || href[0] === '#') return;
+      if (!richDisplayUrl(href)) {
         link.removeAttribute('href');
         return;
       }
-      if (href && href[0] !== '#') {
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-      }
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
     });
     Array.from(fragment.querySelectorAll('img')).forEach(function (image) {
       image.removeAttribute('srcset');
-      var src = mediaSource(image.getAttribute('src'), 'image');
+      var src = safeCardMediaSource(image.getAttribute('src'), 'image', true);
       if (!src) {
         image.replaceWith(missingImage(image.alt));
         return;
@@ -2942,16 +2698,16 @@ var RichDisplay = (function () {
     });
     Array.from(fragment.querySelectorAll('audio,video')).forEach(function (media) {
       var kind = media.tagName === 'AUDIO' ? 'audio' : 'video',
-        valid = mediaSource(media.getAttribute('src'), kind);
+        valid = safeCardMediaSource(media.getAttribute('src'), kind, true);
       if (valid) media.src = valid;
       else media.removeAttribute('src');
       Array.from(media.querySelectorAll('source')).forEach(function (sourceNode) {
-        var sourceValue = mediaSource(sourceNode.getAttribute('src'), kind);
+        var sourceValue = safeCardMediaSource(sourceNode.getAttribute('src'), kind, true);
         if (sourceValue) sourceNode.src = sourceValue;
         else sourceNode.remove();
       });
       if (!media.getAttribute('src') && !media.querySelector('source')) {
-        media.replaceWith(missingMedia(kind, kind === 'audio' ? '音频链接不可用' : '视频链接不可用'));
+        media.replaceWith(missingMedia(kind === 'audio' ? '音频链接不可用' : '视频链接不可用'));
         return;
       }
       if (kind === 'audio') media.controls = true;
@@ -2984,74 +2740,62 @@ var RichDisplay = (function () {
     return result;
   }
   function clearMedia(media) {
-    if (!mediaTimers) return;
     var timer = mediaTimers.get(media);
     if (timer) clearTimeout(timer);
     mediaTimers.delete(media);
   }
-  var remoteImageAttempts = typeof WeakMap === 'function' ? new WeakMap() : null;
   function richImageSource(media) {
-    var list = [media && media.getAttribute('data-yeyu-src'), media && media.getAttribute('src')],
-      i,
-      raw,
-      remote;
-    for (i = 0; i < list.length; i++) {
-      raw = String(list[i] || '').trim();
-      remote = remoteImageUrl(raw) || remoteImageUrl(raw.replace(/\s+/g, ''));
+    for (var raw of [media.getAttribute('data-yeyu-src'), media.getAttribute('src')]) {
+      var remote = remoteImageUrl(String(raw || '').replace(/\s+/g, ''));
       if (remote) return remote;
     }
     return '';
   }
   function failedImagePlaceholder(src, alt) {
-    var u = remoteImageUrl(src),
-      n,
-      t,
-      b;
-    if (!u) return missingImage(alt);
-    n = document.createElement('span');
-    n.className = 'yeyu-card-media-missing';
-    n.classList.add('card-inline-image-retry');
-    n.setAttribute('data-yeyu-src', u);
-    if (alt) n.setAttribute('data-yeyu-alt', alt);
-    t = document.createElement('span');
-    t.textContent = (alt ? '“' + alt + '”' : '') + '图片加载失败，请检查网络或原链接：' + u;
-    b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'btn sm yeyu-remote-image-retry';
-    b.textContent = '重新加载';
-    n.appendChild(t);
-    n.appendChild(b);
-    return n;
+    var url = remoteImageUrl(src);
+    if (!url) return missingImage(alt);
+    var node = document.createElement('span'),
+      text = document.createElement('span'),
+      button = document.createElement('button');
+    node.className = 'yeyu-card-media-missing card-inline-image-retry';
+    node.setAttribute('data-yeyu-src', url);
+    if (alt) node.setAttribute('data-yeyu-alt', alt);
+    text.textContent = (alt ? '“' + alt + '”' : '') + '图片加载失败，请检查网络或原链接：' + url;
+    button.type = 'button';
+    button.className = 'btn sm yeyu-remote-image-retry';
+    button.textContent = '重新加载';
+    node.appendChild(text);
+    node.appendChild(button);
+    return node;
   }
   function retryRemoteRichImage(node) {
     if (!node || !node.isConnected) return;
     var src = remoteImageUrl(node.getAttribute('data-yeyu-src') || '') || richImageSource(node),
       alt = node.getAttribute('data-yeyu-alt') || '',
-      requestSrc = src,
-      hold,
-      img,
-      tok;
+      requestSrc = src;
     if (!src) {
-      node.replaceWith(failedImagePlaceholder('', alt));
+      node.replaceWith(missingImage(alt));
       return;
     }
     try {
       var retryUrl = new URL(src);
       retryUrl.searchParams.set('_yeyu_retry', Date.now().toString(36));
       requestSrc = retryUrl.href;
-    } catch (_) {}
-    hold = document.createElement('span');
+    } catch {
+      // Not an absolute URL: retry with the original source.
+    }
+    var hold = document.createElement('span'),
+      img = document.createElement('img'),
+      attempt = {};
     hold.className = 'card-inline-image-loading';
     hold.textContent = '[图片加载中]';
     node.replaceWith(hold);
-    img = document.createElement('img');
     img.className = 'card-inline-image yeyu-card-media yeyu-card-image';
     img.alt = alt || '图片';
     img.setAttribute('data-yeyu-src', src);
-    tok = {};
-    if (remoteImageAttempts) remoteImageAttempts.set(hold, tok);
+    remoteImageAttempts.set(hold, attempt);
     function live() {
-      return hold.isConnected && (!remoteImageAttempts || remoteImageAttempts.get(hold) === tok);
+      return hold.isConnected && remoteImageAttempts.get(hold) === attempt;
     }
     function ok() {
       if (live() && img.complete && img.naturalWidth > 0) hold.replaceWith(img);
@@ -3070,22 +2814,19 @@ var RichDisplay = (function () {
   function failMedia(media) {
     if (!media || !media.parentNode) return;
     clearMedia(media);
-    if (media.tagName === 'IMG') {
-      var remote = richImageSource(media);
-      if (remote) {
-        media.replaceWith(failedImagePlaceholder(remote, media.getAttribute('alt') || ''));
-        return;
-      }
+    var remote = media.tagName === 'IMG' ? richImageSource(media) : '';
+    if (remote) {
+      media.replaceWith(failedImagePlaceholder(remote, media.getAttribute('alt') || ''));
+      return;
     }
     var kind = media.tagName === 'AUDIO' ? '音频' : media.tagName === 'VIDEO' ? '视频' : '图片';
-    media.replaceWith(missingMedia(kind.toLowerCase(), kind + '加载失败，请检查网络或原链接'));
+    media.replaceWith(missingMedia(kind + '加载失败，请检查网络或原链接'));
   }
   function bindMedia(media) {
-    if (!media || (mediaWatched && mediaWatched.has(media))) return false;
-    if (mediaWatched) mediaWatched.add(media);
-    var loaded = media.tagName === 'IMG' ? 'load' : 'loadedmetadata';
+    if (!media || mediaWatched.has(media)) return false;
+    mediaWatched.add(media);
     media.addEventListener(
-      loaded,
+      media.tagName === 'IMG' ? 'load' : 'loadedmetadata',
       function () {
         clearMedia(media);
       },
@@ -3101,16 +2842,13 @@ var RichDisplay = (function () {
     return true;
   }
   function watchMedia(root) {
-    var rows = [];
-    if (root && root.nodeType === 1 && root.matches && root.matches('.yeyu-card-media')) rows.push(root);
-    if (root && root.querySelectorAll) rows = rows.concat(Array.from(root.querySelectorAll('.yeyu-card-media')));
+    if (!root || !root.querySelectorAll) return;
+    var rows = Array.from(root.querySelectorAll('.yeyu-card-media'));
+    if (root.nodeType === 1 && root.matches('.yeyu-card-media')) rows.unshift(root);
     rows.forEach(function (media) {
       if (media.tagName === 'IMG' && media.complete) {
-        if (media.naturalWidth > 0) {
-          clearMedia(media);
-          return;
-        }
-        failMedia(media);
+        if (media.naturalWidth > 0) clearMedia(media);
+        else failMedia(media);
         return;
       }
       if ((media.tagName === 'AUDIO' || media.tagName === 'VIDEO') && media.readyState >= 1) {
@@ -3118,14 +2856,13 @@ var RichDisplay = (function () {
         return;
       }
       bindMedia(media);
-      if (media.tagName === 'IMG' || (mediaTimers && mediaTimers.has(media))) return;
-      if (mediaTimers)
-        mediaTimers.set(
-          media,
-          setTimeout(function () {
-            if (media.isConnected) failMedia(media);
-          }, MEDIA_TIMEOUT_MS)
-        );
+      if (media.tagName === 'IMG' || mediaTimers.has(media)) return;
+      mediaTimers.set(
+        media,
+        setTimeout(function () {
+          if (media.isConnected) failMedia(media);
+        }, MEDIA_TIMEOUT_MS)
+      );
     });
   }
   // Rich content keeps its own <style>, so its markup stays self-contained wherever it is shown. In the
@@ -3158,53 +2895,46 @@ var RichDisplay = (function () {
       sharedStyleNodes.delete(text);
     });
   }
-  if (typeof document !== 'undefined') {
-    document.addEventListener(
-      'submit',
-      function (event) {
-        var form = event.target;
-        if (form && form.closest && form.closest('.yeyu-rich-content')) event.preventDefault();
-      },
-      true
-    );
-    document.addEventListener(
-      'error',
-      function (event) {
-        var media = event.target;
-        if (media && media.classList && media.classList.contains('yeyu-card-media')) failMedia(media);
-      },
-      true
-    );
-    document.addEventListener('click', function (e) {
-      var b = e.target && e.target.closest && e.target.closest('button.yeyu-remote-image-retry');
-      if (!b) return;
-      e.preventDefault();
-      if (e.stopPropagation) e.stopPropagation();
-      retryRemoteRichImage(b.closest('.yeyu-card-media-missing'));
+  document.addEventListener(
+    'submit',
+    function (event) {
+      var form = event.target;
+      if (form && form.closest && form.closest('.yeyu-rich-content')) event.preventDefault();
+    },
+    true
+  );
+  document.addEventListener(
+    'error',
+    function (event) {
+      var media = event.target;
+      if (media && media.classList && media.classList.contains('yeyu-card-media')) failMedia(media);
+    },
+    true
+  );
+  document.addEventListener('click', function (e) {
+    var button = e.target && e.target.closest && e.target.closest('button.yeyu-remote-image-retry');
+    if (!button) return;
+    e.preventDefault();
+    e.stopPropagation();
+    retryRemoteRichImage(button.closest('.yeyu-card-media-missing'));
+  });
+  new MutationObserver(function (records) {
+    var stylesChanged = false;
+    records.forEach(function (record) {
+      Array.from(record.addedNodes).forEach(function (node) {
+        watchMedia(node);
+        stylesChanged = stylesChanged || holdsRichStyle(node);
+      });
+      stylesChanged =
+        stylesChanged ||
+        (record.target.nodeName === 'STYLE' && holdsRichStyle(record.target)) ||
+        Array.prototype.some.call(record.removedNodes, holdsRichStyle);
     });
-    if (typeof MutationObserver === 'function' && document.documentElement) {
-      new MutationObserver(function (records) {
-        var stylesChanged = false;
-        records.forEach(function (record) {
-          Array.from(record.addedNodes || []).forEach(function (node) {
-            watchMedia(node);
-            stylesChanged = stylesChanged || holdsRichStyle(node);
-          });
-          stylesChanged =
-            stylesChanged ||
-            (record.target.nodeName === 'STYLE' && holdsRichStyle(record.target)) ||
-            Array.prototype.some.call(record.removedNodes || [], holdsRichStyle);
-        });
-        if (stylesChanged) syncSharedStyles();
-      }).observe(document.documentElement, { childList: true, subtree: true });
-      watchMedia(document.documentElement);
-    }
-  }
+    if (stylesChanged) syncSharedStyles();
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  watchMedia(document.documentElement);
   return { prepare: prepare, missingImage: missingImage, missingMediaStyle: missingMediaStyle };
 })();
-function prepareSafeDisplayMarkup(value) {
-  return RichDisplay.prepare(value);
-}
 // Every redraw renders the same message texts again. Sanitising, CSS scoping and semantic markup
 // depend only on the text (slot markers included), the role and the two flags in the key, so their
 // result is kept; image, frontend and thinking slots are still filled on every call.
@@ -3230,7 +2960,7 @@ function markdownBodyHtml(text, options) {
     _markdownBodyCache.set(key, cached);
     return cached;
   }
-  var prepared = safeMarkup ? prepareSafeDisplayMarkup(text) : null,
+  var prepared = safeMarkup ? RichDisplay.prepare(text) : null,
     html;
   if (prepared && prepared.hasMarkup)
     html =
@@ -3270,13 +3000,13 @@ function md(text, options) {
   // Executable card frontends leave the sanitiser path here and come back as sandbox placeholders.
   // Without options.frontendOwner nothing is extracted, so every other md() caller is unchanged.
   var frontendFrames = [];
-  if (options.frontendOwner && typeof cardFrontendExtract === 'function') {
+  if (options.frontendOwner) {
     var extracted = cardFrontendExtract(text, options);
     text = extracted.text;
     frontendFrames = extracted.frames;
   }
   var imageSlots = [];
-  if (options.preserveImages && window.YeyuPure && window.YeyuPure.extractImageRefs) {
+  if (options.preserveImages) {
     var refs = window.YeyuPure.extractImageRefs(text);
     for (var ri = refs.length - 1; ri >= 0; ri--) {
       var ref = refs[ri],

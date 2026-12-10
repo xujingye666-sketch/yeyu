@@ -1,0 +1,663 @@
+{
+  "app/src/main/assets/js/app/06-provider-protocols.js": {
+    "complexity": {
+      "count": 5
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/07-grok-subscription.js": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/12-motion.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/14-modal.js": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/16-list-reorder.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/20-prompt-memory-settings.js": {
+    "complexity": {
+      "count": 3
+    }
+  },
+  "app/src/main/assets/js/app/21-layered-memory.js": {
+    "max-params": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/31-card-dependencies.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/32-risu-runtime.js": {
+    "complexity": {
+      "count": 2
+    },
+    "max-lines-per-function": {
+      "count": 2
+    },
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/33-risu-execution.js": {
+    "max-params": {
+      "count": 3
+    }
+  },
+  "app/src/main/assets/js/app/34-risu-lorebook.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/35-risu-display.js": {
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/40-characters-persona.js": {
+    "complexity": {
+      "count": 3
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/44-wheel-game.js": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/45-expression-assets.js": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/45-expressions.js": {
+    "complexity": {
+      "count": 3
+    }
+  },
+  "app/src/main/assets/js/app/48-stscript-parser.js": {
+    "complexity": {
+      "count": 2
+    },
+    "max-depth": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/49-data-bank-import.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/49-data-bank.js": {
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/49-vector-retrieval-runtime.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/52-mvu-body.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/52-worldbook-import.js": {
+    "complexity": {
+      "count": 3
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/53-regex-scripts.js": {
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/54-message-panels.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-depth": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 3
+    }
+  },
+  "app/src/main/assets/js/app/55-prompt-core.js": {
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/58-prompt-pipeline.js": {
+    "complexity": {
+      "count": 2
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/60-prompt-build-cache.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/62-generation-state.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/63-card-script-ui.js": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/64-stream-drafts.js": {
+    "complexity": {
+      "count": 3
+    }
+  },
+  "app/src/main/assets/js/app/66-stscript-commands.js": {
+    "complexity": {
+      "count": 5
+    }
+  },
+  "app/src/main/assets/js/app/66-stscript-data-bank.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/66-stscript-tools.js": {
+    "max-depth": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/66-stscript-worldbook.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/67-quick-reply.js": {
+    "complexity": {
+      "count": 4
+    }
+  },
+  "app/src/main/assets/js/app/68-generation-commit.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/70-api.js": {
+    "complexity": {
+      "count": 5
+    },
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/73-card-frontend-body.js": {
+    "max-lines-per-function": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/73-card-frontend.js": {
+    "complexity": {
+      "count": 5
+    },
+    "max-params": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/74-host-entities.js": {
+    "complexity": {
+      "count": 6
+    }
+  },
+  "app/src/main/assets/js/app/74-host-facade.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/74-host-prompts.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/74-host-variable-ui.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/75-prompt-template.js": {
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/76-preset-task-runtime.js": {
+    "complexity": {
+      "count": 3
+    },
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/80-messages-generation.js": {
+    "complexity": {
+      "count": 3
+    },
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/81-generation-prompt.js": {
+    "complexity": {
+      "count": 2
+    },
+    "max-params": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/82-generation-coordinator.js": {
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/83-card-bgm-player.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/84-speech.js": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/app/85-structured-requests.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/app/86-image-generation.js": {
+    "complexity": {
+      "count": 5
+    }
+  },
+  "app/src/main/assets/js/app/90-session-chat-ui.js": {
+    "complexity": {
+      "count": 4
+    }
+  },
+  "app/src/main/assets/js/app/92-theme-ui.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/charx.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-depth": {
+      "count": 2
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/repository-chats.js": {
+    "complexity": {
+      "count": 2
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/repository-media.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/repository.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/risu-cbs.js": {
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/core/risu-command.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/core/risu-history.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/core/risu-lorebook.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/risu-lua-worker.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "app/src/main/assets/js/core/risu-lua.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/risu-module.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/risu-regex-runtime.js": {
+    "max-lines-per-function": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/risu-regex.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/risu-trigger.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/vector-retrieval.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/core/wheel-scheme-engine.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 1
+    }
+  },
+  "app/src/main/assets/js/workers/risu-regex-worker.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "tools/qa/protected_prompts.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "tools/qa/test_manifest.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "tools/tests/anti_filter_retry_stop_browser.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/branch_return_transactions_browser.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "tools/tests/character_card_v3_l2.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/charx_import_browser.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "tools/tests/clear_session_state.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "tools/tests/data_bank_browser.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/generation_contract.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/generation_contract_browser.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/generation_mutation_transactions_browser.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "tools/tests/helper_entities_browser.js": {
+    "complexity": {
+      "count": 2
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/host_write_contract_browser.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/interrupted_reply_metadata.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/lorebook_decorators_cbs_v3.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/memory_branch_return_loss_guards.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/modal_close_paths_browser.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/non_destructive_regex_scripts.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/prompt_post_processing.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/prompt_settings_coverage.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/prompt_template_contract_browser.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/prompt_template_pipeline_browser.js": {
+    "complexity": {
+      "count": 1
+    },
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/prompt_transport.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/provider_capability_cache.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/risu_conditional_translation.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/risu_execution_ownership.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/risu_imggen_browser.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "tools/tests/risu_lorebook_browser.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/script_generation_integration.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/source.js": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "tools/tests/speech_dialogue_browser.js": {
+    "max-depth": {
+      "count": 2
+    }
+  },
+  "tools/tests/stream_draft_runtime.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/streaming_preview.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/transparent_prompts_translation_context.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/webview_streaming_rollback.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "tools/tests/worldbook_four_positions.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  }
+}

@@ -118,7 +118,9 @@ function streamDraftVisibleCount(text) {
   try {
     if (window.YeyuPure && typeof window.YeyuPure.visibleCharacterCount === 'function')
       return Number(window.YeyuPure.visibleCharacterCount(String(text || ''))) || 0;
-  } catch (_) {}
+  } catch {
+    // Counter unavailable: fall back to the plain length below.
+  }
   return String(text || '').length;
 }
 function streamDraftState(value) {
@@ -331,9 +333,12 @@ function removeStreamDraftInMemory(draftId) {
   });
   if (_activeStreamDraft && _activeStreamDraft.draftId === id) _activeStreamDraft = null;
 }
+function streamDraftBelongsToSession(draft, charId, sessionId) {
+  return !!draft && draft.charId === charId && draft.sessionId === sessionId;
+}
 function streamDraftSessionCount(charId, sessionId) {
   return _streamDrafts.filter(function (item) {
-    return item && item.charId === charId && item.sessionId === sessionId;
+    return streamDraftBelongsToSession(item, charId, sessionId);
   }).length;
 }
 function streamDraftCapacityReached(identity) {
@@ -410,7 +415,7 @@ function checkpointStreamDraft(target, session, text, options) {
         now: options.now,
         identity: identity,
       });
-    } catch (_) {
+    } catch {
       return null;
     }
     _activeStreamDraft = draft;
@@ -467,7 +472,7 @@ async function flushActiveStreamDraft(reason) {
   });
   try {
     return await draft._writePromise;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -488,7 +493,9 @@ function notifyNativeWebViewPauseReady(epoch, safeToPause) {
   try {
     if (window.AndroidBridge && typeof window.AndroidBridge.onWebViewPauseReady === 'function')
       window.AndroidBridge.onWebViewPauseReady(String(epoch), safeToPause === true);
-  } catch (_) {}
+  } catch {
+    // Native bridge missing on this build: the call is optional.
+  }
 }
 // A draft that failed to reach storage before the app went to the background is reported when it returns.
 function noteStreamDraftStopFailure() {
@@ -508,13 +515,13 @@ function prepareNativeWebViewStop(epoch) {
         noteStreamDraftStopFailure();
       })
     );
-  } catch (_) {
+  } catch {
     saved = false;
     noteStreamDraftStopFailure();
   }
   try {
     tasks.push(Promise.resolve(flushPendingSave()));
-  } catch (_) {
+  } catch {
     saved = false;
   }
   Promise.all(tasks).then(
@@ -540,12 +547,14 @@ async function clearStoredStreamDraft(draftId) {
   if (draft && draft._writePromise) {
     try {
       await draft._writePromise;
-    } catch (_) {}
+    } catch {
+      // The draft is being discarded; its pending write outcome no longer matters.
+    }
   }
   try {
     await window.YeyuRepository.deleteStreamDraft(id);
     return true;
-  } catch (_) {
+  } catch {
     if (draft) {
       draft._discarded = false;
       replaceStreamDraft(draft);
@@ -671,7 +680,7 @@ function streamDraftContextCheck(draft) {
 async function reconcileStreamDrafts() {
   var removals = [],
     writes = [];
-  _streamDrafts.slice().forEach(function (draft) {
+  _streamDrafts.filter(streamDraftOwnerHeld).forEach(function (draft) {
     var context = streamDraftContextCheck(draft),
       check = context.check;
     if (!context.char || !context.session || check.reason === 'already_committed') {
@@ -699,7 +708,7 @@ function streamDraftAutoSaveFailure(draftId) {
 // （上限生效前留下的）按更新时间从旧到新删除。
 async function pruneUnsavedStreamDrafts() {
   var candidates = _streamDrafts.filter(function (draft) {
-      return !streamDraftAutoSaveFailure(draft.draftId);
+      return streamDraftOwnerHeld(draft) && !streamDraftAutoSaveFailure(draft.draftId);
     }),
     removals = candidates
       .filter(function (draft) {
@@ -724,8 +733,22 @@ async function pruneUnsavedStreamDrafts() {
 }
 // 读回的草稿要与当前数据核对、自动保存并清理，都会写库；只读期间留到用户确认恢复写入之后。
 // 能写回的草稿先自动保存，再清理剩下的；生成进行中不自动保存，也就不按期限和上限清理。
+// Whether the conversations a draft belongs to are in memory; a draft is only judged against conversations
+// actually read, never against ones that merely were not read yet.
+function streamDraftOwnerHeld(draft) {
+  return !!draft && chatBoxHeld(draft.charId);
+}
 async function settleLoadedStreamDrafts() {
   if (!_streamDraftsLoaded || streamDraftWritesBlocked()) return false;
+  try {
+    await ensureChatBoxes(
+      _streamDrafts.map(function (draft) {
+        return draft.charId;
+      })
+    );
+  } catch (error) {
+    console.warn('草稿所属对话读取失败，暂不核对这些草稿', error);
+  }
   await reconcileStreamDrafts();
   if (_generationState !== 'idle') return true;
   await autoSaveRecoveredStreamDrafts();
@@ -757,9 +780,11 @@ async function clearUnreadableStreamDrafts(keys) {
   toast('已清除无法读取的草稿', 'ok');
   return true;
 }
-function initStreamDraftRecovery() {
+// `startupRead` is startup's read of the open character's remaining conversations; drafts settle after it.
+function initStreamDraftRecovery(startupRead) {
   if (_streamDraftLoadPromise) return _streamDraftLoadPromise;
   _streamDraftLoadPromise = (async function () {
+    var openBox = Promise.resolve(startupRead);
     try {
       var pending = _streamDrafts.slice(),
         clearedIds = new Set(_pendingPrimaryStreamDraftClearIds);
@@ -779,16 +804,31 @@ function initStreamDraftRecovery() {
           merged.set(draft.draftId, draft);
       });
       _streamDrafts = Array.from(merged.values());
+      // Drafts are reconciled against the conversations they belong to, so those are read first; a draft
+      // whose conversation cannot be read stays untouched rather than counting as orphaned.
+      await openBox;
       _streamDraftsLoaded = true;
+      // The first paint showed no recovery cards; repaint only when the open conversation has drafts to show or save.
+      var openSessionHadDrafts = streamDraftsTouchOpenSession();
       await settleLoadedStreamDrafts();
-    } catch (_) {
+      if (openSessionHadDrafts || streamDraftsTouchOpenSession()) renderChat();
+    } catch {
       _streamDraftsLoaded = true;
       _streamDraftProtectionWarning = '草稿保护暂不可用';
     }
-    if (D && getChar()) renderChat();
     return _streamDrafts;
   })();
   return _streamDraftLoadPromise;
+}
+function streamDraftsTouchOpenSession() {
+  var char = D && getChar(),
+    session = char && getActiveSession(char.id);
+  return (
+    !!session &&
+    _streamDrafts.some(function (draft) {
+      return streamDraftBelongsToSession(draft, char.id, session.id);
+    })
+  );
 }
 function streamDraftUpdatedLabel(value) {
   var time = Number(value) || 0;
@@ -803,7 +843,7 @@ function streamDraftRecoveryHtml(char, session) {
   if (!_streamDraftsLoaded || !char || !session || _generationState !== 'idle') return '';
   var rows = _streamDrafts
     .filter(function (draft) {
-      return draft && draft.charId === char.id && draft.sessionId === session.id;
+      return streamDraftBelongsToSession(draft, char.id, session.id);
     })
     .sort(function (a, b) {
       return b.updatedAt - a.updatedAt;
@@ -1031,7 +1071,7 @@ async function autoSaveRecoveredStreamDrafts() {
   if (_generationState !== 'idle') return 0;
   var ids = _streamDrafts
       .filter(function (draft) {
-        return draft && draft.text;
+        return draft && draft.text && streamDraftOwnerHeld(draft);
       })
       .sort(function (a, b) {
         return (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0);

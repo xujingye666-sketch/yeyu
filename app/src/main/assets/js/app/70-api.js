@@ -45,7 +45,6 @@ async function readTransientCompletionResponse(resp, options) {
     clean = function (value) {
       return sanitizeText(String(value == null ? '' : value));
     },
-    contentType = String((resp.headers && resp.headers.get && resp.headers.get('content-type')) || '').toLowerCase(),
     lastProgressKey = null;
   function reportProgress(result) {
     if (typeof options.onProgress !== 'function') return;
@@ -61,7 +60,9 @@ async function readTransientCompletionResponse(resp, options) {
     lastProgressKey = key;
     try {
       options.onProgress(snapshot);
-    } catch (_) {}
+    } catch {
+      // A listener failure must not interrupt the caller.
+    }
   }
   function emptyContentMessage(result) {
     result = result || {};
@@ -72,7 +73,7 @@ async function readTransientCompletionResponse(resp, options) {
     if (typeof custom === 'function') {
       try {
         custom = custom(result);
-      } catch (_) {
+      } catch {
         custom = '';
       }
     }
@@ -109,7 +110,9 @@ async function readTransientCompletionResponse(resp, options) {
     // A stream's cancellation hook may itself wait indefinitely; signalling it must not retain the request.
     try {
       Promise.resolve(reader.cancel()).catch(function () {});
-    } catch (_) {}
+    } catch {
+      // Best-effort teardown: the target may already be closed.
+    }
   }
   function readChunk() {
     return new Promise(function (resolve, reject) {
@@ -165,7 +168,9 @@ async function readTransientCompletionResponse(resp, options) {
     try {
       completeJson = JSON.parse(text);
       ended = true;
-    } catch (_) {}
+    } catch {
+      // Not JSON: keep the fallback value.
+    }
   }
   try {
     while (!ended) {
@@ -205,7 +210,9 @@ async function readTransientCompletionResponse(resp, options) {
     var wholeJson = null;
     try {
       wholeJson = JSON.parse(raw.trim());
-    } catch (_) {}
+    } catch {
+      // Not JSON: keep the fallback value.
+    }
     if (wholeJson) {
       var fallback = completionFromJsonResponse(wholeJson);
       content = fallback.content;
@@ -244,13 +251,17 @@ function structuredOutputResultValid(result, output) {
       try {
         var parsed = JSON.parse(candidate.text);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) rows = [parsed];
-      } catch (_) {}
+      } catch {
+        // Not JSON: keep the fallback value.
+      }
     }
     for (var j = 0; j < rows.length; j++) {
       if (typeof output.validate !== 'function') return true;
       try {
         if (output.validate(rows[j]) === true) return true;
-      } catch (_) {}
+      } catch {
+        // A throwing validator counts as a failed match.
+      }
     }
   }
   return false;
@@ -429,7 +440,6 @@ var ANTI_FILTER_OUTPUT_CONTENT_DESC = '要呈现给用户的完整最终回复�
 var ANTI_FILTER_OUTPUT_INSTRUCTION =
   '请调用 deliver_reply 工具提交本轮回复，把完整正文写入 content 参数；不要在工具参数外重复输出正文。';
 var ANTI_FILTER_OPENAI_MAX_TOOL_DESC_CHARS = 2400;
-var GEMINI_FIRST_OUTPUT_TIMEOUT_MS = 60000;
 
 function antiFilterAllowedForRequest(route, target, options, mainChatRequest) {
   options = options || {};
@@ -977,35 +987,7 @@ async function callDeepSeek(messages, target, options) {
     result = null,
     outputToolName = '',
     antiFilterToolNames = [],
-    formatAttempts = options.structured && output ? 2 : 1,
-    firstOutputTimeoutMs =
-      !transient && route.protocol === 'gemini' && GEMINI_FIRST_OUTPUT_TIMEOUT_MS > 0
-        ? GEMINI_FIRST_OUTPUT_TIMEOUT_MS
-        : 0,
-    attemptController = firstOutputTimeoutMs ? new AbortController() : requestController,
-    firstOutputTimedOut = false,
-    firstOutputTimer = 0,
-    relayParentAbort = null;
-  function clearFirstOutputTimeout() {
-    if (firstOutputTimer) {
-      clearTimeout(firstOutputTimer);
-      firstOutputTimer = 0;
-    }
-  }
-  if (firstOutputTimeoutMs) {
-    relayParentAbort = function () {
-      clearFirstOutputTimeout();
-      if (!attemptController.signal.aborted) attemptController.abort();
-    };
-    if (requestController.signal.aborted) relayParentAbort();
-    else requestController.signal.addEventListener('abort', relayParentAbort, { once: true });
-  }
-  function makeFirstOutputTimeoutError() {
-    var seconds = Math.max(1, Math.round(firstOutputTimeoutMs / 1000)),
-      timeoutError = new Error('Gemini 超过 ' + seconds + ' 秒未返回任何数据，已超时');
-    markGenerationInterruption(timeoutError, 'first_output_timeout');
-    return timeoutError;
-  }
+    formatAttempts = options.structured && output ? 2 : 1;
   try {
     // globalStop:false 的临时请求由调用方自己的停止入口取消，不占用输入区的停止键。
     if (transient && options.globalStop !== false)
@@ -1062,22 +1044,12 @@ async function callDeepSeek(messages, target, options) {
       if (typeof options.beforeRequest === 'function') await options.beforeRequest(body);
       // 非流式回复没有推理流可计时，等待时长就是它的「思考用时」。
       requestSentAt = Date.now();
-      if (firstOutputTimeoutMs) {
-        clearFirstOutputTimeout();
-        firstOutputTimer = setTimeout(function () {
-          if (requestController.signal.aborted) return;
-          firstOutputTimedOut = true;
-          if (!attemptController.signal.aborted) attemptController.abort();
-        }, firstOutputTimeoutMs);
-      }
       try {
-        resp = await fetchCompatibleCompletion(route, body, attemptController.signal, {
+        resp = await fetchCompatibleCompletion(route, body, requestController.signal, {
           retryCapabilities: options.noRetry !== true,
           conversationId: conversationId,
         });
       } catch (e) {
-        clearFirstOutputTimeout();
-        if (firstOutputTimedOut && !requestController.signal.aborted) throw makeFirstOutputTimeoutError();
         if (e && /当前供应商或模型不支持关闭思考/.test(String(e.message || ''))) throw e;
         if (e && (e.name === 'AbortError' || requestController.signal.aborted)) throw new Error('已取消');
         if (e && e.status) {
@@ -1120,27 +1092,18 @@ async function callDeepSeek(messages, target, options) {
     }
     if (transient) return result;
     setGenerationState('streaming');
-    try {
-      return await streamResponse(
-        resp,
-        target || generationTarget,
-        Object.assign({}, options, {
-          controller: attemptController,
-          responsePrefix: assistantPrefill,
-          requestSentAt: requestSentAt,
-          outputToolName: outputToolName,
-          antiFilterToolNames: antiFilterToolNames,
-          onFirstOutput: firstOutputTimeoutMs ? clearFirstOutputTimeout : null,
-        })
-      );
-    } catch (streamErr) {
-      if (firstOutputTimedOut && !requestController.signal.aborted) throw makeFirstOutputTimeoutError();
-      throw streamErr;
-    }
+    return await streamResponse(
+      resp,
+      target || generationTarget,
+      Object.assign({}, options, {
+        controller: requestController,
+        responsePrefix: assistantPrefill,
+        requestSentAt: requestSentAt,
+        outputToolName: outputToolName,
+        antiFilterToolNames: antiFilterToolNames,
+      })
+    );
   } finally {
-    clearFirstOutputTimeout();
-    if (relayParentAbort && requestController && requestController.signal)
-      requestController.signal.removeEventListener('abort', relayParentAbort);
     if (releaseTransientController) releaseTransientController();
   }
 }

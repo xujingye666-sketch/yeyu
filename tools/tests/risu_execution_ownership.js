@@ -19,7 +19,7 @@ let server;
     window.__risuFailStorageWrites = onAttempt => {
       const originalPut = IDBObjectStore.prototype.put, originalSetItem = Storage.prototype.setItem;
       let failures = 0;
-      IDBObjectStore.prototype.put = function(value, key) {
+      IDBObjectStore.prototype.put = function() {
         if (this.name === 'sessions') {
           failures++;
           if (onAttempt) onAttempt();
@@ -27,7 +27,7 @@ let server;
         }
         return originalPut.apply(this, arguments);
       };
-      Storage.prototype.setItem = function(key, value) {
+      Storage.prototype.setItem = function(key) {
         if (key === FALLBACK_KEY) throw new DOMException('synthetic recovery snapshot failure', 'QuotaExceededError');
         return originalSetItem.apply(this, arguments);
       };
@@ -143,7 +143,7 @@ let server;
       },
       rollbackSession
     );
-    const persistedBefore = JSON.stringify((await YeyuRepository.load()).data);
+    const persistedBefore = JSON.stringify((await YeyuRepository.readAll()).data);
     let commitError = '';
     let attemptedState;
     const restoreStorage = __risuFailStorageWrites(() => {
@@ -168,7 +168,7 @@ let server;
       persona: rollbackPersona.desc,
       rollbackHandlePresent: Object.prototype.hasOwnProperty.call(rollbackTarget, 'risuRollback'),
       commitError,
-      persistedUnchanged: JSON.stringify((await YeyuRepository.load()).data) === persistedBefore,
+      persistedUnchanged: JSON.stringify((await YeyuRepository.readAll()).data) === persistedBefore,
     };
 
     // Prompt builders clone messages. editprocess repeat_back must recover the
@@ -300,7 +300,7 @@ let server;
         memoryV5ApplyBatch(session.memoryStore,{historySummary:memoryV5NormalizeHistorySummary({sourceStartSeq:1,sourceEndSeq:2,sourceHash:'old',text:'Old history'},session.id),entries:[memoryV5NormalizeLongTerm({id:'old-memory',type:'key_event',content:'Old event',sourceStartSeq:1,sourceEndSeq:2},session.id)]});
         const before=JSON.stringify(session.memoryStore),first=session.msgs[0];
         await saveData('sessions', {urgent:true});
-        const persistedBefore=JSON.stringify((await YeyuRepository.load()).data);
+        const persistedBefore=JSON.stringify((await YeyuRepository.readAll()).data);
         const restoreStorage=mode==='failure'?__risuFailStorageWrites():()=>{};
         let rejected=false;
         try{await risuWithExecution(char,session,{},context=>{
@@ -308,7 +308,7 @@ let server;
         });}catch(error){if(mode!=='failure')throw error;rejected=true;}finally{restoreStorage();}
         results.push({mode,invalidated:!session.memoryStore.historySummary&&session.memoryStore.longTermEntries[0].status==='stale',
           preserved:JSON.stringify(session.memoryStore)===before,restored:session.msgs[0]===first,rejected,
-          persistedUnchanged:JSON.stringify((await YeyuRepository.load()).data)===persistedBefore});
+          persistedUnchanged:JSON.stringify((await YeyuRepository.readAll()).data)===persistedBefore});
       }
     return results;
   });

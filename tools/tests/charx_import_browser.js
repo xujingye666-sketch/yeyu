@@ -46,7 +46,7 @@ let browser, server;
     item.id='charx-test';
     D.characters=[item]; D.currentCharId=item.id;
     await saveData(['characters','meta']);
-    const stored=(await YeyuRepository.load()).data;
+    const stored=(await YeyuRepository.readAll()).data;
     const saved=stored.characters.find(c=>c.id===item.id);
     assert(saved.media_assets.filter(a=>a.mediaKey).length===3,'media owner persistence');
     assert(JSON.stringify(saved.rawCard||saved.importMeta.rawCard)===JSON.stringify(expected),'raw stored');
@@ -81,7 +81,7 @@ let browser, server;
     assert(['risu-core','risu-module','risu-display'].every(id=>risuItems.some(row=>row.id===id && row.group==='ready')),'模块与卡片演出应报告已接入的独立 Risu 能力');
     for(const data of invalidArchives) {
       let failure=false;
-      try {await readCHARX(new File([new Uint8Array(data)],'invalid.charx'));} catch(error) {failure=true;}
+      try {await readCHARX(new File([new Uint8Array(data)],'invalid.charx'));} catch {failure=true;}
       assert(failure && JSON.stringify(D)===original,'invalid card rejected without writes');
     }
     for (const [data, expectedError] of failures) {

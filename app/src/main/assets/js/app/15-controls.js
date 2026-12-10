@@ -145,7 +145,7 @@ function openAppSelect(source, edge) {
           source.dispatchEvent(new Event('input', { bubbles: true }));
           source.dispatchEvent(new Event('change', { bubbles: true }));
         }
-        syncAppSelects();
+        syncAppSelects(source.closest('.modal-overlay, .card-bgm-panel') || document);
       });
       panel.appendChild(row);
     });
@@ -254,19 +254,24 @@ function setupAppSelects() {
       records.some(function (record) {
         return record.target === openSource || openSource.contains(record.target);
       });
-    if (
-      records.some(function (record) {
-        return (
-          record.target.closest('select') ||
-          Array.from(record.addedNodes).some(function (node) {
-            return node.nodeType === 1 && (node.matches('select') || node.querySelector('select'));
-          })
-        );
-      })
-    ) {
-      syncAppSelects();
-      if (optionsChanged && _appSelectSource === openSource) openAppSelect(openSource);
-    }
+    // A closed surface is enhanced when it opens (openModal / switchAppPage), so only shown ones follow mutations.
+    var roots = new Set();
+    records.forEach(function (record) {
+      if (
+        record.target.closest('select') ||
+        Array.from(record.addedNodes).some(function (node) {
+          return node.nodeType === 1 && (node.matches('select') || node.querySelector('select'));
+        })
+      ) {
+        var root = record.target.closest('.modal-overlay, .card-bgm-panel');
+        if (root && (root.classList.contains('open') || (root.classList.contains('card-bgm-panel') && !root.hidden)))
+          roots.add(root);
+      }
+    });
+    roots.forEach(function (root) {
+      syncAppSelects(root);
+    });
+    if (roots.size && optionsChanged && _appSelectSource === openSource) openAppSelect(openSource);
   });
   document.querySelectorAll('.modal-overlay, .card-bgm-panel').forEach(function (modal) {
     observer.observe(modal, {
@@ -276,5 +281,7 @@ function setupAppSelects() {
       attributeFilter: ['disabled', 'hidden', 'selected', 'label', 'style'],
     });
   });
-  syncAppSelects();
+  document.querySelectorAll('.modal-overlay.open').forEach(function (root) {
+    syncAppSelects(root);
+  });
 }

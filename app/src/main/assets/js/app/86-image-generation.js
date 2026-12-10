@@ -59,7 +59,9 @@ async function imageGenerationFailure(source, response, action) {
   try {
     text = await response.text();
     json = JSON.parse(text);
-  } catch (_) {}
+  } catch {
+    // Not JSON: keep the fallback value.
+  }
   var code = imageErrorCode(json);
   if (IMAGE_MODERATION_CODES.includes(code)) return imageModerationError(source, code);
   var detail = providerErrorText(text);
@@ -412,7 +414,9 @@ async function createStoredImage(kind, blob, fields) {
       entry.width = bitmap.width;
       entry.height = bitmap.height;
       if (typeof bitmap.close === 'function') bitmap.close();
-    } catch (_) {}
+    } catch {
+      // Undecodable image: dimensions stay unknown.
+    }
   }
   entry.blob = blob;
   return entry;

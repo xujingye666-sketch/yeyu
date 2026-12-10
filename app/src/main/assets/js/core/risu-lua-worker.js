@@ -1,36 +1,85 @@
 (function (root) {
   'use strict';
 
+  /**
+   * The run state as normalizeState leaves it: the fields the worker reads are normalized, the others pass through.
+   * @typedef {OpenRecord & {
+   *   chat: RisuLuaWorkerChat,
+   *   vars: Record<string, unknown>,
+   *   globalVars: Record<string, unknown>,
+   *   defaultVariables: unknown[],
+   *   character: OpenRecord,
+   *   persona: OpenRecord,
+   *   lore: OpenRecord[],
+   * }} RisuLuaWorkerState
+   */
+  /** @typedef {OpenRecord & {message: RisuLuaWorkerChatMessage[], note: string}} RisuLuaWorkerChat */
+  /** @typedef {OpenRecord & {role: 'user' | 'char', data: string, time: number}} RisuLuaWorkerChatMessage */
+  /**
+   * The run a 'run' message started; the host APIs read and change it while Lua runs.
+   * @typedef {Object} RisuLuaWorkerRun
+   * @property {string} id
+   * @property {RisuLuaScope} scope
+   * @property {string} accessKey
+   * @property {string} mode  Edit modes in their camelCase spelling.
+   * @property {boolean} lowLevelAccess
+   * @property {RisuLuaWorkerState} state
+   * @property {RisuLuaChanged} changed
+   * @property {RisuLuaSignal[]} signals
+   * @property {Record<string, number>} apiCalls
+   * @property {boolean} stopSending
+   */
+  /** @typedef {{code: string, engine: WasmoonLuaEngine}} RisuLuaWorkerEngine  An engine and the code it has loaded. */
+  /** @typedef {{resolve: (value: unknown) => void, reject: (reason: unknown) => void, runId: string}} RisuLuaWorkerRpc */
+  /**
+   * A value Lua hands a host API, as wasmoon converts it: nil arrives as undefined, a table as an object or
+   * array, a function as a JS function.
+   * @typedef {string | number | boolean | null | undefined | OpenRecord | RisuLuaWorkerLuaFunction} RisuLuaWorkerValue
+   */
+  /** @typedef {(...args: RisuLuaWorkerValue[]) => unknown} RisuLuaWorkerHostApi */
+  /** @typedef {(...args: unknown[]) => unknown} RisuLuaWorkerLuaFunction */
+
   // This function is serialized into a Blob Worker by risu-lua.js. Keeping the
   // implementation in a standalone asset makes the worker boundary auditable
   // while still working from Android's file:///android_asset origin.
   function risuLuaWorkerMain() {
     'use strict';
 
+    /** @type {WasmoonLuaFactory | null} */
     var factory = null;
+    /** @type {Record<string, RisuLuaWorkerEngine>} */
     var engines = Object.create(null);
+    /** @type {Record<string, RisuLuaWorkerRpc>} */
     var rpcPending = Object.create(null);
     var rpcSequence = 0;
+    /** @type {RisuLuaWorkerRun | null} */
     var activeRun = null;
 
-    var EDIT_MODE = Object.freeze({
-      editinput: 'editInput',
-      editoutput: 'editOutput',
-      editdisplay: 'editDisplay',
-      editInput: 'editInput',
-      editOutput: 'editOutput',
-      editRequest: 'editRequest',
-      editDisplay: 'editDisplay',
-    });
+    // Manual trigger names reach this lookup too, so names such as `constructor` must find nothing.
+    /** @type {Readonly<Record<string, string>>} */
+    var EDIT_MODE = Object.freeze(
+      Object.assign(Object.create(null), {
+        editinput: 'editInput',
+        editoutput: 'editOutput',
+        editdisplay: 'editDisplay',
+        editInput: 'editInput',
+        editOutput: 'editOutput',
+        editRequest: 'editRequest',
+        editDisplay: 'editDisplay',
+      })
+    );
 
+    /** @param {RisuLuaWorkerMessage} message */
     function post(message) {
       self.postMessage(message);
     }
 
+    /** @param {boolean} active */
     function computation(active) {
       if (activeRun) post({ type: 'computation', id: activeRun.id, scope: activeRun.scope, active: active });
     }
 
+    /** @param {string} runId */
     function reportRpcWait(runId) {
       // Only an actual return to the Worker event loop proves Lua yielded. A fire-and-forget
       // RPC followed by a synchronous infinite loop must never suspend the watchdog.
@@ -46,28 +95,56 @@
       }, 0);
     }
 
+    /**
+     * @param {unknown} error
+     * @param {RisuLuaErrorDetails['phase']} [phase]
+     * @returns {RisuLuaErrorDetails}
+     */
     function cleanError(error, phase) {
-      var message = error && error.message ? String(error.message) : String(error || 'Lua 运行失败');
+      var message =
+        error && /** @type {Partial<Error>} */ (error).message
+          ? String(/** @type {Partial<Error>} */ (error).message)
+          : String(error || 'Lua 运行失败');
       // Script text and state are intentionally never copied into diagnostics.
-      return { name: error && error.name ? String(error.name) : 'Error', message: message, phase: phase || 'run' };
+      return {
+        name:
+          error && /** @type {Partial<Error>} */ (error).name
+            ? String(/** @type {Partial<Error>} */ (error).name)
+            : 'Error',
+        message: message,
+        phase: phase || 'run',
+      };
     }
 
+    /**
+     * @template T
+     * @param {T} value
+     * @returns {T}
+     */
     function clone(value) {
       if (value == null) return value;
       return JSON.parse(JSON.stringify(value));
     }
 
+    /**
+     * @param {OpenRecord} input
+     * @returns {RisuLuaWorkerState}
+     */
     function normalizeState(input) {
+      /** @type {OpenRecord} */
       var source = input && typeof input === 'object' ? clone(input) : {};
       var chat = source.chat && typeof source.chat === 'object' ? source.chat : {};
       if (!Array.isArray(chat.message)) chat.message = [];
-      chat.message = chat.message.map(function (message) {
-        var row = message && typeof message === 'object' ? Object.assign({}, message) : {};
-        row.role = message && message.role === 'user' ? 'user' : 'char';
-        row.data = String(message && message.data != null ? message.data : '');
-        row.time = Number(message && message.time) || 0;
-        return row;
-      });
+      chat.message = chat.message.map(
+        /** @param {OpenRecord | null} message */ function (message) {
+          /** @type {OpenRecord} */
+          var row = message && typeof message === 'object' ? Object.assign({}, message) : {};
+          row.role = message && message.role === 'user' ? 'user' : 'char';
+          row.data = String(message && message.data != null ? message.data : '');
+          row.time = Number(message && message.time) || 0;
+          return row;
+        }
+      );
       if (typeof chat.note !== 'string') chat.note = '';
       source.chat = chat;
       source.vars = source.vars && typeof source.vars === 'object' ? source.vars : {};
@@ -76,9 +153,14 @@
       source.character = source.character && typeof source.character === 'object' ? source.character : {};
       source.persona = source.persona && typeof source.persona === 'object' ? source.persona : {};
       source.lore = Array.isArray(source.lore) ? source.lore : [];
-      return source;
+      // Every field of RisuLuaWorkerState is normalized above.
+      return /** @type {RisuLuaWorkerState} */ (source);
     }
 
+    /**
+     * @param {RisuLuaRunMessage} message
+     * @returns {RisuLuaWorkerRun}
+     */
     function makeRun(message) {
       return {
         id: message.id,
@@ -94,6 +176,10 @@
       };
     }
 
+    /**
+     * @param {unknown} id  The access key Lua presented.
+     * @param {'low' | 'safe' | 'var-write'} kind
+     */
     function assertAccess(id, kind) {
       if (!activeRun || String(id) !== activeRun.accessKey) return false;
       if (kind === 'low') return activeRun.mode !== 'editDisplay' && activeRun.lowLevelAccess === true;
@@ -102,22 +188,40 @@
       return true;
     }
 
+    /** @param {string} name */
     function countApi(name) {
       if (!activeRun) return;
       activeRun.apiCalls[name] = (activeRun.apiCalls[name] || 0) + 1;
     }
 
+    /**
+     * @param {string} method
+     * @param {unknown[]} args
+     * @returns {Promise<unknown>}
+     */
     function rpc(method, args) {
       if (!activeRun) return Promise.reject(new Error('Lua RPC 没有活动运行'));
       var rpcId = 'r' + ++rpcSequence;
       var runId = activeRun.id;
       return new Promise(function (resolve, reject) {
         rpcPending[rpcId] = { resolve: resolve, reject: reject, runId: runId };
-        post({ type: 'rpc', id: rpcId, runId: runId, scope: activeRun.scope, method: method, args: clone(args) });
+        // Checked above; the executor runs synchronously.
+        post({
+          type: 'rpc',
+          id: rpcId,
+          runId: runId,
+          scope: /** @type {RisuLuaWorkerRun} */ (activeRun).scope,
+          method: method,
+          args: clone(args),
+        });
         reportRpcWait(runId);
       });
     }
 
+    /**
+     * @param {RisuLuaWorkerState} state
+     * @param {string} key
+     */
     function getVar(state, key) {
       if (Object.prototype.hasOwnProperty.call(state.vars, key)) return String(state.vars[key]);
       for (var i = 0; i < state.defaultVariables.length; i++) {
@@ -127,41 +231,58 @@
       return 'null';
     }
 
+    // setVar, lastMessage, evaluateCbs and the host APIs run only while Lua runs, so activeRun is set in them.
+    /**
+     * @param {RisuLuaWorkerState} state
+     * @param {RisuLuaWorkerValue} key
+     * @param {RisuLuaWorkerValue} value
+     */
     function setVar(state, key, value) {
       key = String(key);
       value = String(value);
       if (String(state.vars[key]) === value && Object.prototype.hasOwnProperty.call(state.vars, key)) return false;
       state.vars[key] = value;
-      activeRun.changed.vars[key] = value;
+      /** @type {RisuLuaWorkerRun} */ (activeRun).changed.vars[key] = value;
       return true;
     }
 
+    /** @param {'user' | 'char'} role */
     function lastMessage(role) {
-      var messages = activeRun.state.chat.message;
+      var messages = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message;
       for (var i = messages.length - 1; i >= 0; i--) if (messages[i].role === role) return messages[i].data;
-      return role === 'char' ? String(activeRun.state.character.firstMessage || '') : '';
+      return role === 'char'
+        ? String(/** @type {RisuLuaWorkerRun} */ (activeRun).state.character.firstMessage || '')
+        : '';
     }
 
+    /** @param {unknown} value */
     function evaluateCbs(value) {
       if (!self.YeyuRisuCBS || typeof self.YeyuRisuCBS.evaluate !== 'function')
         throw new Error('RISU_LUA_CBS_UNAVAILABLE');
-      var state = activeRun.state;
+      var state = /** @type {RisuLuaWorkerRun} */ (activeRun).state;
+      /** @type {RisuCBSContext} */
       var supplied = state.cbsContext && typeof state.cbsContext === 'object' ? state.cbsContext : {};
       var context = Object.assign({}, supplied, {
         runVar: false,
         character: state.character,
-        characterId: activeRun.scope.roleId,
-        chatId: activeRun.scope.sessionId,
+        characterId: /** @type {RisuLuaWorkerRun} */ (activeRun).scope.roleId,
+        chatId: /** @type {RisuLuaWorkerRun} */ (activeRun).scope.sessionId,
         characterName: String(state.character.name || supplied.characterName || ''),
         userName: String(state.persona.name || supplied.userName || ''),
         persona: String(state.persona.prompt || supplied.persona || ''),
         messages: state.chat.message,
+        /** @param {string} key */
         getChatVar: function (key) {
           return getVar(state, String(key));
         },
+        /**
+         * @param {string} key
+         * @param {string} next
+         */
         setChatVar: function (key, next) {
           setVar(state, String(key), String(next));
         },
+        /** @param {string} key */
         getGlobalVar: function (key) {
           return Object.prototype.hasOwnProperty.call(state.globalVars, key) ? String(state.globalVars[key]) : 'null';
         },
@@ -169,11 +290,17 @@
       return self.YeyuRisuCBS.evaluate(String(value == null ? '' : value), context);
     }
 
+    /** @param {WasmoonLuaEngine} engine */
     function declareHostApis(engine) {
+      /**
+       * @param {string} name
+       * @param {RisuLuaWorkerHostApi} fn
+       */
       function set(name, fn) {
         engine.global.set(name, function () {
           countApi(name);
-          return fn.apply(null, arguments);
+          // wasmoon calls this wrapper with the Lua values the script passed.
+          return fn.apply(null, /** @type {RisuLuaWorkerValue[]} */ (/** @type {unknown} */ (arguments)));
         });
       }
 
@@ -184,22 +311,25 @@
         return JSON.stringify(value);
       });
       set('getChatVar', function (_id, key) {
-        return getVar(activeRun.state, String(key));
+        return getVar(/** @type {RisuLuaWorkerRun} */ (activeRun).state, String(key));
       });
       set('setChatVar', function (id, key, value) {
         if (!assertAccess(id, 'var-write')) return;
-        setVar(activeRun.state, key, value);
+        setVar(/** @type {RisuLuaWorkerRun} */ (activeRun).state, key, value);
       });
       set('setChatVarChanged', function (id, key, value) {
         if (!assertAccess(id, 'var-write')) return;
-        return setVar(activeRun.state, key, value) || undefined;
+        return setVar(/** @type {RisuLuaWorkerRun} */ (activeRun).state, key, value) || undefined;
       });
       set('getGlobalVar', function (_id, key) {
-        var globals = activeRun.state.globalVars;
-        return Object.prototype.hasOwnProperty.call(globals, key) ? String(globals[key]) : 'null';
+        var globals = /** @type {RisuLuaWorkerRun} */ (activeRun).state.globalVars;
+        // Lua names the variable with a string, or a number that indexes the same way.
+        return Object.prototype.hasOwnProperty.call(globals, /** @type {string} */ (key))
+          ? String(globals[/** @type {string} */ (key)])
+          : 'null';
       });
       set('stopChat', function (id) {
-        if (assertAccess(id, 'safe')) activeRun.stopSending = true;
+        if (assertAccess(id, 'safe')) /** @type {RisuLuaWorkerRun} */ (activeRun).stopSending = true;
       });
       ['alertError', 'alertNormal', 'alertInput', 'alertSelect', 'alertConfirm'].forEach(function (name) {
         set(name, function (id, value) {
@@ -208,74 +338,79 @@
         });
       });
       set('getChatMain', function (_id, index) {
-        var message = activeRun.state.chat.message.at(Number(index));
+        var message = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.at(Number(index));
         return JSON.stringify(message ? { role: message.role, data: message.data, time: message.time || 0 } : null);
       });
       set('getChatData', function (_id, index) {
-        var message = activeRun.state.chat.message.at(Number(index));
+        var message = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.at(Number(index));
         return message ? message.data : '';
       });
       set('getChatRole', function (_id, index) {
-        var message = activeRun.state.chat.message.at(Number(index));
+        var message = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.at(Number(index));
         return message ? message.role : '';
       });
       set('getRecentChatsMain', function (_id, count) {
-        var messages = activeRun.state.chat.message;
+        var messages = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message;
         var take = Math.max(0, Math.floor(Number(count) || 0));
         return JSON.stringify(messages.slice(Math.max(0, messages.length - take)));
       });
       set('setChat', function (id, index, value) {
         if (!assertAccess(id, 'safe')) return;
-        var message = activeRun.state.chat.message.at(Number(index));
+        var message = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.at(Number(index));
         if (message) {
           message.data = String(value == null ? '' : value);
-          activeRun.changed.chat = true;
+          /** @type {RisuLuaWorkerRun} */ (activeRun).changed.chat = true;
         }
       });
       set('setChatRole', function (id, index, value) {
         if (!assertAccess(id, 'safe')) return;
-        var message = activeRun.state.chat.message.at(Number(index));
+        var message = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.at(Number(index));
         if (message) {
           message.role = value === 'user' ? 'user' : 'char';
-          activeRun.changed.chat = true;
+          /** @type {RisuLuaWorkerRun} */ (activeRun).changed.chat = true;
         }
       });
       set('cutChat', function (id, start, end) {
         if (!assertAccess(id, 'safe')) return;
-        activeRun.state.chat.message = activeRun.state.chat.message.slice(Number(start), Number(end));
-        activeRun.changed.chat = true;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message = /** @type {RisuLuaWorkerRun} */ (
+          activeRun
+        ).state.chat.message.slice(Number(start), Number(end));
+        /** @type {RisuLuaWorkerRun} */ (activeRun).changed.chat = true;
       });
       set('removeChat', function (id, index) {
         if (!assertAccess(id, 'safe')) return;
-        activeRun.state.chat.message.splice(Number(index), 1);
-        activeRun.changed.chat = true;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.splice(Number(index), 1);
+        /** @type {RisuLuaWorkerRun} */ (activeRun).changed.chat = true;
       });
       set('addChat', function (id, role, value) {
         if (!assertAccess(id, 'safe')) return;
-        activeRun.state.chat.message.push({
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.push({
           role: role === 'user' ? 'user' : 'char',
           data: String(value == null ? '' : value),
           time: 0,
         });
-        activeRun.changed.chat = true;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).changed.chat = true;
       });
       set('insertChat', function (id, index, role, value) {
         if (!assertAccess(id, 'safe')) return;
-        activeRun.state.chat.message.splice(Number(index), 0, {
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.splice(Number(index), 0, {
           role: role === 'user' ? 'user' : 'char',
           data: String(value == null ? '' : value),
           time: 0,
         });
-        activeRun.changed.chat = true;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).changed.chat = true;
       });
-      set('getTokens', function (id, value) {
-        if (assertAccess(id, 'safe')) return rpc('getTokens', [String(value)]);
-      });
+      set(
+        'getTokens',
+        /** @returns {Promise<unknown> | void} */ function (id, value) {
+          if (assertAccess(id, 'safe')) return rpc('getTokens', [String(value)]);
+        }
+      );
       set('getChatLength', function () {
-        return activeRun.state.chat.message.length;
+        return /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.length;
       });
       set('getFullChatMain', function () {
-        return JSON.stringify(activeRun.state.chat.message);
+        return JSON.stringify(/** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message);
       });
       set('sleep', function (id, time) {
         if (!assertAccess(id, 'safe')) return;
@@ -295,23 +430,25 @@
         if (!assertAccess(id, 'safe')) return;
         var rows = JSON.parse(String(value));
         if (!Array.isArray(rows)) throw new TypeError('聊天内容必须是数组');
-        activeRun.state.chat.message = rows.map(function (row) {
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message = rows.map(function (row) {
           var message = row && typeof row === 'object' ? Object.assign({}, row) : {};
           message.role = row && row.role === 'user' ? 'user' : 'char';
           message.data = String(row && row.data != null ? row.data : '');
           message.time = Number(row && row.time) || 0;
           return message;
         });
-        activeRun.changed.chat = true;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).changed.chat = true;
       });
       set('logMain', function () {
         /* Card text is deliberately not forwarded to logs. */
       });
       set('reloadDisplay', function (id) {
-        if (assertAccess(id, 'safe')) activeRun.signals.push({ kind: 'reloadDisplay' });
+        if (assertAccess(id, 'safe'))
+          /** @type {RisuLuaWorkerRun} */ (activeRun).signals.push({ kind: 'reloadDisplay' });
       });
       set('reloadChat', function (id, index) {
-        if (assertAccess(id, 'safe')) activeRun.signals.push({ kind: 'reloadChat', index: Number(index) });
+        if (assertAccess(id, 'safe'))
+          /** @type {RisuLuaWorkerRun} */ (activeRun).signals.push({ kind: 'reloadChat', index: Number(index) });
       });
 
       ['similarity', 'request', 'generateImage', 'LLMMain', 'axLLMMain', 'simpleLLM', 'loadLoreBooksMain'].forEach(
@@ -320,7 +457,11 @@
             var args = Array.prototype.slice.call(arguments);
             if (!assertAccess(args.shift(), 'low')) return;
             if (name === 'loadLoreBooksMain')
-              args.push({ lore: activeRun.state.lore, vars: activeRun.state.vars, chat: activeRun.state.chat });
+              args.push({
+                lore: /** @type {RisuLuaWorkerRun} */ (activeRun).state.lore,
+                vars: /** @type {RisuLuaWorkerRun} */ (activeRun).state.vars,
+                chat: /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat,
+              });
             return rpc(name, args);
           });
         }
@@ -335,55 +476,65 @@
         return rpc('hash', [String(value)]);
       });
       set('getName', function () {
-        return String(activeRun.state.character.name || '');
+        return String(/** @type {RisuLuaWorkerRun} */ (activeRun).state.character.name || '');
       });
       set('setName', function (id, value) {
         if (!assertAccess(id, 'safe')) return;
         if (typeof value !== 'string') throw new TypeError('Invalid data type');
-        activeRun.state.character.name = value;
-        activeRun.changed.character.name = value;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.character.name = value;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).changed.character.name = value;
       });
-      set('getDescription', function (id) {
-        if (assertAccess(id, 'safe')) return String(activeRun.state.character.desc || '');
-      });
+      set(
+        'getDescription',
+        /** @returns {string | void} */ function (id) {
+          if (assertAccess(id, 'safe'))
+            return String(/** @type {RisuLuaWorkerRun} */ (activeRun).state.character.desc || '');
+        }
+      );
       set('setDescription', function (id, value) {
         if (!assertAccess(id, 'safe')) return;
-        activeRun.state.character.desc = String(value);
-        activeRun.changed.character.desc = String(value);
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.character.desc = String(value);
+        /** @type {RisuLuaWorkerRun} */ (activeRun).changed.character.desc = String(value);
       });
       set('getCharacterFirstMessage', function () {
-        return String(activeRun.state.character.firstMessage || '');
+        return String(/** @type {RisuLuaWorkerRun} */ (activeRun).state.character.firstMessage || '');
       });
       set('setCharacterFirstMessage', function (id, value) {
         if (!assertAccess(id, 'safe') || typeof value !== 'string') return false;
-        activeRun.state.character.firstMessage = value;
-        activeRun.changed.character.firstMessage = value;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.character.firstMessage = value;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).changed.character.firstMessage = value;
         return true;
       });
       set('getPersonaName', function () {
-        return String(activeRun.state.persona.name || '');
+        return String(/** @type {RisuLuaWorkerRun} */ (activeRun).state.persona.name || '');
       });
       set('getPersonaDescription', function () {
-        return String(activeRun.state.persona.prompt || '');
+        return String(/** @type {RisuLuaWorkerRun} */ (activeRun).state.persona.prompt || '');
       });
       set('getAuthorsNote', function () {
-        return String(activeRun.state.chat.note || '');
+        return String(/** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.note || '');
       });
-      set('getBackgroundEmbedding', function (id) {
-        if (assertAccess(id, 'safe')) return String(activeRun.state.character.backgroundHTML || '');
-      });
+      set(
+        'getBackgroundEmbedding',
+        /** @returns {string | void} */ function (id) {
+          if (assertAccess(id, 'safe'))
+            return String(/** @type {RisuLuaWorkerRun} */ (activeRun).state.character.backgroundHTML || '');
+        }
+      );
       set('setBackgroundEmbedding', function (id, value) {
         if (!assertAccess(id, 'safe') || typeof value !== 'string') return false;
-        if (activeRun.state.backgroundWritable !== true) throw new Error('RISU_LUA_BACKGROUND_UNAVAILABLE');
-        activeRun.state.character.backgroundHTML = value;
-        activeRun.changed.character.backgroundHTML = value;
+        if (/** @type {RisuLuaWorkerRun} */ (activeRun).state.backgroundWritable !== true)
+          throw new Error('RISU_LUA_BACKGROUND_UNAVAILABLE');
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.character.backgroundHTML = value;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).changed.character.backgroundHTML = value;
         return true;
       });
       set('getLoreBooksMain', function (_id, search) {
-        if (activeRun.state.loreAvailable !== true) throw new Error('RISU_LUA_LORE_UNAVAILABLE');
+        if (/** @type {RisuLuaWorkerRun} */ (activeRun).state.loreAvailable !== true)
+          throw new Error('RISU_LUA_LORE_UNAVAILABLE');
         return JSON.stringify(
-          activeRun.state.lore
-            .concat(activeRun.state.globalLore || [])
+          /** @type {RisuLuaWorkerRun} */ (activeRun).state.lore
+            .concat(/** @type {RisuLuaWorkerRun} */ (activeRun).state.globalLore || [])
             .filter(function (book) {
               return book && book.comment === search;
             })
@@ -394,12 +545,15 @@
       });
       set('upsertLocalLoreBook', function (id, name, content, options) {
         if (!assertAccess(id, 'safe')) return;
-        if (activeRun.state.loreAvailable !== true) throw new Error('RISU_LUA_LORE_UNAVAILABLE');
+        if (/** @type {RisuLuaWorkerRun} */ (activeRun).state.loreAvailable !== true)
+          throw new Error('RISU_LUA_LORE_UNAVAILABLE');
         options = options && typeof options === 'object' ? options : {};
-        activeRun.state.lore = activeRun.state.lore.filter(function (book) {
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.lore = /** @type {RisuLuaWorkerRun} */ (
+          activeRun
+        ).state.lore.filter(function (book) {
           return book && book.comment !== name;
         });
-        activeRun.state.lore.push({
+        /** @type {RisuLuaWorkerRun} */ (activeRun).state.lore.push({
           alwaysActive: options.alwaysActive === true,
           comment: String(name),
           content: String(content),
@@ -410,7 +564,7 @@
           selective: Boolean(options.secondKey),
           useRegex: options.regex === true,
         });
-        activeRun.changed.lore = true;
+        /** @type {RisuLuaWorkerRun} */ (activeRun).changed.lore = true;
       });
       set('getCharacterLastMessage', function () {
         return lastMessage('char');
@@ -420,6 +574,7 @@
       });
     }
 
+    /** @param {string} code */
     function luaWrapper(code) {
       return [
         'json = { decode = __jsonDecode, encode = __jsonEncode }',
@@ -446,6 +601,7 @@
       ].join('\n');
     }
 
+    /** @param {string} glueBase64 */
     async function ensureFactory(glueBase64) {
       if (factory) return;
       var binary = atob(String(glueBase64 || ''));
@@ -455,6 +611,10 @@
       factory = new self.wasmoon.LuaFactory(url);
     }
 
+    /**
+     * @param {RisuLuaRunMessage} message
+     * @returns {Promise<RisuLuaWorkerEngine>}
+     */
     async function engineFor(message) {
       var key = String(message.engineKey || message.mode || 'manual');
       var entry = engines[key];
@@ -462,10 +622,13 @@
       if (entry) {
         try {
           entry.engine.global.close();
-        } catch (_) {}
+        } catch {
+          // Best-effort teardown: the target may already be closed.
+        }
         delete engines[key];
       }
-      var engine = await factory.createEngine({ injectObjects: true });
+      // The host sends runs only after init made the factory.
+      var engine = await /** @type {WasmoonLuaFactory} */ (factory).createEngine({ injectObjects: true });
       declareHostApis(engine);
       activeRun = makeRun(message);
       try {
@@ -479,6 +642,7 @@
       return entry;
     }
 
+    /** @param {RisuLuaRunMessage} message */
     async function run(message) {
       activeRun = makeRun(message);
       var runScope = activeRun.scope;
@@ -513,19 +677,26 @@
         else if (mode === 'editRequest' || mode === 'editDisplay' || mode === 'editInput' || mode === 'editOutput')
           fn = engine.global.get('callListenMain');
         else fn = engine.global.get(mode);
+        // A non-function global throws when called, failing the run.
         if (fn) {
-          if (mode === 'onButtonClick') result = await fn(activeRun.accessKey, message.data);
+          if (mode === 'onButtonClick')
+            result = await /** @type {RisuLuaWorkerLuaFunction} */ (fn)(activeRun.accessKey, message.data);
           else if (mode === 'onFormSubmit')
-            result = await fn(activeRun.accessKey, message.data, JSON.stringify(message.meta || {}));
+            result = await /** @type {RisuLuaWorkerLuaFunction} */ (fn)(
+              activeRun.accessKey,
+              message.data,
+              JSON.stringify(message.meta || {})
+            );
           else if (mode === 'editRequest' || mode === 'editDisplay' || mode === 'editInput' || mode === 'editOutput') {
-            result = await fn(
+            result = await /** @type {RisuLuaWorkerLuaFunction} */ (fn)(
               mode,
               activeRun.accessKey,
               JSON.stringify(message.data),
               JSON.stringify(message.meta || {})
             );
-            result = JSON.parse(result);
-          } else result = await fn(activeRun.accessKey);
+            // callListenMain returns the json.encode result.
+            result = JSON.parse(/** @type {string} */ (result));
+          } else result = await /** @type {RisuLuaWorkerLuaFunction} */ (fn)(activeRun.accessKey);
         }
         if (result === false) activeRun.stopSending = true;
         post({
@@ -547,6 +718,8 @@
     }
 
     self.onmessage = function (event) {
+      // An empty message matches no type.
+      /** @type {RisuLuaHostMessage} */
       var message = event.data || {};
       if (message.type === 'init') {
         ensureFactory(message.glueBase64).then(

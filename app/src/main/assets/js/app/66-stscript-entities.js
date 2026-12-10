@@ -100,6 +100,8 @@ stscriptAddCommand({
     var char = typeof getChar === 'function' ? getChar() : null;
     if (!char) return 'false';
     var oldName = String(char.name || '');
+    // Every conversation of the character is renamed, including ones not read yet: read them before renaming.
+    if (stscriptIsTrue(args.chats)) await ensureChatBoxes([char.id]);
     var result = await hostEntityStscriptUpdateCharacter({ char: char.id, name: name });
     if (result && stscriptIsTrue(args.chats)) {
       var changed = [],

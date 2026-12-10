@@ -1,10 +1,45 @@
 // Serialized into a sandbox-owned data Worker by 52-mvu-runtime.js so Android file:// assets
 // never need direct Worker or importScripts access. The local Zod/Lodash bundle runs first.
+/**
+ * What 52-mvu-runtime.js posts into the sandbox frame. An empty message matches no kind.
+ * @typedef {{kind: 'create', token: string, source: string}
+ *   | {kind: 'call', token: string, payload: MvuWorkerRequest}
+ *   | {kind: 'terminate', token: string}
+ *   | {kind?: undefined, token?: undefined}} MvuSandboxRequest
+ */
+/**
+ * What mvuCall posts to the Worker. An empty message matches no type.
+ * @typedef {({callId: string} & (
+ *   {type: 'init', source: string}
+ *   | {type: 'validate', value: unknown}
+ *   | {type: 'apply', base: unknown, operations: unknown}
+ * )) | {callId?: undefined, type?: undefined}} MvuWorkerRequest
+ */
+/**
+ * @typedef {{type: 'started', callId: string | undefined}
+ *   | {type: 'done', callId: string | undefined, value: unknown}
+ *   | {type: 'failed', callId: string | undefined, error: MvuWorkerFailure}} MvuWorkerResponse
+ */
+/** @typedef {{message: string, issues: {path: unknown[], message: string, code: string}[]}} MvuWorkerFailure */
+/** @typedef {{path?: unknown, message?: unknown, code?: unknown}} MvuIssue  A Zod issue, as far as failure reads it. */
+/**
+ * A Zod schema as the structure script registers it; loadSchema checks safeParse before use.
+ * @typedef {{safeParse: (value: unknown) => MvuSafeParseResult}} MvuSchema
+ */
+/** @typedef {{success: true, data: unknown} | {success: false, error?: {issues?: unknown[]}}} MvuSafeParseResult */
+/** @typedef {Error & {issues?: unknown[]}} MvuValidationError */
+/**
+ * A JSON value as clone leaves it; undefined stands for an absent field.
+ * @typedef {null | undefined | boolean | number | string | MvuList | MvuMap} MvuValue
+ */
+/** @typedef {MvuValue[]} MvuList */
+/** @typedef {{[key: string]: MvuValue}} MvuMap */
 function mvuSandboxFrameBody() {
   'use strict';
-  var worker = null,
+  var /** @type {Worker | null} */ worker = null,
     token = '';
   addEventListener('message', function (event) {
+    /** @type {MvuSandboxRequest} */
     var message = event.data || {};
     if (message.kind === 'create' && !worker) {
       token = String(message.token || '');
@@ -24,7 +59,14 @@ function mvuSandboxFrameBody() {
           parent.postMessage({ kind: 'messageerror', token: token }, '*');
         };
       } catch (error) {
-        parent.postMessage({ kind: 'error', token: token, message: String((error && error.message) || error) }, '*');
+        parent.postMessage(
+          {
+            kind: 'error',
+            token: token,
+            message: String((error && /** @type {Partial<Error>} */ (error).message) || error),
+          },
+          '*'
+        );
       }
     } else if (message.kind === 'call' && worker && String(message.token || '') === token)
       worker.postMessage(message.payload);
@@ -37,7 +79,7 @@ function mvuSandboxFrameBody() {
 function mvuWorkerBody() {
   'use strict';
   var vendor = self.YeyuMvuVendor,
-    schema = null,
+    /** @type {MvuSchema | null} */ schema = null,
     hostPost = self.postMessage.bind(self);
   [
     'fetch',
@@ -57,22 +99,33 @@ function mvuWorkerBody() {
   ].forEach(function (name) {
     try {
       Object.defineProperty(self, name, { value: undefined, configurable: false, writable: false });
-    } catch (_) {
+    } catch {
       try {
-        self[name] = undefined;
-      } catch (__) {}
+        /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (self))[name] = undefined;
+      } catch {
+        // Non-writable global: it stays as the worker defined it.
+      }
     }
   });
+  /** @param {MvuWorkerResponse} message */
   function post(message) {
     hostPost(message);
   }
+  /**
+   * @param {unknown} value
+   * @returns {MvuValue}
+   */
   function clone(value) {
     return value == null ? value : JSON.parse(JSON.stringify(value));
   }
+  /**
+   * @param {unknown} error
+   * @returns {MvuWorkerFailure}
+   */
   function failure(error) {
     var issues =
-      error && Array.isArray(error.issues)
-        ? error.issues.map(function (issue) {
+      error && Array.isArray(/** @type {{issues?: unknown}} */ (error).issues)
+        ? /** @type {{issues: MvuIssue[]}} */ (error).issues.map(function (issue) {
             return {
               path: Array.isArray(issue.path) ? issue.path : [],
               message: String(issue.message || '校验失败'),
@@ -80,18 +133,29 @@ function mvuWorkerBody() {
             };
           })
         : [];
-    return { message: String((error && error.message) || error || 'MVU 运行失败'), issues: issues };
+    return {
+      message: String((error && /** @type {Partial<Error>} */ (error).message) || error || 'MVU 运行失败'),
+      issues: issues,
+    };
   }
+  /**
+   * @param {unknown} value
+   * @returns {MvuValue}
+   */
   function validate(value) {
     if (!schema) throw new Error('MVU 结构尚未加载');
     var result = schema.safeParse(clone(value));
     if (!result.success) {
-      var error = new Error('变量不符合角色卡声明的结构');
+      var error = /** @type {MvuValidationError} */ (new Error('变量不符合角色卡声明的结构'));
       error.issues = (result.error && result.error.issues) || [];
       throw error;
     }
     return clone(result.data);
   }
+  /**
+   * @param {MvuValue} path
+   * @returns {string[]}
+   */
   function pointer(path) {
     path = String(path == null ? '' : path);
     if (path === '') return [];
@@ -108,24 +172,39 @@ function mvuWorkerBody() {
         return value;
       });
   }
+  /**
+   * @param {MvuValue} root
+   * @param {string[]} parts
+   * @returns {{value: MvuValue, key: string}}
+   */
   function container(root, parts) {
     var value = root;
     for (var i = 0; i < parts.length - 1; i++) {
       if (value == null || typeof value !== 'object' || !Object.prototype.hasOwnProperty.call(value, parts[i]))
         throw new Error('变量路径不存在：/' + parts.slice(0, i + 1).join('/'));
-      value = value[parts[i]];
+      value = /** @type {MvuMap} */ (value)[parts[i]];
     }
     return { value: value, key: parts[parts.length - 1] };
   }
+  /**
+   * @param {MvuValue} root
+   * @param {string[]} parts
+   * @returns {MvuValue}
+   */
   function read(root, parts) {
     var value = root;
     for (var i = 0; i < parts.length; i++) {
       if (value == null || typeof value !== 'object' || !Object.prototype.hasOwnProperty.call(value, parts[i]))
         throw new Error('变量路径不存在：/' + parts.slice(0, i + 1).join('/'));
-      value = value[parts[i]];
+      value = /** @type {MvuMap} */ (value)[parts[i]];
     }
     return value;
   }
+  /**
+   * @param {MvuList} value
+   * @param {string} key
+   * @param {boolean} allowEnd
+   */
   function arrayIndex(value, key, allowEnd) {
     if (key === '-' && allowEnd) return value.length;
     if (!/^(?:0|[1-9]\d*)$/.test(String(key))) throw new Error('数组位置无效：' + key);
@@ -134,6 +213,10 @@ function mvuWorkerBody() {
     if (index < 0 || index > max) throw new Error('数组位置超出范围：' + key);
     return index;
   }
+  /**
+   * @param {MvuValue} root
+   * @param {string[]} parts
+   */
   function removeAt(root, parts) {
     if (!parts.length) throw new Error('不能删除变量根节点');
     var target = container(root, parts),
@@ -151,6 +234,11 @@ function mvuWorkerBody() {
     delete owner[key];
     return previous;
   }
+  /**
+   * @param {MvuValue} root
+   * @param {string[]} parts
+   * @param {unknown} value
+   */
   function insertAt(root, parts, value) {
     if (!parts.length) throw new Error('不能替换变量根节点');
     var target = container(root, parts),
@@ -163,6 +251,11 @@ function mvuWorkerBody() {
     if (owner == null || typeof owner !== 'object') throw new Error('变量父路径不是对象');
     owner[key] = clone(value);
   }
+  /**
+   * @param {MvuValue} root
+   * @param {string[]} parts
+   * @param {unknown} value
+   */
   function replaceAt(root, parts, value) {
     if (!parts.length) throw new Error('不能替换变量根节点');
     var target = container(root, parts),
@@ -177,8 +270,13 @@ function mvuWorkerBody() {
     owner[key] = clone(value);
     return root;
   }
+  /**
+   * @param {MvuValue} root
+   * @param {MvuValue} operation  An element of the JSON array mvuCall parsed from a JSONPatch block.
+   * @returns {MvuValue}
+   */
   function applyOne(root, operation) {
-    operation = operation && typeof operation === 'object' ? operation : {};
+    operation = /** @type {MvuMap} */ (operation && typeof operation === 'object' ? operation : {});
     var op = String(operation.op || '').toLowerCase(),
       parts = pointer(operation.path);
     if (op === 'replace') return replaceAt(root, parts, operation.value);
@@ -206,23 +304,29 @@ function mvuWorkerBody() {
     }
     throw new Error('不支持的变量操作：' + (op || '未填写'));
   }
+  /**
+   * @param {unknown} base
+   * @param {unknown} operations
+   */
   function applyOperations(base, operations) {
     if (!Array.isArray(operations)) throw new Error('JSONPatch 必须是数组');
     var next = clone(base);
     for (var i = 0; i < operations.length; i++) next = applyOne(next, operations[i]);
     return validate(next);
   }
+  /** @param {unknown} source */
   function loadSchema(source) {
-    schema = null;
+    schema = /** @type {MvuSchema | null} */ (null);
     var registered = 0,
-      registerMvuSchema = function (value) {
+      registerMvuSchema = /** @param {MvuSchema} value */ function (value) {
         registered++;
         schema = value;
       };
-    var ready = function (callback) {
+    var ready = /** @param {unknown} callback @returns {unknown} */ function (callback) {
       if (typeof callback !== 'function') throw new Error('MVU 结构脚本只能使用就绪回调');
       return callback();
     };
+    /** @type {undefined} */
     var unavailable = undefined;
     var runner = new Function(
       'registerMvuSchema',
@@ -266,7 +370,7 @@ function mvuWorkerBody() {
     return true;
   }
   self.onmessage = function (event) {
-    var message = event.data || {},
+    var /** @type {MvuWorkerRequest} */ message = event.data || {},
       callId = message.callId;
     post({ type: 'started', callId: callId });
     try {

@@ -52,7 +52,7 @@ let browser, server;
           && branch.lastMergedSeq===beforeMerge && parent.nextMessageSeq>=beforeNext
           && !parent.msgs.some(row=>row.kind==='branch-return-revert');
         await saveData('sessions',{urgent:true});
-        const disk=(await YeyuRepository.load()).data.chats[char.id].sessions.find(row=>row.id===parent.id);
+        const disk=(await YeyuRepository.readAll()).data.chats[char.id].sessions.find(row=>row.id===parent.id);
         results.push({later,kept,edited:card.content.includes('用户编辑后的回归摘要'),persisted:disk.msgs.some(row=>row.mergeId===mergeId),
           lifecycle:[{from:parent.id,list:createEvents},{from:branch.id,list:mergeEvents}].every(({from,list})=>{
             const expected=['cancel:'+from,'draft:'+from+':branch_switched','regex','qr:executeOnChatChange','preset:onSessionChanged','preset:onChatChanged'];
@@ -93,7 +93,7 @@ let browser, server;
     for(const options of [{switchTo:false},{checkpoint:true,switchTo:false}]){
       await createBranchAtMessage(1,options);
       const box=D.chats[char.id],copy=box.sessions[box.sessions.length-1];
-      const disk=(await YeyuRepository.load()).data.chats[char.id].sessions.find(row=>row.id===copy.id);
+      const disk=(await YeyuRepository.readAll()).data.chats[char.id].sessions.find(row=>row.id===copy.id);
       const progress=StoryDirection.progress(copy,copy.msgs);
       copies.push({same:JSON.stringify(keys.map(key=>copy[key]))===expected,
         persisted:JSON.stringify(keys.map(key=>disk[key]))===expected,
@@ -139,7 +139,7 @@ let browser, server;
       Storage.prototype.setItem=function(key){if(key===FALLBACK_KEY)throw new DOMException('fixture full','QuotaExceededError');return set.apply(this,arguments);};
       try{await createBranchAtMessage(0,{checkpoint,switchTo:false});}
       finally{IDBObjectStore.prototype.put=put;Storage.prototype.setItem=set;}
-      const disk=(await YeyuRepository.load()).data.chats[char.id];
+      const disk=(await YeyuRepository.readAll()).data.chats[char.id];
       const kept=writes>0&&box.sessions.length===1&&box.sessions[0]===parent&&!parent.msgs[0].checkpointSessionId&&disk.sessions.length===1;
       await createBranchAtMessage(0,{checkpoint,switchTo:false});
       const copy=box.sessions[box.sessions.length-1];
@@ -172,7 +172,7 @@ let browser, server;
           :action==='ui-new'?addSession():stscriptCreateSession({name:'New'});
         const settled=task.catch(()=>false);await started;
         fail(new Error('synthetic first save failure'));await settled;saveData=originalSave;
-        const disk=(await YeyuRepository.load()).data.chats[char.id];
+        const disk=(await YeyuRepository.readAll()).data.chats[char.id];
         results.push({action,kept:box.sessions.length===1&&box.sessions[0]===parent&&getActiveSession(char.id)===parent
           &&parent.msgs.length===1&&!point.checkpointSessionId&&!point.checkpointName,persisted:disk.sessions.length===1&&disk.sessions[0].id===parent.id&&disk.sessions[0].msgs[0].content==='POINT'});
       }

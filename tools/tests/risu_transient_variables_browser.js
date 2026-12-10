@@ -99,7 +99,7 @@ let browser, server;
       rows.push(await run(mode, other, { name: 'other-session', write: false, expected: 'null' }));
     box.activeSid = session.id;
     await saveData(['meta', 'characters', 'sessions'], { urgent: true });
-    const stored = (await YeyuRepository.load()).data.chats[char.id].sessions;
+    const stored = (await YeyuRepository.readAll()).data.chats[char.id].sessions;
     return { rows, storedStates: stored.map(row => row.risu.scriptstate) };
   });
   for (const row of matrix.rows) {
@@ -160,7 +160,7 @@ let browser, server;
   assert((await page.locator('#chat-messages').innerText()).includes('visible_original|derived'));
   const stored = await page.evaluate(async () => {
     const char = getChar(), session = getActiveSession(char.id);
-    const data = (await YeyuRepository.load()).data.chats[char.id].sessions.find(row => row.id === session.id);
+    const data = (await YeyuRepository.readAll()).data.chats[char.id].sessions.find(row => row.id === session.id);
     return { messages: data.msgs.map(row => row.content), vars: data.risu.scriptstate };
   });
   assert.deepStrictEqual(stored, { messages: ['REQUEST_ORIGINAL', 'VISIBLE_ORIGINAL'], vars: {} });
@@ -169,8 +169,25 @@ let browser, server;
   await page.evaluate(() => { switchAppPage('chat'); updateChatUI(); renderChat(); });
   await page.waitForFunction(() => document.querySelector('#chat-messages').textContent.includes('visible_original|derived') && _risuExecutionQueues.size === 0);
   assert.deepStrictEqual(await page.evaluate(() => getActiveSession(getChar().id).risu.scriptstate), {});
+
+  // Card-controlled local-variable levels and names stay inside the run's own tables.
+  const localKeys = await page.evaluate(async () => {
+    const local = (fields) => ({ type: 'v2DeclareLocalVar', var: 'polluted', value: 'yes', valueType: 'value', ...fields });
+    const variables = {};
+    await YeyuRisuTrigger.run([{ type: 'start', conditions: [], effect: [
+      local({ indent: '__proto__' }),
+      local({ indent: 'constructor' }),
+      local({ var: 'scratch', indent: 0 }),
+      { type: 'v2ConcatString', source1: 'toString', source1Type: 'var', source2: '', source2Type: 'value', outputVar: 'read', indent: 0 },
+      // A huge level must not make reads walk every level below it.
+      local({ var: 'deep', indent: 1e15 }),
+      { type: 'v2ConcatString', source1: 'deep', source1Type: 'var', source2: '', source2Type: 'value', outputVar: 'deepRead', indent: 1e15 },
+    ] }], 'start', { render: (text) => text, messages: [], variables });
+    return { prototype: Object.prototype.polluted, object: Object.polluted, read: variables.read, deepRead: variables.deepRead };
+  });
+  assert.deepStrictEqual(localKeys, { prototype: undefined, object: undefined, read: 'null', deepRead: 'yes' }, 'prototype-named levels and names are not locals');
   assert.deepStrictEqual(errors, []);
-  console.log(JSON.stringify({ hostCases: matrix.rows.length, displayRequestRoundtrip: true, precedenceAndLiteralNull: true,
+  console.log(JSON.stringify({ hostCases: matrix.rows.length, localKeysIsolated: true, displayRequestRoundtrip: true, precedenceAndLiteralNull: true,
     conditionAndConversion: true, noPersistenceOrSessionLeak: true, sendButtonAndFinalRequest: true, displayAndReload: true,
     provider: 'local synthetic SSE', browser: 'Chromium headless shell', viewport: '450x974' }));
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; }).finally(async () => {

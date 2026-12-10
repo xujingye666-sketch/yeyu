@@ -54,7 +54,7 @@ function hostEntityRawCharacter(char) {
     scenario: String(char.scenario || ''),
     mes_example: String(char.mes_example || ''),
     creatorcomment: String(char.creator_notes || ''),
-    chat: String((D.chats[char.id] && D.chats[char.id].activeSid) || ''),
+    chat: String((D.chats[char.id] || {}).activeSid || YeyuRepository.storedActiveSessionId(char.id) || ''),
   });
   return raw;
 }
@@ -393,6 +393,10 @@ async function hostEntityDeletePersona(live, name) {
   var context = cardFrontendRequireCurrent(live),
     persona = hostEntityPersona(name, context.char);
   if (!persona) return false;
+  // Conversation persona locks are cleared everywhere, so every conversation is read first.
+  await ensureAllChatBoxes();
+  context = cardFrontendRequireCurrent(live);
+  if (!D.personas.includes(persona)) return false;
   var journal = createMutationJournal();
   journal.splice(D.personas, D.personas.indexOf(persona), 1);
   Object.values(D.chats || {}).forEach(function (box) {
@@ -502,7 +506,7 @@ function hostEntityStscriptCharacterData(char) {
     fav: char.fav === true || ext.fav === true,
     world: String(ext.world || ''),
     depth_prompt: cloneData(depth),
-    chat: String((D.chats[char.id] || {}).activeSid || ''),
+    chat: String((D.chats[char.id] || {}).activeSid || YeyuRepository.storedActiveSessionId(char.id) || ''),
     create_date: Number(char.creation_date || 0),
   };
 }
@@ -1001,31 +1005,48 @@ function hostEntityHistoryBrief(char) {
     };
   });
 }
-function hostEntityHistoryDetail(rows, group) {
+async function hostEntityHistoryDetail(rows, group) {
   if (group) throw new Error('夜欲不支持群聊历史');
-  var result = {};
-  (Array.isArray(rows) ? rows : [])
-    .filter(function (row) {
-      return row && typeof row.file_name === 'string' && row.file_name;
-    })
-    .sort(function (a, b) {
-      return b.file_name.localeCompare(a.file_name);
-    })
-    .forEach(function (row) {
-      var char = hostEntityCharacter(
-          row.avatar_url || row.ch_name || row.character_name || row.file_name.split(' - ')[0]
-        ),
-        box = char && D.chats[char.id],
-        session =
-          box &&
-          (box.sessions || []).find(function (item) {
-            return item.id === row.file_name.replace(/\.jsonl$/, '');
-          });
-      if (session)
-        result[row.file_name] = (session.msgs || []).map(function (message) {
-          return cardFrontendSillyTavernMessage(char, message);
+  var result = {},
+    wanted = (Array.isArray(rows) ? rows : [])
+      .filter(function (row) {
+        return row && typeof row.file_name === 'string' && row.file_name;
+      })
+      .sort(function (a, b) {
+        return b.file_name.localeCompare(a.file_name);
+      })
+      .map(function (row) {
+        return {
+          row: row,
+          char: hostEntityCharacter(
+            row.avatar_url || row.ch_name || row.character_name || row.file_name.split(' - ')[0]
+          ),
+        };
+      });
+  // The requested conversations may belong to characters whose conversations are not read yet.
+  await ensureChatBoxes(
+    wanted
+      .filter(function (item) {
+        return item.char;
+      })
+      .map(function (item) {
+        return item.char.id;
+      })
+  );
+  wanted.forEach(function (item) {
+    var row = item.row,
+      char = item.char,
+      box = char && D.chats[char.id],
+      session =
+        box &&
+        (box.sessions || []).find(function (item) {
+          return item.id === row.file_name.replace(/\.jsonl$/, '');
         });
-    });
+    if (session)
+      result[row.file_name] = (session.msgs || []).map(function (message) {
+        return cardFrontendSillyTavernMessage(char, message);
+      });
+  });
   return result;
 }
 async function hostEntityUpdate(live, kind, args) {
@@ -1081,8 +1102,13 @@ function hostEntityCall(live, name, args) {
   if (name === 'getCurrentCharacterId') return handled(context.char.id || null);
   if (name === 'getCharData') return handled(hostEntityRawCharacter(char));
   if (name === 'getCharAvatarPath') return handled(hostEntityAvatarPath(char));
-  if (name === 'getChatHistoryBrief') return handled(Promise.resolve(hostEntityHistoryBrief(char)));
-  if (name === 'getChatHistoryDetail') return handled(Promise.resolve(hostEntityHistoryDetail(a.rows, a.group)));
+  if (name === 'getChatHistoryBrief')
+    return handled(
+      ensureChatBoxes([char && char.id]).then(function () {
+        return hostEntityHistoryBrief(char);
+      })
+    );
+  if (name === 'getChatHistoryDetail') return handled(hostEntityHistoryDetail(a.rows, a.group));
   if (name === 'getCharacter') {
     if (!char) throw new Error('角色卡不存在：' + String(a.name));
     return handled(Promise.resolve(hostEntityCharacterView(char)));

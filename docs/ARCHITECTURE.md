@@ -22,7 +22,8 @@ MainActivity
 | `app/src/main/assets/js/core/`、`js/app/`、`js/workers/` | 无页面 DOM 的底层引擎/仓储、业务及界面模块、Worker 入口；`js/vendor/` 见[本地发行依赖](FRONTEND_MODULES.md#本地发行依赖) |
 | `app/src/main/java/com/yeyu/app/MainActivity.java` | WebView、系统栏、文件选择、返回与桥 |
 | `app/src/main/AndroidManifest.xml`、`res/` | 组件、权限、窗口及应用资源 |
-| `tools/` | 门禁、测试与 fixture；`probes/` 是环境取证、固定上游复现及 vendor 重打包，不进入应用运行时 |
+| `.github/` | Issue 表单、PR 模板与 CI（静态检查与 Debug 构建，命令同[贡献指南](../CONTRIBUTING.md)） |
+| `tools/` | 门禁、测试与 fixture；`packaging/` 生成 APK 装载的打包资源；`probes/` 是环境取证、固定上游复现及 vendor 重打包，不进入应用运行时 |
 
 ## 3. 前端组织与协作
 
@@ -30,11 +31,13 @@ MainActivity
 
 `index.html` 按固定顺序加载经典脚本，通过全局函数协作；跨文件同名顶层声明禁止，调整顺序须核对全局声明、DOM 引用和启动入口。全局表由 [classic_globals.js](../tools/qa/classic_globals.js) 从实际装载脚本生成；序列化进 iframe/Worker 的函数内 `window.X =` 不算主页面全局，检查配置见 [eslint.config.js](../eslint.config.js)。
 
+APK 装载的不是源码目录本身，而是 [build_web_assets.js](../tools/packaging/build_web_assets.js) 由它生成的打包资源：`index.html` 列出的脚本按原顺序合并为 `js/yeyu-core.js`，自有脚本压缩但保留顶层名（全局函数、内联事件和序列化进 iframe/Worker 的函数照常按名解析），vendor 原样拼接并保留许可说明；`index.html` 连续列出的 `css/` 根目录自有样式表按原顺序合并为同目录的 `css/yeyu-core.css`，只去掉空白、注释并统一引号，规则不合并不改写，CSS 变量取值逐字不变（脚本会按文本读取变量、按选择器查找规则，构建核对变量取值），相对字体路径和 `url(#id)` 照常解析，`css/vendor/` 的样式表不合并；其余文件原样复制，按路径加载的脚本（Worker、wasmoon、pdf 等）保持原路径，`risu-lua.js`/`risu-regex-runtime.js` 在包内以文档相对的 `js/` 为资源根。合并会让文件级 `'use strict'` 波及其后文件、让加载期 `typeof` 探测到后续文件的声明，被序列化的局部函数声明会被压缩改名，构建遇到这三类写法直接拒绝，并核对顶层名与受保护默认 Prompt 不变；自有样式表含 `@import`/`@charset`（合并后不在表头会被忽略）、有语法错误或压缩会改变变量取值时同样拒绝。
+
 `99-bootstrap.js` 经仓储读取后初始化；启动/升级边界见 [DATA_MODEL.md](DATA_MODEL.md#10-维护基线)。本地 CSS/JS 不带缓存参数：`versionCode` 变化时原生清一次资源缓存，并以 `index.html?version=<versionName>` 加载；页面显示的版本和更新比较都读取该参数，版本唯一来源仍为 `app/build.gradle.kts`。
 
 ### 3.2 仓储与生成链路
 
-数据库事务、媒体及业务门面分别由 `repository-db.js`、`repository-media.js`、`repository.js` 所有；正式数据只走该链路。
+数据库事务、媒体、对话分条存储及业务门面分别由 `repository-db.js`、`repository-media.js`、`repository-chats.js`、`repository.js` 所有；正式数据只走该链路。对话按角色按需读入，持有范围与未读入保护见[数据模型 §1](DATA_MODEL.md#1-store-与组合数据)。
 
 ```text
 82-generation-coordinator
@@ -43,7 +46,7 @@ MainActivity
   └─ 68-generation-commit（正式提交；启动恢复时也由 64 调用）
 ```
 
-`62-generation-state.js` 维护生成身份与取消；包括静默、临时、结构化、嵌套请求与命令出图在内的模型请求须登记控制器，界面空闲时输入区也提供停止键。界面按钮出图由消息内自带的「停止」取消；Grok 订阅的模型检测与命令触发的语音朗读没有就地取消入口。Gemini 原生主对话在收到首份有效输出（含思考内容）前设有 60 秒无输出超时并进入自动重发；其余协议与收到首份输出后仍无默认连接/读取期限，显式脚本时限照常生效，长期无数据只提示、不中断；后台与脚本等待规则见[脚本等待与本地资源](FRONTEND_MODULES.md#脚本等待与本地资源)。
+`62-generation-state.js` 维护生成身份与取消；包括静默、临时、结构化、嵌套请求与命令出图在内的模型请求须登记控制器，界面空闲时输入区也提供停止键。界面按钮出图由消息内自带的「停止」取消；Grok 订阅的模型检测与命令触发的语音朗读没有就地取消入口。主对话各协议（含 Gemini 原生）均无默认连接/读取期限，显式脚本时限照常生效，长期无数据只提示、不中断，随时可停止；后台与脚本等待规则见[脚本等待与本地资源](FRONTEND_MODULES.md#脚本等待与本地资源)。
 
 主对话请求的结果只由 82 提交：非临时请求须声明由调用方提交，否则在发出前报错；读取得到的结果对象原样交到提交，自动补写在同一对象上合并。中断种类及各自能否重发、能否自动补写、对应草稿状态、是否写进消息与文案，只在 `10-ui-core.js` 的中断表定义；中断错误都经同一入口标记（原生流转换只在错误帧里带上种类，读取器据此标记），消费方都查这张表。
 
@@ -95,7 +98,7 @@ Grok 订阅由 `07-grok-subscription.js` 所有：授权及续期只访问固定
 
 ## 5. 数据边界
 
-[DATA_MODEL.md](DATA_MODEL.md) 是 Store、字段、持久化三态、媒体、草稿与升级的唯一合同；读取失败进入恢复界面，不得以空内存覆盖数据库，页面派生状态不得自行扩张为持久字段。
+[DATA_MODEL.md](DATA_MODEL.md) 是 Store、字段、持久化三态、媒体、草稿与升级的唯一合同；读取失败进入恢复界面，不得以空内存或未读入的对话覆盖数据库，页面派生状态不得自行扩张为持久字段。
 
 ## 6. 原生桥与导航边界
 
@@ -113,7 +116,7 @@ Android 返回先关闭前端当前层，无层才退出 Activity；文件选择
 
 ## 7. 构建边界
 
-身份、SDK 与版本取自 `app/build.gradle.kts`，名称图标取自 `res/`；身份约束见 [§9](#9-产品边界)，构建发布归 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)。
+身份、SDK 与版本取自 `app/build.gradle.kts`，名称图标取自 `res/`；assets 只来自 `buildWebAssets` 生成的打包资源（构建需要 Node.js 与 `npm ci`），产物对同一源码和锁定的 esbuild 逐字节可复现；身份约束见 [§9](#9-产品边界)，构建发布归 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)。
 
 ## 8. 兼容能力边界
 

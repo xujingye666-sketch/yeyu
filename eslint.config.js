@@ -1,12 +1,14 @@
 const globals = require('globals');
 const { ecmaVersion, generateClassicGlobals } = require('./tools/qa/classic_globals');
+// Rules, lint targets and typed files live in the policy that tools/qa/lint_guard.js enforces.
+const { rules } = require('./tools/qa/lint_policy');
 
 // Only vendor exports and names installed dynamically belong here.
 const externalGlobals = {
   DOMPurify: 'readonly', // js/vendor/dompurify-3.4.5.min.js
   ejs: 'readonly', // js/vendor/ejs-3.1.9.js
   JSONRepair: 'readonly', // js/vendor/jsonrepair-3.13.1.min.js
-  YeyuMvuVendor: 'readonly', // js/vendor/mvu-runtime-1.0.0.js (self export)
+  YeyuMvuVendor: 'readonly', // installed lazily by 73-card-frontend.js from the MVU vendor source strings
   AndroidBridge: 'readonly', // java/com/yeyu/app/MainActivity.java, addJavascriptInterface
   YeyuPure: 'readonly', // js/core/pure.js, g export
   YeyuCharx: 'readonly', // js/core/charx.js, root export
@@ -26,10 +28,12 @@ const externalGlobals = {
 };
 const classic = generateClassicGlobals();
 const browserGlobals = { ...globals.browser, ...globals.worker, ...classic.globals, ...externalGlobals };
-const rules = { 'no-undef': 'error', 'no-redeclare': ['error', { builtinGlobals: true }] };
+
+const nodeFiles = ['tools/{tests,qa,packaging}/**/*.js'];
 
 module.exports = [
   { ignores: ['**/node_modules/**', '**/build/**', '.tmp/**', 'app/src/main/assets/js/vendor/**'] },
+  { linterOptions: { reportUnusedDisableDirectives: 'error' } },
   {
     files: ['app/src/main/assets/js/{core,app}/**/*.js'],
     languageOptions: {
@@ -57,7 +61,7 @@ module.exports = [
     rules,
   },
   {
-    files: ['tools/{tests,qa}/**/*.js'],
+    files: nodeFiles,
     languageOptions: {
       ecmaVersion,
       sourceType: 'commonjs',

@@ -2,59 +2,42 @@
 var CHARACTER_MACRO_MAX_INPUT = 1000000,
   CHARACTER_MACRO_MAX_DEPTH = 32,
   CHARACTER_MACRO_MAX_BLOCKS = 4096;
+// objectRecord's test, kept here because tools/probes/data_bank_reference.js runs this file on its own.
+function characterMacroRecord(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
 function createCharacterMacroState(random, vars) {
   return {
     random: typeof random === 'function' ? random : Math.random,
     picks: new Map(),
-    vars: vars && typeof vars === 'object' && !Array.isArray(vars) ? vars : {},
+    vars: characterMacroRecord(vars) || {},
     globalVars: {},
     messages: [],
     dirtySections: new Set(),
   };
 }
+function characterMacroEnsureStores(state) {
+  if (!characterMacroRecord(state.vars)) state.vars = {};
+  if (!characterMacroRecord(state.globalVars)) state.globalVars = {};
+}
 function bindCharacterMacroSession(state, session, options) {
+  // ST keeps global variables in the settings; only a committing evaluation may create that store.
+  function settingsGlobals(commit) {
+    if (typeof D === 'undefined' || !D || !D.settings) return null;
+    var stscript = characterMacroRecord(D.settings.stscript);
+    if (commit && !stscript) stscript = D.settings.stscript = {};
+    if (commit && !characterMacroRecord(stscript.globalVars)) stscript.globalVars = {};
+    return (stscript && characterMacroRecord(stscript.globalVars)) || {};
+  }
   options = options && typeof options === 'object' ? options : {};
-  state =
-    state && typeof state === 'object'
-      ? state
-      : typeof createCharacterMacroState === 'function'
-        ? createCharacterMacroState()
-        : { random: Math.random, picks: new Map(), vars: {} };
-  if (!state.vars || typeof state.vars !== 'object' || Array.isArray(state.vars)) state.vars = {};
-  if (!state.globalVars || typeof state.globalVars !== 'object' || Array.isArray(state.globalVars))
-    state.globalVars = {};
+  state = state && typeof state === 'object' ? state : createCharacterMacroState();
+  characterMacroEnsureStores(state);
   if (!state.dirtySections || typeof state.dirtySections.add !== 'function') state.dirtySections = new Set();
   var commit = options.commit !== false,
-    local =
-      session && session.macroVars && typeof session.macroVars === 'object' && !Array.isArray(session.macroVars)
-        ? session.macroVars
-        : state.vars,
-    global =
-      options.globalVars && typeof options.globalVars === 'object' && !Array.isArray(options.globalVars)
-        ? options.globalVars
-        : null;
-  if (!global && typeof D !== 'undefined' && D && D.settings) {
-    var stscript =
-      D.settings.stscript && typeof D.settings.stscript === 'object' && !Array.isArray(D.settings.stscript)
-        ? D.settings.stscript
-        : null;
-    if (commit && !stscript) {
-      stscript = {};
-      D.settings.stscript = stscript;
-    }
-    if (
-      commit &&
-      stscript &&
-      (!stscript.globalVars || typeof stscript.globalVars !== 'object' || Array.isArray(stscript.globalVars))
-    )
-      stscript.globalVars = {};
-    global =
-      stscript && stscript.globalVars && typeof stscript.globalVars === 'object' && !Array.isArray(stscript.globalVars)
-        ? stscript.globalVars
-        : {};
-  }
+    local = (session && characterMacroRecord(session.macroVars)) || state.vars,
+    global = characterMacroRecord(options.globalVars) || settingsGlobals(commit) || state.globalVars;
   state.vars = commit ? local : cloneData(local);
-  state.globalVars = commit ? global || state.globalVars : cloneData(global || state.globalVars);
+  state.globalVars = commit ? global : cloneData(global);
   state.commit = commit;
   if (session && typeof session === 'object') {
     state.runtimeSession = session;
@@ -147,9 +130,6 @@ function characterMacroOfficialStatus(name) {
   if (CHARACTER_OFFICIAL_UNAVAILABLE_MACROS[name]) return 'unavailable';
   return 'custom';
 }
-function characterMacroUnavailableCounts(value) {
-  return characterMacroClassifiedCounts(value).unavailable;
-}
 // Official status is always decided by the bare name, because {{reverse:...}}, {{setvar::a::b}} and
 // {{outlet::x}} are official forms that carry parameters after the colon. Unrecognised macros are
 // counted under the full written form instead: {{ERA:$ALLDATA}} and {{ERA:$STAT}} are different
@@ -163,8 +143,10 @@ function characterMacroClassifiedCounts(value) {
     name,
     raw,
     args,
-    cond,
     status;
+  function count(table, key) {
+    table[key] = (table[key] || 0) + 1;
+  }
   while ((match = re.exec(text))) {
     if (match[0].indexOf('{{//') === 0 || match[0].indexOf('{{ //') === 0) continue;
     raw = String(match[1] || match[3] || '');
@@ -174,118 +156,146 @@ function characterMacroClassifiedCounts(value) {
     if (name === 'if' && !/^[/:]/.test(raw)) {
       var ifToken = (text.slice(match.index).match(/^\{\{\s*#?if[\s\S]*?\}\}/i) || [])[0] || '';
       if (!/^\{\{\s*#?if(?:\s*::|\s+)\S[\s\S]*?\}\}$/i.test(ifToken)) {
-        custom.if = (custom.if || 0) + 1;
+        count(custom, 'if');
         continue;
       }
     }
     status = characterMacroOfficialStatus(name);
     if (status === 'supported') continue;
-    if (status === 'unavailable') unavailable[name] = (unavailable[name] || 0) + 1;
-    else {
-      var written = raw.replace(/^[#/:]+/, '') + args;
-      custom[written] = (custom[written] || 0) + 1;
-    }
+    if (status === 'unavailable') count(unavailable, name);
+    else count(custom, raw.replace(/^[#/:]+/, '') + args);
   }
   return { custom: custom, unavailable: unavailable };
 }
-function characterMacroMarkDirty(state, section) {
-  if (state && state.commit !== false && state.dirtySections && typeof state.dirtySections.add === 'function')
-    state.dirtySections.add(section);
-}
-function characterMacroVariableAdd(store, name, value, state, section) {
-  name = String(name || '').trim();
-  if (!name) return '';
-  var current = Object.prototype.hasOwnProperty.call(store, name) ? store[name] : 0,
-    parsed;
-  try {
-    parsed = typeof current === 'string' ? JSON.parse(current) : current;
-    if (Array.isArray(parsed)) {
-      parsed.push(value);
-      store[name] = JSON.stringify(parsed);
-      characterMacroMarkDirty(state, section);
-      return parsed;
-    }
-  } catch (_) {}
-  var increment = Number(value),
-    base = Number(current),
-    next;
-  if (!Number.isFinite(increment) || !Number.isFinite(base)) next = String(current || '') + String(value);
-  else next = base + increment;
-  store[name] = next;
-  characterMacroMarkDirty(state, section);
-  return next;
-}
 // One variable macro call. The body arrives with its nested macros already resolved, so a value
 // such as {{setvar::a::{{getvar::b}}}} stores b's value instead of a fragment cut at the inner "}}".
-function characterMacroVariable(kind, body, state) {
-  var lower = String(kind).toLowerCase(),
-    isGlobal = lower.indexOf('global') >= 0,
-    store = isGlobal ? state.globalVars || {} : state.vars,
-    section = isGlobal ? 'meta' : 'sessions',
-    parts = String(body || '').split('::'),
-    name = String(parts.shift() || '').trim(),
-    value = parts.join('::').trim(),
-    has = Object.prototype.hasOwnProperty.call(store, name),
-    result;
-  if (/^(?:get|set)(?:global)?var(?:index|key)$/.test(lower)) {
-    var index = parts.shift() ?? '',
-      setting = lower.startsWith('set');
-    if (!setting) {
-      result = store[name];
-      try {
-        result = JSON.parse(result);
-        result = result[Number.isNaN(Number(index)) ? index : Number(index)];
-        if (typeof result === 'object') result = JSON.stringify(result);
-      } catch (_) {}
-      return String(stscriptNumericVar(result));
-    }
-    if (state.suppressWrites) return '';
-    if (!name) throw new Error('变量名不能为空');
+var characterMacroVariable = (function () {
+  function markDirty(call) {
+    var state = call.state;
+    if (state && state.commit !== false && state.dirtySections && typeof state.dirtySections.add === 'function')
+      state.dirtySections.add(call.section);
+  }
+  // Only a set reaches the session's own store directly; the other writes wait for finalize.
+  function setStored(call, value) {
+    call.store[call.name] = value;
+    markDirty(call);
+    if (!call.isGlobal && call.state.commit !== false && call.state.session) call.state.session.macroVars = call.store;
+  }
+  function read(call) {
+    return call.name && call.has ? String(call.store[call.name]) : '';
+  }
+  function add(call, value) {
+    var store = call.store,
+      name = call.name;
+    if (!name) return '';
+    var current = call.has ? store[name] : 0,
+      parsed;
     try {
-      var parsed = JSON.parse(store[name] ?? 'null'),
-        numeric = Number(index),
-        key = Number.isNaN(numeric) ? index : numeric;
-      if (parsed === null) parsed = Number.isNaN(numeric) ? {} : [];
-      parsed[key] = stscriptConvertType(parts.join('::').trim());
-      store[name] = JSON.stringify(parsed);
-      characterMacroMarkDirty(state, section);
-      if (!isGlobal && state.commit !== false && state.session) state.session.macroVars = store;
-    } catch (_) {}
-    return '';
+      parsed = typeof current === 'string' ? JSON.parse(current) : current;
+      if (Array.isArray(parsed)) {
+        parsed.push(value);
+        store[name] = JSON.stringify(parsed);
+        markDirty(call);
+        return parsed;
+      }
+    } catch {
+      // Not a JSON array: fall through to the plain-text append.
+    }
+    var increment = Number(value),
+      base = Number(current),
+      next =
+        Number.isFinite(increment) && Number.isFinite(base) ? base + increment : String(current || '') + String(value);
+    store[name] = next;
+    markDirty(call);
+    return next;
   }
-  if (state.suppressWrites && /^(?:set|add|inc|dec|delete|flush)(?:global)?var$/.test(lower))
-    return /^(?:inc|dec)/.test(lower) && name && has ? String(store[name]) : '';
-  if (lower === 'setvar' || lower === 'setglobalvar') {
-    if (name) {
-      store[name] = value;
-      characterMacroMarkDirty(state, section);
-      if (!isGlobal && state.commit !== false && state.session) state.session.macroVars = store;
+  function itemKey(index) {
+    var numeric = Number(index);
+    return Number.isNaN(numeric) ? index : numeric;
+  }
+  function readItem(call) {
+    var result = call.store[call.name];
+    try {
+      result = JSON.parse(result);
+      result = result[itemKey(call.args[0] ?? '')];
+      if (typeof result === 'object') result = JSON.stringify(result);
+    } catch {
+      // Not indexable JSON: return the raw stored value.
+    }
+    return String(stscriptNumericVar(result));
+  }
+  function writeItem(call) {
+    if (!call.name) throw new Error('变量名不能为空');
+    try {
+      var parsed = JSON.parse(call.store[call.name] ?? 'null'),
+        key = itemKey(call.args[0] ?? '');
+      if (parsed === null) parsed = typeof key === 'number' ? [] : {};
+      parsed[key] = stscriptConvertType(call.args.slice(1).join('::').trim());
+      setStored(call, JSON.stringify(parsed));
+    } catch {
+      // Not indexable JSON: leave the variable unchanged.
     }
     return '';
   }
-  if (lower === 'addvar' || lower === 'addglobalvar') {
-    characterMacroVariableAdd(store, name, value, state, section);
-    return '';
+  function exists(call) {
+    return String(!!call.name && call.has);
   }
-  if (lower === 'incvar' || lower === 'incglobalvar') {
-    result = characterMacroVariableAdd(store, name, 1, state, section);
-    return String(result === '' ? '' : result);
-  }
-  if (lower === 'decvar' || lower === 'decglobalvar') {
-    result = characterMacroVariableAdd(store, name, -1, state, section);
-    return String(result === '' ? '' : result);
-  }
-  if (lower === 'hasvar' || lower === 'varexists' || lower === 'hasglobalvar' || lower === 'globalvarexists')
-    return String(!!name && has);
-  if (lower === 'deletevar' || lower === 'flushvar' || lower === 'deleteglobalvar' || lower === 'flushglobalvar') {
-    if (name && has) {
-      delete store[name];
-      characterMacroMarkDirty(state, section);
+  function remove(call) {
+    if (call.name && call.has) {
+      delete call.store[call.name];
+      markDirty(call);
     }
     return '';
   }
-  return name && has ? String(store[name]) : '';
-}
+  // Verbs with "global" removed: {{incglobalvar}} runs incvar on the global store.
+  var verbs = {
+    getvar: read,
+    setvar: function (call) {
+      if (call.name) setStored(call, call.value);
+      return '';
+    },
+    addvar: function (call) {
+      add(call, call.value);
+      return '';
+    },
+    incvar: function (call) {
+      return String(add(call, 1));
+    },
+    decvar: function (call) {
+      return String(add(call, -1));
+    },
+    hasvar: exists,
+    varexists: exists,
+    deletevar: remove,
+    flushvar: remove,
+    getvarindex: readItem,
+    getvarkey: readItem,
+    setvarindex: writeItem,
+    setvarkey: writeItem,
+  };
+  // Under state.suppressWrites these change nothing; inc and dec still show the current value.
+  var writes = { setvar: 1, addvar: 1, incvar: 1, decvar: 1, deletevar: 1, flushvar: 1, setvarindex: 1, setvarkey: 1 };
+  return function characterMacroVariable(kind, body, state) {
+    var lower = String(kind).toLowerCase(),
+      verb = lower.replace('global', ''),
+      isGlobal = verb !== lower,
+      store = isGlobal ? state.globalVars || {} : state.vars,
+      args = String(body || '').split('::'),
+      name = String(args.shift() || '').trim(),
+      call = {
+        state: state,
+        store: store,
+        isGlobal: isGlobal,
+        section: isGlobal ? 'meta' : 'sessions',
+        name: name,
+        args: args,
+        value: args.join('::').trim(),
+        has: Object.prototype.hasOwnProperty.call(store, name),
+      };
+    if (state.suppressWrites && writes[verb]) return verb === 'incvar' || verb === 'decvar' ? read(call) : '';
+    return (verbs[verb] || read)(call);
+  };
+})();
 function markMessageMacroEffects(char, message, from) {
   if (!message) return;
   if (typeof isRisuCharacter === 'function' && isRisuCharacter(char)) {
@@ -321,122 +331,95 @@ function characterMacroDate(state) {
 function characterMacroLocale(state) {
   return String((state && state.locale) || (typeof navigator !== 'undefined' && navigator.language) || 'zh-CN');
 }
-function characterMacroPad(value, size) {
-  return String(Math.abs(Math.trunc(Number(value) || 0))).padStart(size || 2, '0');
-}
-function characterMacroIntl(date, locale, options) {
-  try {
-    return new Intl.DateTimeFormat(locale, options).format(date);
-  } catch (_) {
-    return new Intl.DateTimeFormat('en-US', options).format(date);
+var characterMacroMomentFormat = (function () {
+  // moment's localized formats, rendered by Intl in the requested locale.
+  var localized = {
+    LT: { hour: 'numeric', minute: '2-digit' },
+    LTS: { hour: 'numeric', minute: '2-digit', second: '2-digit' },
+    L: { year: 'numeric', month: '2-digit', day: '2-digit' },
+    LL: { year: 'numeric', month: 'long', day: 'numeric' },
+    LLL: { year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' },
+    LLLL: { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' },
+  };
+  function pad(value, size) {
+    return String(Math.abs(Math.trunc(Number(value) || 0))).padStart(size || 2, '0');
   }
-}
-function characterMacroMomentFormat(date, format, locale, useUtc) {
-  format = String(format == null ? '' : format);
-  var get = function (local, utc) {
-      return useUtc ? date[utc]() : date[local]();
-    },
-    year = get('getFullYear', 'getUTCFullYear'),
-    month = get('getMonth', 'getUTCMonth'),
-    day = get('getDate', 'getUTCDate'),
-    weekday = get('getDay', 'getUTCDay'),
-    hour = get('getHours', 'getUTCHours'),
-    minute = get('getMinutes', 'getUTCMinutes'),
-    second = get('getSeconds', 'getUTCSeconds'),
-    ms = get('getMilliseconds', 'getUTCMilliseconds'),
-    zone = -date.getTimezoneOffset(),
-    zoneSign = zone < 0 ? '-' : '+',
-    zoneAbs = Math.abs(zone),
-    tokens = {
+  function intl(date, locale, useUtc, options) {
+    options = Object.assign({}, options, { timeZone: useUtc ? 'UTC' : undefined });
+    try {
+      return new Intl.DateTimeFormat(locale, options).format(date);
+    } catch {
+      return new Intl.DateTimeFormat('en-US', options).format(date);
+    }
+  }
+  function tokenValues(date, locale, useUtc) {
+    var get = function (local, utc) {
+        return useUtc ? date[utc]() : date[local]();
+      },
+      text = function (options) {
+        return intl(date, locale, useUtc, options);
+      },
+      year = get('getFullYear', 'getUTCFullYear'),
+      month = get('getMonth', 'getUTCMonth'),
+      day = get('getDate', 'getUTCDate'),
+      hour = get('getHours', 'getUTCHours'),
+      minute = get('getMinutes', 'getUTCMinutes'),
+      second = get('getSeconds', 'getUTCSeconds'),
+      ms = get('getMilliseconds', 'getUTCMilliseconds'),
+      zone = -date.getTimezoneOffset(),
+      zoneSign = zone < 0 ? '-' : '+',
+      zoneHours = pad(Math.floor(Math.abs(zone) / 60), 2),
+      zoneMinutes = pad(Math.abs(zone) % 60, 2);
+    return {
       YYYY: String(year).padStart(4, '0'),
-      YY: characterMacroPad(year % 100, 2),
+      YY: pad(year % 100, 2),
       M: String(month + 1),
-      MM: characterMacroPad(month + 1, 2),
-      MMM: characterMacroIntl(date, locale, { month: 'short', timeZone: useUtc ? 'UTC' : undefined }),
-      MMMM: characterMacroIntl(date, locale, { month: 'long', timeZone: useUtc ? 'UTC' : undefined }),
+      MM: pad(month + 1, 2),
+      MMM: text({ month: 'short' }),
+      MMMM: text({ month: 'long' }),
       D: String(day),
-      DD: characterMacroPad(day, 2),
+      DD: pad(day, 2),
       Do: String(day),
-      d: String(weekday),
-      dd: characterMacroIntl(date, locale, { weekday: 'narrow', timeZone: useUtc ? 'UTC' : undefined }),
-      ddd: characterMacroIntl(date, locale, { weekday: 'short', timeZone: useUtc ? 'UTC' : undefined }),
-      dddd: characterMacroIntl(date, locale, { weekday: 'long', timeZone: useUtc ? 'UTC' : undefined }),
+      d: String(get('getDay', 'getUTCDay')),
+      dd: text({ weekday: 'narrow' }),
+      ddd: text({ weekday: 'short' }),
+      dddd: text({ weekday: 'long' }),
       H: String(hour),
-      HH: characterMacroPad(hour, 2),
+      HH: pad(hour, 2),
       h: String(hour % 12 || 12),
-      hh: characterMacroPad(hour % 12 || 12, 2),
+      hh: pad(hour % 12 || 12, 2),
       k: String(hour || 24),
-      kk: characterMacroPad(hour || 24, 2),
+      kk: pad(hour || 24, 2),
       m: String(minute),
-      mm: characterMacroPad(minute, 2),
+      mm: pad(minute, 2),
       s: String(second),
-      ss: characterMacroPad(second, 2),
+      ss: pad(second, 2),
       S: String(Math.floor(ms / 100)),
-      SS: characterMacroPad(Math.floor(ms / 10), 2),
-      SSS: characterMacroPad(ms, 3),
+      SS: pad(Math.floor(ms / 10), 2),
+      SSS: pad(ms, 3),
       A: hour < 12 ? 'AM' : 'PM',
       a: hour < 12 ? 'am' : 'pm',
-      Z: zoneSign + characterMacroPad(Math.floor(zoneAbs / 60), 2) + ':' + characterMacroPad(zoneAbs % 60, 2),
-      ZZ: zoneSign + characterMacroPad(Math.floor(zoneAbs / 60), 2) + characterMacroPad(zoneAbs % 60, 2),
+      Z: zoneSign + zoneHours + ':' + zoneMinutes,
+      ZZ: zoneSign + zoneHours + zoneMinutes,
       X: String(Math.floor(date.getTime() / 1000)),
       x: String(date.getTime()),
       Q: String(Math.floor(month / 3) + 1),
     };
-  if (format === 'LT')
-    return characterMacroIntl(date, locale, {
-      hour: 'numeric',
-      minute: '2-digit',
-      timeZone: useUtc ? 'UTC' : undefined,
-    });
-  if (format === 'LTS')
-    return characterMacroIntl(date, locale, {
-      hour: 'numeric',
-      minute: '2-digit',
-      second: '2-digit',
-      timeZone: useUtc ? 'UTC' : undefined,
-    });
-  if (format === 'L')
-    return characterMacroIntl(date, locale, {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      timeZone: useUtc ? 'UTC' : undefined,
-    });
-  if (format === 'LL')
-    return characterMacroIntl(date, locale, {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-      timeZone: useUtc ? 'UTC' : undefined,
-    });
-  if (format === 'LLL')
-    return characterMacroIntl(date, locale, {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-      timeZone: useUtc ? 'UTC' : undefined,
-    });
-  if (format === 'LLLL')
-    return characterMacroIntl(date, locale, {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-      timeZone: useUtc ? 'UTC' : undefined,
-    });
-  return format.replace(
-    /\[[^\]]*\]|\\.|YYYY|MMMM|MMM|MM|M|dddd|ddd|dd|Do|DD|D|YY|HH|H|hh|h|kk|k|mm|m|ss|s|SSS|SS|S|ZZ|Z|X|x|Q|A|a|d/g,
-    function (token) {
-      if (token.charAt(0) === '[') return token.slice(1, -1);
-      if (token.charAt(0) === '\\') return token.slice(1);
-      return Object.prototype.hasOwnProperty.call(tokens, token) ? tokens[token] : token;
-    }
-  );
-}
+  }
+  return function characterMacroMomentFormat(date, format, locale, useUtc) {
+    format = String(format == null ? '' : format);
+    if (Object.prototype.hasOwnProperty.call(localized, format)) return intl(date, locale, useUtc, localized[format]);
+    var tokens = tokenValues(date, locale, useUtc);
+    return format.replace(
+      /\[[^\]]*\]|\\.|YYYY|MMMM|MMM|MM|M|dddd|ddd|dd|Do|DD|D|YY|HH|H|hh|h|kk|k|mm|m|ss|s|SSS|SS|S|ZZ|Z|X|x|Q|A|a|d/g,
+      function (token) {
+        if (token.charAt(0) === '[') return token.slice(1, -1);
+        if (token.charAt(0) === '\\') return token.slice(1);
+        return Object.prototype.hasOwnProperty.call(tokens, token) ? tokens[token] : token;
+      }
+    );
+  };
+})();
 // ST formats {{time::UTC±N}} with moment().utc().utcOffset(N), and moment reads |N| < 16 as hours.
 function characterMacroUtcOffsetDate(date, offset) {
   var amount = Number(offset) || 0;
@@ -461,7 +444,9 @@ function characterMacroHumanDuration(milliseconds, withSuffix, locale) {
   if (withSuffix) {
     try {
       return new Intl.RelativeTimeFormat(locale, { numeric: 'always' }).format(ms < 0 ? -amount : amount, unit);
-    } catch (_) {}
+    } catch {
+      // Locale or unit unsupported by Intl: use the fallback wording below.
+    }
   }
   var zh = /^zh\b/i.test(locale),
     labels = zh
@@ -477,66 +462,71 @@ function characterMacroHumanDuration(milliseconds, withSuffix, locale) {
 function characterMacroMessageRows(state) {
   return Array.isArray(state && state.messages) ? state.messages : [];
 }
-function characterMacroLastMessageIndex(rows, filter, includePendingSwipe) {
-  for (var i = rows.length - 1; i >= 0; i--) {
-    var row = rows[i] || {},
-      swipes = Array.isArray(row.swipes) ? row.swipes : null,
-      swipe = Number(row.swipeId != null ? row.swipeId : row.swipe_id);
-    if (!includePendingSwipe && swipes && Number.isFinite(swipe) && swipe >= swipes.length) continue;
-    if (!filter || filter(row)) return i;
+var characterMacroMessageValue = (function () {
+  function swipeIndex(row) {
+    return row && typeof row === 'object' ? Number(row.swipeId != null ? row.swipeId : row.swipe_id) : NaN;
   }
-  return -1;
-}
-function characterMacroMessageValue(name, state) {
-  var rows = characterMacroMessageRows(state),
-    index,
-    lower = String(name || '').toLowerCase();
-  if (lower === 'lastmessage' || lower === 'lastmessageid') {
-    index = characterMacroLastMessageIndex(rows, null, false);
-    return lower === 'lastmessageid'
-      ? index < 0
-        ? ''
-        : String(index)
-      : index < 0
-        ? ''
-        : String(rows[index].content || rows[index].mes || '');
+  // A null or non-object slot in the message list is not a message.
+  function lastIndex(rows, filter, includePendingSwipe) {
+    for (var i = rows.length - 1; i >= 0; i--) {
+      var row = rows[i];
+      if (!row || typeof row !== 'object') continue;
+      var swipes = Array.isArray(row.swipes) ? row.swipes : null,
+        swipe = swipeIndex(row);
+      if (!includePendingSwipe && swipes && Number.isFinite(swipe) && swipe >= swipes.length) continue;
+      if (!filter || filter(row)) return i;
+    }
+    return -1;
   }
-  if (lower === 'lastusermessage') {
-    index = characterMacroLastMessageIndex(
-      rows,
-      function (row) {
-        return row.role === 'user' && !row.is_system;
-      },
-      false
-    );
-    return index < 0 ? '' : String(rows[index].content || rows[index].mes || '');
+  // The newest row, including a swipe that is still being generated.
+  function newestRow(rows) {
+    var index = lastIndex(rows, null, true);
+    return index < 0 ? undefined : rows[index];
   }
-  if (lower === 'lastcharmessage') {
-    index = characterMacroLastMessageIndex(
-      rows,
-      function (row) {
-        return row.role === 'assistant' && !row.is_system;
-      },
-      false
-    );
-    return index < 0 ? '' : String(rows[index].content || rows[index].mes || '');
+  function lastContent(role) {
+    var filter = role
+      ? function (row) {
+          return row.role === role && !row.is_system;
+        }
+      : null;
+    return function (rows) {
+      var index = lastIndex(rows, filter, false);
+      return index < 0 ? '' : String(rows[index].content || rows[index].mes || '');
+    };
   }
-  if (lower === 'firstincludedmessageid')
-    return rows.length
-      ? String(Number.isInteger(Number(state.firstIncludedMessageId)) ? Number(state.firstIncludedMessageId) : 0)
-      : '';
-  if (lower === 'firstdisplayedmessageid')
-    return rows.length
-      ? String(Number.isInteger(Number(state.firstDisplayedMessageId)) ? Number(state.firstDisplayedMessageId) : 0)
-      : '';
-  if (lower === 'allchatrange') return rows.length ? '0-' + String(rows.length - 1) : '';
-  index = characterMacroLastMessageIndex(rows, null, true);
-  if (index < 0) return '';
-  var swipes = rows[index] && rows[index].swipes,
-    swipeId = Number(rows[index] && (rows[index].swipeId != null ? rows[index].swipeId : rows[index].swipe_id));
-  if (lower === 'lastswipeid') return Array.isArray(swipes) ? String(swipes.length) : '';
-  return Number.isFinite(swipeId) ? String(swipeId + 1) : '';
-}
+  function firstId(key) {
+    return function (rows, state) {
+      return rows.length ? String(Number.isInteger(Number(state[key])) ? Number(state[key]) : 0) : '';
+    };
+  }
+  var readers = {
+    lastmessage: lastContent(null),
+    lastmessageid: function (rows) {
+      var index = lastIndex(rows, null, false);
+      return index < 0 ? '' : String(index);
+    },
+    lastusermessage: lastContent('user'),
+    lastcharmessage: lastContent('assistant'),
+    firstincludedmessageid: firstId('firstIncludedMessageId'),
+    firstdisplayedmessageid: firstId('firstDisplayedMessageId'),
+    allchatrange: function (rows) {
+      return rows.length ? '0-' + String(rows.length - 1) : '';
+    },
+    lastswipeid: function (rows) {
+      var row = newestRow(rows),
+        swipes = row && row.swipes;
+      return Array.isArray(swipes) ? String(swipes.length) : '';
+    },
+    currentswipeid: function (rows) {
+      var swipe = swipeIndex(newestRow(rows));
+      return Number.isFinite(swipe) ? String(swipe + 1) : '';
+    },
+  };
+  return function characterMacroMessageValue(name, state) {
+    var reader = readers[String(name || '').toLowerCase()] || readers.currentswipeid;
+    return reader(characterMacroMessageRows(state), state);
+  };
+})();
 function characterMacroIdleDuration(state, date, locale) {
   var rows = characterMacroMessageRows(state),
     takeNext = false,
@@ -562,51 +552,79 @@ function promptAvatarSrc(owner, char) {
     typeof displayImageSrc === 'function' ? displayImageSrc(target, 'avatar_image') : target.avatar_image || ''
   );
 }
-function characterMacroCardValues(char, userName, state) {
-  var persona = typeof getActivePersona === 'function' ? getActivePersona(char && char.id) : null,
-    depth =
-      (char && char.extensions && (char.extensions.depth_prompt || char.extensions.depthPrompt)) ||
-      (char && char.importMeta && char.importMeta.depthPrompt),
-    greetings =
-      typeof getGreetings === 'function'
-        ? getGreetings(char)
-        : [char && char.first_mes].concat(
-            Array.isArray(char && char.alternate_greetings) ? char.alternate_greetings : []
-          ),
-    model = state.model;
-  if (model == null && typeof resolveApiRoute === 'function') {
-    try {
-      model = (resolveApiRoute('chat') || {}).model;
-    } catch (_) {}
-  }
-  return {
-    charprompt: String((char && char.system_prompt) || ''),
-    charinstruction: String((char && char.post_history_instructions) || ''),
-    charjailbreak: String((char && char.post_history_instructions) || ''),
-    chardescription: String((char && char.description) || ''),
-    description: String((char && char.description) || ''),
-    charpersonality: String((char && char.personality) || ''),
-    personality: String((char && char.personality) || ''),
-    charscenario: String((char && char.scenario) || ''),
-    scenario: String((char && char.scenario) || ''),
-    persona: String((persona && persona.desc) || ''),
-    mesexamplesraw: String((char && char.mes_example) || ''),
-    mesexamples: String((char && char.mes_example) || ''),
-    chardepthprompt: String(
-      typeof depth === 'string' ? depth : (depth && (depth.prompt || depth.content || depth.text || depth.value)) || ''
-    ),
-    charcreatornotes: String((char && (char.creator_notes || char.creatorcomment)) || ''),
-    creatornotes: String((char && (char.creator_notes || char.creatorcomment)) || ''),
-    charfirstmessage: String(greetings[0] || ''),
-    greeting: String(greetings[0] || ''),
-    charversion: String((char && (char.character_version || char.version)) || ''),
-    version: String((char && (char.character_version || char.version)) || ''),
-    char_version: String((char && (char.character_version || char.version)) || ''),
-    model: String(model || ''),
-    original: String(state.original || ''),
-    ismobile: String(state.isMobile != null ? state.isMobile : true),
-  };
+// Card macros and the card value each one reads. Card text is macro-expanded where it is inserted.
+var CHARACTER_MACRO_CARD_FIELDS = {
+  text: {
+    charprompt: 'prompt',
+    charinstruction: 'instruction',
+    charjailbreak: 'instruction',
+    chardescription: 'description',
+    description: 'description',
+    charpersonality: 'personality',
+    personality: 'personality',
+    charscenario: 'scenario',
+    scenario: 'scenario',
+    persona: 'persona',
+    mesexamplesraw: 'examples',
+    mesexamples: 'examples',
+    chardepthprompt: 'depthPrompt',
+    charcreatornotes: 'creatorNotes',
+    creatornotes: 'creatorNotes',
+  },
+  plain: {
+    charversion: 'version',
+    version: 'version',
+    char_version: 'version',
+    model: 'model',
+    original: 'original',
+    ismobile: 'isMobile',
+  },
+};
+function characterMacroGreetings(char) {
+  return typeof getGreetings === 'function'
+    ? getGreetings(char)
+    : [char && char.first_mes].concat(Array.isArray(char && char.alternate_greetings) ? char.alternate_greetings : []);
 }
+var characterMacroCardValues = (function () {
+  function depthPrompt(card) {
+    var depth =
+      (card.extensions && (card.extensions.depth_prompt || card.extensions.depthPrompt)) ||
+      (card.importMeta && card.importMeta.depthPrompt);
+    return typeof depth === 'string' ? depth : depth && (depth.prompt || depth.content || depth.text || depth.value);
+  }
+  function model(state) {
+    if (state.model != null || typeof resolveApiRoute !== 'function') return state.model;
+    try {
+      return (resolveApiRoute('chat') || {}).model;
+    } catch {
+      // No usable chat route: the model stays unknown.
+      return state.model;
+    }
+  }
+  return function characterMacroCardValues(char, state) {
+    var card = char || {},
+      persona = typeof getActivePersona === 'function' ? getActivePersona(char && char.id) : null,
+      values = {
+        prompt: card.system_prompt,
+        instruction: card.post_history_instructions,
+        description: card.description,
+        personality: card.personality,
+        scenario: card.scenario,
+        persona: persona && persona.desc,
+        examples: card.mes_example,
+        depthPrompt: depthPrompt(card),
+        creatorNotes: card.creator_notes || card.creatorcomment,
+        version: card.character_version || card.version,
+        model: model(state),
+        original: state.original,
+      };
+    Object.keys(values).forEach(function (key) {
+      values[key] = String(values[key] || '');
+    });
+    values.isMobile = String(state.isMobile != null ? state.isMobile : true);
+    return values;
+  };
+})();
 function characterMacroGenerationType(state) {
   var type = String((state && state.generationType) || '');
   return type === 'new' ? 'normal' : type;
@@ -731,12 +749,11 @@ function characterMacroCondition(raw, ctx, depth, offset) {
   var pass = condition !== '' && !['off', 'false', '0'].includes(condition.trim().toLowerCase());
   return invert ? !pass : pass;
 }
-// `branches` holds the offsets of the condition and the then / else texts.
-function characterMacroIf(opening, thenText, elseText, ctx, depth, branches) {
-  var pass = characterMacroCondition(opening.condition, ctx, depth + 1, branches.condition),
-    chosen = pass ? thenText : elseText,
-    result =
-      chosen == null ? '' : evaluateCharacterMacroText(chosen, ctx, depth + 1, pass ? branches.then : branches.else);
+// `branches` holds where the condition starts and each branch's text with its own offset.
+function characterMacroIf(opening, branches, ctx, depth) {
+  var pass = characterMacroCondition(opening.condition, ctx, depth + 1, branches.conditionAt),
+    chosen = pass ? branches.then : branches.else,
+    result = chosen.text == null ? '' : evaluateCharacterMacroText(chosen.text, ctx, depth + 1, chosen.at);
   return opening.preserve ? result : result.trim();
 }
 // Evaluates one scoped macro whose opening token ends at `end`; returns null when it has no closing tag.
@@ -752,15 +769,22 @@ function characterMacroScoped(source, ends, token, end, ctx, depth, offset) {
       end: block.end,
       text: evaluateCharacterMacroText(source.slice(end, block.close), ctx, depth + 1, offset + end).trim(),
     };
-  var thenText = source.slice(end, block.alternate ? block.alternate.start : block.close),
-    elseText = block.alternate ? source.slice(block.alternate.end, block.close) : null;
+  var alternate = block.alternate;
   return {
     end: block.end,
-    text: characterMacroIf(opening, thenText, elseText, ctx, depth, {
-      condition: offset + end - token.length + token.indexOf(opening.condition),
-      then: offset + end,
-      else: block.alternate ? offset + block.alternate.end : 0,
-    }),
+    text: characterMacroIf(
+      opening,
+      {
+        conditionAt: offset + end - token.length + token.indexOf(opening.condition),
+        then: { text: source.slice(end, alternate ? alternate.start : block.close), at: offset + end },
+        else: {
+          text: alternate ? source.slice(alternate.end, block.close) : null,
+          at: alternate ? offset + alternate.end : 0,
+        },
+      },
+      ctx,
+      depth
+    ),
   };
 }
 function evaluateCharacterMacroText(source, ctx, depth, offset) {
@@ -805,15 +829,16 @@ function evaluateCharacterMacroToken(token, ctx, depth, offset) {
       inlineAt = offset + token.length - 2 - opening.inline.length;
     return characterMacroIf(
       opening,
-      alternate ? opening.inline.slice(0, alternate.start) : opening.inline,
-      alternate ? opening.inline.slice(alternate.end) : null,
-      ctx,
-      depth,
       {
-        condition: offset + token.indexOf(opening.condition),
-        then: inlineAt,
-        else: alternate ? inlineAt + alternate.end : 0,
-      }
+        conditionAt: offset + token.indexOf(opening.condition),
+        then: { text: alternate ? opening.inline.slice(0, alternate.start) : opening.inline, at: inlineAt },
+        else: {
+          text: alternate ? opening.inline.slice(alternate.end) : null,
+          at: alternate ? inlineAt + alternate.end : 0,
+        },
+      },
+      ctx,
+      depth
     );
   }
   var resolved = '{{' + evaluateCharacterMacroText(token.slice(2, -2), ctx, depth + 1, offset + 2) + '}}';
@@ -835,7 +860,7 @@ function characterMacroContextLocale(ctx) {
   return ctx.locale;
 }
 function characterMacroContextCard(ctx) {
-  if (!ctx.card) ctx.card = characterMacroCardValues(ctx.char, ctx.userName, ctx.state);
+  if (!ctx.card) ctx.card = characterMacroCardValues(ctx.char, ctx.state);
   return ctx.card;
 }
 // Card text fields reach ST macros already macro-substituted, but without card-field macros inside
@@ -849,23 +874,6 @@ function characterMacroCardText(value, ctx, depth) {
     0
   );
 }
-var CHARACTER_MACRO_CARD_TEXT_FIELDS = {
-  charprompt: 1,
-  charinstruction: 1,
-  charjailbreak: 1,
-  chardescription: 1,
-  description: 1,
-  charpersonality: 1,
-  personality: 1,
-  charscenario: 1,
-  scenario: 1,
-  persona: 1,
-  mesexamplesraw: 1,
-  mesexamples: 1,
-  chardepthprompt: 1,
-  charcreatornotes: 1,
-  creatornotes: 1,
-};
 function characterMacroHash(text) {
   var value = String(text == null ? '' : text),
     hash = 2166136261;
@@ -922,38 +930,56 @@ var CHARACTER_HOST_EXTENSION_NAMES = [
   'prompt template',
   '提示词模板',
 ];
-function characterMacroHelperVariable(type, path, ctx) {
-  var session = ctx.state.session || (ctx.char && getActiveSession(ctx.char.id)),
-    variables = {},
-    container;
-  if (type === 'chat') variables = (session && session.stscriptVars) || {};
-  else if (type === 'global') variables = ctx.state.globalVars;
-  else if (type === 'character' || type === 'preset') {
-    container = type === 'character' ? ctx.char && ctx.char.extensions : (activeCompletionPresetRaw() || {}).extensions;
-    variables = hostWriteContainerVariables(hostWriteExtensionContainer(container, false), false) || {};
-  } else if (type === 'message' && session) {
+// Tavern Helper's format_*_variable scopes.
+var characterMacroHelperVariable = (function () {
+  function extensionVariables(container) {
+    return hostWriteContainerVariables(hostWriteExtensionContainer(container, false), false) || {};
+  }
+  var scopes = {
+    chat: function (ctx, session) {
+      return (session && session.stscriptVars) || {};
+    },
+    global: function (ctx) {
+      return ctx.state.globalVars;
+    },
+    character: function (ctx) {
+      return extensionVariables(ctx.char && ctx.char.extensions);
+    },
+    preset: function () {
+      return extensionVariables((activeCompletionPresetRaw() || {}).extensions);
+    },
+  };
+  // The chosen message's variables, or by default the newest message that has any (MVU: its containers).
+  function messageVariables(ctx, session, mvu) {
     var rows = session.msgs || [],
-      enabled = mvuEnabled(ctx.char),
       explicit = ctx.state.helperMessageId != null,
       selected = explicit ? hostWriteMessageTargetIndex(ctx.state.helperMessageId, rows.length) : rows.length - 1;
-    if (enabled && !explicit) variables = mvuMacroContainers(ctx.char, session);
-    else
-      for (var i = selected == null ? -1 : selected; i >= 0; i--) {
-        var data = cardFrontendHostMessageData(rows[i], messageActiveSwipeIndex(rows[i]), ctx.char);
-        if (explicit || (data && Object.keys(data).length)) {
-          variables = data;
-          break;
-        }
-      }
-    // Preserve the local MVU bare-path shorthand in existing cards.
-    if (enabled) path = path.trim();
-    if (enabled && !/^(?:stat_data|display_data|delta_data)(?:\.|\[|$)/.test(path))
-      path = 'stat_data' + (path ? '.' + path : '');
-    if (enabled) return mvuReadStatePath(variables, path);
+    if (mvu && !explicit) return mvuMacroContainers(ctx.char, session);
+    for (var i = selected == null ? -1 : selected; i >= 0; i--) {
+      var data = cardFrontendHostMessageData(rows[i], messageActiveSwipeIndex(rows[i]), ctx.char);
+      if (explicit || (data && Object.keys(data).length)) return data;
+    }
+    return {};
   }
-  var vendor = self.YeyuMvuVendor;
-  return vendor._.get(variables, vendor._.unescape(path), null);
-}
+  // Preserve the local MVU bare-path shorthand in existing cards.
+  function mvuStatePath(path) {
+    path = path.trim();
+    return /^(?:stat_data|display_data|delta_data)(?:\.|\[|$)/.test(path)
+      ? path
+      : 'stat_data' + (path ? '.' + path : '');
+  }
+  return function characterMacroHelperVariable(type, path, ctx) {
+    var session = ctx.state.session || (ctx.char && getActiveSession(ctx.char.id)),
+      variables;
+    if (type === 'message' && session) {
+      var mvu = mvuEnabled(ctx.char);
+      variables = messageVariables(ctx, session, mvu);
+      if (mvu) return mvuReadStatePath(variables, mvuStatePath(path));
+    } else variables = scopes[type] ? scopes[type](ctx, session) : {};
+    var vendor = self.YeyuMvuVendor;
+    return vendor._.get(variables, vendor._.unescape(path), null);
+  };
+})();
 // One entry per official macro form: [pattern over the whole resolved token, handler(match, ctx, depth)].
 // A handler returning null leaves the token as written.
 var CHARACTER_MACRO_HANDLERS = [
@@ -1008,23 +1034,23 @@ var CHARACTER_MACRO_HANDLERS = [
     },
   ],
   [
-    /^\{\{(charprompt|charinstruction|charjailbreak|chardescription|description|charpersonality|personality|charscenario|scenario|persona|mesexamplesraw|mesexamples|chardepthprompt|charcreatornotes|creatornotes|charversion|version|char_version|model|original|ismobile)\}\}$/i,
+    new RegExp(
+      '^\\{\\{(' +
+        Object.keys(CHARACTER_MACRO_CARD_FIELDS.text).concat(Object.keys(CHARACTER_MACRO_CARD_FIELDS.plain)).join('|') +
+        ')\\}\\}$',
+      'i'
+    ),
     function (m, ctx, depth) {
       var name = m[1].toLowerCase(),
-        value = characterMacroContextCard(ctx)[name] || '';
-      return CHARACTER_MACRO_CARD_TEXT_FIELDS[name] ? characterMacroCardText(value, ctx, depth) : value;
+        card = characterMacroContextCard(ctx),
+        text = CHARACTER_MACRO_CARD_FIELDS.text[name];
+      return text ? characterMacroCardText(card[text], ctx, depth) : card[CHARACTER_MACRO_CARD_FIELDS.plain[name]];
     },
   ],
   [
     /^\{\{(charfirstmessage|greeting)(?:\s*::\s*(\d+))?\}\}$/i,
     function (m, ctx, depth) {
-      var char = ctx.char,
-        greetings =
-          typeof getGreetings === 'function'
-            ? getGreetings(char)
-            : [char && char.first_mes].concat(
-                Array.isArray(char && char.alternate_greetings) ? char.alternate_greetings : []
-              );
+      var greetings = characterMacroGreetings(ctx.char);
       return characterMacroCardText(String(greetings[Math.max(0, Number(m[2]) || 0)] || ''), ctx, depth);
     },
   ],
@@ -1156,6 +1182,25 @@ function finalizeCharacterMacroState(state) {
 function characterMacroUnsupportedCounts(value) {
   return characterMacroClassifiedCounts(value).custom;
 }
+// What every macro of one evaluation shares: the names {{user}} and {{char}} resolve to, the scoped-block budget
+// and the value post-processor.
+function characterMacroContext(char, userName, state, options) {
+  return {
+    char: char,
+    state: state,
+    userName: String(
+      userName || ((typeof getActivePersona === 'function' && getActivePersona(char && char.id)) || {}).name || '用户'
+    ),
+    charName:
+      typeof characterPromptName === 'function'
+        ? characterPromptName(char)
+        : String((char && char.nickname) || '').trim() ||
+          String((char && char.name) || '').trim() ||
+          canonicalCharacterName(char),
+    budget: { blocks: 0 },
+    postProcess: options && typeof options.postProcess === 'function' ? options.postProcess : null,
+  };
+}
 // options.postProcess mirrors ST's env.functions.postProcess: it rewrites each resolved macro value,
 // never the text around it (regex ESCAPED mode escapes only what a macro inserted).
 function replaceCharacterMacros(value, char, userName, state, options) {
@@ -1169,32 +1214,11 @@ function replaceCharacterMacros(value, char, userName, state, options) {
         userName: userName,
       }
     );
-  state =
-    state && typeof state === 'object'
-      ? state
-      : typeof createCharacterMacroState === 'function'
-        ? createCharacterMacroState()
-        : { random: Math.random, picks: new Map(), vars: {} };
+  state = state && typeof state === 'object' ? state : createCharacterMacroState();
   if (typeof state.random !== 'function') state.random = Math.random;
   if (!state.picks || typeof state.picks.get !== 'function') state.picks = new Map();
-  if (!state.vars || typeof state.vars !== 'object' || Array.isArray(state.vars)) state.vars = {};
-  if (!state.globalVars || typeof state.globalVars !== 'object' || Array.isArray(state.globalVars))
-    state.globalVars = {};
-  var ctx = {
-      char: char,
-      state: state,
-      userName: String(
-        userName || ((typeof getActivePersona === 'function' && getActivePersona(char && char.id)) || {}).name || '用户'
-      ),
-      charName:
-        typeof characterPromptName === 'function'
-          ? characterPromptName(char)
-          : String((char && char.nickname) || '').trim() ||
-            String((char && char.name) || '').trim() ||
-            canonicalCharacterName(char),
-      budget: { blocks: 0 },
-      postProcess: options && typeof options.postProcess === 'function' ? options.postProcess : null,
-    },
+  characterMacroEnsureStores(state);
+  var ctx = characterMacroContext(char, userName, state, options),
     // ST's pre-processors turn the legacy {{time_UTC±N}} and <USER>/<BOT>/<CHAR> forms into macros.
     text = String(value || '')
       .replace(/\{\{time_(UTC[-+]\d+)\}\}/gi, '{{time::$1}}')

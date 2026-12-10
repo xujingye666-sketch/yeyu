@@ -52,7 +52,7 @@ function mvuBundleAddress(address) {
       /\/MagicalAstrogy\/MagVarUpdate(?:@[^/]+)?\/(?:artifact|dist)\/bundle(?:\.min)?\.js$/i.test(path) ||
       /\/NLKASHEI\/MVU-offline(?:@[^/]+)?\/mvu_bundle_full(?:\.min)?\.js$/i.test(path)
     );
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -76,9 +76,6 @@ function mvuProtocolScripts(char) {
 }
 function mvuRuntimeOwner(char) {
   return mvuBundleScripts(char).length ? 'bundle' : mvuSchemaScripts(char).length ? 'local' : '';
-}
-function mvuDialect(char) {
-  return mvuDeclaredSchemaScripts(char).length ? 'zod' : mvuBundleScripts(char).length ? 'legacy' : '';
 }
 // Every mvuScriptRows() call re-reads and deep-clones the card's whole script library, so the owner
 // and both script sets are derived from a single pass here instead of six separate ones.
@@ -184,6 +181,71 @@ function mvuTypescriptCodeMask(source) {
     blank(start, text.length);
     return text.length;
   }
+  // Inside a template substitution, braces only nest until the `}` that resumes the template text,
+  // whose end is returned; -1 means the brace changed nothing else.
+  function substitutionBraceEnd(index, char) {
+    if (templates.length && char === '{') templates[templates.length - 1]++;
+    if (!templates.length || char !== '}') return -1;
+    if (templates[templates.length - 1] > 0) {
+      templates[templates.length - 1]--;
+      return -1;
+    }
+    templates.pop();
+    return templateEnd(index);
+  }
+  // An unterminated quote stops at the line end; a trailing backslash may step one past the text.
+  function quotedEnd(index, quote) {
+    var end = index + 1;
+    for (; end < text.length; end++) {
+      if (text[end] === '\\') {
+        end++;
+        continue;
+      }
+      if (text[end] === quote) {
+        end++;
+        break;
+      }
+      if (text[end] === '\r' || text[end] === '\n') break;
+    }
+    return end;
+  }
+  function lineCommentEnd(index) {
+    var line = index + 2;
+    while (line < text.length && text[line] !== '\r' && text[line] !== '\n') line++;
+    return line;
+  }
+  function blockCommentEnd(index) {
+    var block = text.indexOf('*/', index + 2);
+    return block < 0 ? text.length : block + 2;
+  }
+  // A slash with no closing slash before an unescaped line break is division, not a regex literal: -1.
+  function regexEnd(index) {
+    var cursor = index + 1,
+      inClass = false;
+    for (; cursor < text.length; cursor++) {
+      if (text[cursor] === '\\') {
+        cursor++;
+        continue;
+      }
+      if (text[cursor] === '[') inClass = true;
+      else if (text[cursor] === ']') inClass = false;
+      else if (text[cursor] === '/' && !inClass) {
+        cursor++;
+        while (cursor < text.length && /[A-Za-z]/.test(text[cursor])) cursor++;
+        return cursor;
+      } else if (text[cursor] === '\r' || text[cursor] === '\n') break;
+    }
+    return -1;
+  }
+  // The exclusive end of the quoted text, comment or regex literal starting at `index`, or -1 for code.
+  function literalEnd(index, char, next) {
+    if (char === '"' || char === "'") return quotedEnd(index, char);
+    if (char !== '/') return -1;
+    if (next === '/') return lineCommentEnd(index);
+    if (next === '*') return blockCommentEnd(index);
+    if (next !== '=' && regexCanStart(index)) return regexEnd(index);
+    return -1;
+  }
   for (var index = 0; index < text.length; index++) {
     var char = text[index],
       next = text[index + 1];
@@ -191,70 +253,15 @@ function mvuTypescriptCodeMask(source) {
       index = templateEnd(index);
       continue;
     }
-    if (templates.length && char === '{') templates[templates.length - 1]++;
-    if (templates.length && char === '}') {
-      if (templates[templates.length - 1] > 0) templates[templates.length - 1]--;
-      else {
-        templates.pop();
-        index = templateEnd(index);
-        continue;
-      }
-    }
-    if (char === '"' || char === "'") {
-      var quote = char,
-        end = index + 1;
-      for (; end < text.length; end++) {
-        if (text[end] === '\\') {
-          end++;
-          continue;
-        }
-        if (text[end] === quote) {
-          end++;
-          break;
-        }
-        if (text[end] === '\r' || text[end] === '\n') break;
-      }
-      blank(index, end);
-      index = end - 1;
+    var resumed = substitutionBraceEnd(index, char);
+    if (resumed >= 0) {
+      index = resumed;
       continue;
     }
-    if (char === '/' && next === '/') {
-      var line = index + 2;
-      while (line < text.length && text[line] !== '\r' && text[line] !== '\n') line++;
-      blank(index, line);
-      index = line - 1;
-      continue;
-    }
-    if (char === '/' && next === '*') {
-      var block = text.indexOf('*/', index + 2),
-        blockEnd = block < 0 ? text.length : block + 2;
-      blank(index, blockEnd);
-      index = blockEnd - 1;
-      continue;
-    }
-    if (char === '/' && next !== '=' && regexCanStart(index)) {
-      var cursor = index + 1,
-        inClass = false,
-        closed = false;
-      for (; cursor < text.length; cursor++) {
-        if (text[cursor] === '\\') {
-          cursor++;
-          continue;
-        }
-        if (text[cursor] === '[') inClass = true;
-        else if (text[cursor] === ']') inClass = false;
-        else if (text[cursor] === '/' && !inClass) {
-          cursor++;
-          while (cursor < text.length && /[A-Za-z]/.test(text[cursor])) cursor++;
-          closed = true;
-          break;
-        } else if (text[cursor] === '\r' || text[cursor] === '\n') break;
-      }
-      if (closed) {
-        blank(index, cursor);
-        index = cursor - 1;
-      }
-    }
+    var end = literalEnd(index, char, next);
+    if (end < 0) continue;
+    blank(index, end);
+    index = end - 1;
   }
   return masked.join('');
 }
@@ -476,11 +483,15 @@ function mvuInvalidateWorker(handle, error) {
   if (worker)
     try {
       worker.terminate();
-    } catch (_) {}
+    } catch {
+      // Best-effort teardown: the target may already be closed.
+    }
   if (url)
     try {
       URL.revokeObjectURL(url);
-    } catch (_) {}
+    } catch {
+      // Already revoked; nothing left to release.
+    }
   handle.pending.forEach(function (pending) {
     clearTimeout(pending.timer);
     pending.reject(error || new Error('MVU 已被停止'));
@@ -746,115 +757,65 @@ async function mvuApplyCandidate(char, base, text, options) {
 }
 // A preview (options.preview) replays onto cloned messages and keeps its state on that cloned session; the live
 // runtime, its run token and the status display stay as they are.
-async function rebuildMvuSession(char, session, messages, options) {
-  options = options || {};
-  if (!mvuCanRun(char)) return { changed: false, status: mvuRuntimeStatus(char, session) };
-  var preview = options.preview === true,
-    runtimeKey = mvuRuntimeKey(char, session),
-    runToken = preview ? _mvuRuns[runtimeKey] : (Number(_mvuRuns[runtimeKey]) || 0) + 1,
-    started = false,
-    failure = null,
-    activeHandle = null,
-    activeGeneration = 0;
-  if (!preview) _mvuRuns[runtimeKey] = runToken;
-  try {
-    if (!preview && typeof markCardScriptRunning === 'function') {
-      markCardScriptRunning(char, 'MVU 变量');
-      started = true;
-    }
-    activeHandle = mvuWorkerHandle(char);
-    activeGeneration = activeHandle.generation;
-    var schemaSignature = await mvuEnsureSchema(char, options),
-      carry = await mvuCall(char, { type: 'validate', value: mvuYamlValue(mvuInitialSource(char)) }, options);
-    var rows = Array.isArray(messages) ? messages : (session && session.msgs) || [],
-      changed = false,
-      errorCount = 0,
-      processed = 0,
-      staged = [],
-      firstError = '';
-    for (var i = 0; i < rows.length; i++) {
-      var message = rows[i];
-      if (
-        !message ||
-        message.role !== 'assistant' ||
-        message.reverted === true ||
-        message.kind === 'branch-return' ||
-        message.kind === 'branch-return-revert' ||
-        message.branchReturnSummary === true ||
-        message.branchReturnCopy === true
-      )
-        continue;
-      var choices = mvuCandidateTexts(message),
-        base = carry,
-        candidates = [],
-        storedCandidates =
-          message && message.yeyuMvu && Array.isArray(message.yeyuMvu.candidates) ? message.yeyuMvu.candidates : [];
-      for (var c = 0; c < choices.texts.length; c++) {
-        var text = choices.texts[c],
-          candidateBase = base,
-          openingFailed = '';
-        if (message.opening === true) {
-          var openingSource = mvuOpeningInitSource(text);
-          if (openingSource) {
-            try {
-              candidateBase = await mvuCall(char, { type: 'validate', value: mvuYamlValue(openingSource) }, options);
-            } catch (error) {
-              if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw error;
-              openingFailed = String((error && error.message) || error);
-            }
-          }
-        }
-        if (openingFailed) {
-          candidates.push(
-            mvuRebuiltCandidate(storedCandidates[c], {
-              sourceHash: mvuHash(text),
-              state: cloneJsonValue(base),
-              error: '开场变量无效：' + openingFailed,
-              updates: 0,
-            })
-          );
-          errorCount++;
-          if (!firstError) firstError = '开场变量无效：' + openingFailed;
-          continue;
-        }
-        var result = await mvuApplyCandidate(char, candidateBase, text, options);
-        if (result.error) {
-          errorCount++;
-          if (!firstError) firstError = result.error;
-        }
-        candidates.push(
-          mvuRebuiltCandidate(storedCandidates[c], {
-            sourceHash: mvuHash(text),
-            state: cloneJsonValue(result.state),
-            error: result.error,
-            updates: result.updates,
-          })
-        );
-      }
-      var record = {
-        version: MVU_STATE_VERSION,
-        schemaSignature: schemaSignature,
-        activeIndex: choices.active,
-        candidates: candidates,
-      };
-      var serialized = JSON.stringify(record);
-      staged.push({
-        message: message,
-        record: record,
-        changed: JSON.stringify(message.yeyuMvu || null) !== serialized,
-      });
-      var active = candidates[choices.active];
-      carry = active ? cloneJsonValue(active.state) : base;
-      processed++;
-    }
-    if (
-      _mvuRuns[runtimeKey] !== runToken ||
-      !activeHandle ||
-      _mvuWorkers[mvuWorkerKey(char)] !== activeHandle ||
-      !activeHandle.worker ||
-      activeHandle.generation !== activeGeneration
-    )
-      throw new Error('MVU 已被停止');
+var rebuildMvuSession = (function () {
+  // A live run takes a new token for its session, so a stop or a later run supersedes it; a preview only
+  // remembers the current one.
+  function startRun(char, session, preview) {
+    var key = mvuRuntimeKey(char, session),
+      token = preview ? _mvuRuns[key] : (Number(_mvuRuns[key]) || 0) + 1;
+    if (!preview) _mvuRuns[key] = token;
+    return { preview: preview, key: key, token: token, started: false, failure: null, handle: null, generation: 0 };
+  }
+  // Results are written only while the run still owns its token and the very worker it started on.
+  function runIsCurrent(run, char) {
+    return (
+      _mvuRuns[run.key] === run.token &&
+      !!run.handle &&
+      _mvuWorkers[mvuWorkerKey(char)] === run.handle &&
+      !!run.handle.worker &&
+      run.handle.generation === run.generation
+    );
+  }
+  function replayRows(session, messages) {
+    return Array.isArray(messages) ? messages : (session && session.msgs) || [];
+  }
+  function skipsReplay(message) {
+    return (
+      !message ||
+      message.role !== 'assistant' ||
+      message.reverted === true ||
+      message.kind === 'branch-return' ||
+      message.kind === 'branch-return-revert' ||
+      message.branchReturnSummary === true ||
+      message.branchReturnCopy === true
+    );
+  }
+  function storedCandidates(message) {
+    return message && message.yeyuMvu && Array.isArray(message.yeyuMvu.candidates) ? message.yeyuMvu.candidates : [];
+  }
+  // Cancellation ends the whole rebuild; any other failure only rejects this opening candidate.
+  function openingFailure(error) {
+    if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw error;
+    return String((error && error.message) || error);
+  }
+  function noteError(replay, error) {
+    replay.errorCount++;
+    if (!replay.firstError) replay.firstError = error;
+  }
+  // The next message replays from the state of this message's active candidate.
+  function stageMessage(replay, message, record, base) {
+    var serialized = JSON.stringify(record);
+    replay.staged.push({
+      message: message,
+      record: record,
+      changed: JSON.stringify(message.yeyuMvu || null) !== serialized,
+    });
+    var active = record.candidates[record.activeIndex];
+    replay.carry = active ? cloneJsonValue(active.state) : base;
+    replay.processed++;
+  }
+  function commitStaged(staged, options) {
+    var changed = false;
     staged.forEach(function (row) {
       if (row.changed) {
         if (options.mutation) options.mutation.capture(row.message, ['yeyuMvu'], true);
@@ -863,32 +824,35 @@ async function rebuildMvuSession(char, session, messages, options) {
       }
     });
     if (options.mutation) options.mutation.seal();
-    var status = {
-      kind: errorCount ? 'warning' : 'ready',
-      label: errorCount ? '变量已构建，部分更新未采用' : 'MVU 变量已就绪',
-      state: cloneJsonValue(carry),
-      error: errorCount ? errorCount + ' 条消息含无效变量更新' + (firstError ? '：' + firstError : '') : '',
-      errorCount: errorCount,
-      errorDetail: firstError,
-      processedMessages: processed,
+    return changed;
+  }
+  function readyStatus(replay, schemaSignature) {
+    return {
+      kind: replay.errorCount ? 'warning' : 'ready',
+      label: replay.errorCount ? '变量已构建，部分更新未采用' : 'MVU 变量已就绪',
+      state: cloneJsonValue(replay.carry),
+      error: replay.errorCount
+        ? replay.errorCount + ' 条消息含无效变量更新' + (replay.firstError ? '：' + replay.firstError : '')
+        : '',
+      errorCount: replay.errorCount,
+      errorDetail: replay.firstError,
+      processedMessages: replay.processed,
       schemaSignature: schemaSignature,
       dialect: 'zod',
       updatedAt: Date.now(),
     };
-    if (preview) {
-      _mvuPreviewRuntime.set(session, status);
-      return { changed: changed, status: status };
-    }
-    _mvuRuntime[runtimeKey] = status;
+  }
+  function publishLiveStatus(run, char, session, status) {
+    _mvuRuntime[run.key] = status;
     if (typeof refreshCardScriptLibraryContext === 'function') refreshCardScriptLibraryContext(char, session);
     if (typeof renderMvuRuntimeStatus === 'function') renderMvuRuntimeStatus(char, session);
-    return { changed: changed, status: status };
-  } catch (error) {
-    failure = error;
+  }
+  // Only a live run that still owns its token and worker reports a failure; a stopped or superseded one stays silent.
+  function recordFailure(run, char, session, error) {
     if (
-      !preview &&
-      _mvuRuns[runtimeKey] === runToken &&
-      (!activeHandle || (activeHandle.worker && activeHandle.generation === activeGeneration))
+      !run.preview &&
+      _mvuRuns[run.key] === run.token &&
+      (!run.handle || (run.handle.worker && run.handle.generation === run.generation))
     ) {
       var failed = {
         kind: 'failed',
@@ -898,14 +862,96 @@ async function rebuildMvuSession(char, session, messages, options) {
         errorCount: 1,
         updatedAt: Date.now(),
       };
-      _mvuRuntime[runtimeKey] = failed;
+      _mvuRuntime[run.key] = failed;
       if (typeof renderMvuRuntimeStatus === 'function') renderMvuRuntimeStatus(char, session);
     }
-    throw error;
-  } finally {
-    if (started && typeof markCardScriptFinished === 'function') markCardScriptFinished(char, failure);
   }
-}
+  // Records are written only after every message has replayed and the run is still current, so a run stopped or
+  // failed during replay leaves none behind.
+  return async function rebuildMvuSession(char, session, messages, options) {
+    options = options || {};
+    if (!mvuCanRun(char)) return { changed: false, status: mvuRuntimeStatus(char, session) };
+    var run = startRun(char, session, options.preview === true);
+    try {
+      if (!run.preview && typeof markCardScriptRunning === 'function') {
+        markCardScriptRunning(char, 'MVU 变量');
+        run.started = true;
+      }
+      run.handle = mvuWorkerHandle(char);
+      run.generation = run.handle.generation;
+      var schemaSignature = await mvuEnsureSchema(char, options),
+        carry = await mvuCall(char, { type: 'validate', value: mvuYamlValue(mvuInitialSource(char)) }, options);
+      var rows = replayRows(session, messages),
+        replay = { carry: carry, errorCount: 0, firstError: '', processed: 0, staged: [] };
+      for (var i = 0; i < rows.length; i++) {
+        var message = rows[i];
+        if (skipsReplay(message)) continue;
+        var choices = mvuCandidateTexts(message),
+          base = replay.carry,
+          candidates = [],
+          stored = storedCandidates(message);
+        for (var c = 0; c < choices.texts.length; c++) {
+          var text = choices.texts[c],
+            candidateBase = base,
+            openingFailed = '',
+            openingSource = message.opening === true ? mvuOpeningInitSource(text) : '';
+          try {
+            candidateBase = openingSource
+              ? await mvuCall(char, { type: 'validate', value: mvuYamlValue(openingSource) }, options)
+              : candidateBase;
+          } catch (error) {
+            openingFailed = openingFailure(error);
+          }
+          if (openingFailed) {
+            candidates.push(
+              mvuRebuiltCandidate(stored[c], {
+                sourceHash: mvuHash(text),
+                state: cloneJsonValue(base),
+                error: '开场变量无效：' + openingFailed,
+                updates: 0,
+              })
+            );
+            noteError(replay, '开场变量无效：' + openingFailed);
+            continue;
+          }
+          var result = await mvuApplyCandidate(char, candidateBase, text, options);
+          if (result.error) noteError(replay, result.error);
+          candidates.push(
+            mvuRebuiltCandidate(stored[c], {
+              sourceHash: mvuHash(text),
+              state: cloneJsonValue(result.state),
+              error: result.error,
+              updates: result.updates,
+            })
+          );
+        }
+        stageMessage(
+          replay,
+          message,
+          {
+            version: MVU_STATE_VERSION,
+            schemaSignature: schemaSignature,
+            activeIndex: choices.active,
+            candidates: candidates,
+          },
+          base
+        );
+      }
+      if (!runIsCurrent(run, char)) throw new Error('MVU 已被停止');
+      var changed = commitStaged(replay.staged, options),
+        status = readyStatus(replay, schemaSignature);
+      if (run.preview) _mvuPreviewRuntime.set(session, status);
+      else publishLiveStatus(run, char, session, status);
+      return { changed: changed, status: status };
+    } catch (error) {
+      run.failure = error;
+      recordFailure(run, char, session, error);
+      throw error;
+    } finally {
+      if (run.started && typeof markCardScriptFinished === 'function') markCardScriptFinished(char, run.failure);
+    }
+  };
+})();
 async function prepareMvuForPrompt(char, session, messages, options) {
   return await rebuildMvuSession(char, session, messages, Object.assign({ reason: 'prompt' }, options));
 }

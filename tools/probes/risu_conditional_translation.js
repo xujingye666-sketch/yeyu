@@ -1,13 +1,16 @@
 'use strict';
 
 // Real-card translation over the loaded app, actual Workers and persistent message transactions.
-// --offline replaces only the completion response. Reports never contain card text, replies or credentials.
+// Live requests go directly from the page, which holds only a placeholder key. Offline runs use a fixed
+// completion and block external hosts.
+// Reports never contain card text, replies or credentials.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const {createHash} = require('crypto');
 const {createAssetServer,listenOnBrowserSafePort,loadPlaywright}=require('../tests/source');
 const {waitForAppReady}=require('../tests/helpers/app-ready');
+const {readTestCredentials,keepKeyOutOfPage,pageHoldsKey}=require('./helpers/test-credentials');
 
 function parseArguments(argv) {
   const options = { toggles: {}, switches: {}, offline: false, credentials: '', card: '', greeting: 0 };
@@ -28,36 +31,24 @@ function parseArguments(argv) {
   return options;
 }
 
-function readCredentials(file) {
-  const rows = fs.readFileSync(file, 'utf8').split(/\r?\n/);
-  const pick = (label) => {
-    const hit = rows.find((row) => row.trim().startsWith(label));
-    return hit ? hit.slice(hit.indexOf('：') + 1).trim() : '';
-  };
-  return {
-    apiKey: pick('key'),
-    apiUrl: pick('url').replace(/\/+$/, '') + '/chat/completions',
-    model: pick('模型') || 'deepseek-chat',
-  };
-}
-
 let server, browser;
 (async()=>{
   const options=parseArguments(process.argv.slice(2));
   const sourceHash=createHash('sha256').update(fs.readFileSync(options.card)).digest('hex');
-  const route=options.offline?{apiKey:'offline',apiUrl:'https://offline.example.test/v1',model:'offline'}:readCredentials(options.credentials);
-  if(!route.apiKey)throw new Error('凭据文件里没有可用的 key');
+  const credentials=options.offline?null:readTestCredentials(options.credentials);
   server=createAssetServer(path.resolve(__dirname,'../../app/src/main/assets'));
   await listenOnBrowserSafePort(server);
   browser=await loadPlaywright().chromium.launch({allowExternalNetwork:!options.offline});
   const page=await browser.newPage();
-  // Live API requests keep their wire body, while Playwright forwards across the desktop browser's CORS boundary.
-  await page.route('**/*',async intercepted=>{
-    const url=intercepted.request().url();
-    if(new URL(url).hostname==='127.0.0.1')return intercepted.continue();
-    if(!options.offline&&url===route.apiUrl)return intercepted.fulfill({response:await intercepted.fetch()});
-    return intercepted.abort();
-  });
+  let route;
+  // Offline runs fail external requests at once instead of waiting on the launcher's blocked proxy.
+  if(options.offline){
+    route={apiKey:'offline',apiUrl:'https://offline.example.test/v1',model:'offline'};
+    await page.route('**/*',intercepted=>{
+      const {hostname}=new URL(intercepted.request().url());
+      return hostname==='127.0.0.1'?intercepted.continue():intercepted.abort();
+    });
+  }else route=await keepKeyOutOfPage(credentials,page);
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
   await waitForAppReady(page);
   await page.evaluate(()=>{openModal('import-modal');resetImport();});
@@ -68,9 +59,9 @@ let server, browser;
   await page.waitForFunction(()=>D.characters.length===1&&!_importProgressActive);
   const report=await page.evaluate(async({options,route,filename})=>{
     const record={requests:[],finishReasons:[]};
-    const nativeFetch=window.fetch;
+    const nativeFetch=window.fetch,completionUrl=route.apiUrl+'/chat/completions';
     window.fetch=async(url,init)=>{
-      if(!String(url).startsWith(route.apiUrl.replace(/\/chat\/completions$/, '')))return nativeFetch(url,init);
+      if(String(url)!==completionUrl)return nativeFetch(url,init);
       const body=JSON.parse(init.body),input=body.messages.at(-1).content;
       record.requests.push(input);
       let response;
@@ -87,7 +78,7 @@ let server, browser;
       record.finishReasons.push(String(json.choices?.[0]?.finish_reason||''));
       return response;
     };
-    const char=D.characters[0];D.currentCharId=char.id;
+    const char=D.characters[0];await ensureChatBoxes(char.id);D.currentCharId=char.id;
     const session=createBlankSession('Translation probe','translation-probe');
     session.greetingChosen=true;session.creatorNotesSeen=true;
     session.risu={globalVariables:{...options.toggles}};
@@ -122,7 +113,7 @@ function newestLine(after, before) {
   const baseMarkers = markerCounts(original);
   const report = {
     card: filename,
-    model: options.offline ? 'offline' : route.model,
+    model: route.model,
     isRisuCharacter: isRisuCharacter(char),
     greetingIndex: options.greeting,
     greetingChars: original.length,
@@ -162,7 +153,11 @@ function newestLine(after, before) {
       contentChars: message.content.length,
       markersUnchanged: markers.open === baseMarkers.open && markers.close === baseMarkers.close,
       macrosUnchanged: markers.macro === baseMarkers.macro,
-      untouchedRegionsIdentical: cut(message.content, afterPlan.runs) === outsideBefore,
+      conditional: plan.conditional || afterPlan.conditional,
+      // A message translated whole is one rewritable run with nothing outside it: not applicable (null).
+      untouchedRegionsIdentical: plan.conditional || afterPlan.conditional
+        ? cut(message.content, afterPlan.runs) === outsideBefore
+        : null,
       leftoverPlaceholders: /__YEYU_(KEEP|PART)_\d+__/.test(message.content),
       toastKind: $('toasts').lastElementChild?.classList.contains('err') ? 'err' : 'ok',
       persisted: (await YeyuRepository.load()).data.chats[char.id].sessions[0].msgs[0].content === message.content,
@@ -199,11 +194,15 @@ function newestLine(after, before) {
   report.restoredPersisted = stored.content === original && stored.original_content === undefined;
   return report;
   },{options,route,filename:path.basename(options.card)});
+  report.realKeyInPage=credentials?await pageHoldsKey(page,credentials):false;
+  assert(!report.realKeyInPage,'the real API key reached the page');
   for(const row of report.passes){
     assert(row.contentChanged&&row.persisted&&row.toastKind==='ok','translation did not commit at '+row.step);
-    assert(row.markersUnchanged&&row.macrosUnchanged&&row.untouchedRegionsIdentical&&!row.leftoverPlaceholders,'translation changed protected structure at '+row.step);
+    assert(row.markersUnchanged&&row.macrosUnchanged&&row.untouchedRegionsIdentical!==false&&!row.leftoverPlaceholders,'translation changed protected structure at '+row.step);
   }
   assert(report.originalContentIsPreTranslation&&report.restoredToOriginal&&report.originalCopyCleared&&report.restoredPersisted,'original message did not survive translation/restoration');
   assert.strictEqual(createHash('sha256').update(fs.readFileSync(options.card)).digest('hex'),sourceHash,'original card file changed');
-  console.log(JSON.stringify({...report,sha256:sourceHash,sourceFileUnchanged:true,application:'real loaded app',provider:options.offline?'local fixed completion':'live configured model',device:'Chromium mobile context; Android unverified'},null,1));
+  const viewport=page.viewportSize(),touch=await page.evaluate(()=>navigator.maxTouchPoints>0);
+  const device=`headless Chromium ${viewport.width}×${viewport.height} ${touch?'touch':'desktop (no touch)'} context; Android unverified`;
+  console.log(JSON.stringify({...report,sha256:sourceHash,sourceFileUnchanged:true,application:'real loaded app',provider:options.offline?'local fixed completion':'live configured model',device},null,1));
 })().catch(error=>{console.error(error.message);process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server){server.closeAllConnections();server.close();}});

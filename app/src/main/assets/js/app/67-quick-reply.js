@@ -283,7 +283,9 @@ function qrNotifyIdle() {
   waiters.forEach(function (fn) {
     try {
       fn();
-    } catch (_) {}
+    } catch {
+      // One failing callback must not stop the rest.
+    }
   });
 }
 function qrAwaitIdle() {
@@ -747,7 +749,7 @@ async function qrImportJson(text, bind, fileName) {
   if (typeof text === 'string') {
     try {
       data = JSON.parse(text);
-    } catch (_) {
+    } catch {
       throw new Error('文件不是有效的 JSON，可能不是快捷栏文件');
     }
   }
@@ -802,6 +804,8 @@ async function qrRenameSet(oldName, newName) {
   if (!qrFindSet(oldName)) throw new Error('找不到集合 "' + oldName + '"');
   if (!newName) throw new Error('集合名称不能为空');
   if (newName !== oldName && qrFindSet(newName)) throw new Error('已有同名集合');
+  // Conversation bindings name sets, so every conversation is read before they are retargeted.
+  await ensureAllChatBoxes();
   return qrCommit(['meta', 'sessions'], function () {
     var set = qrFindSet(oldName);
     set.name = newName;
@@ -811,6 +815,7 @@ async function qrRenameSet(oldName, newName) {
 async function qrDeleteSet(name) {
   name = String(name || '');
   if (!qrFindSet(name)) throw new Error('找不到集合 "' + name + '"');
+  await ensureAllChatBoxes();
   return qrCommit(['meta', 'sessions'], function () {
     var state = qrState();
     state.sets = state.sets.filter(function (set) {

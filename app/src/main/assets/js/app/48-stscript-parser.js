@@ -1,13 +1,91 @@
 // ===== STScript parser / runtime (SillyTavern 1.19.0 behavior, independently rewritten) =====
+/** @typedef {{ [flag: number]: boolean }} StscriptParserFlags  Keyed by STSCRIPT_PARSER_FLAG values. */
+/**
+ * A parsed argument: named (name=value), a closure's own argument, or one piece of an unnamed argument.
+ * @typedef {{ start: number, end: number, name: string, value: string | StscriptClosure }} StscriptAssignment
+ */
+/** @typedef {{ name: string, acceptsMultiple?: boolean }} StscriptArgumentDefinition */
+/**
+ * The named arguments a command callback receives, with the run's context under the underscored keys. A dry run
+ * (66-stscript-commands.js) hangs its state on the abort controller.
+ * @typedef {{
+ *   _scope: StscriptScope,
+ *   _parserFlags: StscriptParserFlags,
+ *   _abortController: (StscriptAbortController & { dryRun?: unknown }) | null,
+ *   _hasUnnamedArgument: boolean,
+ *   [name: string]: unknown,
+ * }} StscriptArgs
+ */
+/** @typedef {(args: StscriptArgs, value: unknown) => unknown} StscriptCallback  May return a promise. */
+/** @typedef {'run' | 'model' | 'network'} StscriptDryRunKind */
+/** @typedef {StscriptDryRunKind | ((args: StscriptArgs, value: unknown) => StscriptDryRunKind | null)} StscriptDryRun */
+/**
+ * What stscriptAddCommand takes; it fills in the defaults.
+ * @typedef {object} StscriptCommandProps
+ * @property {string} [name]
+ * @property {string[]} [aliases]
+ * @property {StscriptCallback} [callback]
+ * @property {StscriptArgumentDefinition[]} [namedArgumentList]
+ * @property {unknown[]} [unnamedArgumentList]
+ * @property {boolean} [splitUnnamedArgument]
+ * @property {number | null} [splitUnnamedArgumentCount]
+ * @property {boolean} [rawQuotes]
+ * @property {string} [source]
+ * @property {string} [capability]
+ * @property {string} [help]
+ * @property {StscriptDryRun | null} [dryRun]
+ */
+/**
+ * @typedef {object} StscriptCommand
+ * @property {string} name
+ * @property {string[]} aliases
+ * @property {StscriptCallback | undefined} callback
+ * @property {StscriptArgumentDefinition[]} namedArgumentList
+ * @property {unknown[]} unnamedArgumentList
+ * @property {boolean} splitUnnamedArgument
+ * @property {number | null} splitUnnamedArgumentCount
+ * @property {boolean} rawQuotes
+ * @property {string} source
+ * @property {string} capability
+ * @property {string} help
+ * @property {StscriptDryRun | null} dryRun
+ */
+/**
+ * What running a closure or a script gives back.
+ * @typedef {object} StscriptResult
+ * @property {unknown} pipe
+ * @property {boolean} isAborted
+ * @property {boolean} isQuietlyAborted
+ * @property {string} abortReason
+ * @property {boolean} isBreak
+ * @property {boolean} isReturned
+ * @property {boolean} isError
+ * @property {string} [errorMessage]
+ * @property {unknown} [error]
+ */
+/**
+ * @typedef {object} StscriptRunOptions
+ * @property {StscriptAbortController} [abortController]
+ * @property {boolean} [verifyCommandNames]
+ * @property {StscriptParserFlags | null} [parserFlags]
+ * @property {boolean} [handleParserErrors]
+ * @property {boolean} [handleExecutionErrors]
+ * @property {StscriptScope} [scope] The parent scope of the script's own.
+ * @property {((done: number, total: number) => void) | null} [onProgress]
+ * @property {string} [source]
+ */
 var STSCRIPT_PARSER_FLAG = { STRICT_ESCAPING: 1, REPLACE_GETVAR: 2 };
+/** @type {{ [name: string]: StscriptCommand | undefined }} */
 var STSCRIPT_COMMANDS = Object.create(null);
 var STSCRIPT_MAX_LOOPS = 100;
+/** @param {unknown} value */
 function stscriptIsTrue(value) {
   value = String(value == null ? '' : value)
     .trim()
     .toLowerCase();
   return value === 'true' || value === 'on' || value === 'yes' || value === '1';
 }
+/** @param {unknown} value */
 function stscriptIsFalse(value) {
   value = String(value == null ? '' : value)
     .trim()
@@ -17,6 +95,12 @@ function stscriptIsFalse(value) {
 function stscriptUid() {
   return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
+/**
+ * @constructor
+ * @param {unknown} message
+ * @param {unknown} text The whole script.
+ * @param {number} index
+ */
 function StscriptParserError(message, text, index) {
   this.name = 'StscriptParserError';
   this.message = String(message || '脚本语法错误');
@@ -31,10 +115,20 @@ function StscriptParserError(message, text, index) {
   this.hint = this.text.slice(start, end);
 }
 StscriptParserError.prototype = Object.create(Error.prototype);
+/**
+ * @constructor
+ * @param {unknown} cause What the command threw, if anything.
+ * @param {unknown} message
+ * @param {unknown} name The command name.
+ * @param {number} start
+ * @param {number} end
+ * @param {unknown} snippet
+ * @param {unknown} fullText
+ */
 function StscriptExecutionError(cause, message, name, start, end, snippet, fullText) {
   this.name = 'StscriptExecutionError';
   this.cause = cause;
-  this.message = String(message || (cause && cause.message) || '脚本执行失败');
+  this.message = String(message || (cause && /** @type {{ message?: unknown }} */ (cause).message) || '脚本执行失败');
   this.commandName = String(name || '');
   this.start = Math.max(0, Number(start) || 0);
   this.end = Math.max(this.start, Number(end) || this.start);
@@ -48,8 +142,13 @@ function StscriptExecutionError(cause, message, name, start, end, snippet, fullT
 StscriptExecutionError.prototype = Object.create(Error.prototype);
 function StscriptAbortController() {
   this.signal = { aborted: false, paused: false, isQuiet: false, reason: '' };
+  /** @type {(() => void)[]} */
   this._listeners = [];
 }
+/**
+ * @param {unknown} [reason]
+ * @param {boolean} [isQuiet]
+ */
 StscriptAbortController.prototype.abort = function (reason, isQuiet) {
   this.signal.aborted = true;
   this.signal.isQuiet = isQuiet !== false;
@@ -57,12 +156,16 @@ StscriptAbortController.prototype.abort = function (reason, isQuiet) {
   this._listeners.slice().forEach(function (fn) {
     try {
       fn();
-    } catch (_) {}
+    } catch {
+      // One failing callback must not stop the rest.
+    }
   });
 };
+/** @param {() => void} fn */
 StscriptAbortController.prototype.onAbort = function (fn) {
   this._listeners.push(fn);
 };
+/** @param {() => void} fn */
 StscriptAbortController.prototype.offAbort = function (fn) {
   var i = this._listeners.indexOf(fn);
   if (i >= 0) this._listeners.splice(i, 1);
@@ -73,11 +176,20 @@ function StscriptBreakController() {
 StscriptBreakController.prototype.break = function () {
   this.isBreak = true;
 };
+/**
+ * @constructor
+ * @param {StscriptScope | null} [parent]
+ */
 function StscriptScope(parent) {
+  /** @type {StscriptScope | null} */
   this.parent = parent || null;
+  /** @type {string[]} */
   this.variableNames = [];
+  /** @type {OpenRecord} Script variables: strings, numbers, closures or whatever a command stored. */
   this.variables = {};
+  /** @type {{ [key: string]: unknown }} */
   this.macros = {};
+  /** @type {unknown} */
   this._pipe = undefined;
 }
 StscriptScope.prototype.getCopy = function () {
@@ -89,19 +201,37 @@ StscriptScope.prototype.getCopy = function () {
   return scope;
 };
 Object.defineProperty(StscriptScope.prototype, 'pipe', {
+  /**
+   * @this {StscriptScope}
+   * @returns {unknown}
+   */
   get: function () {
     return this._pipe !== undefined ? this._pipe : this.parent ? this.parent.pipe : undefined;
   },
+  /**
+   * @this {StscriptScope}
+   * @param {unknown} value
+   */
   set: function (value) {
     this._pipe = value;
   },
 });
+/** @returns {{ key: string, value: unknown }[]} */
 StscriptScope.prototype.macroList = function () {
-  var rows = Object.keys(this.macros).map(function (key) {
-    return { key: key, value: this.macros[key] };
-  }, this);
+  var rows = Object.keys(this.macros).map(
+    /** @this {StscriptScope} */
+    function (key) {
+      return { key: key, value: this.macros[key] };
+    },
+    this
+  );
   return this.parent ? rows.concat(this.parent.macroList()) : rows;
 };
+/**
+ * @param {string} key
+ * @param {unknown} value
+ * @param {boolean} [overwrite]
+ */
 StscriptScope.prototype.setMacro = function (key, value, overwrite) {
   if (
     overwrite !== false ||
@@ -111,17 +241,33 @@ StscriptScope.prototype.setMacro = function (key, value, overwrite) {
   )
     this.macros[key] = value;
 };
+/** @param {string} key */
 StscriptScope.prototype.existsVariableInScope = function (key) {
   return Object.prototype.hasOwnProperty.call(this.variables, key);
 };
+/**
+ * @param {string} key
+ * @returns {boolean}
+ */
 StscriptScope.prototype.existsVariable = function (key) {
   return this.existsVariableInScope(key) || !!(this.parent && this.parent.existsVariable(key));
 };
+/**
+ * @param {string} key
+ * @param {unknown} value
+ */
 StscriptScope.prototype.letVariable = function (key, value) {
   if (this.existsVariableInScope(key)) throw new Error('变量 "' + key + '" 已存在');
   this.variables[key] = value;
   if (this.variableNames.indexOf(key) < 0) this.variableNames.push(key);
 };
+/**
+ * @param {string} key
+ * @param {unknown} value
+ * @param {string | number | null} [index] A list index or dictionary key inside the stored JSON.
+ * @param {string} [type] What to convert the value to (stscriptConvertType).
+ * @returns {unknown}
+ */
 StscriptScope.prototype.setVariable = function (key, value, index, type) {
   if (this.existsVariableInScope(key)) {
     if (index != null && index !== '') {
@@ -129,7 +275,7 @@ StscriptScope.prototype.setVariable = function (key, value, index, type) {
         parsed = stored;
       try {
         parsed = JSON.parse(stored);
-      } catch (_) {
+      } catch {
         parsed = stored;
       }
       var num = Number(index);
@@ -142,6 +288,11 @@ StscriptScope.prototype.setVariable = function (key, value, index, type) {
   if (this.parent) return this.parent.setVariable(key, value, index, type);
   throw new Error('没有名为 "' + key + '" 的变量');
 };
+/**
+ * @param {string} key
+ * @param {string | number | null} [index]
+ * @returns {unknown}
+ */
 StscriptScope.prototype.getVariable = function (key, index) {
   if (this.existsVariableInScope(key)) {
     var stored = this.variables[key];
@@ -149,7 +300,9 @@ StscriptScope.prototype.getVariable = function (key, index) {
       var parsed = stored;
       try {
         parsed = JSON.parse(stored);
-      } catch (_) {}
+      } catch {
+        // Not JSON: keep the fallback value.
+      }
       var num = Number(index);
       parsed = Number.isNaN(num) ? parsed[index] : parsed[num];
       if (typeof parsed === 'object' && parsed != null) return JSON.stringify(parsed);
@@ -163,31 +316,49 @@ StscriptScope.prototype.getVariable = function (key, index) {
   if (this.parent) return this.parent.getVariable(key, index);
   throw new Error('没有名为 "' + key + '" 的变量');
 };
+/**
+ * @constructor
+ * @param {number} start
+ */
 function StscriptExecutor(start) {
   this.start = start;
   this.end = start;
   this.name = '';
+  /** @type {StscriptCommand | null | undefined} Unknown commands stay undefined when names are not verified. */
   this.command = null;
+  /** @type {StscriptAssignment[]} */
   this.namedArgumentList = [];
+  /** @type {StscriptAssignment[]} */
   this.unnamedArgumentList = [];
   this.injectPipe = true;
+  /** @type {StscriptParserFlags} */
   this.parserFlags = {};
   this.startNamedArgs = 0;
   this.endNamedArgs = 0;
   this.startUnnamedArgs = 0;
   this.endUnnamedArgs = 0;
 }
+/**
+ * @constructor
+ * @param {StscriptScope | null} [parent]
+ */
 function StscriptClosure(parent) {
   this.scope = new StscriptScope(parent);
   this.executeNow = false;
+  /** @type {StscriptAssignment[]} */
   this.argumentList = [];
+  /** @type {{ name: string, value: unknown }[]} Values a caller passes for the closure's arguments. */
   this.providedArgumentList = [];
+  /** @type {StscriptExecutor[]} */
   this.executorList = [];
+  /** @type {StscriptAbortController | null} */
   this.abortController = null;
+  /** @type {StscriptBreakController | null} */
   this.breakController = null;
   this.rawText = '';
   this.fullText = '';
   this.source = stscriptUid();
+  /** @type {((done: number, total: number) => void) | null} */
   this.onProgress = null;
 }
 StscriptClosure.prototype.getCopy = function () {
@@ -205,6 +376,11 @@ StscriptClosure.prototype.getCopy = function () {
   closure.onProgress = this.onProgress;
   return closure;
 };
+/**
+ * @param {unknown} text
+ * @param {StscriptScope | null} [scope]
+ * @returns {unknown}
+ */
 StscriptClosure.prototype.substituteParams = function (text, scope) {
   scope = scope || this.scope;
   if (text == null) return '';
@@ -244,11 +420,15 @@ StscriptClosure.prototype.substituteParams = function (text, scope) {
   });
 };
 // Failures while resolving or running a command carry that command's position in the script.
+/**
+ * @param {StscriptExecutor} executor
+ * @param {unknown} error
+ */
 StscriptClosure.prototype.executorError = function (executor, error) {
   if (error instanceof StscriptExecutionError) return error;
   return new StscriptExecutionError(
     error,
-    (error && error.message) || String(error),
+    (error && /** @type {{ message?: unknown }} */ (error).message) || String(error),
     executor.name,
     executor.start,
     executor.end,
@@ -256,16 +436,33 @@ StscriptClosure.prototype.executorError = function (executor, error) {
     this.fullText
   );
 };
+/**
+ * @param {unknown} value
+ * @returns {unknown}
+ */
 StscriptClosure.prototype._unescape = function (value) {
   if (typeof value === 'string') return value.replace(/\\\{/g, '{').replace(/\\\}/g, '}');
   if (Array.isArray(value)) return value.map(this._unescape, this);
   return value;
 };
+/**
+ * @param {StscriptExecutor} executor
+ * @param {StscriptArgs} args
+ * @param {string} name
+ * @param {unknown} value
+ */
 StscriptClosure.prototype._assignNamed = function (executor, args, name, value) {
   if (Array.isArray(value) && !(value instanceof StscriptClosure)) {
-    value.forEach(function (item) {
-      this._assignNamed(executor, args, name, item);
-    }, this);
+    value.forEach(
+      /**
+       * @this {StscriptClosure}
+       * @param {unknown} item
+       */
+      function (item) {
+        this._assignNamed(executor, args, name, item);
+      },
+      this
+    );
     return;
   }
   var definition = ((executor.command && executor.command.namedArgumentList) || []).find(function (item) {
@@ -277,10 +474,14 @@ StscriptClosure.prototype._assignNamed = function (executor, args, name, value) 
     if (args[name] === undefined) args[name] = [value];
     else {
       if (!Array.isArray(args[name])) args[name] = [args[name]];
-      args[name].push(value);
+      /** @type {unknown[]} */ (args[name]).push(value);
     }
   } else args[name] = value;
 };
+/**
+ * @param {StscriptExecutor} executor
+ * @param {StscriptArgs} args
+ */
 StscriptClosure.prototype.substituteNamedArguments = async function (executor, args) {
   for (var i = 0; i < executor.namedArgumentList.length; i++) {
     var arg = executor.namedArgumentList[i],
@@ -294,6 +495,12 @@ StscriptClosure.prototype.substituteNamedArguments = async function (executor, a
     } else this._assignNamed(executor, args, arg.name, this.substituteParams(value));
   }
 };
+/**
+ * @param {StscriptExecutor} executor
+ * @param {boolean} isFirst
+ * @param {StscriptArgs} args
+ * @returns {Promise<unknown>}
+ */
 StscriptClosure.prototype.substituteUnnamedArgument = async function (executor, isFirst, args) {
   var value;
   if (!executor.unnamedArgumentList.length) {
@@ -326,6 +533,7 @@ StscriptClosure.prototype.substituteUnnamedArgument = async function (executor, 
   if (executor.command && executor.command.splitUnnamedArgument && !Array.isArray(value)) value = [value];
   return value;
 };
+/** @returns {Promise<StscriptResult | null>} */
 StscriptClosure.prototype.testAbort = async function () {
   var signal = this.abortController && this.abortController.signal;
   if (signal && signal.paused) {
@@ -343,6 +551,7 @@ StscriptClosure.prototype.testAbort = async function () {
     };
   return null;
 };
+/** @returns {Promise<StscriptResult>} */
 StscriptClosure.prototype.execute = async function () {
   var closure = this.getCopy(),
     abort,
@@ -350,7 +559,7 @@ StscriptClosure.prototype.execute = async function () {
     done = 0;
   for (var a = 0; a < closure.argumentList.length; a++) {
     var carg = closure.argumentList[a],
-      cval = carg.value;
+      /** @type {unknown} */ cval = carg.value;
     if (cval instanceof StscriptClosure) {
       cval.scope.parent = closure.scope;
       cval.breakController = closure.breakController;
@@ -376,7 +585,7 @@ StscriptClosure.prototype.execute = async function () {
     abort = await closure.testAbort();
     if (abort) return abort;
     var executor = closure.executorList[i],
-      args = {
+      /** @type {StscriptArgs} */ args = {
         _scope: closure.scope,
         _parserFlags: executor.parserFlags,
         _abortController: closure.abortController,
@@ -457,14 +666,19 @@ StscriptClosure.prototype.execute = async function () {
     isError: false,
   };
 };
+/** @constructor */
 function StscriptParser() {
+  /** @type {StscriptParserFlags} */
   this.flags = {};
   this.jumpedEscapeSequence = false;
   this.verifyCommandNames = true;
   this.text = '';
   this.index = 0;
+  /** @type {StscriptScope | null} The scope of the closure being parsed. */
   this.scope = null;
+  /** @type {StscriptClosure | null} */
   this.closure = null;
+  /** @type {StscriptAbortController | null} */
   this.abortController = null;
 }
 StscriptParser.prototype.ahead = function () {
@@ -479,6 +693,10 @@ StscriptParser.prototype.char = function () {
 StscriptParser.prototype.endOfText = function () {
   return this.index >= this.text.length || (/\s/.test(this.char()) && /^\s+$/.test(this.ahead()));
 };
+/**
+ * @param {number} [length]
+ * @returns {string}
+ */
 StscriptParser.prototype.take = function (length) {
   length = length == null ? 1 : length;
   this.jumpedEscapeSequence = false;
@@ -493,6 +711,10 @@ StscriptParser.prototype.discardWhitespace = function () {
     this.jumpedEscapeSequence = false;
   }
 };
+/**
+ * @param {string | RegExp} sequence
+ * @param {number} [offset]
+ */
 StscriptParser.prototype.testSymbol = function (sequence, offset) {
   offset = offset || 0;
   var strict = !!this.flags[STSCRIPT_PARSER_FLAG.STRICT_ESCAPING],
@@ -501,10 +723,10 @@ StscriptParser.prototype.testSymbol = function (sequence, offset) {
     escapes = strict ? slice.replace(/^(\\*).*$/s, '$1').length : slice.charAt(0) === '\\' ? 1 : 0;
   var test =
     sequence instanceof RegExp
-      ? function (text) {
+      ? /** @param {string} text */ function (text) {
           return new RegExp('^' + sequence.source).test(text);
         }
-      : function (text) {
+      : /** @param {string} text */ function (text) {
           return text.indexOf(sequence) === 0;
         };
   if (!test(this.text.slice(this.index + offset + escapeOffset + escapes))) return false;
@@ -536,14 +758,21 @@ StscriptParser.prototype.testCommandEnd = function () {
 StscriptParser.prototype.testClosure = function () {
   return this.testSymbol('{:');
 };
+// The parse methods below run only inside parseClosure, which sets the scope first.
 StscriptParser.prototype.testClosureEnd = function () {
-  if (!this.scope.parent) return this.index >= this.text.length;
+  if (!(/** @type {StscriptScope} */ (this.scope).parent)) return this.index >= this.text.length;
   if (!this.verifyCommandNames) {
     if (this.index >= this.text.length) return true;
   } else if (this.ahead().length < 1)
     throw new StscriptParserError('未闭合的脚本块，位置 ' + this.index, this.text, this.index);
   return this.testSymbol(':}');
 };
+/**
+ * @param {unknown} text
+ * @param {boolean} [verifyCommandNames] False parses leniently (unknown commands, unclosed quotes).
+ * @param {StscriptParserFlags | null} [flags]
+ * @param {StscriptAbortController | null} [abortController]
+ */
 StscriptParser.prototype.parse = function (text, verifyCommandNames, flags, abortController) {
   this.verifyCommandNames = verifyCommandNames !== false;
   this.flags = {};
@@ -556,6 +785,10 @@ StscriptParser.prototype.parse = function (text, verifyCommandNames, flags, abor
   this.closure = null;
   return this.parseClosure(true);
 };
+/**
+ * @param {boolean} [isRoot]
+ * @returns {StscriptClosure}
+ */
 StscriptParser.prototype.parseClosure = function (isRoot) {
   var injectPipe = true;
   if (!isRoot) this.take(2);
@@ -643,7 +876,9 @@ StscriptParser.prototype.parseParserFlag = function () {
   var flag = executor.unnamedArgumentList[0] && executor.unnamedArgumentList[0].value,
     state = executor.unnamedArgumentList[1] && executor.unnamedArgumentList[1].value;
   if (flag && Object.prototype.hasOwnProperty.call(STSCRIPT_PARSER_FLAG, String(flag)))
-    this.flags[STSCRIPT_PARSER_FLAG[String(flag)]] = stscriptIsTrue(state == null ? 'on' : state);
+    this.flags[STSCRIPT_PARSER_FLAG[/** @type {keyof typeof STSCRIPT_PARSER_FLAG} */ (String(flag))]] = stscriptIsTrue(
+      state == null ? 'on' : state
+    );
   executor.end = this.index;
   return executor;
 };
@@ -717,9 +952,9 @@ StscriptParser.prototype.parseCommand = function () {
       var keyArg = executor.namedArgumentList.find(function (item) {
         return item.name === 'key';
       });
-      if (keyArg) this.scope.variableNames.push(String(keyArg.value));
+      if (keyArg) /** @type {StscriptScope} */ (this.scope).variableNames.push(String(keyArg.value));
       else if (executor.unnamedArgumentList[0] && typeof executor.unnamedArgumentList[0].value === 'string')
-        this.scope.variableNames.push(executor.unnamedArgumentList[0].value);
+        /** @type {StscriptScope} */ (this.scope).variableNames.push(executor.unnamedArgumentList[0].value);
     }
   }
   if (!this.testCommandEnd())
@@ -734,7 +969,9 @@ StscriptParser.prototype.parseCommand = function () {
 StscriptParser.prototype.testNamedArgument = function () {
   return /^\w+=/.test(this.char() + this.ahead());
 };
+/** @returns {StscriptAssignment} */
 StscriptParser.prototype.parseNamedArgument = function () {
+  /** @type {StscriptAssignment} */
   var assignment = { start: this.index, end: 0, name: '', value: '' };
   while (/\w/.test(this.char())) assignment.name += this.take();
   this.take();
@@ -745,12 +982,18 @@ StscriptParser.prototype.parseNamedArgument = function () {
   assignment.end = this.index;
   return assignment;
 };
+/**
+ * @param {boolean} [split] Split into a list of values.
+ * @param {number | null} [splitCount] Split off at most this many leading values.
+ * @param {boolean} [rawQuotes] Keep quotes as part of the value.
+ * @returns {StscriptAssignment[]}
+ */
 StscriptParser.prototype.parseUnnamedArgument = function (split, splitCount, rawQuotes) {
   var value = this.jumpedEscapeSequence ? this.take() : '',
     isList = !!split,
-    listValues = [],
-    listQuoted = [],
-    assignment = { start: this.index, end: this.index, name: '', value: '' };
+    /** @type {StscriptAssignment[]} */ listValues = [],
+    /** @type {boolean[]} */ listQuoted = [],
+    /** @type {StscriptAssignment} */ assignment = { start: this.index, end: this.index, name: '', value: '' };
   if (!split && !rawQuotes && this.testQuotedValue()) {
     assignment.value = this.parseQuotedValue();
     assignment.end = this.index;
@@ -881,9 +1124,11 @@ StscriptParser.prototype.parseValue = function () {
 // `dryRun` says what the command does when the round preview runs it dry (see stscriptDryRunCall): 'run' runs it
 // as is, 'model' and 'network' answer with a placeholder; a function of (args, value) decides per call and may
 // return any of those. A command that declares nothing is dropped.
+/** @param {StscriptCommandProps} props */
 function stscriptAddCommand(props) {
   props = props || {};
   if (!props.name) throw new Error('命令缺少名称');
+  /** @type {StscriptCommand} */
   var command = {
     name: props.name,
     aliases: props.aliases || [],
@@ -906,23 +1151,34 @@ function stscriptAddCommand(props) {
   return command;
 }
 // Whether the command runs inside a dry run, for reads that would otherwise show a toast or dialog.
+/** @param {StscriptArgs} args */
 function stscriptDryRunning(args) {
   return !!(args && args._abortController && args._abortController.dryRun);
 }
 // Declarations for commands that read without a value and write with one.
+/** @type {(args: StscriptArgs, value: unknown) => StscriptDryRunKind | null} */
 function stscriptDryRunReadIfEmpty(args, value) {
   return stscriptJoin(value) === '' ? 'run' : null;
 }
+/** @type {(args: StscriptArgs, value: unknown) => StscriptDryRunKind | null} */
 function stscriptDryRunReadIfBlank(args, value) {
   return stscriptJoin(value).trim() === '' ? 'run' : null;
 }
 // A read whose `return=` (default `fallback`) may put the result in the chat, a dialog or a toast instead of the pipe.
+/**
+ * @param {string} fallback
+ * @returns {(args: StscriptArgs) => StscriptDryRunKind | null}
+ */
 function stscriptDryRunReadUnlessShown(fallback) {
   var shown = ['chat-html', 'chat-text', 'popup', 'popup-html', 'popup-text', 'toast-html', 'toast-text'];
   return function (args) {
     return shown.includes(String((args && args.return) || fallback).toLowerCase()) ? null : 'run';
   };
 }
+/**
+ * @param {unknown} value
+ * @param {string} [type] string (the default), number, boolean, list or dictionary.
+ */
 function stscriptConvertType(value, type) {
   if (!type || type === 'string') return value == null ? '' : String(value);
   if (type === 'number') {
@@ -932,13 +1188,20 @@ function stscriptConvertType(value, type) {
   if (type === 'boolean') return stscriptIsTrue(value);
   if (type === 'list' || type === 'dictionary') {
     try {
-      return JSON.parse(value);
-    } catch (_) {
+      // JSON.parse converts any argument to a string first.
+      return /** @type {(text: unknown) => unknown} */ (JSON.parse)(value);
+    } catch {
       return type === 'list' ? [] : {};
     }
   }
   return value;
 }
+/**
+ * Replaces each {{macro::arg::...}}, innermost first; a macro that resolves to a closure is returned as is.
+ * @param {unknown} text
+ * @param {(name: string, args: string[]) => unknown} resolver
+ * @returns {string | StscriptClosure}
+ */
 function stscriptExpandMacros(text, resolver) {
   var source = String(text == null ? '' : text),
     out = '',
@@ -968,7 +1231,9 @@ function stscriptExpandMacros(text, resolver) {
         continue;
       }
       var inner = stscriptExpandMacros(source.slice(start, j), resolver),
-        parts = inner.split('::'),
+        // A nested macro is expected to expand to a name; one that yields a closure has no meaning here
+        // (SillyTavern has none either), and .split then throws, failing the command with that error.
+        parts = /** @type {string} */ (inner).split('::'),
         name = parts[0],
         args = parts.slice(1),
         value = resolver(name, args);
@@ -982,6 +1247,11 @@ function stscriptExpandMacros(text, resolver) {
   }
   return out;
 }
+/**
+ * @param {unknown} ms
+ * @param {StscriptAbortController | null} [controller] Rejects with an AbortError once it aborts.
+ * @returns {Promise<string>}
+ */
 function stscriptDelay(ms, controller) {
   ms = Math.max(0, Number(ms) || 0);
   return new Promise(function (resolve, reject) {
@@ -993,14 +1263,16 @@ function stscriptDelay(ms, controller) {
         reject(error);
         return;
       }
-      ms -= 50;
-      if (ms <= 0) {
+      // ms is a number from the first line on.
+      /** @type {number} */ (ms) -= 50;
+      if (/** @type {number} */ (ms) <= 0) {
         clearInterval(timer);
         resolve('');
       }
     }, 50);
   });
 }
+/** @param {unknown} error */
 function stscriptFormatError(error) {
   if (error instanceof StscriptParserError)
     return '脚本语法错误：' + error.message + '（第 ' + error.line + ' 行第 ' + error.column + ' 列）';
@@ -1016,8 +1288,13 @@ function stscriptFormatError(error) {
       error.column +
       ' 列）'
     );
-  return String((error && error.message) || error || '脚本失败');
+  return String((error && /** @type {{ message?: unknown }} */ (error).message) || error || '脚本失败');
 }
+/**
+ * @param {unknown} text
+ * @param {StscriptRunOptions} [options]
+ * @returns {Promise<StscriptResult>}
+ */
 async function executeStscript(text, options) {
   options = options || {};
   var activeChar = typeof getChar === 'function' ? getChar() : null;

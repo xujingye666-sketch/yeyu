@@ -5,24 +5,61 @@
 // execute, or call an executable one unsupported. Every other ecosystem component needs either a
 // structural extension key or a real call inside a script container; ordinary prose, negations,
 // example text and site metadata never produce a runtime dependency on their own.
+/** @typedef {'ready' | 'disabled' | 'preserved' | 'missing'} CardDependencyGroup */
+/** @typedef {'embedded-preserved' | 'external-reference'} CardDependencyMaterial */
+/**
+ * @typedef {'supported-enabled' | 'supported-disabled' | 'unsupported' | 'missing-companion' | 'missing-capability'
+ *   | 'unknown'} CardDependencyRuntime
+ */
+/** @typedef {{source: string, detail: string, address?: string, host?: string}} CardDependencyEvidence */
+/**
+ * One report row. 32-risu-runtime.js builds the Risu rows in the same shape, with ids of its own.
+ * @typedef {Object} CardDependencyItem
+ * @property {string} id
+ * @property {string} label
+ * @property {CardDependencyGroup} group
+ * @property {CardDependencyMaterial} materialStatus
+ * @property {CardDependencyRuntime} runtimeStatus
+ * @property {number} count
+ * @property {string} impact
+ * @property {string} missing
+ * @property {CardDependencyEvidence[]} evidence
+ */
+/**
+ * counts holds the rows per group. The Risu report (risuDependencyReport) is told apart by ecosystem.
+ * @typedef {{version: 2, items: CardDependencyItem[], counts: Record<CardDependencyGroup, number>} & (
+ *   {ecosystem?: undefined, mode: 'basic' | 'full' | 'legacy'}
+ *   | {ecosystem: 'risu', mode: 'full'}
+ * )} CardDependencyReport
+ */
+/**
+ * @typedef {Object} CardDependenciesApi
+ * @property {(card: OpenRecord | null | undefined) => CardDependencyReport} analyze
+ * @property {Readonly<Record<string, string>>} labels
+ * @property {readonly CardDependencyGroup[]} groups
+ */
 (function (root) {
   'use strict';
-  var object = function (value) {
+  /** @typedef {OpenRecord | CardDependencyJsonList | string | number | boolean | null | undefined} CardDependencyJson */
+  /** @typedef {CardDependencyJson[]} CardDependencyJsonList */
+  /** @typedef {{path: string, value: string}} CardDependencyText  A non-blank string and where it sits. */
+  /** @typedef {CardDependencyItem & {signatures: Set<string>}} CardDependencyDraft */
+  var object = /** @param {unknown} value @returns {OpenRecord} */ function (value) {
     return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   };
-  var array = function (value) {
+  var array = /** @template T @param {T[] | {} | null | undefined} value @returns {T[]} */ function (value) {
     return Array.isArray(value) ? value : [];
   };
-  var present = function (value) {
+  var present = /** @param {unknown} value */ function (value) {
     if (value == null || value === false || value === '') return false;
     if (Array.isArray(value)) return value.length > 0;
     if (typeof value === 'object') return Object.keys(value).length > 0;
     return typeof value === 'string' ? !!value.trim() : true;
   };
-  var text = function (value) {
+  var text = /** @param {unknown} value */ function (value) {
     return typeof value === 'string' ? value : '';
   };
-  var copy = function (value) {
+  var copy = /** @template T @param {T} value @returns {T} */ function (value) {
     return JSON.parse(JSON.stringify(value));
   };
   var metaExtensionKeys = new Set([
@@ -39,6 +76,7 @@
     'pngexif',
     'yeyu',
   ]);
+  /** @type {CardDependencyGroup[]} */
   var GROUP_ORDER = ['ready', 'disabled', 'preserved', 'missing'];
   var COMPONENT_ORDER = [
     'st-regex',
@@ -58,6 +96,7 @@
     'third-party-host-macro',
     'unknown-extension',
   ];
+  /** @type {Record<string, string>} */
   var labels = {
     'st-regex': 'ST Regex',
     'stscript': 'STScript',
@@ -76,6 +115,7 @@
     'third-party-host-macro': '第三方宿主宏',
     'unknown-extension': '未知扩展',
   };
+  /** @type {Record<string, string>} */
   var impacts = {
     'st-regex': '按卡片规则改写聊天显示、发送内容或世界书正文。',
     'stscript': '依赖 SillyTavern 的 STScript 命令与变量。',
@@ -98,17 +138,24 @@
   };
   // `<%%` is EJS's escaped literal, not a tag.
   var EJS_TEMPLATE = /<%(?!%)[\s\S]*?%>/;
+  /** @param {OpenRecord} card */
   function rawData(card) {
     var raw = object(card && card.importMeta && card.importMeta.rawCard);
     if (!Object.keys(raw).length) raw = object(card);
     return object(raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : raw);
   }
+  /** @param {string} key */
   function retiredExtension(key) {
     return /^(?:risu|risuai|risuai_module)$/i.test(String(key));
   }
+  /** @param {string} key */
   function safeKey(key) {
     return key !== '__proto__' && key !== 'prototype' && key !== 'constructor';
   }
+  /**
+   * @param {CardDependencyJson} value
+   * @returns {boolean}
+   */
   function helperMaterialPresent(value) {
     if (Array.isArray(value)) {
       if (value.length === 2 && /^(scripts|variables)$/.test(value[0])) return helperMaterialPresent(value[1]);
@@ -120,9 +167,19 @@
       });
     return present(value);
   }
+  /**
+   * @param {string} key
+   * @param {CardDependencyJson} value
+   */
   function emptyHelperContainer(key, value) {
     return /tavern[_.\- ]?helper/i.test(key) && !helperMaterialPresent(value);
   }
+  /**
+   * @param {CardDependencyJson} value
+   * @param {string} path
+   * @param {CardDependencyText[]} rows
+   * @param {number} depth
+   */
   function joinStrings(value, path, rows, depth) {
     if (depth > 6 || value == null) return;
     if (typeof value === 'string') {
@@ -141,6 +198,12 @@
       });
   }
   // Structural evidence: the shape of the card, not its wording.
+  /**
+   * @param {CardDependencyJson} value
+   * @param {string} path
+   * @param {string[]} rows
+   * @param {number} depth
+   */
   function joinKeyPaths(value, path, rows, depth) {
     if (depth > 4 || !value || typeof value !== 'object') return;
     if (Array.isArray(value)) {
@@ -164,16 +227,19 @@
   // Even inside a script container, the fields an author writes prose into are still prose.
   var ANNOTATION_SEGMENT =
     /^(?:comment|comments|name|scriptname|title|label|description|desc|note|notes|summary|author|creator|version|id|uid|type|tag|tags)$/i;
+  /** @param {string} path */
   function pathSegments(path) {
     return String(path)
       .split(/[.[\]]+/)
       .filter(Boolean);
   }
+  /** @param {string} path */
   function executablePath(path) {
     return pathSegments(path).some(function (segment) {
       return EXECUTABLE_SEGMENT.test(segment) || EXECUTABLE_CAMEL.test(segment);
     });
   }
+  /** @param {string} path */
   function annotationPath(path) {
     var segments = pathSegments(path);
     return ANNOTATION_SEGMENT.test(segments[segments.length - 1] || '');
@@ -184,9 +250,13 @@
   // material in a key path; a watermark or a counter is data, not a runtime.
   var RUNTIME_MARKER =
     /\bhttps?:\/\/|<\s*(?:script|iframe)\b|javascript:|\bimport\s*[("'`]|\bimport\s+[^;\n]*?\bfrom\b|\brequire\s*\(|\beval\s*\(|\bnew\s+Function\s*\(|\bfunction\s*[\w$]*\s*\(|=>/i;
+  /**
+   * @param {string} path
+   * @param {CardDependencyJson} value
+   */
   function extensionCarriesRuntime(path, value) {
     var keyPaths = [path],
-      rows = [];
+      /** @type {CardDependencyText[]} */ rows = [];
     joinKeyPaths(value, path, keyPaths, 1);
     if (
       keyPaths.some(function (row) {
@@ -202,6 +272,7 @@
   // A card may build its address from a template literal, so `${...}` stays part of the address
   // instead of cutting it in half at the closing brace; the backtick itself ends it.
   var URL_TEXT = /\bhttps?:\/\/(?:\$\{[^{}]*\}|[^\s"'`<>)}\]])+/gi;
+  /** @param {string} value */
   function urls(value) {
     var found = [],
       match;
@@ -218,6 +289,10 @@
   var IFRAME_SRC = /<iframe\b[^>]*?\bsrc\s*=\s*["']([^"']*)["']/gi;
   var SCRIPT_SRC =
     /<script\b[^>]*?\bsrc\s*=\s*["']([^"']*)["']|\bimport\s*\(\s*["'`]([^"'`]*)["'`]|\bimport\s+[^;]*?\bfrom\s*["'`]([^"'`]*)["'`]|\bimport\s*["'`]([^"'`]*)["'`]/gi;
+  /**
+   * @param {string} value
+   * @param {RegExp} pattern
+   */
   function remoteAddresses(value, pattern) {
     var found = [],
       match;
@@ -228,14 +303,21 @@
     }
     return found;
   }
+  /** @param {string} address */
   function host(address) {
     try {
       return new URL(address).host;
-    } catch (_) {
+    } catch {
       return '';
     }
   }
+  /**
+   * @param {string} source
+   * @param {string} detail
+   * @param {string} address
+   */
   function evidence(source, detail, address) {
+    /** @type {CardDependencyEvidence} */
     var row = { source: String(source || ''), detail: String(detail || '') };
     if (address) {
       row.address = String(address);
@@ -243,13 +325,28 @@
     }
     return row;
   }
+  /**
+   * @param {OpenRecord | null | undefined} card
+   * @returns {CardDependencyReport}
+   */
   function analyze(card) {
     card = object(card);
     if (typeof root.isRisuCharacter === 'function' && root.isRisuCharacter(card))
       return root.risuDependencyReport(card);
     var data = rawData(card),
       rawExt = object(data.extensions),
-      items = new Map();
+      /** @type {Map<string, CardDependencyDraft>} */ items = new Map();
+    /**
+     * @param {string} id
+     * @param {CardDependencyGroup} group
+     * @param {CardDependencyMaterial} material
+     * @param {CardDependencyRuntime} runtime
+     * @param {string} source
+     * @param {string} detail
+     * @param {string} address
+     * @param {string} missing
+     * @param {number} count
+     */
     function add(id, group, material, runtime, source, detail, address, missing, count) {
       var key = id + '|' + group,
         row = items.get(key);
@@ -282,15 +379,15 @@
     // ---- the executable truth ----
     var stack = root.cardScriptStack(card),
       scriptsOn = root.cardScriptsEnabled(card) === true,
-      runGroup = scriptsOn ? 'ready' : 'disabled',
-      runStatus = scriptsOn ? 'supported-enabled' : 'supported-disabled',
+      /** @type {CardDependencyGroup} */ runGroup = scriptsOn ? 'ready' : 'disabled',
+      /** @type {CardDependencyRuntime} */ runStatus = scriptsOn ? 'supported-enabled' : 'supported-disabled',
       runNote = scriptsOn ? '当前开启' : '本卡脚本当前关闭';
     // regexScriptStaticReason() is the same static gate effectiveRegexScriptRows() applies before a
     // ST script is allowed to run, so an unsafe pattern or a script without a target can never be
     // counted as executable here. An unrecognised macro is not such a gate: SillyTavern keeps the
     // marker verbatim and runs the script, so those entries stay in the runnable group.
     var stRows = array(card.regexScripts).length ? array(card.regexScripts) : array(stack && stack.stScripts),
-      stReason = function (row) {
+      stReason = /** @param {unknown} row */ function (row) {
         return String(root.regexScriptStaticReason(row) || '');
       },
       stOff = stRows.filter(function (row) {
@@ -340,6 +437,7 @@
     // Prompt Template (EJS) runs in the host page for every ST card, whatever the card's script and
     // regex switches say, so it is reported as runnable. A regex replacement only counts while that
     // regex can actually emit it.
+    /** @type {CardDependencyText[]} */
     var templateRows = [];
     [
       'description',
@@ -375,8 +473,8 @@
       );
     });
     // ---- structural and protocol evidence for the rest of the ecosystem ----
-    var structuredRows = [],
-      keyPaths = [];
+    var /** @type {CardDependencyText[]} */ structuredRows = [],
+      /** @type {string[]} */ keyPaths = [];
     Object.keys(rawExt).forEach(function (key) {
       if (safeKey(key) && !retiredExtension(key) && !metaExtensionKeys.has(String(key).toLowerCase()))
         joinStrings(rawExt[key], 'extensions.' + key, structuredRows, 0);
@@ -405,6 +503,12 @@
           return row.value;
         })
         .join('\n');
+    /**
+     * @param {string} id
+     * @param {RegExp} keyRe
+     * @param {RegExp} callRe
+     * @param {string} missing
+     */
     function embedded(id, keyRe, callRe, missing) {
       var byKey = keyRe.test(keyText);
       if (!byKey && !callRe.test(callText)) return;
@@ -420,6 +524,12 @@
         1
       );
     }
+    /**
+     * @param {string} id
+     * @param {RegExp} keyRe
+     * @param {RegExp} callRe
+     * @param {string} note
+     */
     function hostReady(id, keyRe, callRe, note) {
       var byKey = keyRe.test(keyText);
       if (!byKey && !callRe.test(callText)) return;
@@ -478,7 +588,7 @@
       '夜欲可导入并运行快捷栏；未绑定的集合不会自动执行'
     );
     // TavernHelper cards carry their script list under either container key; report the real one.
-    var libraries = (stack && stack.libraries) || {
+    var /** @type {AppCardScriptLibraries} */ libraries = (stack && stack.libraries) || {
         scripts: [],
         active: [],
         disabled: [],
@@ -502,12 +612,12 @@
         root.mvuPrepareSchemaSource(card);
         mvuReady = true;
       } catch (error) {
-        mvuUnavailable = String((error && error.message) || error);
+        mvuUnavailable = String((error && /** @type {Partial<Error>} */ (error).message) || error);
       }
     }
     var mvuOn = typeof root.mvuEnabled === 'function' ? root.mvuEnabled(card) : scriptsOn,
-      mvuRunGroup = mvuOn ? 'ready' : 'disabled',
-      mvuRunStatus = mvuOn ? 'supported-enabled' : 'supported-disabled',
+      /** @type {CardDependencyGroup} */ mvuRunGroup = mvuOn ? 'ready' : 'disabled',
+      /** @type {CardDependencyRuntime} */ mvuRunStatus = mvuOn ? 'supported-enabled' : 'supported-disabled',
       mvuRunNote = mvuOn ? '当前开启' : '本卡脚本当前关闭';
     if (mvuOwner === 'bundle') {
       var bundleId = declaredMvuRows.length ? 'mvu-zod' : 'mvu-legacy';
@@ -556,12 +666,13 @@
         );
     }
     var libraryOn = typeof root.cardFrontendReady === 'function' && root.cardFrontendReady(card) === true,
-      libraryGroup = libraryOn ? 'ready' : runGroup,
-      libraryStatus = libraryOn ? 'supported-enabled' : runStatus,
+      /** @type {CardDependencyGroup} */ libraryGroup = libraryOn ? 'ready' : runGroup,
+      /** @type {CardDependencyRuntime} */ libraryStatus = libraryOn ? 'supported-enabled' : runStatus,
       libraryNote = libraryOn ? '常驻运行中' : '本卡脚本当前关闭',
-      libraryUrls = new Set();
+      /** @type {Set<string>} */ libraryUrls = new Set();
     // The library section and the reference scan below must read a script's addresses through the
     // same extractor, or one script lands in two groups at once with a half-extracted address.
+    /** @param {AppCardScriptRow} script */
     function libraryAddresses(script) {
       return urls(text(object(script).content));
     }
@@ -666,8 +777,8 @@
       frontendUrls = new Set(frontends.remotes || []);
     if (frontends.count) {
       var frontendOn = typeof root.cardFrontendReady === 'function' && root.cardFrontendReady(card) === true,
-        frontendGroup = frontendOn ? 'ready' : runGroup,
-        frontendStatus = frontendOn ? 'supported-enabled' : runStatus,
+        /** @type {CardDependencyGroup} */ frontendGroup = frontendOn ? 'ready' : runGroup,
+        /** @type {CardDependencyRuntime} */ frontendStatus = frontendOn ? 'supported-enabled' : runStatus,
         frontendNote = frontendOn ? '当前开启' : '本卡脚本当前关闭';
       add(
         'card-frontend',
@@ -788,6 +899,7 @@
       );
     });
     // ---- external references: real markup and real addresses only ----
+    /** @type {CardDependencyText[]} */
     var markupRows = [];
     ['first_mes', 'mes_example', 'system_prompt', 'post_history_instructions', 'creator_notes'].forEach(function (key) {
       joinStrings(data[key], key, markupRows, 0);
@@ -883,11 +995,20 @@
           });
       }
     });
+    /** @type {CardDependencyText[]} */
     var noteRows = [];
     joinStrings(data.creator_notes, 'creator_notes', noteRows, 0);
     joinStrings(data.source, 'source', noteRows, 0);
     // A note only counts when it carries an address that itself names the companion material;
     // a sentence that merely mentions a plugin proves nothing.
+    /**
+     * @param {CardDependencyText} row
+     * @param {string} id
+     * @param {RegExp} phrase
+     * @param {RegExp} addressPattern
+     * @param {string} detail
+     * @param {string} missing
+     */
     function noteCompanion(row, id, phrase, addressPattern, detail, missing) {
       if (!phrase.test(row.value)) return;
       var address = urls(row.value).filter(function (url) {
@@ -962,6 +1083,7 @@
         1
       );
     });
+    /** @type {Record<string, boolean>} */
     var macroNames = {};
     stRows.forEach(function (script) {
       var replacement = String(object(script).replaceString || object(script).replacement || ''),
@@ -1025,10 +1147,12 @@
       .filter(function (row) {
         return row.count > 0;
       })
-      .map(function (row) {
-        delete row.signatures;
-        return row;
-      });
+      .map(
+        /** @param {CardDependencyItem & {signatures?: Set<string>}} row */ function (row) {
+          delete row.signatures;
+          return row;
+        }
+      );
     rows.sort(function (a, b) {
       return (
         COMPONENT_ORDER.indexOf(a.id) - COMPONENT_ORDER.indexOf(b.id) ||
@@ -1036,7 +1160,7 @@
       );
     });
     var storedMode = String(object(object(card.extensions).yeyu).componentImportMode || ''),
-      counts = {};
+      /** @type {Partial<Record<CardDependencyGroup, number>>} */ counts = {};
     GROUP_ORDER.forEach(function (group) {
       counts[group] = rows.filter(function (row) {
         return row.group === group;
@@ -1045,7 +1169,8 @@
     return {
       version: 2,
       items: copy(rows),
-      counts: counts,
+      // GROUP_ORDER lists every group, so each has a count.
+      counts: /** @type {Record<CardDependencyGroup, number>} */ (counts),
       mode: storedMode === 'basic' || storedMode === 'full' ? storedMode : 'legacy',
     };
   }

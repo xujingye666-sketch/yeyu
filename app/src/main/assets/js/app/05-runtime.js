@@ -219,33 +219,27 @@ function normalizeProviderRecord(value, index) {
 const IMAGE_SOURCE_TYPES = ['grok-subscription', 'openai'];
 const IMAGE_PROMPT_MODES = ['summary', 'desensitize'];
 function normalizeImageSourceRecord(source, index) {
+  function text(value) {
+    return String(value || '').trim();
+  }
   if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
   var row = Object.assign({}, source),
     count = Math.floor(Number(row.n));
-  row.id = String(row.id || '').trim() || 'image_source_' + uid();
+  row.id = text(row.id) || 'image_source_' + uid();
   row.type = IMAGE_SOURCE_TYPES.includes(row.type) ? row.type : 'openai';
   if (row.type === 'openai' && row.format != null) row.format = row.format === 'gemini' ? 'gemini' : 'openai';
-  row.name =
-    String(row.name || '').trim() || (row.type === 'grok-subscription' ? 'Grok 订阅' : '图片来源 ' + (index + 1));
+  row.name = text(row.name) || (row.type === 'grok-subscription' ? 'Grok 订阅' : '图片来源 ' + (index + 1));
   if (row.type === 'grok-subscription') {
     row.apiUrl = providerProtocolFixedApiUrl('grok-subscription');
     delete row.apiKey;
   } else {
     row.apiUrl = normalizeApiBase(row.apiUrl);
-    row.apiKey = String(row.apiKey || '').trim();
+    row.apiKey = text(row.apiKey);
   }
-  row.model = String(row.model || '').trim();
-  row.models = Array.from(
-    new Set(
-      (Array.isArray(row.models) ? row.models : [])
-        .map(function (model) {
-          return String(model || '').trim();
-        })
-        .filter(Boolean)
-    )
-  );
-  row.aspectRatio = String(row.aspectRatio || '').trim();
-  row.size = String(row.size || '').trim();
+  row.model = text(row.model);
+  row.models = Array.from(new Set((Array.isArray(row.models) ? row.models : []).map(text).filter(Boolean)));
+  row.aspectRatio = text(row.aspectRatio);
+  row.size = text(row.size);
   row.n = count >= 1 && count <= 4 ? count : 1;
   row.promptMode = IMAGE_PROMPT_MODES.includes(row.promptMode) ? row.promptMode : 'summary';
   return row;
@@ -264,162 +258,177 @@ function ensureImageSourceSettings(settings) {
     settings.activeImageSourceId = settings.imageSources.length ? settings.imageSources[0].id : '';
   return JSON.stringify([settings.imageSources, settings.activeImageSourceId]) !== before;
 }
-function ensureProviderSettings(settings) {
-  if (!settings || typeof settings !== 'object') return false;
+// Settings fields older versions wrote; loading drops them.
+const RETIRED_SETTINGS_KEYS = [
+  'apiUrl',
+  'apiKey',
+  'model',
+  'providerSchemaVersion',
+  'taskOutputTokenLimits',
+  'dataMigrationVersion',
+  'vc99AuthorNoteCleared',
+  'vc102PromptDefaultsMigrated',
+  'vc102SessionMemoryMigrated',
+  'vc104MainPromptMigrated',
+  'vc111TranslationPromptMigrated',
+  'vc114EnsemblePromptMigrated',
+  'vc115PromptDefaultsMigrated',
+  'vc116ChubPromptThemeMigrated',
+  'vc118ChatMediaBoundaryMigrated',
+  'vc119ProviderRoutingMigrated',
+  'vc120AuxiliaryResponseMigrated',
+  'vc122MemoryMediaRoutingMigrated',
+  'vc125PromptPresetsMigrated',
+  'vc126ImeSelectImportMigrated',
+  'vc200BranchSummaryPromoted',
+  'vc200MemoryFrequencyMigrated',
+  'vc200RollingHistoryMigrated',
+  'vc211DefaultPromptsSwapMigrated',
+  'vc211PerRouteThinkingMigrated',
+  'vc244DefaultPromptsMigrated',
+  'tavilyApiKey',
+  'firecrawlApiKey',
+  'assistantResearchQueryMaxTokens',
+  'assistantTaskMaxTokens',
+];
+// Settings that must hold a value of their type; anything else takes the default.
+const TYPED_SETTINGS_DEFAULTS = [
+  { key: 'styleAuditEnabled', type: 'boolean', value: false },
+  { key: 'embeddingEnabled', type: 'boolean', value: false },
+  { key: 'vectorChatsEnabled', type: 'boolean', value: true },
+  { key: 'regexPresets', type: 'array' },
+  { key: 'activeRegexPresetId', type: 'string', value: '' },
+];
+// Resets each typed setting that has the wrong type to its default.
+function repairTypedSettingFields(settings) {
   var changed = false;
-  var settingsKeyCount = Object.keys(settings).length;
-  delete settings.apiUrl;
-  delete settings.apiKey;
-  delete settings.model;
-  delete settings.providerSchemaVersion;
-  delete settings.taskOutputTokenLimits;
-  delete settings.dataMigrationVersion;
-  delete settings.vc99AuthorNoteCleared;
-  delete settings.vc102PromptDefaultsMigrated;
-  delete settings.vc102SessionMemoryMigrated;
-  delete settings.vc104MainPromptMigrated;
-  delete settings.vc111TranslationPromptMigrated;
-  delete settings.vc114EnsemblePromptMigrated;
-  delete settings.vc115PromptDefaultsMigrated;
-  delete settings.vc116ChubPromptThemeMigrated;
-  delete settings.vc118ChatMediaBoundaryMigrated;
-  delete settings.vc119ProviderRoutingMigrated;
-  delete settings.vc120AuxiliaryResponseMigrated;
-  delete settings.vc122MemoryMediaRoutingMigrated;
-  delete settings.vc125PromptPresetsMigrated;
-  delete settings.vc126ImeSelectImportMigrated;
-  delete settings.vc200BranchSummaryPromoted;
-  delete settings.vc200MemoryFrequencyMigrated;
-  delete settings.vc200RollingHistoryMigrated;
-  delete settings.vc211DefaultPromptsSwapMigrated;
-  delete settings.vc211PerRouteThinkingMigrated;
-  delete settings.vc244DefaultPromptsMigrated;
-  delete settings.tavilyApiKey;
-  delete settings.firecrawlApiKey;
-  delete settings.assistantResearchQueryMaxTokens;
-  delete settings.assistantTaskMaxTokens;
-  if (Object.keys(settings).length !== settingsKeyCount) changed = true;
-  if (!Array.isArray(settings.providers) || !settings.providers.length) {
-    settings.providers = [makeDefaultProvider()];
+  TYPED_SETTINGS_DEFAULTS.forEach(function (field) {
+    var value = settings[field.key];
+    if (field.type === 'array' ? Array.isArray(value) : typeof value === field.type) return;
+    settings[field.key] = field.type === 'array' ? [] : field.value;
     changed = true;
-  }
-  var providersBeforeNormalization = JSON.stringify(settings.providers);
-  if (
-    settings.providers.some(function (provider) {
-      return (
-        provider &&
-        typeof provider === 'object' &&
-        (Object.prototype.hasOwnProperty.call(provider, 'capabilities') ||
-          Object.prototype.hasOwnProperty.call(provider, 'capabilityCache'))
-      );
-    })
-  )
-    changed = true;
-  if (
-    settings.providers.some(function (provider) {
-      return (
-        !provider || normalizePromptPostProcessing(provider.promptPostProcessing) !== provider.promptPostProcessing
-      );
-    })
-  )
-    changed = true;
-  settings.providers = settings.providers.map(normalizeProviderRecord).filter(function (p) {
-    return p && p.id;
   });
-  if (JSON.stringify(settings.providers) !== providersBeforeNormalization) changed = true;
-  if (!settings.providers.length) {
-    settings.providers = [makeDefaultProvider()];
+  return changed;
+}
+// Every embedding field is normalized before any is written back.
+function repairEmbeddingSettingFields(settings) {
+  var normalized = {
+      embeddingApiUrl: normalizeApiBase(settings.embeddingApiUrl),
+      embeddingApiKey: String(settings.embeddingApiKey || ''),
+      embeddingModel: String(settings.embeddingModel || '').trim(),
+      embeddingDimensions: Number(settings.embeddingDimensions),
+    },
+    changed = false;
+  if (!Number.isInteger(normalized.embeddingDimensions) || normalized.embeddingDimensions <= 0)
+    normalized.embeddingDimensions = 0;
+  Object.keys(normalized).forEach(function (key) {
+    if (settings[key] === normalized[key]) return;
+    settings[key] = normalized[key];
     changed = true;
-  }
-  if (
-    !settings.activeProviderId ||
-    !settings.providers.some(function (p) {
-      return p.id === settings.activeProviderId && p.enabled !== false;
-    })
-  ) {
-    settings.activeProviderId =
-      settings.providers.find(function (p) {
-        return p.enabled !== false;
-      })?.id || settings.providers[0].id;
-    changed = true;
-  }
-  if (!Array.isArray(settings.modelPresets) || !settings.modelPresets.length) {
-    settings.modelPresets = [{ id: 'preset_default', name: '默认路由', routes: {} }];
-    changed = true;
-  }
-  settings.modelPresets = settings.modelPresets.map(function (p, index) {
-    var row = Object.assign({}, p || {});
-    row.id = String(row.id || 'preset_' + index + '_' + uid());
-    row.name = String(row.name || '路由预设 ' + (index + 1)).trim() || '路由预设 ' + (index + 1);
-    row.routes = row.routes && typeof row.routes === 'object' && !Array.isArray(row.routes) ? row.routes : {};
-    delete row.routes.cardScriptAux;
-    return row;
   });
-  if (
-    !settings.activeModelPresetId ||
-    !settings.modelPresets.some(function (p) {
-      return p.id === settings.activeModelPresetId;
-    })
-  ) {
-    settings.activeModelPresetId = settings.modelPresets[0].id;
-    changed = true;
-  }
-  if (typeof settings.activeConnectionProfileId !== 'string') {
-    var initialConnectionProfile = settings.modelPresets.find(function (preset) {
-      return preset.id === settings.activeModelPresetId && preset.routes && preset.routes.chat;
+  return changed;
+}
+function ensureProviderSettings(settings) {
+  // Providers: at least one, each normalized, and an enabled one active.
+  function ensureProviders() {
+    var changed = false;
+    if (!Array.isArray(settings.providers) || !settings.providers.length) {
+      settings.providers = [makeDefaultProvider()];
+      changed = true;
+    }
+    var providersBeforeNormalization = JSON.stringify(settings.providers);
+    if (
+      settings.providers.some(function (provider) {
+        return (
+          provider &&
+          typeof provider === 'object' &&
+          (Object.prototype.hasOwnProperty.call(provider, 'capabilities') ||
+            Object.prototype.hasOwnProperty.call(provider, 'capabilityCache'))
+        );
+      })
+    )
+      changed = true;
+    if (
+      settings.providers.some(function (provider) {
+        return (
+          !provider || normalizePromptPostProcessing(provider.promptPostProcessing) !== provider.promptPostProcessing
+        );
+      })
+    )
+      changed = true;
+    settings.providers = settings.providers.map(normalizeProviderRecord).filter(function (p) {
+      return p && p.id;
     });
-    settings.activeConnectionProfileId = initialConnectionProfile ? initialConnectionProfile.id : '';
-    changed = true;
-  } else if (
-    settings.activeConnectionProfileId &&
-    !settings.modelPresets.some(function (preset) {
-      return preset.id === settings.activeConnectionProfileId && preset.routes && preset.routes.chat;
-    })
-  ) {
-    settings.activeConnectionProfileId = '';
-    changed = true;
+    if (JSON.stringify(settings.providers) !== providersBeforeNormalization) changed = true;
+    if (!settings.providers.length) {
+      settings.providers = [makeDefaultProvider()];
+      changed = true;
+    }
+    if (
+      !settings.activeProviderId ||
+      !settings.providers.some(function (p) {
+        return p.id === settings.activeProviderId && p.enabled !== false;
+      })
+    ) {
+      settings.activeProviderId =
+        settings.providers.find(function (p) {
+          return p.enabled !== false;
+        })?.id || settings.providers[0].id;
+      changed = true;
+    }
+    return changed;
   }
-  if (typeof settings.styleAuditEnabled !== 'boolean') {
-    settings.styleAuditEnabled = false;
-    changed = true;
+  // Route presets: at least one, an active one, and a connection profile only while it names a chat route.
+  function ensureModelPresets() {
+    var changed = false;
+    if (!Array.isArray(settings.modelPresets) || !settings.modelPresets.length) {
+      settings.modelPresets = [{ id: 'preset_default', name: '默认路由', routes: {} }];
+      changed = true;
+    }
+    settings.modelPresets = settings.modelPresets.map(function (p, index) {
+      var row = Object.assign({}, p || {});
+      row.id = String(row.id || 'preset_' + index + '_' + uid());
+      row.name = String(row.name || '路由预设 ' + (index + 1)).trim() || '路由预设 ' + (index + 1);
+      row.routes = row.routes && typeof row.routes === 'object' && !Array.isArray(row.routes) ? row.routes : {};
+      delete row.routes.cardScriptAux;
+      return row;
+    });
+    if (
+      !settings.activeModelPresetId ||
+      !settings.modelPresets.some(function (p) {
+        return p.id === settings.activeModelPresetId;
+      })
+    ) {
+      settings.activeModelPresetId = settings.modelPresets[0].id;
+      changed = true;
+    }
+    if (typeof settings.activeConnectionProfileId !== 'string') {
+      var initialConnectionProfile = settings.modelPresets.find(function (preset) {
+        return preset.id === settings.activeModelPresetId && preset.routes && preset.routes.chat;
+      });
+      settings.activeConnectionProfileId = initialConnectionProfile ? initialConnectionProfile.id : '';
+      changed = true;
+    } else if (
+      settings.activeConnectionProfileId &&
+      !settings.modelPresets.some(function (preset) {
+        return preset.id === settings.activeConnectionProfileId && preset.routes && preset.routes.chat;
+      })
+    ) {
+      settings.activeConnectionProfileId = '';
+      changed = true;
+    }
+    return changed;
   }
-  if (typeof settings.embeddingEnabled !== 'boolean') {
-    settings.embeddingEnabled = false;
-    changed = true;
-  }
-  if (typeof settings.vectorChatsEnabled !== 'boolean') {
-    settings.vectorChatsEnabled = true;
-    changed = true;
-  }
-  if (!Array.isArray(settings.regexPresets)) {
-    settings.regexPresets = [];
-    changed = true;
-  }
-  if (typeof settings.activeRegexPresetId !== 'string') {
-    settings.activeRegexPresetId = '';
-    changed = true;
-  }
-  var embeddingUrl = normalizeApiBase(settings.embeddingApiUrl),
-    embeddingKey = String(settings.embeddingApiKey || ''),
-    embeddingModel = String(settings.embeddingModel || '').trim(),
-    embeddingDimensions = Number(settings.embeddingDimensions);
-  if (!Number.isInteger(embeddingDimensions) || embeddingDimensions <= 0) embeddingDimensions = 0;
-  if (settings.embeddingApiUrl !== embeddingUrl) {
-    settings.embeddingApiUrl = embeddingUrl;
-    changed = true;
-  }
-  if (settings.embeddingApiKey !== embeddingKey) {
-    settings.embeddingApiKey = embeddingKey;
-    changed = true;
-  }
-  if (settings.embeddingModel !== embeddingModel) {
-    settings.embeddingModel = embeddingModel;
-    changed = true;
-  }
-  if (settings.embeddingDimensions !== embeddingDimensions) {
-    settings.embeddingDimensions = embeddingDimensions;
-    changed = true;
-  }
+  if (!settings || typeof settings !== 'object') return false;
+  var settingsKeyCount = Object.keys(settings).length;
+  RETIRED_SETTINGS_KEYS.forEach(function (key) {
+    delete settings[key];
+  });
+  var changed = Object.keys(settings).length !== settingsKeyCount;
+  if (ensureProviders()) changed = true;
+  if (ensureModelPresets()) changed = true;
+  if (repairTypedSettingFields(settings)) changed = true;
+  if (repairEmbeddingSettingFields(settings)) changed = true;
   if (typeof ensureTaskMaxTokens === 'function' && ensureTaskMaxTokens(settings)) changed = true;
   if (typeof ensureImageSourceSettings === 'function' && ensureImageSourceSettings(settings)) changed = true;
   var localizationBatchSize = normalizeWorldBookLocalizationBatchSize(settings.worldBookLocalizationBatchSize);
@@ -454,37 +463,43 @@ function normalizeRouteReasoningEffort(value) {
   return ['inherit', 'off', 'auto', 'low', 'medium', 'high', 'max'].includes(effort) ? effort : 'inherit';
 }
 function resolveApiRoute(task, options) {
-  options = options || {};
-  var requestedTask = task || 'chat',
-    routeTask = requestedTask,
-    settings = options.settings || (D && D.settings) || {};
-  ensureProviderSettings(settings);
-  var current = activeProviderForSettings(settings),
-    preset =
+  // Chat routes through the active connection profile, if any; every other task through the active preset.
+  function presetRoute(settings, routeTask) {
+    var preset =
       routeTask === 'chat' && settings.activeConnectionProfileId
         ? settings.modelPresets.find(function (row) {
             return row.id === settings.activeConnectionProfileId;
           }) || { routes: {} }
         : routeTask === 'chat'
           ? { routes: {} }
-          : activeModelPresetForSettings(settings),
-    route = (preset.routes && preset.routes[routeTask]) || {},
+          : activeModelPresetForSettings(settings);
+    return (preset.routes && preset.routes[routeTask]) || {};
+  }
+  // 代拟路由一项都没配置时整体沿用主对话，包括连接档覆盖；配了任一项才按任务路由解析其余项。
+  function followsChat(routeTask, route, routeProvider) {
+    return (
+      routeTask === 'impersonate' &&
+      !routeProvider &&
+      !String(route.model || '').trim() &&
+      normalizeRouteReasoningEffort(route.reasoningEffort) === 'inherit'
+    );
+  }
+  options = options || {};
+  var routeTask = task || 'chat',
+    settings = options.settings || (D && D.settings) || {};
+  ensureProviderSettings(settings);
+  var current = activeProviderForSettings(settings),
+    route = presetRoute(settings, routeTask),
     routeProvider = ((route.providerId && settings.providers) || []).find(function (p) {
       return p.id === route.providerId && p.enabled !== false;
     });
-  // 代拟路由一项都没配置时整体沿用主对话，包括连接档覆盖；配了任一项才按任务路由解析其余项。
-  if (
-    routeTask === 'impersonate' &&
-    !routeProvider &&
-    !String(route.model || '').trim() &&
-    normalizeRouteReasoningEffort(route.reasoningEffort) === 'inherit'
-  )
-    return Object.assign(resolveApiRoute('chat', options), { task: requestedTask, routeTask: routeTask });
+  if (followsChat(routeTask, route, routeProvider))
+    return Object.assign(resolveApiRoute('chat', options), { task: routeTask, routeTask: routeTask });
   var provider = routeProvider || current,
     model = String(route.model || '').trim() || String(provider.model || '').trim();
   var apiUrl = normalizeApiBase(provider.apiUrl);
   return {
-    task: requestedTask,
+    task: routeTask,
     routeTask: routeTask,
     providerId: provider.id,
     protocol: provider.protocol,
@@ -510,7 +525,9 @@ function overrideApiRouteUrl(route, value) {
     var current = new URL(route.apiUrl),
       replacement = new URL(url);
     sameOrigin = current.origin !== 'null' && current.origin === replacement.origin;
-  } catch (_) {}
+  } catch {
+    // Not a parsable URL: keep the original value.
+  }
   if (!sameOrigin) {
     route.apiKey = '';
     route.headers = {};
@@ -566,32 +583,67 @@ function applyNonThinkingSamplingParameters(body, settings) {
   });
   return body;
 }
+// The ways an OpenAI-compatible body turns thinking off, in the order they are tried: the capability a
+// refusal marks, the body field it writes, the value written, and whether a body already sends it.
+const THINKING_DISABLE_DIALECTS = [
+  {
+    capability: 'thinkingDisable.thinking',
+    key: 'thinking',
+    value: function () {
+      return { type: 'disabled' };
+    },
+    sent: function (body) {
+      return !!body.thinking && body.thinking.type === 'disabled';
+    },
+  },
+  {
+    capability: 'thinkingDisable.reasoningEffort',
+    key: 'reasoning_effort',
+    value: function () {
+      return 'none';
+    },
+    sent: function (body) {
+      return body.reasoning_effort === 'none';
+    },
+  },
+  {
+    capability: 'thinkingDisable.enableThinking',
+    key: 'enable_thinking',
+    value: function () {
+      return false;
+    },
+    sent: function (body) {
+      return Object.prototype.hasOwnProperty.call(body, 'enable_thinking') && body.enable_thinking === false;
+    },
+  },
+  {
+    capability: 'thinkingDisable.reasoning',
+    key: 'reasoning',
+    value: function () {
+      return { enabled: false };
+    },
+    sent: function (body) {
+      return !!body.reasoning && body.reasoning.enabled === false;
+    },
+  },
+];
 function providerThinkingDisableDialect(body) {
-  if (body && body.thinking && body.thinking.type === 'disabled') return 'thinkingDisable.thinking';
-  if (body && body.reasoning_effort === 'none') return 'thinkingDisable.reasoningEffort';
-  if (body && Object.prototype.hasOwnProperty.call(body, 'enable_thinking') && body.enable_thinking === false)
-    return 'thinkingDisable.enableThinking';
-  if (body && body.reasoning && body.reasoning.enabled === false) return 'thinkingDisable.reasoning';
-  return '';
+  var dialect =
+    body &&
+    THINKING_DISABLE_DIALECTS.find(function (row) {
+      return row.sent(body);
+    });
+  return dialect ? dialect.capability : '';
 }
 function applyDisabledThinkingDialect(body, route) {
   var caps = (route && route.capabilities) || {},
-    dialects = [
-      'thinkingDisable.thinking',
-      'thinkingDisable.reasoningEffort',
-      'thinkingDisable.enableThinking',
-      'thinkingDisable.reasoning',
-    ],
-    dialect = dialects.find(function (key) {
-      return caps[key] !== false;
+    dialect = THINKING_DISABLE_DIALECTS.find(function (row) {
+      return caps[row.capability] !== false;
     });
   clearProviderThinkingParameters(body);
   if (!dialect)
     throw new Error('当前供应商或模型不支持关闭思考。请改用支持关闭思考的模型，或把“思考强度”改为“自动”后重试。');
-  if (dialect === 'thinkingDisable.thinking') body.thinking = { type: 'disabled' };
-  else if (dialect === 'thinkingDisable.reasoningEffort') body.reasoning_effort = 'none';
-  else if (dialect === 'thinkingDisable.enableThinking') body.enable_thinking = false;
-  else body.reasoning = { enabled: false };
+  body[dialect.key] = dialect.value();
   return body;
 }
 function applyStructuredResponseFormat(body, route, output) {
@@ -630,13 +682,9 @@ function applyProviderCapabilities(body, route) {
     delete body.thinking;
     delete body.reasoning_effort;
   }
-  if (caps['thinkingDisable.thinking'] === false && body.thinking && body.thinking.type === 'disabled')
-    delete body.thinking;
-  if (caps['thinkingDisable.reasoningEffort'] === false && body.reasoning_effort === 'none')
-    delete body.reasoning_effort;
-  if (caps['thinkingDisable.enableThinking'] === false && body.enable_thinking === false) delete body.enable_thinking;
-  if (caps['thinkingDisable.reasoning'] === false && body.reasoning && body.reasoning.enabled === false)
-    delete body.reasoning;
+  THINKING_DISABLE_DIALECTS.forEach(function (dialect) {
+    if (caps[dialect.capability] === false && dialect.sent(body)) delete body[dialect.key];
+  });
   if (body && body.__yeyuThinkingMode === 'disabled') applyDisabledThinkingDialect(body, route);
   return body;
 }
@@ -665,13 +713,24 @@ function rejectedProviderCapability(status, text, body) {
       })
     );
   }
+  function responseFormatBlame() {
+    if (!body || !body.response_format) return '';
+    if (
+      body.response_format.type === 'json_schema' &&
+      /response[_ ]?format|json[_ ]?schema|structured output/i.test(message)
+    )
+      return 'native_json_schema';
+    return /response[_ ]?format|json[_ ]?object|json mode/i.test(message) ? 'json_object' : '';
+  }
+  // A body that turns thinking off is blamed for that dialect's own field; otherwise for thinking itself.
+  function thinkingBlame(disableDialect) {
+    if (!disableDialect) return named('thinking') || named('reasoning_effort') ? 'thinking' : '';
+    var dialect = THINKING_DISABLE_DIALECTS.find(function (row) {
+      return row.capability === disableDialect;
+    });
+    return named(dialect.key) ? disableDialect : '';
+  }
   var disableDialect = providerThinkingDisableDialect(body),
-    disableDialectKey = {
-      'thinkingDisable.thinking': 'thinking',
-      'thinkingDisable.reasoningEffort': 'reasoning_effort',
-      'thinkingDisable.enableThinking': 'enable_thinking',
-      'thinkingDisable.reasoning': 'reasoning',
-    }[disableDialect],
     blamed = Object.keys(OPTIONAL_SAMPLING_PARAMETER_RANGES)
       .filter(named)
       .map(function (key) {
@@ -679,18 +738,7 @@ function rejectedProviderCapability(status, text, body) {
       });
   if (body && body.stream_options && /stream[_ ]?options|include[_ ]?usage/i.test(message))
     blamed.push('streamOptions');
-  if (
-    body &&
-    body.response_format &&
-    body.response_format.type === 'json_schema' &&
-    /response[_ ]?format|json[_ ]?schema|structured output/i.test(message)
-  )
-    blamed.push('native_json_schema');
-  else if (body && body.response_format && /response[_ ]?format|json[_ ]?object|json mode/i.test(message))
-    blamed.push('json_object');
-  if (disableDialect) {
-    if (named(disableDialectKey)) blamed.push(disableDialect);
-  } else if (named('thinking') || named('reasoning_effort')) blamed.push('thinking');
+  blamed = blamed.concat([responseFormatBlame(), thinkingBlame(disableDialect)].filter(Boolean));
   // A text naming several of them (a validation error echoing the request, a list of everything the
   // model refuses) cannot say which one to drop, so it reaches the user as written.
   return blamed.length === 1 ? blamed[0] : '';
@@ -753,13 +801,13 @@ function providerErrorText(raw) {
   if (typeof raw === 'string') {
     try {
       parsed = JSON.parse(text);
-    } catch (_) {
+    } catch {
       parsed = null;
     }
   } else {
     try {
       text = JSON.stringify(raw) || '';
-    } catch (_) {
+    } catch {
       text = '';
     }
   }
@@ -818,6 +866,39 @@ function racePromiseWithSignal(promise, signal, options) {
   });
 }
 async function fetchCompatibleCompletion(route, body, signal, options) {
+  // The JSON headers of an OpenAI-compatible request; the route's key becomes a bearer token unless the
+  // route's own headers already authorize.
+  function compatibleRequestHeaders(route) {
+    var headers = Object.assign({ 'Content-Type': 'application/json' }, (route && route.headers) || {});
+    if (
+      route &&
+      route.apiKey &&
+      !Object.keys(headers).some(function (key) {
+        return key.toLowerCase() === 'authorization';
+      })
+    )
+      headers.Authorization = 'Bearer ' + route.apiKey;
+    return headers;
+  }
+  // Gemini refuses a request that ends with a model turn on newer models; only that refusal is adapted.
+  // The provider's text is read only once the status and model qualify.
+  function geminiRefusedModelEnding(route, body, status, describe) {
+    return (
+      status === 400 &&
+      (route.protocol === 'gemini' || /gemini/i.test(body.model || route.model || '')) &&
+      /Requests ending with a model turn are not supported\.?/i.test(describe()) &&
+      Array.isArray(body.messages) &&
+      body.messages.length &&
+      body.messages[body.messages.length - 1].role === 'assistant'
+    );
+  }
+  // The provider's own words travel with the error, for the interruption details.
+  function providerFailure(message) {
+    var failure = new Error(message);
+    failure.status = lastStatus;
+    failure.responseText = lastText;
+    return failure;
+  }
   options = options || {};
   if (route.protocol === 'grok-subscription') {
     var grokResponse = await fetchGrokSubscription('/chat/completions', {
@@ -834,6 +915,13 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
   function providerMessage() {
     return providerErrorText(lastText) || 'API错误 ' + lastStatus;
   }
+  // The capability the provider's refusal blames, if retries may drop one.
+  function rejectedCapability(resp) {
+    if (options.retryCapabilities === false) return '';
+    return nativeProtocol
+      ? rejectedNativeProviderCapability(resp.status, lastText, body, route)
+      : rejectedProviderCapability(resp.status, lastText, body);
+  }
   for (var attempt = 0; attempt < 16; attempt++) {
     try {
       applyProviderCapabilities(body, route);
@@ -847,22 +935,16 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
       throw error;
     }
     var nativeProtocol = providerProtocolIsNative(route.protocol),
-      nativeRequest = nativeProtocol ? nativeProviderRequest(route, body) : null;
-    var resp,
-      headers = Object.assign({ 'Content-Type': 'application/json' }, (route && route.headers) || {});
-    if (
-      route &&
-      route.apiKey &&
-      !Object.keys(headers).some(function (key) {
-        return key.toLowerCase() === 'authorization';
-      })
-    )
-      headers.Authorization = 'Bearer ' + route.apiKey;
-    resp = await racePromiseWithSignal(
-      fetch(nativeRequest ? nativeRequest.url : route.apiUrl + '/chat/completions', {
+      request = (nativeProtocol ? nativeProviderRequest(route, body) : null) || {
+        url: route.apiUrl + '/chat/completions',
+        headers: compatibleRequestHeaders(route),
+        body: body,
+      };
+    var resp = await racePromiseWithSignal(
+      fetch(request.url, {
         method: 'POST',
-        headers: nativeRequest ? nativeRequest.headers : headers,
-        body: JSON.stringify(nativeRequest ? nativeRequest.body : body),
+        headers: request.headers,
+        body: JSON.stringify(request.body),
         signal: signal,
       }),
       signal
@@ -877,15 +959,7 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
     }
     // Adapt only after Gemini explicitly refuses a model-ending request. Old models keep their
     // original prefill/continuation, and every caller-supplied turn survives the retry unchanged.
-    if (
-      resp.status === 400 &&
-      (route.protocol === 'gemini' || /gemini/i.test(body.model || route.model || '')) &&
-      /Requests ending with a model turn are not supported\.?/i.test(providerMessage()) &&
-      Array.isArray(body.messages) &&
-      body.messages.length &&
-      body.messages[body.messages.length - 1].role === 'assistant' &&
-      attempt < 15
-    ) {
+    if (geminiRefusedModelEnding(route, body, resp.status, providerMessage) && attempt < 15) {
       // The thinking mode is a hidden property, so the copy carries it over explicitly; without it a
       // later capability refusal would drop an explicit off instead of negotiating the next dialect.
       body = setProviderThinkingMode(
@@ -896,22 +970,11 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
       );
       continue;
     }
-    var rejected =
-      options.retryCapabilities === false
-        ? ''
-        : nativeProtocol
-          ? rejectedNativeProviderCapability(resp.status, lastText, body, route)
-          : rejectedProviderCapability(resp.status, lastText, body);
+    var rejected = rejectedCapability(resp);
     if (rejected && attempt < 15 && rejectProviderCapability(route, rejected)) continue;
-    var failure = new Error(providerMessage());
-    failure.status = lastStatus;
-    failure.responseText = lastText;
-    throw failure;
+    throw providerFailure(providerMessage());
   }
-  var fallback = new Error('API错误 ' + lastStatus);
-  fallback.status = lastStatus;
-  fallback.responseText = lastText;
-  throw fallback;
+  throw providerFailure('API错误 ' + lastStatus);
 }
 // 设置页的供应商与路由表单只编辑这份草稿：保存前不碰 D.settings，
 // 所以在设置页停留期间由别处触发的保存、以及请求取路由，看到的都是已保存的连接配置。
@@ -1073,6 +1136,17 @@ function commitProviderDraft(settings) {
   return true;
 }
 function captureProviderForm(providerId) {
+  // Tool anti-filter switches only exist for protocols that support them; others store them off.
+  function captureToolSwitches(provider) {
+    if (providerSupportsToolAntiFilter(provider.protocol)) {
+      if ($('s-context-in-tool')) provider.contextInToolDescription = $('s-context-in-tool').checked === true;
+      if ($('s-tool-output-channel')) provider.toolOutputChannel = $('s-tool-output-channel').checked === true;
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(provider, 'contextInToolDescription'))
+      provider.contextInToolDescription = false;
+    if (Object.prototype.hasOwnProperty.call(provider, 'toolOutputChannel')) provider.toolOutputChannel = false;
+  }
   var settings = providerFormSettings();
   if (!settings) return null;
   ensureProviderSettings(settings);
@@ -1092,14 +1166,7 @@ function captureProviderForm(providerId) {
   if ($('s-model')) provider.model = $('s-model').value.trim();
   if ($('s-prompt-post-processing'))
     provider.promptPostProcessing = normalizePromptPostProcessing($('s-prompt-post-processing').value);
-  if (providerSupportsToolAntiFilter(provider.protocol)) {
-    if ($('s-context-in-tool')) provider.contextInToolDescription = $('s-context-in-tool').checked === true;
-    if ($('s-tool-output-channel')) provider.toolOutputChannel = $('s-tool-output-channel').checked === true;
-  } else {
-    if (Object.prototype.hasOwnProperty.call(provider, 'contextInToolDescription'))
-      provider.contextInToolDescription = false;
-    if (Object.prototype.hasOwnProperty.call(provider, 'toolOutputChannel')) provider.toolOutputChannel = false;
-  }
+  captureToolSwitches(provider);
   settings.activeProviderId = provider.id;
   return provider;
 }
@@ -1343,8 +1410,7 @@ function renderProviderAntiFilterFields(provider) {
     supported = !!(provider && providerSupportsToolAntiFilter(provider.protocol));
   if (panel) panel.hidden = !supported;
   if ($('s-context-in-tool')) $('s-context-in-tool').checked = supported && provider.contextInToolDescription === true;
-  if ($('s-tool-output-channel'))
-    $('s-tool-output-channel').checked = supported && provider.toolOutputChannel === true;
+  if ($('s-tool-output-channel')) $('s-tool-output-channel').checked = supported && provider.toolOutputChannel === true;
 }
 function renderProviderApiUrlHint(protocol) {
   var input = $('s-api-url'),
@@ -1879,9 +1945,8 @@ async function stringifyRecoverySnapshot(value) {
   return { snapshot: JSON.stringify(captured), binary: binary };
 }
 function restoreRecoverySnapshotBinary(value, binary) {
-  if (!Array.isArray(binary)) throw new Error('恢复快照的二进制索引无效');
-  var seen = new Set();
-  binary.forEach(function (row) {
+  // An entry is exactly {path, kind, base64} plus a Blob's type, with a non-empty path.
+  function validEntry(row) {
     if (
       !row ||
       typeof row !== 'object' ||
@@ -1891,111 +1956,129 @@ function restoreRecoverySnapshotBinary(value, binary) {
       (row.kind !== 'Uint8Array' && row.kind !== 'Blob') ||
       (row.kind === 'Blob' && typeof row.type !== 'string')
     )
-      throw new Error('恢复快照的二进制条目无效');
+      return false;
     var expected = row.kind === 'Blob' ? ['base64', 'kind', 'path', 'type'] : ['base64', 'kind', 'path'],
       keys = Object.keys(row).sort();
     expected.sort();
-    if (
-      keys.length !== expected.length ||
-      !keys.every(function (key, index) {
+    return (
+      keys.length === expected.length &&
+      keys.every(function (key, index) {
         return key === expected[index];
       })
-    )
-      throw new Error('恢复快照的二进制条目无效');
+    );
+  }
+  function arrayIndex(target, key) {
+    return Array.isArray(target) && Number.isInteger(key) && key >= 0 && key < target.length;
+  }
+  function ownStringKey(target, key) {
+    return (
+      !!target &&
+      typeof target === 'object' &&
+      typeof key === 'string' &&
+      Object.prototype.hasOwnProperty.call(target, key)
+    );
+  }
+  if (!Array.isArray(binary)) throw new Error('恢复快照的二进制索引无效');
+  var seen = new Set();
+  binary.forEach(function (row) {
+    if (!validEntry(row)) throw new Error('恢复快照的二进制条目无效');
     var pathKey = JSON.stringify(row.path);
     if (seen.has(pathKey)) throw new Error('恢复快照的二进制路径重复');
     seen.add(pathKey);
     var target = value;
     for (var i = 0; i < row.path.length - 1; i++) {
-      var segment = row.path[i],
-        arrayIndex = Array.isArray(target) && Number.isInteger(segment) && segment >= 0 && segment < target.length;
-      if (
-        !arrayIndex &&
-        (!target ||
-          typeof target !== 'object' ||
-          typeof segment !== 'string' ||
-          !Object.prototype.hasOwnProperty.call(target, segment))
-      )
-        throw new Error('恢复快照的二进制路径无效');
+      var segment = row.path[i];
+      if (!arrayIndex(target, segment) && !ownStringKey(target, segment)) throw new Error('恢复快照的二进制路径无效');
       target = target[segment];
     }
-    var last = row.path[row.path.length - 1],
-      validArray = Array.isArray(target) && Number.isInteger(last) && last >= 0 && last < target.length,
-      validObject =
-        !Array.isArray(target) &&
-        target &&
-        typeof target === 'object' &&
-        typeof last === 'string' &&
-        Object.prototype.hasOwnProperty.call(target, last);
+    var last = row.path[row.path.length - 1];
+    // The placeholder is an array element or an object's own key, never an array's string key.
+    var validArray = arrayIndex(target, last),
+      validObject = !Array.isArray(target) && ownStringKey(target, last);
     if ((!validArray && !validObject) || target[last] !== null) throw new Error('恢复快照的二进制占位无效');
     var bytes = snapshotBase64ToBytes(row.base64);
     target[last] = row.kind === 'Blob' ? new Blob([bytes], { type: row.type }) : bytes;
   });
   return value;
 }
+function removeFallbackSnapshot() {
+  try {
+    localStorage.removeItem(FALLBACK_KEY);
+  } catch {
+    // Storage is unavailable or full; this state is optional.
+  }
+}
 async function loadDataAsync() {
-  _storageHealth.readOnlyFallback = false;
-  var repositoryError = null,
-    fallbackError = null,
-    fallbackCandidate = null;
-  try {
-    var fallbackRaw = localStorage.getItem(FALLBACK_KEY);
-    if (fallbackRaw) {
-      var fallbackBox = JSON.parse(fallbackRaw),
-        fallbackData = JSON.parse(fallbackBox.snapshot || '');
-      var fallbackDataMerged = mergeLoadedData(fallbackData);
-      if (fallbackBox.encoding === SNAPSHOT_BINARY_ENCODING)
-        fallbackDataMerged = restoreRecoverySnapshotBinary(fallbackDataMerged, fallbackBox.binary);
-      fallbackCandidate = {
-        data: fallbackDataMerged,
-        savedAt: Math.max(0, Number(fallbackBox.savedAt) || 0),
-        clearedStreamDraftIds: fallbackBox.clearedStreamDraftIds || [],
-      };
-    }
-  } catch (e) {
-    fallbackError = e;
-    console.warn('保存失败恢复快照不可用', e);
-  }
-  try {
-    if (!window.YeyuRepository) throw new Error('结构化仓库模块未加载，无法确认本地数据');
-    var loaded = await window.YeyuRepository.load();
-    if (loaded && loaded.data) {
-      var repositoryUpdatedAt = Math.max(0, Number(loaded.updatedAt) || 0),
-        preferRepository = !fallbackCandidate || repositoryUpdatedAt >= fallbackCandidate.savedAt;
-      if (preferRepository) {
-        _storageHealth.source = 'IndexedDB 分区仓库';
-        if (fallbackCandidate)
-          try {
-            localStorage.removeItem(FALLBACK_KEY);
-          } catch (_) {}
-        return mergeLoadedData(loaded.data);
+  // The save-failure snapshot in localStorage: its raw text, and the data it holds once parsed. A snapshot
+  // that cannot be read is reported in `error` rather than thrown.
+  function readFallbackSnapshot() {
+    var fallback = { raw: undefined, candidate: null, error: null };
+    try {
+      fallback.raw = localStorage.getItem(FALLBACK_KEY);
+      if (fallback.raw) {
+        var fallbackBox = JSON.parse(fallback.raw),
+          fallbackData = JSON.parse(fallbackBox.snapshot || '');
+        var fallbackDataMerged = mergeLoadedData(fallbackData);
+        if (fallbackBox.encoding === SNAPSHOT_BINARY_ENCODING)
+          fallbackDataMerged = restoreRecoverySnapshotBinary(fallbackDataMerged, fallbackBox.binary);
+        fallback.candidate = {
+          data: fallbackDataMerged,
+          savedAt: Math.max(0, Number(fallbackBox.savedAt) || 0),
+          clearedStreamDraftIds: fallbackBox.clearedStreamDraftIds || [],
+          // Which conversations the snapshot holds; snapshots written before conversations were read on demand hold all.
+          chatHeld:
+            fallbackBox.chatHeld && typeof fallbackBox.chatHeld === 'object' ? fallbackBox.chatHeld : 'complete',
+        };
       }
+    } catch (e) {
+      fallback.error = e;
+      console.warn('保存失败恢复快照不可用', e);
     }
-  } catch (e) {
-    repositoryError = e;
-    console.warn('结构化仓库读取失败，尝试本地回退', e);
+    return fallback;
   }
-  if (fallbackCandidate) {
+  // Starts from the save-failure snapshot.
+  // 只有主仓库读取成功、确认快照更新时才自动补写；读取异常时整体只读，避免用旧快照覆盖可能更完整的数据库。
+  function adoptFallbackSnapshot(candidate, repositoryError) {
     _storageHealth.source = '本地恢复快照';
-    (Array.isArray(fallbackCandidate.clearedStreamDraftIds) ? fallbackCandidate.clearedStreamDraftIds : []).forEach(
-      function (value) {
-        var id = String(value || '').trim();
-        if (id && id.length <= 160) _pendingPrimaryStreamDraftClearIds.add(id);
-      }
-    );
-    // 只有主仓库读取成功、确认快照更新时才自动补写；读取异常时整体只读，避免用旧快照覆盖可能更完整的数据库。
+    if (window.YeyuRepository) window.YeyuRepository.adoptHeldChatState(candidate.chatHeld, candidate.data);
+    (Array.isArray(candidate.clearedStreamDraftIds) ? candidate.clearedStreamDraftIds : []).forEach(function (value) {
+      var id = String(value || '').trim();
+      if (id && id.length <= 160) _pendingPrimaryStreamDraftClearIds.add(id);
+    });
     if (repositoryError) _storageHealth.readOnlyFallback = true;
     else
       ['meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheels'].forEach(function (section) {
         _pendingPrimarySections.add(section);
       });
-    return fallbackCandidate.data;
+    return candidate.data;
   }
-  if (repositoryError || fallbackError) {
+  _storageHealth.readOnlyFallback = false;
+  var repositoryError = null,
+    fallback = readFallbackSnapshot(),
+    fallbackCandidate = fallback.candidate,
+    loaded;
+  try {
+    if (!window.YeyuRepository) throw new Error('结构化仓库模块未加载，无法确认本地数据');
+    loaded = await window.YeyuRepository.load({ normalizeSession: sanitizeLoadedSession });
+    if (
+      loaded &&
+      loaded.data &&
+      (!fallbackCandidate || Math.max(0, Number(loaded.updatedAt) || 0) >= fallbackCandidate.savedAt)
+    ) {
+      _storageHealth.source = 'IndexedDB 分区仓库';
+      if (fallbackCandidate) removeFallbackSnapshot();
+      return mergeLoadedData(loaded.data);
+    }
+  } catch (e) {
+    repositoryError = e;
+    console.warn('结构化仓库读取失败，尝试本地回退', e);
+  }
+  if (fallbackCandidate) return adoptFallbackSnapshot(fallbackCandidate, repositoryError);
+  if (repositoryError || fallback.error) {
     var readError = new Error('本地数据读取失败，为避免覆盖原数据已停止写入');
-    readError.cause = repositoryError || fallbackError;
+    readError.cause = repositoryError || fallback.error;
     readError.storageReadFailed = true;
-    if (!repositoryError && loaded === null && fallbackError) readError.restartRecoverySnapshot = fallbackRaw;
+    if (!repositoryError && loaded === null && fallback.error) readError.restartRecoverySnapshot = fallback.raw;
     throw readError;
   }
   _storageHealth.source = '首次启动默认数据';
@@ -2023,9 +2106,7 @@ async function writeSnapshot(sections, options) {
     if (!window.YeyuRepository || typeof window.YeyuRepository.save !== 'function')
       throw new Error('结构化仓库模块未加载，无法安全保存');
     await window.YeyuRepository.save(D, { sections: sections, clearStreamDraftIds: options.clearStreamDraftIds || [] });
-    try {
-      localStorage.removeItem(FALLBACK_KEY);
-    } catch (_) {}
+    removeFallbackSnapshot();
     _storageHealth.lastSaveAt = Date.now();
     _storageHealth.lastSaveMode = 'IndexedDB 正常保存';
     _storageHealth.lastError = '';
@@ -2034,9 +2115,11 @@ async function writeSnapshot(sections, options) {
   } catch (primaryError) {
     console.error('IndexedDB 写入失败，使用恢复快照', primaryError);
     try {
-      var fallbackSnapshot, snapshotRevision;
+      var fallbackSnapshot, snapshotRevision, snapshotHeld;
       do {
         snapshotRevision = _saveMutationRevision;
+        // Taken with the copy below: a box read while the snapshot encodes is not in it.
+        snapshotHeld = window.YeyuRepository ? window.YeyuRepository.heldChatState() : undefined;
         var persistentData =
           window.YeyuRepository &&
           typeof window.YeyuRepository.split === 'function' &&
@@ -2059,6 +2142,7 @@ async function writeSnapshot(sections, options) {
               ..._pendingStreamDraftClearIds,
             ])
           ),
+          chatHeld: snapshotHeld,
         })
       );
       if (options.onFallbackSaved) options.onFallbackSaved();
@@ -2076,9 +2160,14 @@ async function writeSnapshot(sections, options) {
 }
 var _worldBookRevision = 0;
 function invalidateCacheContexts(charId, fromIndex, resetWorldBookRuntime, sessionId) {
-  var boxes = charId && D.chats && D.chats[charId] ? [[charId, D.chats[charId]]] : Object.entries(D.chats || {}),
+  var box = charId && D.chats && D.chats[charId],
+    boxes = box ? [[charId, box]] : charId ? [] : Object.entries(D.chats || {}),
     changed = false,
     targetSessionId = String(sessionId || '');
+  // Conversations not read yet lose their stored runtime with the next save: for one character only its
+  // active conversation, as for a character in memory.
+  if (!targetSessionId && !box && window.YeyuRepository)
+    changed = window.YeyuRepository.markWorldBookRuntimeResets(charId || null);
   boxes.forEach(function (pair) {
     var scopedSessionId = targetSessionId || (charId ? String((pair[1] && pair[1].activeSid) || '') : '');
     (pair[1].sessions || []).forEach(function (sess) {
@@ -2377,7 +2466,77 @@ function allocateMessageSeq(sess) {
   sess.nextMessageSeq = seq + 1;
   return seq;
 }
+// Conversations are read per character on demand (ensureChatBoxes); a character whose stored
+// conversations were not read yet has no container, and fabricating an empty one would hide them.
+// A live character's stored box that the page counts as read but D.chats no longer has (a rolled-back
+// copy) is unread again, so nothing stands an empty box in for it and saves it over the stored one.
+function releaseLostChatBox(charId) {
+  var live = (D.characters || []).some(function (char) {
+    return char && String(char.id) === String(charId);
+  });
+  if (!window.YeyuRepository || D.chats[charId] || !live) return;
+  if (window.YeyuRepository.chatBoxStatus(charId) !== 'stored') window.YeyuRepository.releaseChatBox(charId);
+}
+function chatBoxUnread(charId) {
+  releaseLostChatBox(charId);
+  return !D.chats[charId] && !!window.YeyuRepository && window.YeyuRepository.chatBoxStatus(charId) === 'stored';
+}
+function chatBoxHeld(charId) {
+  releaseLostChatBox(charId);
+  return !window.YeyuRepository || window.YeyuRepository.chatBoxStatus(charId) === 'held';
+}
+var _chatBoxReads = new Map();
+// Reads the stored conversations of the given characters the page does not fully hold yet.
+function ensureChatBoxes(charIds) {
+  var ids = Array.from(new Set((Array.isArray(charIds) ? charIds : [charIds]).filter(Boolean).map(String)));
+  return Promise.all(
+    ids.map(function (charId) {
+      if (chatBoxHeld(charId)) return false;
+      if (_chatBoxReads.has(charId)) return _chatBoxReads.get(charId);
+      var read = window.YeyuRepository.loadChatBox(charId, {
+        normalizeSession: sanitizeLoadedSession,
+        attach: function (result) {
+          attachStoredChatBox(charId, result);
+        },
+      }).finally(function () {
+        _chatBoxReads.delete(charId);
+      });
+      _chatBoxReads.set(charId, read);
+      return read;
+    })
+  ).then(function (rows) {
+    return rows.some(Boolean);
+  });
+}
+function ensureAllChatBoxes() {
+  return ensureChatBoxes(window.YeyuRepository ? window.YeyuRepository.storedChatIds() : []);
+}
+// Sessions read later join a partly held box in stored order; sessions the page created meanwhile stay last.
+function attachStoredChatBox(charId, result) {
+  var box = D.chats[charId];
+  // A box memory holds for a character never read was not read from storage; the stored one replaces it.
+  if (result.whole || result.firstRead || !box || !Array.isArray(box.sessions)) {
+    D.chats[charId] = result.whole ? result.box : Object.assign({}, result.fields, { sessions: result.sessions });
+    return;
+  }
+  var sessionsById = new Map(),
+    ordered = [];
+  result.sessions.forEach(function (session) {
+    sessionsById.set(session.id, session);
+  });
+  box.sessions.forEach(function (session) {
+    if (session) sessionsById.set(session.id, session);
+  });
+  result.order.forEach(function (sid) {
+    if (sessionsById.has(sid)) ordered.push(sessionsById.get(sid));
+  });
+  box.sessions.forEach(function (session) {
+    if (ordered.indexOf(session) < 0 && result.order.indexOf(session && session.id) < 0) ordered.push(session);
+  });
+  box.sessions.splice(0, box.sessions.length, ...ordered);
+}
 function getSessionContainer(charId) {
+  if (chatBoxUnread(charId)) throw new Error('这个角色的对话还没有读取完成，请稍后重试');
   if (!D.chats[charId]) D.chats[charId] = { sessions: [], activeSid: null };
   if (!D.chats[charId].sessions) D.chats[charId] = { sessions: [], activeSid: null };
   const c = D.chats[charId];

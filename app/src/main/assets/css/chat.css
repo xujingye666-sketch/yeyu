@@ -77,10 +77,14 @@
 }
 .chat-keyboard-open #expression-stage,
 body:has([data-yeyu-fullscreen-active]) #expression-stage,
-body[data-page]:not([data-page='chat']) #expression-stage {
+body[data-page]:not([data-page='chat']) #app:not(.ui-leaving) #expression-stage {
   display: none;
 }
 /* ---------- Shell frame ---------- */
+/* The chat page stays drawn while it turns away. */
+body[data-page]:not([data-page='chat']) #app:not(.ui-leaving) {
+  visibility: hidden;
+}
 #main {
   flex: 1;
   display: flex;
@@ -104,7 +108,9 @@ body[data-page]:not([data-page='chat']) #expression-stage {
   background: transparent;
   color: var(--t);
   cursor: pointer;
-  transition: background-color var(--motion-fast) var(--motion-ease);
+  transition:
+    background-color var(--motion-fast) var(--motion-ease),
+    scale var(--press-transition);
 }
 #mobile-menu .ui-icon,
 .chat-header-icon > .ui-icon {
@@ -116,6 +122,10 @@ body[data-page]:not([data-page='chat']) #expression-stage {
 .chat-header-icon:active,
 .chat-header-icon[aria-expanded='true'] {
   background: var(--bg-hover);
+}
+:is(#mobile-menu, .chat-header-icon, .ch-avatar-shell, .chat-nav-tools button, .composer-action-btn, .composer-pair-toolbar button, .quick-reply-chip, #bottom-nav button):active:not(:disabled) {
+  scale: var(--press-scale);
+  transition-duration: var(--motion-fast);
 }
 :where(.chat-header, .chat-input-wrap, #bottom-nav, .msg-bubble, .msg-actions) {
   transition:
@@ -150,6 +160,7 @@ body[data-page]:not([data-page='chat']) #expression-stage {
   border-radius: 50%;
   background: transparent;
   place-items: center;
+  transition: scale var(--press-transition);
 }
 /* With audio the avatar becomes the player entry: a quiet ring says it can be tapped, the accent ring
    that something is playing. */
@@ -971,6 +982,7 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only > .msg-live-text >
   justify-content: flex-start;
   gap: var(--space-4);
   width: 100%;
+  --press-scale: var(--press-scale-wide);
   min-height: var(--control-h);
   padding: 0 var(--space-4);
   border-radius: var(--radius-xs);
@@ -1228,6 +1240,7 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only > .msg-live-text >
   background: transparent;
   color: var(--t);
   cursor: pointer;
+  transition: scale var(--press-transition);
 }
 .chat-nav-tools button > .ui-icon {
   width: var(--chat-icon);
@@ -1459,6 +1472,7 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only > .msg-live-text >
   font: 400 var(--type-label) / 1 var(--font);
   white-space: nowrap;
   cursor: pointer;
+  transition: scale var(--press-transition);
 }
 .quick-reply-chip:active {
   background: var(--bg-hover);
@@ -1540,7 +1554,8 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only > .msg-live-text >
   cursor: pointer;
   transition:
     background-color var(--motion-fast) var(--motion-ease),
-    opacity var(--motion-fast) var(--motion-ease);
+    opacity var(--motion-fast) var(--motion-ease),
+    scale var(--press-transition);
 }
 .composer-action-btn > .ui-icon {
   width: 18px;
@@ -1720,6 +1735,7 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only > .msg-live-text >
   background: transparent;
   color: var(--t-dim);
   cursor: pointer;
+  transition: scale var(--press-transition);
 }
 .composer-pair-toolbar button > .ui-icon {
   width: var(--chat-icon);
@@ -1735,18 +1751,21 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only > .msg-live-text >
   display: none;
 }
 #bottom-nav .bn-inner {
+  position: relative;
   display: flex;
   align-items: stretch;
   justify-content: space-around;
   height: 100%;
 }
 #bottom-nav button {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 1px;
   max-width: 96px;
   padding: 0;
   border: 0;
@@ -1754,31 +1773,47 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only > .msg-live-text >
   color: var(--t-dim);
   font: 500 var(--type-meta) / 1.2 var(--font);
   cursor: pointer;
-  transition: color var(--motion-fast) var(--motion-ease);
+  transition:
+    color var(--motion-fast) var(--motion-ease),
+    scale var(--press-transition);
 }
 #bottom-nav button .bn-icon {
   display: flex;
 }
 #bottom-nav button .ui-icon {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   margin: 0;
 }
 #bottom-nav button.active {
   color: var(--accent-ink);
 }
-/* The current destination sits on a pill of the character's colours; it adds no layout size. */
-#bottom-nav button.active .bn-icon {
-  position: relative;
-  isolation: isolate;
-}
-#bottom-nav button.active .bn-icon::before {
-  content: '';
+/* One pill of the character's colours wraps the current destination's icon and label and slides between
+   destinations, carried by the page turn so both move on one clock. Space-around gives every button an equal quarter centred on it, so the pill's track is a
+   quarter of the row and its place follows the active button; it adds no layout size. */
+.bn-indicator {
   position: absolute;
-  inset: -4px -16px;
-  z-index: -1;
+  inset: var(--space-1) auto var(--space-1) 0;
+  width: 25%;
+  pointer-events: none;
+}
+.bn-indicator::before {
+  content: '';
+  display: block;
+  width: min(64px, 100% - 8px);
+  height: 100%;
+  margin-inline: auto;
   border-radius: var(--radius-pill);
   background: var(--accent-wash);
+}
+.bn-inner:has(> button:nth-of-type(2).active) > .bn-indicator {
+  transform: translateX(100%);
+}
+.bn-inner:has(> button:nth-of-type(3).active) > .bn-indicator {
+  transform: translateX(200%);
+}
+.bn-inner:has(> button:nth-of-type(4).active) > .bn-indicator {
+  transform: translateX(300%);
 }
 #bottom-nav button:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -1966,42 +2001,6 @@ body.no-character #empty-home {
     z-index: 40;
     display: flex;
   }
-  #sidebar {
-    position: fixed;
-    inset: 0 auto 0 0;
-    width: min(84vw, 336px);
-    min-width: 0;
-    height: 100%;
-    padding-top: var(--safe-top);
-    padding-bottom: var(--safe-bottom);
-    border: 0;
-    border-radius: 0 var(--radius) var(--radius) 0;
-    box-shadow: var(--shadow-modal);
-  }
-  #sidebar.hidden {
-    transform: translateX(-105%);
-  }
-  .sidebar-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 59;
-    display: block;
-    background: var(--bg-overlay);
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transition:
-      opacity var(--motion-panel) var(--motion-ease),
-      visibility var(--motion-panel);
-  }
-  .sidebar-backdrop.show {
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
-  }
-  .sidebar-close {
-    display: grid;
-  }
   .chat-header {
     position: fixed;
     top: 0;
@@ -2153,16 +2152,6 @@ body.no-character #empty-home {
   }
 }
 @media (min-width: 769px) {
-  /* A closed drawer gives its width back to the chat instead of leaving an empty band. */
-  #sidebar {
-    transition:
-      transform var(--motion-panel) var(--motion-ease),
-      margin-left var(--motion-panel) var(--motion-ease),
-      visibility var(--motion-panel);
-  }
-  #sidebar.hidden {
-    margin-left: calc(-1 * var(--sidebar-w));
-  }
   /* Wide windows keep one readable column for messages and composer instead of stretching lines. */
   #chat-messages,
   .chat-input-wrap {
@@ -2198,7 +2187,6 @@ body.no-character #empty-home {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #sidebar,
   .chat-nav-tools {
     animation: none;
     transition: none;

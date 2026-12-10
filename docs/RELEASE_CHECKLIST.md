@@ -16,7 +16,9 @@
 
 环境要求：Windows、PowerShell 7、Git、Python 和 Node.js；Node 版本及静态检查依赖以 [package.json](../package.json) 为准，首次准备或锁文件变化后运行 `npm ci`，首次准备或 Playwright 版本变化后运行 `npx playwright install --only-shell chromium`，门禁不自动安装依赖或浏览器。测试与探针浏览器统一由 [source.js](../tools/tests/source.js) 启动，固定为该版本 Playwright 自带的 Chromium headless shell，调用方不选择浏览器。这些浏览器默认只到达本机回环地址或测试拦截/模拟的请求，也不使用任何系统账号；探针需要正常联网（例如下载卡片引用的图片）时，在启动参数里声明 `allowExternalNetwork: true`。联网是否可接受看行为是否像正常用户：避免短时间内成百上千次、像自动化脚本一样的对外请求。缺少运行时或浏览器会直接失败并提示安装命令，跑基础集也需要浏览器环境。
 
-Fast 与 Release 均运行 `npm run lint`，检查范围和全局符号来源见 [eslint.config.js](../eslint.config.js) 与 [classic_globals.js](../tools/qa/classic_globals.js)。按需 vendor 在消费文件用 `/* global */` 声明；测试挂到 window/globalThis 的夹具名在文件头用带来源的同类声明。经典脚本符号表现场生成，不提交；静态检查不区分 Node 外层与浏览器回调，跨环境误用由运行测试验证。[加载约束](ARCHITECTURE.md#31-加载与启动)另见架构说明。`npm run format:check` 只供人工检查，不属于门禁；配置见 [.prettierrc](../.prettierrc) 与 [.prettierignore](../.prettierignore)。
+两档门禁都先由 [build_web_assets.js](../tools/packaging/build_web_assets.js) 生成打包资源（见[加载与启动](ARCHITECTURE.md#31-加载与启动)），浏览器测试经 `YEYU_TEST_ASSETS` 跑 APK 实际装载的这份产物而非源码目录；打包产物缺少源码目录中存在的被请求文件时测试直接失败。单独调试一个测试时不设该变量即回到源码目录。
+
+Fast 与 Release 均运行 `npm run lint`，检查范围和全局符号来源见 [eslint.config.js](../eslint.config.js) 与 [classic_globals.js](../tools/qa/classic_globals.js)。规则分两层：正确性与死代码规则全仓零容忍，空 `catch` 必须写注释说明理由；复杂度、嵌套、回调层数、参数个数与函数长度等结构红线的历史存量冻结在 [eslint-suppressions.json](../eslint-suppressions.json)，新增与改动代码不得超限。存量只降不升：修掉存量后 ESLint 会因基线未收紧而失败，运行 `npm run lint:prune` 收紧后随改动提交。规则、检查目录、类型检查文件与 npm 脚本统一定义在 [lint_policy.js](../tools/qa/lint_policy.js)，ESLint 之后由 [lint_guard.js](../tools/qa/lint_guard.js) 防绕过：每个受检文件的规则须与策略逐项一致（配置里的覆盖块放宽或关掉规则、挂 processor 或忽略自有脚本都会报错；脚本只能放在受检目录或策略明列的不受检目录——vendor、手动探针与其夹具），禁止行内 `eslint-disable` 等配置注释，`/* global */` 只能声明其他文件提供或本文件赋值的名字，确需例外时改策略并写明理由；基线只能含结构红线，沿主线逐个历史版本核对每个文件只降不升（改名文件继承原计数，CI 因此完整拉取历史）；经典脚本中全仓无人引用的顶层全局也在此报错——它们共用一个全局作用域，`no-unused-vars` 只查局部。Fast 与 Release 随后运行 `npm run typecheck`：[tsconfig.json](../tsconfig.json) 列出的脚本按 TypeScript 严格模式检查 JSDoc 类型（只用于检查，不进 APK）。数据形态用 `@typedef` 可辨识联合类型写在拥有它的脚本里，判别字段取运行时已有字段、不为类型新增；其他脚本的全局只在 [tools/qa/types](../tools/qa/types/globals.d.ts) 声明；带守卫 `module.exports` 的脚本被 TypeScript 当作 CommonJS 模块，其 typedef 不是全局，API 在 [core.d.ts](../tools/qa/types/core.d.ts) 经 `import()` 类型声明；Worker 脚本同时含页面侧包装与被序列化的 Worker 主体，与页面共用 DOM 类型库，`importScripts` 等 Worker 全局同在 core.d.ts 声明。开放的卡片与用户 JSON 用 `OpenRecord`，不写 `any`、`*` 或 `@ts-` 豁免；守卫锁定策略中的文件与各项严格选项，扩大范围时把文件同时加入策略与 `files`。按需 vendor 在消费文件用 `/* global */` 声明；测试挂到 window/globalThis 的夹具名在文件头用带来源的同类声明。经典脚本符号表现场生成，不提交；静态检查不区分 Node 外层与浏览器回调，跨环境误用由运行测试验证。[加载约束](ARCHITECTURE.md#31-加载与启动)另见架构说明。`npm run format:check` 只供人工检查，不属于门禁；配置见 [.prettierrc](../.prettierrc) 与 [.prettierignore](../.prettierignore)。
 
 ### Fast 与功能域选测
 
@@ -53,7 +55,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -G
 
 按用户实际使用的场景启动真实应用并逐个验证，报告看到的结果。没有真机实测、但凭代码审查与自动验证有九成以上把握的行为按已验证处理；依赖真实第三方服务的验证（官方接口直连、付费语音等）能用本地模拟就用模拟，不为此专门安排实测。本次没改到的地方不算未验证。开发中运行与改动相关的测试，完成时按 Fast 选测，候选前按 Release 完整回归；共享底层改动触发全体测试的规则见[上方选测说明](#fast-与功能域选测)。永久测试的新增与维护见[下方准入规则](#永久测试与一次性验证)，审查不因测试写法单独退回。
 
-现有 [source.js](../tools/tests/source.js) 浏览器包装默认使用手机触控与移动视口，未捕获页面异常和未处理的 Promise 拒绝会使测试失败；显式环境参数和 `expectPageError` 可声明测试所需环境及预期异常。这是现有运行机制，不增加测试准入条件。[app-ready.js](../tools/tests/helpers/app-ready.js) 等待应用数据和草稿恢复完成；[stream-page.js](../tools/tests/helpers/stream-page.js) 提供整页场景与脚本化网络响应。
+现有 [source.js](../tools/tests/source.js) 浏览器包装默认使用手机触控与移动视口，未捕获页面异常和未处理的 Promise 拒绝会使测试失败；显式环境参数和 `expectPageError` 可声明测试所需环境及预期异常；异步 `page.evaluate` 的结果在页面里换到单独的任务再回传，避开所带 Chromium 调试协议只弱引用待回传结果、落定后紧接垃圾回收就误报“Resulting promise was garbage collected”的缺陷。这是现有运行机制，不增加测试准入条件。[app-ready.js](../tools/tests/helpers/app-ready.js) 等待应用数据和草稿恢复完成；[stream-page.js](../tools/tests/helpers/stream-page.js) 提供整页场景与脚本化网络响应。
 
 ### 按需探针
 
@@ -62,8 +64,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -G
 | 探针（位于 `tools/probes/`） | 用途与执行边界 |
 | --- | --- |
 | `run_android_emulator_smoke.ps1` | 改动涉及 Worker、CSP、原生桥、文件系统或 Android 生命周期时触发平台冒烟；先关闭同名 AVD，再无窗口冷启动。`-Apk <路径>` 使用已有 APK 原字节，否则 Debug 构建；`-NativeLifecycle` 在真实 Activity/WebView 上补测导航、系统文件选择/连续取消、返回、后台恢复、选择器未关闭时的 renderer 恢复、连续崩溃保护与重载后的 IME/数据，相关原生路径改动时启用。该扩展临时关闭 AVD 的缓存进程冻结以便 CDP 观察，结束时恢复；图片夹具走 adb reverse。用 `-AvdName` 指定隔离测试 AVD（API 35、390×844 override，本探针使用 Chrome 与 DocumentsUI）；Debug 与原证书包不可混装。日志在 `.tmp/android-emulator-smoke/`，报告区分进程退出、启动超时和探针异常 |
-| `stream_display_backpressure_real_model.js` | 真实卡与模型的流式压力测量；`--fake` 仅本地 SSE，`--preload` 使用合成历史。报告 CPU 降速、预载条数、就绪等待及是否超时，不把合成/本地结果当成真实模型效果；参数和计数由脚本定义 |
-| `risu_conditional_translation.js` | 真实应用导入后的开场白翻译、选项切换、保存回读和恢复原文；用 `--card <原卡路径>` 选样本，`--offline` 仅替换模型响应。报告条件块数、字符/标记计数与未改写区间比对，不把无条件块样本当作条件翻译验证，不输出卡片、回复或凭据 |
+| `stream_display_backpressure_real_model.js` | 真实卡与模型的流式压力测量。`--credentials <测试 API 文件>` 的前三个非空行依次为地址、Key、模型名；页面只拿到占位 Key，真实 Key 只由探针进程附加到模型请求。`--fake` 仅本地 SSE，`--preload` 使用合成历史。报告 CPU 降速、预载条数、就绪等待及是否超时，不把合成/本地结果当成真实模型效果；参数和计数由脚本定义 |
+| `risu_conditional_translation.js` | 真实应用导入后的开场白翻译、选项切换、保存回读和恢复原文。用 `--card <原卡路径>` 选样本。`--credentials` 使用同格式文件，页面直连模型（供应商须允许浏览器跨域；Key 只由探针进程附加），导入时可下载卡内资源。`--offline` 使用固定响应并阻断外网，依赖外部资源的卡可能导入超时。报告条件块数、字符/标记计数与未改写区间比对（整段翻译无区间外内容，记为不适用），不把无条件块样本当作条件翻译验证，不输出卡片、回复或凭据 |
+| `perf_benchmark.js` | 加载与渲染的前后对照基准。`run --assets <资源目录>` 在同一本机源、同一合成库（40 角色 / 150 会话 / 最长 500 条，外加 `--card` 给出的重前端卡与 Risu 卡）上测空库与高负载冷启动、切角色、切会话、单条消息保存和重卡就绪；`--seed-assets` 指定写入合成库的资源树（对照数据升级时用旧版写入），新树首次打开单列为一次性升级耗时。`compare <前.json> <后.json>` 输出中位数倍率表。默认 4 倍 CPU 降速、每项 5 次；结果是 HTTP 下的桌面 Chromium 场景对照，不等于 WebView `file://` 或真机耗时 |
 | `chat_render_measure.js` | [长聊天测量说明](CHAT_RENDER_MEASUREMENT.md) 是运行、就绪、数据守卫与计时口径的唯一说明；真机执行须设备已连线、主人在场并同意 |
 
 ### 真实卡选测
@@ -91,7 +94,7 @@ Risu 世界书聊天正则的真实卡预览/实发专项入口为 `risu_card_im
 
 ## 构建环境与 Debug
 
-使用 Gradle Wrapper、JDK 17 或更高版本（Android Studio 自带的 JDK 即可）及 Android SDK；所需平台见 [app/build.gradle.kts](../app/build.gradle.kts) 的 `compileSdk`。门禁脚本按 `ANDROID_SDK_ROOT`/`ANDROID_HOME` 或 `local.properties` 的 `sdk.dir` 查找 SDK；用 Android Studio 打开项目会自动生成 `local.properties`。仅需 Debug 构建时运行：
+使用 Gradle Wrapper、JDK 17 或更高版本（Android Studio 自带的 JDK 即可）、Android SDK，以及 [package.json](../package.json) 要求的 Node.js；构建前在项目根目录运行一次 `npm ci`（锁文件变化后重跑），Gradle 的 `buildWebAssets` 任务用其中固定版本的 esbuild 生成打包资源，APK 只装这份产物。所需平台见 [app/build.gradle.kts](../app/build.gradle.kts) 的 `compileSdk`。门禁脚本按 `ANDROID_SDK_ROOT`/`ANDROID_HOME` 或 `local.properties` 的 `sdk.dir` 查找 SDK；用 Android Studio 打开项目会自动生成 `local.properties`。仅需 Debug 构建时运行：
 
 ```powershell
 .\gradlew.bat :app:assembleDebug
@@ -130,7 +133,7 @@ yeyu.signing.keyPassword=<密码>
 - [ ] `local.properties` 从仓库外引用原签名，签名文件和密码不进入 Git。
 - [ ] 按上述 Release 入口完成构建与核验，构建来源满足[产品边界](ARCHITECTURE.md#9-产品边界)的原包保障。
 - [ ] 包名、版本、SDK、v2 与原证书核验通过；证书 SHA-256 以[产品边界](ARCHITECTURE.md#9-产品边界)为准，由 `tools/qa/verify_apk.ps1` 机器核验。
-- [ ] APK 内全部 assets 与候选源码 `SourceRef` 逐字节一致，没有缺失或多余文件。
+- [ ] APK 内全部 assets 与从候选源码 `SourceRef` 重新生成的打包资源逐字节一致，没有缺失或多余文件；由 [verify_web_assets.ps1](../tools/qa/verify_web_assets.ps1) 从 `git archive` 重建比对（Debug 包也可单独运行），安装的 esbuild 须与该提交锁定版本一致。
 
 ## 3. 真机与发布收口
 
@@ -139,8 +142,8 @@ yeyu.signing.keyPassword=<密码>
 - [ ] 候选身份记录：文件名、包名、`versionName`、`versionCode`、`SourceRef`、大小、SHA-256、Release 结果、签名方案和证书核验。
 - [ ] 覆盖安装不得要求卸载、清数据、降级或换签名。卸载会删除 WebView 本地数据。
 - [ ] 预览收口：候选交付后（需要专门真机确认的变化已确认）确认 `main` 已包含候选源码与必要测试修正；不建 tag、不同步公开仓库、不发布 Release。
-- [ ] 正式发布（单独授权）：在要转正的预览版的 SourceRef 上创建 annotated `vX.Y.Z` tag，注释写入交付身份；公开 Release 只上传该预览版交付的那份 APK 字节。该字节已不可得或版本号需要变更时，重新出一个修订候选，真机确认后再转正。
-- [ ] 公开发布的 `vX.Y.Z` 源码与 APK 字节对应：在该 tag 的源码上运行 `pwsh -NoProfile -File tools/qa/verify_apk.ps1 -Apk <APK> -SourceRef <tag 指向的完整 commit>`，核对版本、原证书与全部 assets 逐字节一致。
+- [ ] 正式发布（单独授权）：在要转正的预览版的 SourceRef 上创建 annotated `vX.Y.Z` tag，注释写入交付身份；在 [CHANGELOG.md](../CHANGELOG.md) 补上本版本条目，与 Release 说明一致；公开 Release 只上传该预览版交付的那份 APK 字节。该字节已不可得或版本号需要变更时，重新出一个修订候选，真机确认后再转正。
+- [ ] 公开发布的 `vX.Y.Z` 源码与 APK 字节对应：在该 tag 的源码上运行 `pwsh -NoProfile -File tools/qa/verify_apk.ps1 -Apk <APK> -SourceRef <tag 指向的完整 commit>`，核对版本、原证书与全部 assets 与该 commit 重建的产物逐字节一致。
 
 ## 4. 发布文件命名
 

@@ -140,7 +140,13 @@ async function hostImportCharacter(live, name, content) {
     await prepareCardMediaForImport(card, createCardImportImageBatch());
     cardFrontendRequireCurrent(live);
     if (original && !D.characters.includes(original)) throw new Error('待替换角色在导入期间已被修改');
-    if (original) hostImportCarryLocalState(original, card);
+    if (original) {
+      // Assets any conversation's background lock names are carried over, so every conversation is read first.
+      await ensureAllChatBoxes();
+      cardFrontendRequireCurrent(live);
+      if (!D.characters.includes(original)) throw new Error('待替换角色在导入期间已被修改');
+      hostImportCarryLocalState(original, card);
+    }
     await commitPreparedCharacterCards([card], { replaceId: original && original.id });
     hostImportReportSyncedBooks(name, card);
     await refreshCharacterData(card);

@@ -446,7 +446,10 @@ function beginOwnedChatDataRemoval(charId, sessionIds, owners) {
     },
     commit: function () {
       if (drafts) drafts.commit().catch(function () {});
-      if (urls.length && typeof dataBankForgetAttachments === 'function') dataBankForgetAttachments(urls);
+      if (urls.length && typeof dataBankForgetAttachments === 'function')
+        dataBankForgetAttachments(urls).catch(function (error) {
+          console.warn('资料库向量缓存清理失败', error);
+        });
     },
   };
 }
@@ -470,6 +473,15 @@ async function deleteSession(sid) {
   if (blockDuringGeneration('删除对话')) return;
   var char = getChar();
   if (!char) return;
+  if (!chatBoxHeld(char.id)) {
+    try {
+      await ensureChatBoxes([char.id]);
+    } catch (error) {
+      toast('对话读取失败，未删除：' + error.message, 'err');
+      return;
+    }
+    if (getChar() !== char) return;
+  }
   var c = getSessions(char.id);
   if (c.sessions.length <= 1) {
     await clearChat();
@@ -515,6 +527,10 @@ async function deleteSession(sid) {
 async function switchSession(sid) {
   const char = getChar();
   if (!char) return;
+  if (!chatBoxHeld(char.id)) {
+    await ensureChatBoxes([char.id]);
+    if (getChar() !== char) return;
+  }
   if (typeof qrStopAndAwait === 'function') await qrStopAndAwait();
   else if (typeof stopStscriptRun === 'function') stopStscriptRun();
   if (getChar() !== char) return;
@@ -542,6 +558,26 @@ async function switchSession(sid) {
   }
   await finishSessionSwitch(char, from, next);
 }
+// A new character or conversation brings its chat in under the background crossfade: the messages fade up
+// as one layer, without replaying each row, and the header identity rises with them. Only opacity moves
+// the message list, which may hold fixed card frontends and keyboard offsets.
+function revealChatForeground() {
+  var messages = $('chat-messages'),
+    tracks = [];
+  if (messages && messages.getClientRects().length)
+    tracks.push({ node: messages, frames: [{ opacity: 0.1 }, { opacity: 1 }] });
+  [$('ch-avatar-shell'), $('chat-session-switch')].forEach(function (node) {
+    if (node && node.getClientRects().length)
+      tracks.push({
+        node: node,
+        frames: [
+          { opacity: 0, transform: 'translateY(10px)' },
+          { opacity: 1, transform: 'none' },
+        ],
+      });
+  });
+  if (tracks.length) runUiMotion(messages, tracks, '--motion-panel');
+}
 async function finishSessionSwitch(char, from, next) {
   function live() {
     return getChar() === char && getActiveSession(char.id) === next;
@@ -556,6 +592,7 @@ async function finishSessionSwitch(char, from, next) {
   closeSessionManager();
   renderChat();
   updateChatUI();
+  if (from !== next) revealChatForeground();
   if (typeof qrPerformAuto === 'function') await qrPerformAuto('executeOnChatChange', { current: live });
   if (!live()) return false;
   if (typeof presetTaskCall === 'function') {
@@ -570,6 +607,10 @@ async function addSession() {
   if (blockDuringGeneration('新建对话')) return;
   const char = getChar();
   if (!char) return;
+  if (!chatBoxHeld(char.id)) {
+    await ensureChatBoxes([char.id]);
+    if (getChar() !== char) return;
+  }
   const c = getSessions(char.id);
   var ownerSession = getActiveSession(char.id);
   var name = await appInput('对话名称（留空使用默认）：', '', '新建对话', '对话名称', { okText: '新建对话' });
@@ -720,6 +761,10 @@ async function stscriptSelectCharacter(id) {
   if (!target) return false;
   var previous = D.currentCharId;
   if (D.currentCharId === target.id) return true;
+  if (!chatBoxHeld(target.id)) {
+    await ensureChatBoxes([target.id]);
+    if (D.currentCharId !== previous) return false;
+  }
   rememberCurrentChatPosition();
   stscriptReleaseCharacterRuntime(target.id);
   D.currentCharId = target.id;
@@ -730,13 +775,16 @@ async function stscriptSelectCharacter(id) {
     if (D.currentCharId === target.id) D.currentCharId = previous;
     throw error;
   }
-  if (typeof applyCharBackground === 'function') await applyCharBackground(target, true);
-  if (D.currentCharId !== target.id) return false;
+  if (typeof applyCharBackground === 'function')
+    applyCharBackground(target).catch(function (error) {
+      console.warn('角色背景适配失败', error);
+    });
   await stscriptRefreshSessionUi(target, getActiveSession(target.id));
   return true;
 }
 async function stscriptSwitchSession(id) {
   if (typeof blockDuringGeneration === 'function' && blockDuringGeneration('切换对话')) return false;
+  if (getChar() && !chatBoxHeld(getChar().id)) await ensureChatBoxes([getChar().id]);
   var char = getChar(),
     box = char && getSessions(char.id),
     next = box && findSession(char.id, id);
@@ -775,6 +823,10 @@ async function stscriptCreateSession(options) {
   options = options || {};
   var char = getChar();
   if (!char) throw new Error('当前没有可用角色');
+  if (!chatBoxHeld(char.id)) {
+    await ensureChatBoxes([char.id]);
+    if (getChar() !== char) return false;
+  }
   var box = getSessions(char.id),
     current = getActiveSession(char.id),
     cascade = options.deleteCurrent && current ? chatSessionCascade(box, current.id, true) : null;
@@ -840,6 +892,7 @@ async function stscriptRenameCurrentSession(name) {
 }
 async function stscriptDeleteCurrentSession() {
   if (typeof blockDuringGeneration === 'function' && blockDuringGeneration('删除对话')) return false;
+  if (getChar() && !chatBoxHeld(getChar().id)) await ensureChatBoxes([getChar().id]);
   var char = getChar(),
     box = char && getSessions(char.id),
     session = char && getActiveSession(char.id);
@@ -888,7 +941,7 @@ async function stscriptCloseCurrentChat() {
     throw error;
   }
   if (D.currentCharId !== null) return false;
-  if (typeof applyCharBackground === 'function') await applyCharBackground(null, false);
+  if (typeof applyCharBackground === 'function') await applyCharBackground(null);
   await stscriptRefreshSessionUi(null, null);
   return true;
 }
@@ -903,6 +956,16 @@ async function clearChat(sessionId) {
   if (blockDuringGeneration('清空对话')) return;
   const char = getChar();
   if (!char) return;
+  // Its branches may sit in conversations not read yet; the confirmation has to list them all.
+  if (!chatBoxHeld(char.id)) {
+    try {
+      await ensureChatBoxes([char.id]);
+    } catch (error) {
+      toast('对话读取失败，未清空：' + error.message, 'err');
+      return;
+    }
+    if (getChar() !== char || blockDuringGeneration('清空对话')) return;
+  }
   const box = getSessions(char.id),
     sess = sessionId
       ? box.sessions.find(function (row) {

@@ -61,7 +61,7 @@ let server;
       return char;
     }
     async function persistedSession(char, session) {
-      const box = (await YeyuRepository.load()).data.chats[char.id];
+      const box = (await YeyuRepository.readAll()).data.chats[char.id];
       return box.sessions.find(row => row.id === session.id);
     }
     async function invoke(mode, session, content) {

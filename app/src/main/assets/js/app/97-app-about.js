@@ -34,14 +34,16 @@ function readAppUpdateState() {
   try {
     var value = JSON.parse(localStorage.getItem(APP_UPDATE_STATE_KEY) || '{}');
     return value && typeof value === 'object' ? value : {};
-  } catch (_) {
+  } catch {
     return {};
   }
 }
 function writeAppUpdateState(state) {
   try {
     localStorage.setItem(APP_UPDATE_STATE_KEY, JSON.stringify(state));
-  } catch (_) {}
+  } catch {
+    // Storage is unavailable or full; this state is optional.
+  }
 }
 // Resolves to {version, url} for the latest stable release, or null when none is published yet; any
 // other answer, including a malformed one, rejects instead of reading as "up to date".
@@ -106,7 +108,7 @@ async function runAutomaticAppUpdateCheck() {
   var latest;
   try {
     latest = await fetchLatestAppRelease();
-  } catch (_) {
+  } catch {
     return;
   }
   state = readAppUpdateState();
@@ -152,7 +154,7 @@ async function checkAppUpdateManually() {
       setAboutUpdateStatus('发现新版本 ' + latest.version, latest);
     } else setAboutUpdateStatus(latest ? '已是最新版本' : '暂无正式发布版本', null);
     writeAppUpdateState(state);
-  } catch (_) {
+  } catch {
     setAboutUpdateStatus('检查失败，请检查网络后重试', null);
   } finally {
     button.disabled = false;
@@ -162,7 +164,7 @@ async function copyAboutEmail() {
   try {
     await navigator.clipboard.writeText(APP_CONTACT_EMAIL);
     toast('邮箱已复制', 'ok');
-  } catch (_) {
+  } catch {
     toast('复制失败，请手动记录邮箱', 'err');
   }
 }

@@ -92,7 +92,7 @@ const {waitForAppReady} = require('./helpers/app-ready');
       const editor = $('edit-msg-content').value;
       closeModal('edit-msg-modal');
       await flushPendingSave();
-      const stored = (await YeyuRepository.load()).data.chats[char.id].sessions[0];
+      const stored = (await YeyuRepository.readAll()).data.chats[char.id].sessions[0];
       const context = await assembleGenerationContext(char, session, session.msgs.at(-1), new AbortController().signal);
       return {
         users: stored.msgs.filter(message => message.role === 'user').map(message => message.content),

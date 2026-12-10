@@ -373,40 +373,37 @@ async function risuResolveAssetMacros(value, context, options) {
     output = '',
     cursor = 0,
     match;
+  // What a resolved asset displays as.
+  function assetMarkup(type, entry) {
+    if (type === 'bg')
+      return options.background
+        ? '<div class="risu-asset-background" style="background-image:linear-gradient(rgba(0,0,0,.8),rgba(0,0,0,.8)),url(&quot;' +
+            escAttr(entry.url) +
+            '&quot;)"></div>'
+        : '';
+    if (type === 'bgm') return '<div risu-ctrl="bgm___auto___' + escAttr(entry.url) + '" hidden></div>';
+    if (type === 'asset' && /^video\//i.test(entry.mime || '')) return risuMediaElement('video-img', entry);
+    return risuMediaElement(type, entry);
+  }
+  // A missing image shows its placeholder. A URL macro stays until the image tags below recover its name;
+  // any other missing media is dropped.
+  function macroReplacement(type, name, macro, entry) {
+    if (type === 'source') {
+      var source = context && context.inlayMap && context.inlayMap[name.toLocaleLowerCase()];
+      return source && source.url ? source.url : macro;
+    }
+    if (entry && entry.url) return assetMarkup(type, entry);
+    if (/^(?:img|image|emotion|asset)$/.test(type) && !(type === 'asset' && entry && /^video\//i.test(entry.mime || '')))
+      return RichDisplay.missingImage(name).outerHTML;
+    return type === 'raw' || type === 'path' ? macro : '';
+  }
   while ((match = pattern.exec(text))) {
     output += text.slice(cursor, match.index);
     var type = match[1].toLocaleLowerCase(),
       name = String(match[2] || '').trim(),
-      replacement = '';
-    if (type === 'source') {
-      var source = context && context.inlayMap && context.inlayMap[name.toLocaleLowerCase()];
-      replacement = source && source.url ? source.url : match[0];
-    } else {
-      var entry = risuLookupDisplayAsset(context, name, type === 'emotion');
-      if (entry) await risuEnsureDisplayAsset(entry, context);
-      if (entry && entry.url) {
-        if (type === 'bg')
-          replacement = options.background
-            ? '<div class="risu-asset-background" style="background-image:linear-gradient(rgba(0,0,0,.8),rgba(0,0,0,.8)),url(&quot;' +
-              escAttr(entry.url) +
-              '&quot;)"></div>'
-            : '';
-        else if (type === 'bgm')
-          replacement =
-            '<div risu-ctrl="bgm___auto___' +
-            escAttr(entry.url) +
-            '" hidden></div>';
-        else if (type === 'asset' && /^video\//i.test(entry.mime || ''))
-          replacement = risuMediaElement('video-img', entry);
-        else replacement = risuMediaElement(type, entry);
-      } else if (
-        /^(?:img|image|emotion|asset)$/.test(type) &&
-        !(type === 'asset' && entry && /^video\//i.test(entry.mime || ''))
-      ) {
-        replacement = RichDisplay.missingImage(name).outerHTML;
-      } else if (type === 'raw' || type === 'path') replacement = match[0];
-    }
-    output += replacement;
+      entry = type === 'source' ? null : risuLookupDisplayAsset(context, name, type === 'emotion');
+    if (entry) await risuEnsureDisplayAsset(entry, context);
+    output += macroReplacement(type, name, match[0], entry);
     cursor = pattern.lastIndex;
   }
   output += text.slice(cursor);
@@ -456,13 +453,16 @@ async function risuImageInlayContext(char, session, staged, ids, isCurrent, disp
       ['char', char, 'avatar_image'],
       ['user', persona, 'avatar_image'],
     ];
+  function storedAvatar(item, field) {
+    return !!(item._media && item._media[field] && YeyuRepository && YeyuRepository.loadMediaBlob);
+  }
   for (var row of entries) {
     var kind = row[0],
       item = row[1],
       field = row[2];
     if (!item) continue;
     var url = displayImageSrc(item, field);
-    if (!url && item._media && item._media[field] && YeyuRepository && YeyuRepository.loadMediaBlob) {
+    if (!url && storedAvatar(item, field)) {
       var blob = await YeyuRepository.loadMediaBlob(item._media[field]);
       if (blob) {
         item._mediaBlobs = item._mediaBlobs || {};
@@ -550,55 +550,49 @@ async function risuResolvePrebuiltImages(value, context, style) {
     output = '',
     cursor = 0,
     match;
+  // Upstream order: exact names of any length first, then nearest-name fallback for names of 3+ characters.
+  function findAsset(name) {
+    var found = rows.find(function (entry) {
+      return String(entry.name || '').toLocaleLowerCase() === name;
+    });
+    if (found || name.length < 3) return found;
+    var dot = name.lastIndexOf('.'),
+      prefix = dot > 0 ? name.substring(0, dot) : '',
+      distance = 1000;
+    rows.forEach(function (entry) {
+      var candidate = String(entry.name || '').toLocaleLowerCase();
+      if (!candidate.startsWith(prefix)) return;
+      var next = risuNameDistance(name, candidate);
+      if (next < distance) {
+        distance = next;
+        found = entry;
+      }
+    });
+    return found;
+  }
+  // The card's tag with the asset URL, the root-loaded-image classes of the card's style and a default alt.
+  function loadedImage(before, quote, source, after, found) {
+    var classMatch = String(before + ' ' + after).match(/\bclass\s*=\s*(["'])(.*?)\1/i),
+      classes = classMatch ? classMatch[2].split(/\s+/).filter(Boolean) : [];
+    ['root-loaded-image', 'root-loaded-image-' + String(style || '')].forEach(function (className) {
+      if (className !== 'root-loaded-image-' && !classes.includes(className)) classes.push(className);
+    });
+    var attrs = before + after;
+    if (classMatch) attrs = attrs.replace(classMatch[0], 'class=' + classMatch[1] + classes.join(' ') + classMatch[1]);
+    else attrs += ' class="' + classes.join(' ') + '"';
+    if (!/\balt\s*=/i.test(attrs)) attrs += ' alt="' + escAttr(found.name || source) + '"';
+    return '<img' + attrs + ' src=' + quote + escAttr(found.url) + quote + '>';
+  }
   while ((match = pattern.exec(text))) {
     output += text.slice(cursor, match.index);
-    var full = match[0],
-      before = match[1],
-      quote = match[2],
-      source = match[3],
-      after = match[4],
+    var source = match[3],
       name = String(source || '').toLocaleLowerCase(),
-      replacement = full;
-    // Upstream order: exact names of any length first, then nearest-name fallback for names of 3+ characters.
+      replacement = match[0];
     if (name && name.length <= 200 && !name.includes(':')) {
-      var found = rows.find(function (entry) {
-        return String(entry.name || '').toLocaleLowerCase() === name;
-      });
-      if (!found && name.length >= 3) {
-        var dot = name.lastIndexOf('.'),
-          prefix = dot > 0 ? name.substring(0, dot) : '',
-          distance = 1000;
-        rows.forEach(function (entry) {
-          var candidate = String(entry.name || '').toLocaleLowerCase();
-          if (!candidate.startsWith(prefix)) return;
-          var next = risuNameDistance(name, candidate);
-          if (next < distance) {
-            distance = next;
-            found = entry;
-          }
-        });
-      }
+      var found = findAsset(name);
       if (found) await risuEnsureDisplayAsset(found, context);
-      if (found && found.url) {
-        var classMatch = String(before + ' ' + after).match(/\bclass\s*=\s*(["'])(.*?)\1/i),
-          classes = classMatch ? classMatch[2].split(/\s+/).filter(Boolean) : [];
-        ['root-loaded-image', 'root-loaded-image-' + String(style || '')].forEach(function (className) {
-          if (className !== 'root-loaded-image-' && !classes.includes(className)) classes.push(className);
-        });
-        var attrs = before + after;
-        if (classMatch)
-          attrs = attrs.replace(classMatch[0], 'class=' + classMatch[1] + classes.join(' ') + classMatch[1]);
-        else attrs += ' class="' + classes.join(' ') + '"';
-        if (!/\balt\s*=/i.test(attrs)) attrs += ' alt="' + escAttr(found.name || source) + '"';
-        replacement =
-          '<img' +
-          attrs +
-          ' src=' +
-          quote +
-          escAttr(found.url) +
-          quote +
-          '>';
-      } else if (found) replacement = RichDisplay.missingImage(found.name || source).outerHTML;
+      if (found && found.url) replacement = loadedImage(match[1], match[2], source, match[4], found);
+      else if (found) replacement = RichDisplay.missingImage(found.name || source).outerHTML;
     }
     output += replacement;
     cursor = pattern.lastIndex;
@@ -690,15 +684,30 @@ async function risuSyncEmotionStage(char, session, isCurrent, imageAssets) {
   var main = document.getElementById('main'),
     existing = document.getElementById('risu-emotion-stage'),
     options = risuCardDisplayOptions(char),
+    // A card's separate view screen shows its emotion or its generated image; an inlaid one is part of the messages.
+    stage = char && session && isRisuCharacter(char) && !options.inlayViewScreen ? options.viewScreen : 'none',
     image = null,
     screen = '';
-  if (char && session && isRisuCharacter(char) && options.viewScreen === 'emotion' && !options.inlayViewScreen) {
+  // Shows the stage image, or removes the stage when there is none.
+  function place() {
+    if (image) {
+      if (!existing) {
+        existing = document.createElement('div');
+        existing.id = 'risu-emotion-stage';
+        existing.setAttribute('aria-hidden', 'true');
+        existing.innerHTML = '<img alt="">';
+        main.insertBefore(existing, document.getElementById('chat-messages'));
+      }
+      existing.setAttribute('data-risu-screen', screen);
+      existing.querySelector('img').src = image.url;
+      risuSyncBackgroundGeometry();
+    } else if (existing) existing.remove();
+    if (char && getChar() === char) syncCardAssetObjectUrlLifecycle(char);
+  }
+  if (stage === 'emotion') {
     image = risuCurrentEmotion(session);
     screen = 'emotion';
-  } else if (
-    char && session && isRisuCharacter(char) && options.viewScreen === 'imggen' && !options.inlayViewScreen &&
-    session.risu && session.risu.viewScreenImage
-  ) {
+  } else if (stage === 'imggen' && session.risu && session.risu.viewScreenImage) {
     var viewImage = session.risu.viewScreenImage,
       currentImageDisplay = isCurrent || function () {
         return getChar() === char && getActiveSession(char.id) === session;
@@ -710,24 +719,7 @@ async function risuSyncEmotionStage(char, session, isCurrent, imageAssets) {
       screen = 'imggen';
     }
   }
-  if (!image) {
-    if (existing) existing.remove();
-    if (char && getChar() === char)
-      syncCardAssetObjectUrlLifecycle(char);
-    return;
-  }
-  if (!existing) {
-    existing = document.createElement('div');
-    existing.id = 'risu-emotion-stage';
-    existing.setAttribute('aria-hidden', 'true');
-    existing.innerHTML = '<img alt="">';
-    main.insertBefore(existing, document.getElementById('chat-messages'));
-  }
-  existing.setAttribute('data-risu-screen', screen);
-  existing.querySelector('img').src = image.url;
-  risuSyncBackgroundGeometry();
-  if (char && getChar() === char)
-    syncCardAssetObjectUrlLifecycle(char);
+  place();
 }
 function risuSyncCharacterDisplayOptions(char) {
   if (!document.body) return;
@@ -783,24 +775,31 @@ function risuFrameAppearance(target, role) {
       value = String(value || fallback || '');
       return value.replace(/<\/(?=style)/gi, '<\\/').replace(/[\r\n]+/g, ' ');
     },
+    // The target's computed value (custom properties by name) and the page root's custom property.
+    own = function (name) {
+      return style && (name.startsWith('--') ? style.getPropertyValue(name) : style[name]);
+    },
+    root = function (name) {
+      return rootStyle && rootStyle.getPropertyValue(name);
+    },
     tone = function (name, fallback) {
-      return clean(rootStyle && rootStyle.getPropertyValue(name), fallback);
+      return clean(root(name), fallback);
     };
   return {
     scheme: document.documentElement && document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
     role: role === 'user' ? 'user' : 'assistant',
     immersive: !!(document.body && document.body.classList.contains('message-style-immersive')),
-    color: clean(style && style.color, rootStyle && rootStyle.getPropertyValue('--t')),
-    fontFamily: clean(style && style.fontFamily, rootStyle && rootStyle.getPropertyValue('--font')),
-    fontSynthesis: clean(style && style.fontSynthesis, 'weight style'),
-    fontSize: clean(style && style.fontSize, rootStyle && rootStyle.getPropertyValue('--type-chat')),
-    fontWeight: clean(style && style.fontWeight, rootStyle && rootStyle.getPropertyValue('--weight-chat')),
-    strongWeight: clean(style && style.getPropertyValue('--weight-chat-strong'), tone('--weight-chat-strong', '700')),
-    lineHeight: clean(style && style.lineHeight, rootStyle && rootStyle.getPropertyValue('--line-chat')),
-    letterSpacing: clean(style && style.letterSpacing, 'normal'),
-    textShadow: clean(style && style.textShadow, 'none'),
-    mediaBorder: clean(rootStyle && rootStyle.getPropertyValue('--ui-line-bright')),
-    mediaColor: clean(rootStyle && rootStyle.getPropertyValue('--t-dim')),
+    color: clean(own('color'), root('--t')),
+    fontFamily: clean(own('fontFamily'), root('--font')),
+    fontSynthesis: clean(own('fontSynthesis'), 'weight style'),
+    fontSize: clean(own('fontSize'), root('--type-chat')),
+    fontWeight: clean(own('fontWeight'), root('--weight-chat')),
+    strongWeight: clean(own('--weight-chat-strong'), tone('--weight-chat-strong', '700')),
+    lineHeight: clean(own('lineHeight'), root('--line-chat')),
+    letterSpacing: clean(own('letterSpacing'), 'normal'),
+    textShadow: clean(own('textShadow'), 'none'),
+    mediaBorder: clean(root('--ui-line-bright')),
+    mediaColor: clean(root('--t-dim')),
     tonePlain: tone('--tone-plain', '#f4f4f5'),
     toneParen: tone('--tone-paren', '#b8d8ff'),
     toneQuote: tone('--tone-quote', '#f3c3e7'),
@@ -911,7 +910,7 @@ function risuFrameFontFaces() {
     var rules;
     try {
       rules = Array.from(sheet.cssRules || []);
-    } catch (_) {
+    } catch {
       // An unreadable sheet only costs the shared face; the frame then falls back along the serif stack.
       return;
     }
@@ -1082,7 +1081,9 @@ function risuFrameMarkdownEnvironment() {
     '\u0000'
   );
 }
-function risuRenderMixedMarkdown(source, role) {
+// Card HTML with Markdown between its tags: text and inline elements are rendered as Markdown while block
+// elements, comments and foreign content pass through unchanged.
+var risuRenderMixedMarkdown = (function () {
   var blockTags = new Set(
       (
         'ADDRESS ARTICLE ASIDE BASE BASEFONT BLOCKQUOTE BODY CAPTION CENTER COL COLGROUP DD DETAILS DIALOG DIR DIV DL DT ' +
@@ -1091,9 +1092,7 @@ function risuRenderMixedMarkdown(source, role) {
         'TABLE TBODY TD TEXTAREA TFOOT TH THEAD TITLE TR TRACK UL BUTTON DATALIST INPUT LABEL SELECT OUTPUT METER PROGRESS'
       ).split(' ')
     ),
-    semanticContainerSelector = '.tone-quote,.tone-paren,.tone-bracket,.tone-invalid-directive',
-    template = document.createElement('template');
-  template.innerHTML = String(source || '');
+    semanticContainerSelector = '.tone-quote,.tone-paren,.tone-bracket,.tone-invalid-directive';
   function semanticContainerSource(node) {
     var slots = [],
       prefix = '\uE500RISUSEMANTIC';
@@ -1130,7 +1129,7 @@ function risuRenderMixedMarkdown(source, role) {
       return source.startsWith(pair[0]) && source.endsWith(pair[1]) && source.length >= pair[0].length + pair[1].length;
     });
   }
-  function renderNestedSemanticContainers(root, depth) {
+  function renderNestedSemanticContainers(root, depth, role) {
     if (depth > 16) return;
     Array.from(root.querySelectorAll(semanticContainerSelector)).forEach(function (container) {
       if (container.closest('a,code,pre')) return;
@@ -1176,7 +1175,7 @@ function risuRenderMixedMarkdown(source, role) {
         nested.content,
         document.createTextNode(boundary[1])
       );
-      renderNestedSemanticContainers(container, depth + 1);
+      renderNestedSemanticContainers(container, depth + 1, role);
     });
   }
   function replaceSemanticEmphasis(root) {
@@ -1192,7 +1191,7 @@ function risuRenderMixedMarkdown(source, role) {
       });
     });
   }
-  function renderChildren(owner) {
+  function renderChildren(owner, role) {
     var slots = [],
       markdown = '',
       output = '',
@@ -1201,7 +1200,7 @@ function risuRenderMixedMarkdown(source, role) {
         var rendered = md(markdown, { role: role || 'assistant', preserveImages: false, safeMarkup: false });
         var semantic = document.createElement('template');
         semantic.innerHTML = rendered;
-        renderNestedSemanticContainers(semantic.content, 0);
+        renderNestedSemanticContainers(semantic.content, 0, role);
         replaceSemanticEmphasis(semantic.content);
         rendered = semantic.innerHTML;
         slots.forEach(function (slot) {
@@ -1247,18 +1246,22 @@ function risuRenderMixedMarkdown(source, role) {
         // rather than scanning the same quote/annotation again and creating a second container.
         var semanticInline = document.createElement('template');
         semanticInline.content.append(node.cloneNode(true));
-        renderNestedSemanticContainers(semanticInline.content, 0);
+        renderNestedSemanticContainers(semanticInline.content, 0, role);
         replaceSemanticEmphasis(semanticInline.content);
         inline = semanticInline.content.firstElementChild;
-      } else inline.innerHTML = renderChildren(node);
+      } else inline.innerHTML = renderChildren(node, role);
       slots.push({ token: inlineToken, html: inline.outerHTML });
       markdown += inlineToken;
     });
     flush();
     return output;
   }
-  return renderChildren(template.content);
-}
+  return function risuRenderMixedMarkdown(source, role) {
+    var template = document.createElement('template');
+    template.innerHTML = String(source || '');
+    return renderChildren(template.content, role);
+  };
+})();
 function risuPrepareFrameHtml(source, role) {
   var split = risuSplitFrameStyles(source);
   source = split.body;
@@ -1287,7 +1290,9 @@ function risuPrepareFrameHtml(source, role) {
     if (node.tagName === 'A' && attribute.attrName === 'href' && /^http:\/\//i.test(attribute.attrValue)) {
       try {
         if (new URL(attribute.attrValue).protocol === 'http:') attribute.forceKeepAttr = true;
-      } catch (_) {}
+      } catch {
+        // Not a parsable URL: keep the original value.
+      }
     }
   });
   try {
@@ -1927,108 +1932,56 @@ function risuRunDisplaySync(char, session, messages) {
     releaseStoredImageDisplayReads(imageAssets);
   });
 }
-async function risuRunDisplaySyncWithImages(char, session, messages, imageAssets) {
-  var epoch = _risuDisplaySyncEpoch,
-    displayOwner = risuDisplaySyncOwner(char, session),
-    current = function () {
-      return epoch === _risuDisplaySyncEpoch;
-    };
-  risuSyncCharacterDisplayOptions(char);
-  if (!char || !session || !isRisuCharacter(char)) {
-    await risuSyncEmotionStage(null, null);
-    await risuApplyBackground(null, null);
-    return;
+// One display sync of the current Risu owner: its emotion stage, background frame and every visible message
+// frame. `current()` turns false once a newer sync takes over, and nothing this sync resolved lands after that.
+var risuRunDisplaySyncWithImages = (function () {
+  // The neutral emotion a separate emotion screen starts on while the session shows none.
+  function initialEmotion(session, displayContext, displayOptions) {
+    var waiting =
+      displayOptions.viewScreen === 'emotion' &&
+      !displayOptions.inlayViewScreen &&
+      !risuCurrentEmotion(session) &&
+      displayContext.emotionEntries.length;
+    return waiting
+      ? displayContext.emotionEntries.find(function (entry) {
+          return entry.name === 'neutral';
+        })
+      : null;
   }
-  var displayContext = await risuDisplayAssetContext(char),
-    displayOptions = risuCardDisplayOptions(char);
-  if (!current()) return;
-  var currentEmotion = risuCurrentEmotion(session),
-    refreshedEmotion = currentEmotion && risuLookupDisplayAsset(displayContext, currentEmotion.name, true);
-  if (refreshedEmotion) {
-    await risuEnsureDisplayAsset(refreshedEmotion, displayContext);
-    if (!current()) return;
-    if (refreshedEmotion.url) _risuEmotionStates.set(session, refreshedEmotion);
-  }
-  if (
-    displayOptions.viewScreen === 'emotion' &&
-    !displayOptions.inlayViewScreen &&
-    !risuCurrentEmotion(session) &&
-    displayContext.emotionEntries.length
-  ) {
-    var initialEmotion = displayContext.emotionEntries.find(function (entry) {
-      return entry.name === 'neutral';
-    });
-    if (initialEmotion) {
-      await risuEnsureDisplayAsset(initialEmotion, displayContext);
-      if (!current()) return;
-      if (initialEmotion.url) _risuEmotionStates.set(session, initialEmotion);
+  // A placeholder's resolved display, or null when its message is gone, it failed or the sync was superseded.
+  async function resolveHost(host, sync) {
+    try {
+      var index = Number(host.getAttribute('data-risu-message-index')),
+        message = sync.messages[index];
+      if (!message) return null;
+      var role = host.getAttribute('data-risu-role') || message.role,
+        sourceNode = host.querySelector('.risu-display-source'),
+        text = sourceNode ? sourceNode.textContent : '',
+        history = _risuDisplaySources.get(message),
+        resolved = await risuDisplaySource(text, sync.char, {
+          imgGenPending: risuInlayScreenPending(sync.session, message),
+          isCurrent: function () { return sync.current() && host.isConnected; },
+          imageAssets: sync.imageAssets,
+        }),
+        split = risuSplitFrameStyles(resolved.text);
+      if (!sync.current() || !host.isConnected) return null;
+      return {
+        host: host,
+        index: index,
+        message: message,
+        role: role,
+        text: text,
+        history: history && history.content === message.content && history.template === risuMessageTemplate(message) &&
+          history.text.includes(text) ? history : null,
+        resolved: resolved,
+        split: split,
+      };
+    } catch (error) {
+      if (sync.current() && host.isConnected) risuShowDisplayFallback(host, error);
+      return null;
     }
   }
-  var sharedStyles = await risuApplyBackground(char, session, current, imageAssets);
-  if (!current()) return;
-  await risuSyncEmotionStage(char, session, current, imageAssets);
-  if (!current()) return;
-  var hosts = Array.from(document.querySelectorAll('.risu-display-host[data-risu-message-index]'));
-  Array.from(_risuDisplayFrames).forEach(function (frame) {
-    if (frame.isConnected) return;
-    if (frame._risuResizeObserver) frame._risuResizeObserver.disconnect();
-    _risuDisplayFrames.delete(frame);
-  });
-  var displays = await Promise.all(
-    hosts.map(async function (host) {
-      try {
-        var index = Number(host.getAttribute('data-risu-message-index')),
-          message = messages[index];
-        if (!message) return null;
-        var role = host.getAttribute('data-risu-role') || message.role,
-          sourceNode = host.querySelector('.risu-display-source'),
-          text = sourceNode ? sourceNode.textContent : '',
-          history = _risuDisplaySources.get(message),
-          resolved = await risuDisplaySource(text, char, {
-            imgGenPending: risuInlayScreenPending(session, message),
-            isCurrent: function () { return current() && host.isConnected; },
-            imageAssets: imageAssets,
-          }),
-          split = risuSplitFrameStyles(resolved.text);
-        if (!current() || !host.isConnected) return null;
-        return {
-          host: host,
-          index: index,
-          message: message,
-          role: role,
-          text: text,
-          history: history && history.content === message.content && history.template === risuMessageTemplate(message) &&
-            history.text.includes(text) ? history : null,
-          resolved: resolved,
-          split: split,
-        };
-      } catch (error) {
-        if (current() && host.isConnected) risuShowDisplayFallback(host, error);
-        return null;
-      }
-    })
-  );
-  if (!current()) return;
-  displays = displays.filter(function (display) {
-    return display && display.host.isConnected;
-  });
-  // Upstream scopes card selectors to its shared chat document. Reproduce that
-  // within the current Risu owner by placing every visible message stylesheet,
-  // in DOM order, before each message body. Nothing is persisted or escapes the
-  // scriptless frame boundary.
-  risuSetSharedFrameStyles(
-    sharedStyles +
-      displays
-        .map(function (display) {
-          return display.split.styles;
-        })
-        .join('')
-  );
-  var markdownEnvironment = risuFrameMarkdownEnvironment();
-  // Incremental appends keep the old hosts alive. Capture their latest controls
-  // before a changed body remounts them, just as a full chat render does.
-  risuCaptureDisplayStates(messages);
-  displays.forEach(function (display) {
+  function mountDisplay(display, displayOwner, markdownEnvironment, current) {
     var host = display.host,
       liveFrame = host.hasAttribute('data-risu-ready') && host.querySelector('iframe.risu-display-frame'),
       liveSource = host.querySelector('.risu-display-source');
@@ -2055,11 +2008,79 @@ async function risuRunDisplaySyncWithImages(char, session, messages, imageAssets
     } catch (error) {
       if (current() && host.isConnected) risuShowDisplayFallback(host, error);
     }
-  });
-  risuSyncBackgroundGeometry();
-  if (!imageAssets.size && current() && getChar() === char)
-    syncCardAssetObjectUrlLifecycle(char);
-}
+  }
+  return async function risuRunDisplaySyncWithImages(char, session, messages, imageAssets) {
+    var epoch = _risuDisplaySyncEpoch,
+      displayOwner = risuDisplaySyncOwner(char, session),
+      current = function () {
+        return epoch === _risuDisplaySyncEpoch;
+      };
+    risuSyncCharacterDisplayOptions(char);
+    if (!char || !session || !isRisuCharacter(char)) {
+      await risuSyncEmotionStage(null, null);
+      await risuApplyBackground(null, null);
+      return;
+    }
+    var displayContext = await risuDisplayAssetContext(char),
+      displayOptions = risuCardDisplayOptions(char);
+    if (!current()) return;
+    var currentEmotion = risuCurrentEmotion(session),
+      refreshedEmotion = currentEmotion && risuLookupDisplayAsset(displayContext, currentEmotion.name, true);
+    if (refreshedEmotion) {
+      await risuEnsureDisplayAsset(refreshedEmotion, displayContext);
+      if (!current()) return;
+      if (refreshedEmotion.url) _risuEmotionStates.set(session, refreshedEmotion);
+    }
+    var neutralEmotion = initialEmotion(session, displayContext, displayOptions);
+    if (neutralEmotion) {
+      await risuEnsureDisplayAsset(neutralEmotion, displayContext);
+      if (!current()) return;
+      if (neutralEmotion.url) _risuEmotionStates.set(session, neutralEmotion);
+    }
+    var sharedStyles = await risuApplyBackground(char, session, current, imageAssets);
+    if (!current()) return;
+    await risuSyncEmotionStage(char, session, current, imageAssets);
+    if (!current()) return;
+    var hosts = Array.from(document.querySelectorAll('.risu-display-host[data-risu-message-index]')),
+      sync = { char: char, session: session, messages: messages, current: current, imageAssets: imageAssets };
+    Array.from(_risuDisplayFrames).forEach(function (frame) {
+      if (frame.isConnected) return;
+      if (frame._risuResizeObserver) frame._risuResizeObserver.disconnect();
+      _risuDisplayFrames.delete(frame);
+    });
+    var displays = await Promise.all(
+      hosts.map(function (host) {
+        return resolveHost(host, sync);
+      })
+    );
+    if (!current()) return;
+    displays = displays.filter(function (display) {
+      return display && display.host.isConnected;
+    });
+    // Upstream scopes card selectors to its shared chat document. Reproduce that
+    // within the current Risu owner by placing every visible message stylesheet,
+    // in DOM order, before each message body. Nothing is persisted or escapes the
+    // scriptless frame boundary.
+    risuSetSharedFrameStyles(
+      sharedStyles +
+        displays
+          .map(function (display) {
+            return display.split.styles;
+          })
+          .join('')
+    );
+    var markdownEnvironment = risuFrameMarkdownEnvironment();
+    // Incremental appends keep the old hosts alive. Capture their latest controls
+    // before a changed body remounts them, just as a full chat render does.
+    risuCaptureDisplayStates(messages);
+    displays.forEach(function (display) {
+      mountDisplay(display, displayOwner, markdownEnvironment, current);
+    });
+    risuSyncBackgroundGeometry();
+    if (!imageAssets.size && current() && getChar() === char)
+      syncCardAssetObjectUrlLifecycle(char);
+  };
+})();
 function clearRisuDisplays() {
   _risuDisplaySyncEpoch++;
   if (_risuDisplaySync) risuDropQueuedDisplaySync(_risuDisplaySync);
@@ -2107,7 +2128,7 @@ async function risuSyncStreamDisplaysWithImages(char, session, root, messages, i
         }),
         split = risuSplitFrameStyles(resolved.text);
       if (ticket !== host._risuStreamTicket || !host.isConnected) return;
-      if (risuPatchStreamFrame(char, session, host, text, resolved, split)) {
+      if (risuPatchStreamFrame(char, session, host, { text: text, resolved: resolved, split: split })) {
         if (!risuSharedFrameStylesHold(split.blocks)) sync = true;
         return;
       }
@@ -2138,9 +2159,12 @@ function risuSharedFrameStylesHold(blocks) {
 }
 // Patches a ready frame in place: its shared style nodes are brought up to date and its body is
 // reconciled, so unchanged nodes, loaded images among them, stay as they are. The host takes the keys
-// risuMountFrame computes for the same content, so a later display sync finds the frame current.
-function risuPatchStreamFrame(char, session, host, text, resolved, split) {
-  var frame = host.querySelector('iframe.risu-display-frame'),
+// risuMountFrame computes for the same content, so a later display sync finds the frame current. `display` holds
+// the host's source text, its resolved display and that display split into body and stylesheets.
+function risuPatchStreamFrame(char, session, host, display) {
+  var text = display.text,
+    split = display.split,
+    frame = host.querySelector('iframe.risu-display-frame'),
     doc = frame && frame.contentDocument,
     root = doc && doc.getElementById('risu-root'),
     role = host.getAttribute('data-risu-role') || 'assistant';
@@ -2153,7 +2177,7 @@ function risuPatchStreamFrame(char, session, host, text, resolved, split) {
       '|' +
       role +
       '|' +
-      risuDisplayLogicalSource(text, resolved.context);
+      risuDisplayLogicalSource(text, display.resolved.context);
   risuSyncSharedFrameStyles(frame);
   host._risuInlaySource = text;
   if (host._risuSourceKey === key && host._risuLogicalSourceKey === logicalKey) return true;

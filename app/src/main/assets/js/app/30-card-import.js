@@ -10,34 +10,33 @@ function normalizeGreetingList(value) {
   return (Array.isArray(value) ? value : []).map(normalizeGreetingValue);
 }
 function collectCardMediaAssets(data) {
-  var api = pureApi(),
-    assets = [],
-    add = function (text, index) {
-      var refs = api ? api.extractImageRefs(String(text || '')) : [];
-      refs.forEach(function (ref, n) {
-        var local = safeImage(ref.url, false),
-          remote = normalizeRemoteCardUrl(ref.url);
-        if (!local && !remote) return;
-        assets.push({
-          id: 'opening_' + index + '_' + n,
-          kind: 'opening',
-          greetingIndex: index,
-          sourceUrl: remote || ref.url,
-          alt: ref.alt || '',
-          width: ref.width || '',
-          radius: ref.radius || '',
-          status: local ? 'ready' : 'pending',
-          data_url: local || '',
-        });
-      });
-    };
+  var assets = [];
   // Media follow the greeting choice list (getGreetings), which leaves blank greetings out.
   [normalizeGreetingValue(data.first_mes || data.char_greeting || '')]
     .concat(normalizeGreetingList(data.alternate_greetings))
     .filter(function (text) {
       return text.trim();
     })
-    .forEach(add);
+    .forEach(function (text, index) {
+      pureApi()
+        .extractImageRefs(text)
+        .forEach(function (ref, n) {
+          var local = safeImage(ref.url, false),
+            remote = normalizeRemoteCardUrl(ref.url);
+          if (!local && !remote) return;
+          assets.push({
+            id: 'opening_' + index + '_' + n,
+            kind: 'opening',
+            greetingIndex: index,
+            sourceUrl: remote || ref.url,
+            alt: ref.alt || '',
+            width: ref.width || '',
+            radius: ref.radius || '',
+            status: local ? 'ready' : 'pending',
+            data_url: local || '',
+          });
+        });
+    });
   return assets;
 }
 function firstCardValue(data, keys, fallback) {
@@ -65,15 +64,9 @@ function cardAssetUrl(data, types) {
       }) || rows[0];
   return row ? String(row.uri || row.url || row.src) : '';
 }
-function cardAssetStableId(asset, index, prefix) {
-  asset = asset && typeof asset === 'object' ? asset : {};
-  var extensions =
-      asset.extensions && typeof asset.extensions === 'object' && !Array.isArray(asset.extensions)
-        ? asset.extensions
-        : {},
-    declared = String(extensions.yeyuAssetId || '').trim();
-  var fallback = prefix === undefined ? 'ccv3_asset_' : String(prefix);
-  return declared || (fallback ? fallback + String(index) : '');
+function cardAssetStableId(asset, index) {
+  var extensions = objectRecord(asset && typeof asset === 'object' && asset.extensions) || {};
+  return String(extensions.yeyuAssetId || '').trim() || 'ccv3_asset_' + String(index);
 }
 function collectEmbeddedV3ImageAssets(data) {
   return (Array.isArray(data && data.assets) ? data.assets : [])
@@ -90,10 +83,10 @@ function collectEmbeddedV3ImageAssets(data) {
           declaredMime.indexOf('image/') === 0 ||
           (!/^(?:audio|video)\//.test(declaredMime) &&
             ['avatar', 'portrait', 'background', 'emotion'].includes(lowerType));
-      if (!image || lowerType === 'icon' || lowerType === 'user_icon') return null;
+      if (!image || ['icon', 'user_icon'].includes(lowerType)) return null;
       var mimeMatch = local.match(/^data:([^;,]+)/i);
       return {
-        id: cardAssetStableId(asset, index, 'ccv3_asset_'),
+        id: cardAssetStableId(asset, index),
         kind: 'ccv3_asset',
         assetType: type,
         name: String(asset.name || ''),
@@ -120,34 +113,26 @@ function upsertCardMediaAsset(card, asset) {
   return card.media_assets[index];
 }
 function cardBackgroundPresentation(data) {
-  var extensions =
-      data && data.extensions && typeof data.extensions === 'object' && !Array.isArray(data.extensions)
-        ? data.extensions
-        : {},
-    yeyu =
-      extensions.yeyu && typeof extensions.yeyu === 'object' && !Array.isArray(extensions.yeyu) ? extensions.yeyu : {},
+  var yeyu = objectRecord((objectRecord(data && data.extensions) || {}).yeyu) || {},
     version = yeyu.backgroundPresentationVersion == null ? 1 : Number(yeyu.backgroundPresentationVersion);
   return yeyu.backgroundPresentation === 'avatar-derived' && version === 1 ? 'avatar-derived' : '';
 }
 // SillyTavern imports a JSON character only when it carries spec, name or char_name and refuses
 // anything else. World books and chat completion presets are named so the user knows where they go.
 function characterCardJsonProblem(json) {
-  var object = function (value) {
-    return !!value && typeof value === 'object' && !Array.isArray(value);
-  };
-  if (!object(json)) return '不是角色卡 JSON 对象';
+  if (!isObjectRecord(json)) return '不是角色卡 JSON 对象';
   if (json.lorebookVersion !== undefined || json.kind === 'memory' || json.type === 'risu')
     return '这是世界书文件，不是角色卡，请到「世界书管理 → 导入」里导入';
   if (
     json.spec !== undefined ||
     json.name !== undefined ||
     json.char_name !== undefined ||
-    object(json.data) ||
-    object(json.card) ||
-    object(json.character)
+    isObjectRecord(json.data) ||
+    isObjectRecord(json.card) ||
+    isObjectRecord(json.character)
   )
     return '';
-  if (json.entries !== undefined || object(json.character_book) || object(json.world_info))
+  if (json.entries !== undefined || isObjectRecord(json.character_book) || isObjectRecord(json.world_info))
     return '这是世界书文件，不是角色卡，请到「世界书管理 → 导入」里导入';
   if (Array.isArray(json.prompts) || json.prompt_order !== undefined || json.chat_completion_source !== undefined)
     return '这是聊天补全预设，不是角色卡，请到「提示词预设 → 导入 JSON」里导入';
@@ -164,57 +149,134 @@ function parseCardList(items) {
     }
   });
 }
+// The fields of a legacy `char_name` card under their V2 names.
+function legacyCardData(json) {
+  return {
+    name: json.char_name,
+    description: json.char_description || json.description,
+    personality: json.char_persona || json.personality,
+    scenario: json.world_scenario || json.scenario,
+    first_mes: json.char_greeting || json.first_mes,
+    mes_example: json.example_dialogue || json.mes_example,
+    system_prompt: json.system_prompt,
+    post_history_instructions: json.post_history_instructions,
+    creator: json.creator_comment || json.creator,
+    tags: json.tags || [],
+    alternate_greetings: json.alternate_greetings || [],
+    creator_notes: json.creator_notes || '',
+    character_version: json.character_version || '',
+    extensions: json.extensions || {},
+    char_name: json.char_name,
+    char_persona: json.char_persona,
+    char_description: json.char_description,
+    char_greeting: json.char_greeting,
+    world_scenario: json.world_scenario,
+    example_dialogue: json.example_dialogue,
+  };
+}
+// Where a card file keeps its fields (V2/V3 `data`, a wrapped `card` or `character`, or legacy fields)
+// and the extension blocks read from them.
+function cardSource(json) {
+  let data = json;
+  if (isObjectRecord(json.data)) data = json.data;
+  if (json.card && typeof json.card === 'object' && !data.name) data = json.card;
+  if (json.character && !data.name) data = json.character;
+  if (json.char_name && !data.name) data = legacyCardData(json);
+  var extensions = data.extensions && typeof data.extensions === 'object' ? data.extensions : {};
+  return {
+    data: data,
+    extensions: extensions,
+    chub: extensions.chub && typeof extensions.chub === 'object' ? extensions.chub : {},
+  };
+}
+// The creator notes as written and cleaned, their stored translations, and the version shown to the
+// reader: the one in the browser's language when the card carries it, else English, else the notes.
+function cardCreatorNotes(data) {
+  var notes = String(firstCardValue(data, ['creator_notes', 'creatorNotes', 'creator_comment'], '') || ''),
+    language = browserLanguagePrefix(),
+    multilingual = objectRecord(data.creator_notes_multilingual) || {},
+    matched = Object.keys(multilingual).find(function (key) {
+      return String(key).toLowerCase().split(/[-_]/)[0] === language;
+    }),
+    display = String(matched ? multilingual[matched] : (multilingual.en != null ? multilingual.en : notes) || '');
+  return {
+    original: notes,
+    language: language,
+    cleaned: pureApi().cleanCreatorNotes(notes),
+    display: pureApi().cleanCreatorNotes(display).cleaned,
+    translations:
+      data.creator_notes_multilingual && typeof data.creator_notes_multilingual === 'object'
+        ? JSON.parse(JSON.stringify(data.creator_notes_multilingual))
+        : {},
+  };
+}
+// The avatar a card embeds, the remote one it links and the one it shows.
+function cardAvatarSources(source) {
+  var data = source.data,
+    assetAvatar = cardAssetUrl(data, ['icon', 'avatar', 'portrait']),
+    embedded = firstCardValue(data, ['avatar_image'], '') || safeImage(assetAvatar, false) || '',
+    remote = remoteImageUrl(
+      firstCardValue(data, ['avatar', 'image_url'], assetAvatar || source.chub.avatar || source.extensions.avatar || '')
+    );
+  return {
+    embedded: embedded,
+    remote: remote,
+    shown: embedded || remote || firstCardValue(data, ['avatar', 'image', 'image_url'], ''),
+  };
+}
+// The avatar and background a card declares, with their import metadata. A background that only
+// repeats the embedded avatar is not the card's own and leaves the avatar-derived presentation to decide.
+function cardImageSources(source) {
+  var data = source.data,
+    chub = source.chub,
+    avatar = cardAvatarSources(source),
+    assetBackground = cardAssetUrl(data, ['background']),
+    extensionBackground = chub.background_image || chub.background || source.extensions.background_image || '',
+    background = firstCardValue(
+      data,
+      ['background_image', 'background', 'background_url'],
+      safeImage(assetBackground, false) || remoteImageUrl(assetBackground) || extensionBackground
+    ),
+    explicitUrl = remoteImageUrl(
+      firstCardValue(data, ['background', 'background_url'], assetBackground || extensionBackground)
+    ),
+    explicit =
+      !!String(background || '').trim() &&
+      !(avatar.embedded && String(background) === String(avatar.embedded) && !explicitUrl),
+    presentation = explicit ? '' : cardBackgroundPresentation(data);
+  return {
+    avatar: avatar.shown,
+    background: background,
+    meta: {
+      sourceAvatar: avatar.remote || avatar.shown,
+      sourceBackground: explicit ? explicitUrl || background : '',
+      backgroundExplicit: explicit,
+      backgroundPresentation: presentation,
+      backgroundPresentationVersion: presentation ? 1 : 0,
+      sourceBackgroundStatus: explicit
+        ? 'explicit'
+        : presentation
+          ? 'avatar-derived-marker'
+          : background
+            ? 'auto-duplicate-detected'
+            : 'not-provided',
+    },
+  };
+}
 function parseCard(json) {
   var problem = characterCardJsonProblem(json);
   if (problem) throw new Error(problem);
-  const rawCard = JSON.parse(JSON.stringify(json));
-  let data = json;
-  if (json.data && typeof json.data === 'object' && !Array.isArray(json.data)) data = json.data;
-  if (json.card && typeof json.card === 'object' && !data.name) data = json.card;
-  if (json.character && !data.name) data = json.character;
-  if (json.char_name && !data.name) {
-    data = {
-      name: json.char_name,
-      description: json.char_description || json.description,
-      personality: json.char_persona || json.personality,
-      scenario: json.world_scenario || json.scenario,
-      first_mes: json.char_greeting || json.first_mes,
-      mes_example: json.example_dialogue || json.mes_example,
-      system_prompt: json.system_prompt,
-      post_history_instructions: json.post_history_instructions,
-      creator: json.creator_comment || json.creator,
-      tags: json.tags || [],
-      alternate_greetings: json.alternate_greetings || [],
-      creator_notes: json.creator_notes || '',
-      character_version: json.character_version || '',
-      extensions: json.extensions || {},
-      char_name: json.char_name,
-      char_persona: json.char_persona,
-      char_description: json.char_description,
-      char_greeting: json.char_greeting,
-      world_scenario: json.world_scenario,
-      example_dialogue: json.example_dialogue,
-    };
-  }
-  var api = pureApi(),
-    extensions = data.extensions && typeof data.extensions === 'object' ? data.extensions : {},
-    chub = extensions.chub && typeof extensions.chub === 'object' ? extensions.chub : {},
-    creatorNotes = String(firstCardValue(data, ['creator_notes', 'creatorNotes', 'creator_comment'], '') || ''),
-    clientLanguage = browserLanguagePrefix(),
-    multilingual =
-      data.creator_notes_multilingual &&
-      typeof data.creator_notes_multilingual === 'object' &&
-      !Array.isArray(data.creator_notes_multilingual)
-        ? data.creator_notes_multilingual
-        : {},
-    matchedLanguage = Object.keys(multilingual).find(function (key) {
-      return String(key).toLowerCase().split(/[-_]/)[0] === clientLanguage;
-    }),
-    creatorNotesDisplay = String(
-      matchedLanguage ? multilingual[matchedLanguage] : (multilingual.en != null ? multilingual.en : creatorNotes) || ''
+  var rawCard = JSON.parse(JSON.stringify(json)),
+    source = cardSource(json),
+    data = source.data,
+    extensions = source.extensions,
+    text = function (keys) {
+      return firstCardValue(data, keys, '') || '';
+    },
+    notes = cardCreatorNotes(data),
+    firstMes = normalizeGreetingValue(
+      firstCardValue(data, ['first_mes', 'char_greeting', 'first_message', 'greeting'], '')
     ),
-    noteResult = api ? api.cleanCreatorNotes(creatorNotes) : { cleaned: creatorNotes, removed: [] },
-    displayNoteResult = api ? api.cleanCreatorNotes(creatorNotesDisplay) : { cleaned: creatorNotesDisplay },
     alternateGreetings = normalizeGreetingList(
       [].concat(data.alternate_greetings || [], data.additional_greetings || [])
     ),
@@ -223,64 +285,26 @@ function parseCard(json) {
       ['character_book', 'characterBook', 'lorebook', 'world_info', 'worldInfo'],
       null
     ),
-    assetAvatar = cardAssetUrl(data, ['icon', 'avatar', 'portrait']),
-    assetBackground = cardAssetUrl(data, ['background']),
-    embeddedAvatar = firstCardValue(data, ['avatar_image'], '') || safeImage(assetAvatar, false) || '',
-    remoteAvatar = remoteImageUrl(
-      firstCardValue(data, ['avatar', 'image_url'], assetAvatar || chub.avatar || extensions.avatar || '')
-    ),
-    sourceAvatar = embeddedAvatar || remoteAvatar || firstCardValue(data, ['avatar', 'image', 'image_url'], ''),
-    sourceBackground = firstCardValue(
-      data,
-      ['background_image', 'background', 'background_url'],
-      safeImage(assetBackground, false) ||
-        remoteImageUrl(assetBackground) ||
-        chub.background_image ||
-        chub.background ||
-        extensions.background_image ||
-        ''
-    ),
-    explicitBackgroundUrl = remoteImageUrl(
-      firstCardValue(
-        data,
-        ['background', 'background_url'],
-        assetBackground || chub.background_image || chub.background || extensions.background_image || ''
-      )
-    ),
-    backgroundExplicit =
-      !!String(sourceBackground || '').trim() &&
-      !(embeddedAvatar && String(sourceBackground) === String(embeddedAvatar) && !explicitBackgroundUrl),
-    backgroundPresentation =
-      !backgroundExplicit && typeof cardBackgroundPresentation === 'function' ? cardBackgroundPresentation(data) : '',
+    images = cardImageSources(source),
     mediaAssets = collectCardMediaAssets(
-      Object.assign({}, data, {
-        first_mes: normalizeGreetingValue(
-          firstCardValue(data, ['first_mes', 'char_greeting', 'first_message', 'greeting'], '')
-        ),
-        alternate_greetings: alternateGreetings,
-      })
+      Object.assign({}, data, { first_mes: firstMes, alternate_greetings: alternateGreetings })
     ).concat(collectEmbeddedV3ImageAssets(data));
   return {
     name: firstCardValue(data, ['name', 'char_name', 'character_name', 'nickname'], '未命名'),
     nickname: String(data.nickname || ''),
-    description: firstCardValue(data, ['description', 'char_description', 'definition'], '') || '',
-    personality: firstCardValue(data, ['personality', 'char_persona', 'persona'], '') || '',
-    scenario: firstCardValue(data, ['scenario', 'world_scenario', 'setting'], '') || '',
-    first_mes: normalizeGreetingValue(
-      firstCardValue(data, ['first_mes', 'char_greeting', 'first_message', 'greeting'], '')
-    ),
-    mes_example: firstCardValue(data, ['mes_example', 'example_dialogue', 'message_examples', 'examples'], '') || '',
-    system_prompt: firstCardValue(data, ['system_prompt', 'systemPrompt'], '') || '',
-    post_history_instructions: firstCardValue(data, ['post_history_instructions', 'postHistoryInstructions'], '') || '',
+    description: text(['description', 'char_description', 'definition']),
+    personality: text(['personality', 'char_persona', 'persona']),
+    scenario: text(['scenario', 'world_scenario', 'setting']),
+    first_mes: firstMes,
+    mes_example: text(['mes_example', 'example_dialogue', 'message_examples', 'examples']),
+    system_prompt: text(['system_prompt', 'systemPrompt']),
+    post_history_instructions: text(['post_history_instructions', 'postHistoryInstructions']),
     creator: data.creator || data.creator_comment || '',
-    creator_notes: creatorNotes,
-    creator_notes_clean: noteResult.cleaned,
-    creator_notes_display: displayNoteResult.cleaned,
+    creator_notes: notes.original,
+    creator_notes_clean: notes.cleaned.cleaned,
+    creator_notes_display: notes.display,
     creator_notes_zh: String(data.creator_notes_zh || ''),
-    creator_notes_multilingual:
-      data.creator_notes_multilingual && typeof data.creator_notes_multilingual === 'object'
-        ? JSON.parse(JSON.stringify(data.creator_notes_multilingual))
-        : {},
+    creator_notes_multilingual: notes.translations,
     source: Array.isArray(data.source) ? data.source.map(String) : [],
     creation_date: Number.isFinite(Number(data.creation_date)) ? Number(data.creation_date) : null,
     modification_date: Number.isFinite(Number(data.modification_date)) ? Number(data.modification_date) : null,
@@ -289,8 +313,8 @@ function parseCard(json) {
     alternate_greetings: alternateGreetings,
     extensions: extensions,
     avatar_emoji: '',
-    avatar_image: sourceAvatar,
-    background_image: sourceBackground,
+    avatar_image: images.avatar,
+    background_image: images.background,
     tags: Array.isArray(data.tags)
       ? data.tags
       : typeof data.tags === 'string'
@@ -302,62 +326,49 @@ function parseCard(json) {
             .filter(Boolean)
         : [],
     character_book: characterBook,
-    regexScripts: typeof extractCharacterRegexScripts === 'function' ? extractCharacterRegexScripts(data, rawCard) : [],
+    regexScripts: extractCharacterRegexScripts(data, rawCard),
     media_assets: mediaAssets,
-    importMeta: {
-      format: json && json.spec ? String(json.spec) : 'generic',
-      specVersion: String((json && json.spec_version) || ''),
-      rawCard: rawCard,
-      rawCharacterBook: null,
-      rawCharacterBookPath: characterBook ? 'card' : '',
-      sourceAvatar: remoteAvatar || sourceAvatar,
-      sourceBackground: backgroundExplicit ? explicitBackgroundUrl || sourceBackground : '',
-      backgroundExplicit: backgroundExplicit,
-      backgroundPresentation: backgroundPresentation,
-      backgroundPresentationVersion: backgroundPresentation ? 1 : 0,
-      sourceBackgroundStatus: backgroundExplicit
-        ? 'explicit'
-        : backgroundPresentation
-          ? 'avatar-derived-marker'
-          : sourceBackground
-            ? 'auto-duplicate-detected'
-            : 'not-provided',
-      creatorNotesOriginal: creatorNotes,
-      creatorNotesClean: noteResult.cleaned,
-      creatorNotesRemoved: noteResult.removed,
-      creatorNotesLanguage: clientLanguage,
-      depthPrompt: extensions.depth_prompt || extensions.depthPrompt || null,
-      chubExtensions: chub,
-    },
+    importMeta: Object.assign(
+      {
+        format: json.spec ? String(json.spec) : 'generic',
+        specVersion: String(json.spec_version || ''),
+        rawCard: rawCard,
+        rawCharacterBook: null,
+        rawCharacterBookPath: characterBook ? 'card' : '',
+      },
+      images.meta,
+      {
+        creatorNotesOriginal: notes.original,
+        creatorNotesClean: notes.cleaned.cleaned,
+        creatorNotesRemoved: notes.cleaned.removed,
+        creatorNotesLanguage: notes.language,
+        depthPrompt: extensions.depth_prompt || extensions.depthPrompt || null,
+        chubExtensions: source.chub,
+      }
+    ),
   };
 }
 
-function base64ToUtf8(b64) {
-  var clean = String(b64 || '')
-    .trim()
-    .replace(/\s+/g, '');
-  var bin = atob(clean);
+function base64ToBytes(b64) {
+  var bin = atob(
+    String(b64 || '')
+      .trim()
+      .replace(/\s+/g, '')
+  );
   var bytes = new Uint8Array(bin.length);
   for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  return bytes;
 }
 function decodeCharacterPayload(raw) {
   var val = String(raw || '').trim();
   if (!val) throw new Error('角色卡数据为空');
   if (val[0] === '{' || val[0] === '[') return val;
-  var decoded = val;
   try {
-    decoded = base64ToUtf8(val);
-  } catch (e) {
-    try {
-      decoded = decodeURIComponent(escape(atob(val)));
-    } catch (e2) {
-      try {
-        decoded = atob(val);
-      } catch (e3) {}
-    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(base64ToBytes(val));
+  } catch {
+    // Not base64. atob skips ASCII whitespace itself, so the unstripped text would fail as well.
+    return val;
   }
-  return decoded;
 }
 async function inflatePNGTextChunk(bytes) {
   if (typeof DecompressionStream === 'undefined') throw new Error('当前设备无法读取这张 PNG 角色卡中的压缩数据');
@@ -376,17 +387,39 @@ async function inflatePNGTextChunk(bytes) {
   } finally {
     try {
       reader.releaseLock();
-    } catch (_) {}
+    } catch {
+      // Best-effort teardown: the target may already be closed.
+    }
   }
 }
 var parseCharacterCardJsonText = function (raw) {
   try {
     return JSON.parse(String(raw || '').replace(/^\uFEFF/, ''));
-  } catch (_) {
+  } catch {
     throw new Error(
       '\u6587\u4EF6\u4E0D\u662F\u6709\u6548\u7684 JSON\uFF0C\u53EF\u80FD\u5DF2\u635F\u574F\u6216\u4E0D\u662F\u89D2\u8272\u5361\u6587\u4EF6'
     );
   }
+};
+// The first extension listed for a type is the one an asset of that type is saved under.
+var CARD_ASSET_MIME_TYPES = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  apng: 'image/apng',
+  bmp: 'image/bmp',
+  jfif: 'image/jpeg',
+  avif: 'image/avif',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  avi: 'video/x-msvideo',
+  m4p: 'video/mp4',
+  m4v: 'video/x-m4v',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
 };
 function cardAssetMime(asset, path) {
   var declaredExt = String((asset && asset.ext) || '')
@@ -398,27 +431,8 @@ function cardAssetMime(asset, path) {
       .split('.')
       .pop()
       .trim()
-      .toLowerCase(),
-    map = {
-      png: 'image/png',
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      webp: 'image/webp',
-      gif: 'image/gif',
-      apng: 'image/apng',
-      bmp: 'image/bmp',
-      jfif: 'image/jpeg',
-      avif: 'image/avif',
-      mp4: 'video/mp4',
-      webm: 'video/webm',
-      avi: 'video/x-msvideo',
-      m4p: 'video/mp4',
-      m4v: 'video/x-m4v',
-      mp3: 'audio/mpeg',
-      wav: 'audio/wav',
-      ogg: 'audio/ogg',
-    };
-  return map[declaredExt] || map[pathExt] || '';
+      .toLowerCase();
+  return CARD_ASSET_MIME_TYPES[declaredExt] || CARD_ASSET_MIME_TYPES[pathExt] || '';
 }
 function cardAssetExtension(asset, path, mime) {
   var declared = String(
@@ -428,25 +442,13 @@ function cardAssetExtension(asset, path, mime) {
           .pop() ||
         ''
     ).toLowerCase(),
-    mimeExtensions = {
-      'image/png': 'png',
-      'image/jpeg': 'jpg',
-      'image/webp': 'webp',
-      'image/gif': 'gif',
-      'image/apng': 'apng',
-      'image/bmp': 'bmp',
-      'image/avif': 'avif',
-      'video/mp4': 'mp4',
-      'video/webm': 'webm',
-      'video/x-msvideo': 'avi',
-      'video/x-m4v': 'm4v',
-      'audio/mpeg': 'mp3',
-      'audio/wav': 'wav',
-      'audio/ogg': 'ogg',
-    };
-  return cardAssetMime({ ext: declared }, '') === String(mime || '').toLowerCase()
-    ? declared
-    : mimeExtensions[String(mime || '').toLowerCase()] || declared;
+    type = String(mime || '').toLowerCase();
+  if (cardAssetMime({ ext: declared }, '') === type) return declared;
+  return (
+    Object.keys(CARD_ASSET_MIME_TYPES).find(function (ext) {
+      return CARD_ASSET_MIME_TYPES[ext] === type;
+    }) || declared
+  );
 }
 function cardBytesToDataUrl(bytes, mime) {
   var chunk = 32768,
@@ -455,52 +457,45 @@ function cardBytesToDataUrl(bytes, mime) {
     binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + chunk)));
   return 'data:' + mime + ';base64,' + btoa(binary);
 }
+// Whether `bytes` hold the ASCII `text` at `offset`.
+function cardBytesHaveText(bytes, offset, text) {
+  for (var i = 0; i < text.length; i++) if (bytes[offset + i] !== text.charCodeAt(i)) return false;
+  return true;
+}
 function cardAssetContentType(bytes) {
   var image = cardImageContentType(bytes);
   if (image) return image;
   if (!bytes || bytes.length < 4) return '';
-  if (bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) return 'audio/mpeg';
-  if (bytes[0] === 0xff && (bytes[1] & 0xe6) === 0xe2) return 'audio/mpeg';
-  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
-    var riffType = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
-    if (riffType === 'WAVE') return 'audio/wav';
-    if (riffType === 'AVI ') return 'video/x-msvideo';
-  }
-  if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) return 'audio/ogg';
+  if (cardBytesHaveText(bytes, 0, 'ID3') || (bytes[0] === 0xff && (bytes[1] & 0xe6) === 0xe2)) return 'audio/mpeg';
+  var riff = bytes.length >= 12 && cardBytesHaveText(bytes, 0, 'RIFF');
+  if (riff && cardBytesHaveText(bytes, 8, 'WAVE')) return 'audio/wav';
+  if (riff && cardBytesHaveText(bytes, 8, 'AVI ')) return 'video/x-msvideo';
+  if (cardBytesHaveText(bytes, 0, 'OggS')) return 'audio/ogg';
   if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm';
-  if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70)
-    return 'video/mp4';
+  if (bytes.length >= 12 && cardBytesHaveText(bytes, 4, 'ftyp')) return 'video/mp4';
   return '';
 }
+// A card without a background of its own shows one derived from its avatar.
+function markAvatarDerivedBackground(meta, status) {
+  meta.backgroundExplicit = false;
+  meta.backgroundPresentation = 'avatar-derived';
+  meta.backgroundPresentationVersion = 1;
+  meta.sourceBackground = '';
+  meta.sourceBackgroundStatus = status;
+}
 function parseEmbeddedCharacterText(text, imgUrl, embeddedAssets) {
-  function assetBytes(value) {
-    var binary = atob(
-        String(value || '')
-          .trim()
-          .replace(/\s+/g, '')
-      ),
-      bytes = new Uint8Array(binary.length);
-    for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes;
-  }
-  var js = decodeCharacterPayload(text),
-    parsed = typeof parseCharacterCardJsonText === 'function' ? parseCharacterCardJsonText(js) : JSON.parse(js),
+  var parsed = parseCharacterCardJsonText(decodeCharacterPayload(text)),
     card = parseCard(parsed),
-    meta = card.importMeta || (card.importMeta = {}),
-    data = parsed && parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed,
-    assets = Array.isArray(data && data.assets) ? data.assets : [],
-    media = [];
+    meta = card.importMeta,
+    data = parsed && parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
   card.avatar_image = imgUrl;
   meta.embeddedCardImage = true;
   if (!card.background_image) {
     card.background_image = '';
-    meta.backgroundExplicit = false;
-    meta.backgroundPresentation = 'avatar-derived';
-    meta.backgroundPresentationVersion = 1;
-    meta.sourceBackground = '';
-    meta.sourceBackgroundStatus = 'avatar-derived-png';
+    markAvatarDerivedBackground(meta, 'avatar-derived-png');
   }
-  ((embeddedAssets && assets) || []).forEach(function (asset, index) {
+  if (!embeddedAssets || !Array.isArray(data && data.assets)) return card;
+  data.assets.forEach(function (asset, index) {
     var uri = String((asset && asset.uri) || ''),
       match = uri.match(/^__asset:(\d+)$/),
       stored = /^risustored:[0-9a-f]{64}$/i.test(uri),
@@ -508,15 +503,15 @@ function parseEmbeddedCharacterText(text, imgUrl, embeddedAssets) {
     if (!record) return;
     var bytes;
     try {
-      bytes = assetBytes(record.text);
-    } catch (error) {
+      bytes = base64ToBytes(record.text);
+    } catch {
       if (String(card.background_image || '') === uri) throw new Error('主背景素材无法读取');
       return;
     }
     var mime = cardAssetContentType(bytes) || cardAssetMime(asset, asset.name);
     if (!mime) return;
-    media.push({
-      id: cardAssetStableId(asset, index, 'ccv3_asset_'),
+    upsertCardMediaAsset(card, {
+      id: cardAssetStableId(asset, index),
       kind: 'ccv3_asset',
       assetType: String(asset.type || 'other'),
       name: String(asset.name || ''),
@@ -528,9 +523,6 @@ function parseEmbeddedCharacterText(text, imgUrl, embeddedAssets) {
       mime: mime,
       mediaHash: 'png-crc32:' + record.crc.toString(16) + ':' + bytes.length,
     });
-  });
-  media.forEach(function (asset) {
-    upsertCardMediaAsset(card, asset);
   });
   return card;
 }
@@ -575,7 +567,7 @@ async function readCHARX(file) {
     var mime = cardAssetMime(asset, asset.path),
       backgroundImage = asset.type === 'background' && mime.indexOf('image/') === 0,
       record = {
-        id: cardAssetStableId(card.assets && card.assets[asset.index], asset.index, 'ccv3_asset_'),
+        id: cardAssetStableId(card.assets && card.assets[asset.index], asset.index),
         kind: 'ccv3_asset',
         assetType: asset.type,
         name: asset.name,
@@ -609,117 +601,117 @@ async function readCHARX(file) {
     }
     bytes = null;
   }
-  if (!card.background_image && card.avatar_image) {
-    card.importMeta.backgroundExplicit = false;
-    card.importMeta.backgroundPresentation = 'avatar-derived';
-    card.importMeta.backgroundPresentationVersion = 1;
-    card.importMeta.sourceBackground = '';
-    card.importMeta.sourceBackgroundStatus = 'avatar-derived-charx';
-  }
-  card.importMeta.container = 'charx';
+  if (!card.background_image && card.avatar_image) markAvatarDerivedBackground(card.importMeta, 'avatar-derived-charx');
   return card;
 }
 
+// The keyword of a PNG text chunk and a reader for its text, or null for any other chunk. tEXt is
+// Latin-1, zTXt deflated Latin-1 (method 0 only), iTXt UTF-8 that may be deflated; an iTXt chunk that
+// lacks its language or translated-keyword terminator is malformed whatever its keyword.
+function pngTextChunk(type, chunk) {
+  if (!['tEXt', 'zTXt', 'iTXt'].includes(type)) return null;
+  var zero = chunk.indexOf(0);
+  if (zero < 0) return null;
+  var keyword = new TextDecoder('latin1').decode(chunk.subarray(0, zero));
+  if (type === 'tEXt')
+    return {
+      keyword: keyword,
+      read: function () {
+        return new TextDecoder('latin1').decode(chunk.subarray(zero + 1));
+      },
+    };
+  if (type === 'zTXt')
+    return zero > 0 && chunk[zero + 1] === 0
+      ? {
+          keyword: keyword,
+          read: function () {
+            return inflatePNGTextChunk(chunk.slice(zero + 2));
+          },
+        }
+      : null;
+  var langEnd = chunk.indexOf(0, zero + 3);
+  if (langEnd < 0) throw new Error('iTXt 语言字段不完整');
+  var translatedEnd = chunk.indexOf(0, langEnd + 1);
+  if (translatedEnd < 0) throw new Error('iTXt 翻译字段不完整');
+  var payload = chunk.slice(translatedEnd + 1);
+  return {
+    keyword: keyword,
+    read: function () {
+      return chunk[zero + 1] === 1 && chunk[zero + 2] === 0
+        ? inflatePNGTextChunk(payload)
+        : new TextDecoder('utf-8', { fatal: false }).decode(payload);
+    },
+  };
+}
+// The card texts (`chara`, `ccv3`) and embedded assets of a PNG. The first non-empty text of each
+// keyword wins and is only decoded while its slot is empty; assets are the first tEXt chunk named
+// chara-ext-asset_N or risustored:<sha256>.
+async function readPNGCardChunks(bytes) {
+  var payloads = {},
+    embeddedAssets = Object.create(null),
+    idx = 8;
+  while (idx < bytes.length - 12) {
+    var len = new DataView(bytes.buffer, bytes.byteOffset + idx, 4).getUint32(0, false),
+      type = String.fromCharCode(bytes[idx + 4], bytes[idx + 5], bytes[idx + 6], bytes[idx + 7]),
+      start = idx + 8;
+    if (type === 'IEND') break;
+    if (start + len + 4 > bytes.length) throw new Error('PNG chunk 长度越界');
+    var text = pngTextChunk(type, bytes.subarray(start, start + len)),
+      keyword = text ? text.keyword : '',
+      assetMatch = keyword.match(/^chara-ext-asset_:?(\d+)$/),
+      assetKey = assetMatch
+        ? Number(assetMatch[1])
+        : /^risustored:[0-9a-f]{64}$/i.test(keyword)
+          ? keyword.toLowerCase()
+          : null;
+    if ((keyword === 'chara' || keyword === 'ccv3') && !payloads[keyword]) payloads[keyword] = await text.read();
+    else if (type === 'tEXt' && assetKey !== null && !embeddedAssets[assetKey])
+      embeddedAssets[assetKey] = {
+        text: text.read(),
+        crc: new DataView(bytes.buffer, bytes.byteOffset + start + len, 4).getUint32(0, false),
+      };
+    idx = start + len + 4;
+  }
+  return { payloads: payloads, embeddedAssets: embeddedAssets };
+}
 async function readPNG(file) {
   if (!file) throw new Error('没有选择 PNG 文件');
-  async function parseBuffer(buffer) {
-    let imgUrl = '';
-    try {
-      const bytes = new Uint8Array(buffer);
-      if (
-        bytes.length < 20 ||
-        bytes[0] !== 0x89 ||
-        bytes[1] !== 0x50 ||
-        bytes[2] !== 0x4e ||
-        bytes[3] !== 0x47 ||
-        bytes[4] !== 0x0d ||
-        bytes[5] !== 0x0a ||
-        bytes[6] !== 0x1a ||
-        bytes[7] !== 0x0a
-      )
-        throw new Error('PNG 文件签名无效');
-      imgUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-      let idx = 8,
-        payloads = {},
-        embeddedAssets = Object.create(null);
-      while (idx < bytes.length - 12) {
-        if (idx + 12 > bytes.length) throw new Error('PNG chunk 头不完整');
-        const len = new DataView(bytes.buffer, bytes.byteOffset + idx, 4).getUint32(0, false);
-        idx += 4;
-        const type = String.fromCharCode(bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]);
-        idx += 4;
-        if (type === 'IEND') break;
-        if (len > bytes.length || idx + len + 4 > bytes.length) throw new Error('PNG chunk 长度越界');
-        const chunk = bytes.subarray(idx, idx + len),
-          crc = new DataView(bytes.buffer, bytes.byteOffset + idx + len, 4).getUint32(0, false);
-        if (type === 'tEXt') {
-          const ni = chunk.indexOf(0);
-          if (ni >= 0) {
-            const kw = new TextDecoder('latin1').decode(chunk.subarray(0, ni)),
-              payload = chunk.subarray(ni + 1),
-              assetMatch = kw.match(/^chara-ext-asset_:?(\d+)$/),
-              stored = /^risustored:[0-9a-f]{64}$/i.test(kw);
-            if ((kw === 'chara' || kw === 'ccv3') && !payloads[kw])
-              payloads[kw] = new TextDecoder('latin1').decode(payload);
-            else if (assetMatch && !embeddedAssets[Number(assetMatch[1])])
-              embeddedAssets[Number(assetMatch[1])] = { text: new TextDecoder('latin1').decode(payload), crc: crc };
-            else if (stored && !embeddedAssets[kw.toLowerCase()])
-              embeddedAssets[kw.toLowerCase()] = { text: new TextDecoder('latin1').decode(payload), crc: crc };
-          }
-        } else if (type === 'zTXt') {
-          const zero = chunk.indexOf(0);
-          if (zero > 0) {
-            const kw = new TextDecoder('latin1').decode(chunk.slice(0, zero)),
-              method = chunk[zero + 1],
-              compressed = chunk.slice(zero + 2);
-            if ((kw === 'chara' || kw === 'ccv3') && method === 0 && !payloads[kw])
-              payloads[kw] = await inflatePNGTextChunk(compressed);
-          }
-        } else if (type === 'iTXt') {
-          const zero = chunk.indexOf(0),
-            flag = zero >= 0 ? chunk[zero + 1] : 0,
-            method = zero >= 0 ? chunk[zero + 2] : 0;
-          let pos = zero + 3;
-          if (zero >= 0) {
-            const langEnd = chunk.indexOf(0, pos);
-            if (langEnd < 0) throw new Error('iTXt 语言字段不完整');
-            pos = langEnd + 1;
-            const translatedEnd = chunk.indexOf(0, pos);
-            if (translatedEnd < 0) throw new Error('iTXt 翻译字段不完整');
-            const keyword = new TextDecoder('latin1').decode(chunk.slice(0, zero)),
-              payload = chunk.slice(translatedEnd + 1);
-            if ((keyword === 'chara' || keyword === 'ccv3') && !payloads[keyword])
-              payloads[keyword] =
-                flag === 1 && method === 0
-                  ? await inflatePNGTextChunk(payload)
-                  : new TextDecoder('utf-8', { fatal: false }).decode(payload);
-          }
-        }
-        idx += len + 4;
-      }
-      var selected = payloads.ccv3 || payloads.chara;
-      if (selected) return parseEmbeddedCharacterText(selected, imgUrl, embeddedAssets);
-      throw new Error('未找到角色卡数据');
-    } catch (error) {
-      if (imgUrl) URL.revokeObjectURL(imgUrl);
-      throw new Error(
-        /^PNG/.test(String((error && error.message) || ''))
-          ? String(error.message)
-          : 'PNG 角色数据解析失败：' + String((error && error.message) || error)
-      );
-    }
+  var buffer =
+      typeof file.arrayBuffer === 'function'
+        ? await file.arrayBuffer()
+        : await new Promise(function (resolve, reject) {
+            var reader = new FileReader();
+            reader.onload = function (event) {
+              resolve(event.target.result);
+            };
+            reader.onerror = function () {
+              reject(new Error('PNG 文件读取失败'));
+            };
+            reader.readAsArrayBuffer(file);
+          }),
+    imgUrl = '';
+  try {
+    var bytes = new Uint8Array(buffer);
+    if (
+      bytes.length < 20 ||
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].some(function (byte, index) {
+        return bytes[index] !== byte;
+      })
+    )
+      throw new Error('PNG 文件签名无效');
+    imgUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+    var chunks = await readPNGCardChunks(bytes),
+      selected = chunks.payloads.ccv3 || chunks.payloads.chara;
+    if (selected) return parseEmbeddedCharacterText(selected, imgUrl, chunks.embeddedAssets);
+    throw new Error('未找到角色卡数据');
+  } catch (error) {
+    if (imgUrl) URL.revokeObjectURL(imgUrl);
+    throw new Error(
+      /^PNG/.test(String((error && error.message) || ''))
+        ? String(error.message)
+        : 'PNG 角色数据解析失败：' + String((error && error.message) || error)
+    );
   }
-  if (typeof file.arrayBuffer === 'function') return await parseBuffer(await file.arrayBuffer());
-  return await new Promise(function (resolve, reject) {
-    var reader = new FileReader();
-    reader.onload = function (event) {
-      parseBuffer(event.target.result).then(resolve, reject);
-    };
-    reader.onerror = function () {
-      reject(new Error('PNG 文件读取失败'));
-    };
-    reader.readAsArrayBuffer(file);
-  });
 }
 
 // ===== Import =====
@@ -733,6 +725,10 @@ registerModalClose('import-progress-modal', {
     return _importProgressActive;
   },
 });
+function setImportProgressText(part, text) {
+  var node = $('import-progress-' + part);
+  if (node) node.textContent = text;
+}
 function showImportProgress(title, text, total) {
   _importProgressActive = true;
   _importLocalizationCancelled = false;
@@ -740,9 +736,9 @@ function showImportProgress(title, text, total) {
   _importProgressTotal = Math.max(1, Number(total) || 1);
   var modal = $('import-progress-modal'),
     cancel = $('import-progress-cancel');
-  if ($('import-progress-title')) $('import-progress-title').textContent = title || '正在导入';
-  if ($('import-progress-text')) $('import-progress-text').textContent = text || '正在准备数据…';
-  if ($('import-progress-detail')) $('import-progress-detail').textContent = '';
+  setImportProgressText('title', title || '正在导入');
+  setImportProgressText('text', text || '正在准备数据…');
+  setImportProgressText('detail', '');
   if ($('import-progress-fill')) $('import-progress-fill').style.width = '0%';
   if (cancel) {
     cancel.disabled = false;
@@ -752,9 +748,8 @@ function showImportProgress(title, text, total) {
 }
 function updateImportProgress(text, detail, step) {
   if (step !== false) _importProgressDone = Math.min(_importProgressTotal, _importProgressDone + 1);
-  if ($('import-progress-text') && text) $('import-progress-text').textContent = text;
-  if ($('import-progress-detail'))
-    $('import-progress-detail').textContent = detail || _importProgressDone + ' / ' + _importProgressTotal;
+  if (text) setImportProgressText('text', text);
+  setImportProgressText('detail', detail || _importProgressDone + ' / ' + _importProgressTotal);
   if ($('import-progress-fill'))
     $('import-progress-fill').style.width = Math.round((_importProgressDone * 100) / _importProgressTotal) + '%';
 }
@@ -773,7 +768,7 @@ function cancelImportLocalization() {
     cancel.disabled = true;
     cancel.textContent = '正在取消导入';
   }
-  if ($('import-progress-text')) $('import-progress-text').textContent = '正在取消；不会保存角色、世界书或媒体…';
+  setImportProgressText('text', '正在取消；不会保存角色、世界书或媒体…');
 }
 async function mapWithConcurrency(items, limit, worker) {
   items = Array.isArray(items) ? items : [];
@@ -842,7 +837,7 @@ function worldBookCategoryNeedsLocalization(book) {
 }
 function createImportAttemptCard(source) {
   function clone(value) {
-    if (value instanceof Uint8Array || (typeof Blob !== 'undefined' && value instanceof Blob)) return value;
+    if (value instanceof Uint8Array || value instanceof Blob) return value;
     if (Array.isArray(value)) return value.map(clone);
     if (value && typeof value === 'object') {
       var copied = {};
@@ -873,13 +868,8 @@ function explicitChineseNameCandidate(card, source, aliases) {
       return importHasCjk(x) && x.length <= 30;
     });
   if (direct) return direct;
-  var text = [
-      card && card.localizedName,
-      ((card && card.tags) || []).join(' '),
-      card && card.description,
-      card && card.scenario,
-      card && card.first_mes,
-    ]
+  card = card || {};
+  var text = [card.localizedName, (card.tags || []).join(' '), card.description, card.scenario, card.first_mes]
       .filter(Boolean)
       .join('\n')
       .slice(0, 5000),
@@ -891,13 +881,14 @@ function explicitChineseNameCandidate(card, source, aliases) {
   return before ? before[1] : '';
 }
 function cardLocalizationContext(card) {
+  card = card || {};
   return {
-    card_name: String((card && card.name) || ''),
-    tags: ((card && card.tags) || []).slice(0, 12),
-    creator: String((card && card.creator) || ''),
-    description: compactLocalizationText(card && card.description, 260),
-    scenario: compactLocalizationText(card && card.scenario, 220),
-    greeting: compactLocalizationText(card && card.first_mes, 220),
+    card_name: String(card.name || ''),
+    tags: (card.tags || []).slice(0, 12),
+    creator: String(card.creator || ''),
+    description: compactLocalizationText(card.description, 260),
+    scenario: compactLocalizationText(card.scenario, 220),
+    greeting: compactLocalizationText(card.first_mes, 220),
   };
 }
 function validLocalizedName(source, value, strategy, kind) {
@@ -968,17 +959,6 @@ function isGenericExportWorldBookName(value) {
     '已导出世界书',
     '导出的世界书',
   ].includes(text);
-}
-function fallbackLocalizedWorldBookName(ownerType, title) {
-  var text = String(title || '')
-    .replace(/\s*·\s*分类名称\s*$/, '')
-    .trim();
-  if (ownerType === 'card') {
-    if (!text || isGenericExportWorldBookName(text)) text = '角色世界书';
-    if (!/世界书$/.test(text)) text += ' 世界书';
-    return text;
-  }
-  return text && !isGenericExportWorldBookName(text) ? text : '导入世界书';
 }
 function buildCardNameTask(card) {
   applyExistingCardNames(card);
@@ -1086,12 +1066,11 @@ function buildEntryLocalizationTerms(entries, namesOnly) {
     // Keywords of an entry that does not trigger by them stay out of the request, even as context.
     var related =
       localizableEntryTerms(entry, false, namesOnly).length || localizableEntryTerms(entry, true, namesOnly).length
-        ? validLocalizationAliases(
-            wbEntryTriggerKeys(entry, false).concat(wbEntryTriggerKeys(entry, true)),
-            8
-          ).filter(function (value) {
-            return !isLocalizationPlaceholderKey(value);
-          })
+        ? validLocalizationAliases(wbEntryTriggerKeys(entry, false).concat(wbEntryTriggerKeys(entry, true)), 8).filter(
+            function (value) {
+              return !isLocalizationPlaceholderKey(value);
+            }
+          )
         : [];
     if (!entryRawDisplayName(entry) && !importHasCjk(entry.localizedName || entry.localized_name)) {
       var firstKey = entryKeywordSources(entry, false)[0],
@@ -1159,8 +1138,10 @@ function characterBookEntries(book) {
   var entries = book && book.entries;
   return Array.isArray(entries) ? entries : entries && typeof entries === 'object' ? Object.values(entries) : [];
 }
+// Keywords come from imported books, so alias maps are prototype-free: a keyword named `constructor` or
+// `__proto__` is just a key.
 function localizationAliasMap(value) {
-  var out = {};
+  var out = Object.create(null);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
   Object.keys(value).forEach(function (key) {
     var aliases = validLocalizationAliases(value[key]).filter(importHasCjk),
@@ -1181,7 +1162,7 @@ function mappedChineseAliases(map, source) {
 function legacyPositionalAliasMap(sources, values) {
   var aliases = validLocalizationAliases(values).filter(importHasCjk),
     unique = [],
-    seen = {};
+    seen = Object.create(null);
   (sources || []).forEach(function (source) {
     var folded = String(source || '')
       .trim()
@@ -1190,8 +1171,8 @@ function legacyPositionalAliasMap(sources, values) {
     seen[folded] = true;
     unique.push({ source: String(source), folded: folded });
   });
-  if (!unique.length || aliases.length < unique.length) return {};
-  var out = {};
+  if (!unique.length || aliases.length < unique.length) return Object.create(null);
+  var out = Object.create(null);
   unique.forEach(function (row, index) {
     out[row.source] = [aliases[index]];
     out[row.folded] = [aliases[index]];
@@ -1359,13 +1340,13 @@ function auditCardImportLocalization(card) {
   }
   auditName(card.localizedName || card.name, 'card', 'title', card.name, false);
   (card.participantRegistry || []).forEach(function (row, index) {
-    var resolved = !!(row && row.nameLocalizationResolved === true && row.nameLocalizationStrategy === 'keep_original');
+    row = row || {};
     auditName(
-      (row && row.canonicalName) || (row && row.originalName),
-      'participant:' + ((row && row.id) || index),
+      row.canonicalName || row.originalName,
+      'participant:' + (row.id || index),
       'participant',
-      (row && row.originalName) || (row && row.canonicalName),
-      resolved
+      row.originalName || row.canonicalName,
+      row.nameLocalizationResolved === true && row.nameLocalizationStrategy === 'keep_original'
     );
   });
   auditWorldBookLocalization(audit, card.character_book, 'character-book', namesOnly);
@@ -1377,6 +1358,13 @@ function auditCardImportLocalization(card) {
 function recommendedCardImportMode(audit) {
   return audit && Number(audit.totalMissing) > 0 ? 'ai' : 'direct';
 }
+// The Chinese form and aliases an AI term row gives, under whichever field names it uses.
+function localizationTermRowText(row) {
+  return {
+    zh: row.zh || row.translation || row.translated_text || row.value || row.text || '',
+    aliases: row.aliases || row.synonyms || [],
+  };
+}
 function normalizeLocalizationTermRows(result) {
   var value = result && (result.terms || result.translations),
     rows = [];
@@ -1384,21 +1372,19 @@ function normalizeLocalizationTermRows(result) {
     rows = value.map(function (row, index) {
       if (Array.isArray(row)) return { id: row[0], zh: row[1], aliases: Array.isArray(row[2]) ? row[2] : [] };
       if (!row || typeof row !== 'object') return { id: String(index), zh: row, aliases: [] };
-      return Object.assign({}, row, {
-        id: row.id != null ? row.id : row.term_id != null ? row.term_id : row.key != null ? row.key : String(index),
-        zh: row.zh || row.translation || row.translated_text || row.value || row.text || '',
-        aliases: row.aliases || row.synonyms || [],
-      });
+      return Object.assign(
+        {},
+        row,
+        { id: row.id ?? row.term_id ?? row.key ?? String(index) },
+        localizationTermRowText(row)
+      );
     });
   else if (value && typeof value === 'object')
     rows = Object.keys(value).map(function (id) {
       var row = value[id];
-      if (row && typeof row === 'object')
-        return Object.assign({ id: id }, row, {
-          zh: row.zh || row.translation || row.translated_text || row.value || row.text || '',
-          aliases: row.aliases || row.synonyms || [],
-        });
-      return { id: id, zh: row, aliases: [] };
+      return row && typeof row === 'object'
+        ? Object.assign({ id: id }, row, localizationTermRowText(row))
+        : { id: id, zh: row, aliases: [] };
     });
   return rows.filter(function (row) {
     return row && row.id != null;
@@ -1427,45 +1413,46 @@ function importLocalizationRowComplete(kind, input, row) {
     );
   return validLocalizationTermAliases(input && input.source, row).length > 0;
 }
+// The rows of a localization request: its labels for a names request, else its terms.
+function importLocalizationPayloadRows(payload) {
+  var field = importLocalizationResultField(payload && payload.kind);
+  return { field: field, rows: payload && Array.isArray(payload[field]) ? payload[field] : [] };
+}
 function importLocalizationCompleteResult(payload, result) {
   var kind = payload && payload.kind === 'names' ? 'names' : 'terms',
-    field = importLocalizationResultField(kind),
     inputs = new Map(
-      ((payload && payload[field]) || []).map(function (row) {
+      importLocalizationPayloadRows(payload).rows.map(function (row) {
         return [String(row && row.id), row];
       })
     ),
-    complete = importLocalizationRows(kind, result).filter(function (row) {
-      var input = inputs.get(String(row && row.id));
-      return input && importLocalizationRowComplete(kind, input, row);
-    }),
     filtered = {};
-  filtered[field] = complete;
+  filtered[importLocalizationResultField(kind)] = importLocalizationRows(kind, result).filter(function (row) {
+    var input = inputs.get(String(row && row.id));
+    return input && importLocalizationRowComplete(kind, input, row);
+  });
   return filtered;
 }
 function importLocalizationMissingIds(payload, result) {
-  var kind = payload && payload.kind === 'names' ? 'names' : 'terms',
-    field = importLocalizationResultField(kind),
-    complete = importLocalizationCompleteResult(payload, result),
-    actual = new Set(
-      (complete[field] || []).map(function (row) {
+  var request = importLocalizationPayloadRows(payload),
+    done = new Set(
+      importLocalizationCompleteResult(payload, result)[request.field].map(function (row) {
         return String(row && row.id);
       })
     );
-  return ((payload && payload[field]) || [])
+  return request.rows
     .map(function (row) {
       return String(row && row.id);
     })
     .filter(function (id) {
-      return !actual.has(id);
+      return !done.has(id);
     });
 }
 function mergeImportLocalizationResults(kind, base, incoming) {
   kind = kind === 'names' ? 'names' : 'terms';
-  var field = importLocalizationResultField(kind),
-    rows = new Map();
-  [base, incoming].forEach(function (result) {
-    importLocalizationRows(kind, result).forEach(function (row) {
+  var rows = new Map(),
+    result = {};
+  [base, incoming].forEach(function (part) {
+    importLocalizationRows(kind, part).forEach(function (row) {
       if (!row || row.id == null) return;
       var id = String(row.id),
         old = rows.get(id) || {},
@@ -1479,27 +1466,17 @@ function mergeImportLocalizationResults(kind, base, incoming) {
       rows.set(id, merged);
     });
   });
-  var result = {};
-  result[field] = Array.from(rows.values());
+  result[importLocalizationResultField(kind)] = Array.from(rows.values());
   return result;
 }
 function subsetImportLocalizationPayload(payload, ids) {
-  var field = payload && payload.kind === 'names' ? 'labels' : 'terms',
+  var request = importLocalizationPayloadRows(payload),
     wanted = new Set(ids || []),
     next = Object.assign({}, payload);
-  next[field] = ((payload && payload[field]) || []).filter(function (row) {
+  next[request.field] = request.rows.filter(function (row) {
     return wanted.has(String(row && row.id));
   });
   return next;
-}
-function importLocalizationOutputLimit(payload) {
-  var count =
-    payload && payload.kind === 'names' ? (payload.labels || []).length : ((payload && payload.terms) || []).length;
-  return Math.max(2048, Math.min(8192, 1024 + count * 84));
-}
-function importLocalizationPayloadRows(payload) {
-  var field = payload && payload.kind === 'names' ? 'labels' : 'terms';
-  return { field: field, rows: payload && Array.isArray(payload[field]) ? payload[field] : [] };
 }
 function importLocalizationJsonSchema(payload) {
   var field = importLocalizationPayloadRows(payload).field,
@@ -1514,17 +1491,6 @@ function importLocalizationJsonSchema(payload) {
   schema.properties[field] = { type: 'array', items: item };
   return schema;
 }
-function applyImportLocalizationStructuredMode(body, route, payload) {
-  var caps = (route && route.capabilities) || {},
-    schema = importLocalizationJsonSchema(payload);
-  if (caps.native_json_schema === true) {
-    body.response_format = {
-      type: 'json_schema',
-      json_schema: { name: 'yeyu_import_localization', strict: true, schema: schema },
-    };
-  } else body.response_format = { type: 'json_object' };
-  return body;
-}
 // The route import localization calls, or null while it has nothing to call with.
 function importLocalizationRoute() {
   var route = resolveApiRoute('importLocalization');
@@ -1535,16 +1501,19 @@ async function requestImportLocalization(payload, controller, ownerType, state) 
   if (!route) throw new Error('未配置角色卡 AI 汉化供应商和模型');
   state = state || { requests: 0 };
   var system = settingsPromptText(ownerType === 'card' ? 'cardLocalizationPrompt' : 'worldBookLocalizationPrompt'),
+    nativeSchema = (route.capabilities || {}).native_json_schema === true,
     last = null,
     collected = null,
     remaining = payload,
     maxAttempts = 3;
+  function stopIfCancelled() {
+    if (!controller.signal.aborted && !_importLocalizationCancelled) return;
+    var cancelled = new Error('用户取消导入');
+    cancelled.cancelled = true;
+    throw cancelled;
+  }
   for (var attempt = 0; attempt < maxAttempts; attempt++) {
-    if (controller.signal.aborted || _importLocalizationCancelled) {
-      var cancelled = new Error('用户取消导入');
-      cancelled.cancelled = true;
-      throw cancelled;
-    }
+    stopIfCancelled();
     state.requests++;
     var repair = attempt
       ? '\n\n格式修复要求：只返回本次仍缺失的 ID；不得省略、改写或新增 ID；每项必须提供有效中文结果。'
@@ -1552,13 +1521,22 @@ async function requestImportLocalization(payload, controller, ownerType, state) 
     var body = {
       model: route.model,
       stream: false,
-      max_tokens: importLocalizationOutputLimit(remaining),
+      max_tokens: Math.max(2048, Math.min(8192, 1024 + importLocalizationPayloadRows(remaining).rows.length * 84)),
       messages: [
         { role: 'system', content: system + repair },
         { role: 'user', content: JSON.stringify(remaining) },
       ],
+      response_format: nativeSchema
+        ? {
+            type: 'json_schema',
+            json_schema: {
+              name: 'yeyu_import_localization',
+              strict: true,
+              schema: importLocalizationJsonSchema(remaining),
+            },
+          }
+        : { type: 'json_object' },
     };
-    applyImportLocalizationStructuredMode(body, route, remaining);
     applyThinkingForRoute(
       body,
       route,
@@ -1568,22 +1546,21 @@ async function requestImportLocalization(payload, controller, ownerType, state) 
       var resp = await fetchCompatibleCompletion(route, body, controller.signal),
         json = await resp.json(),
         parsed = parseStructuredCompletion(json, 'importLocalization');
-      if (!parsed)
-        throw new Error(
-          'AI 汉化未返回完整 JSON' + (getCompletionDebug(json) ? '（' + getCompletionDebug(json) + '）' : '')
-        );
-      var valid = importLocalizationCompleteResult(remaining, parsed);
-      collected = mergeImportLocalizationResults(payload.kind, collected, valid);
+      if (!parsed) {
+        var debug = getCompletionDebug(json);
+        throw new Error('AI 汉化未返回完整 JSON' + (debug ? '（' + debug + '）' : ''));
+      }
+      collected = mergeImportLocalizationResults(
+        payload.kind,
+        collected,
+        importLocalizationCompleteResult(remaining, parsed)
+      );
       var missing = importLocalizationMissingIds(payload, collected);
       if (!missing.length) return collected;
       remaining = subsetImportLocalizationPayload(payload, missing);
       last = new Error('AI 汉化结果仍有 ' + missing.length + ' 个术语缺少有效中文字段');
     } catch (error) {
-      if (controller.signal.aborted || _importLocalizationCancelled) {
-        var aborted = new Error('用户取消导入');
-        aborted.cancelled = true;
-        throw aborted;
-      }
+      stopIfCancelled();
       last = error;
     }
     if (attempt < maxAttempts - 1) await waitMs(500 * Math.pow(2, attempt));
@@ -1592,63 +1569,62 @@ async function requestImportLocalization(payload, controller, ownerType, state) 
   throw last || new Error('AI 汉化失败');
 }
 function applyNameLocalizationTask(task, result) {
-  var rows = {};
+  var rows = {},
+    changed = false,
+    ownCard = task.ownerType === 'card',
+    card = task.owner;
   ((result && result.labels) || []).forEach(function (row) {
     if (row && row.id) rows[String(row.id)] = row;
   });
-  var changed = false;
-  (task.labels || []).forEach(function (label) {
-    var row = rows[label.id];
-    if (!row) return;
-    var zh = validLocalizedName(label.text, row.zh, row.strategy, label.kind),
-      aliases = validLocalizationAliases([label.text].concat(row.aliases || [])),
+  // A participant is resolved by a Chinese name, or by keeping the original where its label allows it.
+  function applyParticipantName(label, row, zh, aliases) {
+    var participant = label.target,
       keepOriginal =
         label.kind === 'person' &&
         label.allowKeepOriginal === true &&
         String(row.strategy || '').toLowerCase() === 'keep_original';
-    if (label.kind === 'category') {
-      if (zh && !importHasCjk(label.target.localizedName)) {
-        label.target.localizedName = zh;
-        changed = true;
-      }
-    } else if (task.ownerType === 'card' && label.id === 'card') {
-      if (zh && !importHasCjk(task.owner.localizedName)) {
-        task.owner.localizedName = zh;
-        changed = true;
-      }
-      task.owner.nameAliases = window.YeyuPure.uniqueTextList(
-        (task.owner.nameAliases || []).concat([task.owner.name, zh]).concat(aliases),
-        40
-      );
-    } else if (task.ownerType === 'card' && label.id.indexOf('participant:') === 0) {
-      var participant = label.target;
-      if (participant) {
-        if (zh && !importHasCjk(participant.canonicalName)) {
-          participant.canonicalName = zh;
-          changed = true;
-        }
-        if (zh) {
-          participant.nameLocalizationResolved = true;
-          participant.nameLocalizationStrategy = String(row.strategy || 'transliteration');
-        } else if (keepOriginal) {
-          participant.nameLocalizationResolved = true;
-          participant.nameLocalizationStrategy = 'keep_original';
-          changed = true;
-        }
-        participant.aliases = window.YeyuPure.uniqueTextList(
-          (participant.aliases || []).concat([participant.originalName, zh]).concat(aliases),
-          30
-        );
-      }
+    if (zh && !importHasCjk(participant.canonicalName)) {
+      participant.canonicalName = zh;
+      changed = true;
     }
+    if (zh) {
+      participant.nameLocalizationResolved = true;
+      participant.nameLocalizationStrategy = String(row.strategy || 'transliteration');
+    } else if (keepOriginal) {
+      participant.nameLocalizationResolved = true;
+      participant.nameLocalizationStrategy = 'keep_original';
+      changed = true;
+    }
+    participant.aliases = window.YeyuPure.uniqueTextList(
+      (participant.aliases || []).concat([participant.originalName, zh]).concat(aliases),
+      30
+    );
+  }
+  (task.labels || []).forEach(function (label) {
+    var row = rows[label.id];
+    if (!row) return;
+    var zh = validLocalizedName(label.text, row.zh, row.strategy, label.kind),
+      aliases = validLocalizationAliases([label.text].concat(row.aliases || []));
+    if (label.kind === 'category' || (ownCard && label.id === 'card')) {
+      var named = label.kind === 'category' ? label.target : card;
+      if (zh && !importHasCjk(named.localizedName)) {
+        named.localizedName = zh;
+        changed = true;
+      }
+      if (label.kind !== 'category')
+        card.nameAliases = window.YeyuPure.uniqueTextList(
+          (card.nameAliases || []).concat([card.name, zh]).concat(aliases),
+          40
+        );
+    } else if (ownCard && label.id.indexOf('participant:') === 0 && label.target)
+      applyParticipantName(label, row, zh, aliases);
   });
-  if (task.ownerType === 'card' && changed && task.owner && task.owner.participantRegistry)
-    task.owner.participantRegistryVersion = 4;
+  if (ownCard && changed && card && card.participantRegistry) card.participantRegistryVersion = 4;
   return changed;
 }
 function applyEntryLocalizationTask(task, result) {
   if (!task || task.kind !== 'terms') return false;
-  var termRows = {};
+  var termRows = Object.create(null);
   normalizeLocalizationTermRows(result).forEach(function (row) {
     termRows[String(row.id)] = row;
   });
@@ -1665,23 +1641,19 @@ function applyEntryLocalizationTask(task, result) {
       if (target.kind === 'display' && !importHasCjk(entry.localizedName || entry.localized_name)) {
         entry.localizedName = aliases[0];
         changed = true;
-      } else if (target.kind === 'primary') {
-        var primaryExisting = wbEntryTriggerAliases(entry, false);
-        entry.keyAliasMap = Object.assign({}, primaryExisting.map);
-        entry.keyAliasMap[target.source] = window.YeyuPure.uniqueTextList(
-          (entry.keyAliasMap[target.source] || []).concat(aliases),
+      } else if (target.kind === 'primary' || target.kind === 'secondary') {
+        var secondary = target.kind === 'secondary',
+          mapField = secondary ? 'secondaryKeyAliasMap' : 'keyAliasMap',
+          existing = wbEntryTriggerAliases(entry, secondary);
+        entry[mapField] = Object.assign(Object.create(null), existing.map);
+        entry[mapField][target.source] = window.YeyuPure.uniqueTextList(
+          (entry[mapField][target.source] || []).concat(aliases),
           4
         );
-        entry.keyAliases = window.YeyuPure.uniqueTextList(primaryExisting.aliases.concat(aliases), 240);
-        changed = true;
-      } else if (target.kind === 'secondary') {
-        var secondaryExisting = wbEntryTriggerAliases(entry, true);
-        entry.secondaryKeyAliasMap = Object.assign({}, secondaryExisting.map);
-        entry.secondaryKeyAliasMap[target.source] = window.YeyuPure.uniqueTextList(
-          (entry.secondaryKeyAliasMap[target.source] || []).concat(aliases),
-          4
+        entry[secondary ? 'secondaryKeyAliases' : 'keyAliases'] = window.YeyuPure.uniqueTextList(
+          existing.aliases.concat(aliases),
+          240
         );
-        entry.secondaryKeyAliases = window.YeyuPure.uniqueTextList(secondaryExisting.aliases.concat(aliases), 240);
         changed = true;
       }
     });
@@ -1823,8 +1795,9 @@ function finalizeLocalizedWorldBookNames(owners, ownerType) {
     var book = ownerType === 'card' && owner ? owner.character_book : owner;
     if (!book) return;
     if (isGenericExportWorldBookName(book.name) || isGenericExportWorldBookName(book.localizedName)) {
-      var title = ownerType === 'card' ? canonicalCharacterName(owner) + ' 世界书' : '导入世界书';
-      book.localizedName = fallbackLocalizedWorldBookName(ownerType, title);
+      var title = canonicalCharacterName(owner) + ' 世界书';
+      book.localizedName =
+        ownerType !== 'card' ? '导入世界书' : isGenericExportWorldBookName(title) ? '角色世界书' : title;
       book.localizationStatus = 'complete';
     }
   });
@@ -1900,7 +1873,7 @@ async function localizeImportedCards(cards) {
     return items.concat(audit.unresolvedItems || []);
   }, []);
   report.unresolved = report.unresolvedItems.length;
-  report.missingIds = Array.isArray(report.missingIds) ? window.YeyuPure.uniqueTextList(report.missingIds, 0) : [];
+  report.missingIds = window.YeyuPure.uniqueTextList(report.missingIds, 0);
   report.invalid = 0;
   return report;
 }
@@ -1919,14 +1892,10 @@ async function localizeWorldBookGroups(groups, options) {
 let pending = [];
 var _pendingImportModes = new WeakMap();
 var _pendingComponentModes = new WeakMap();
-function pendingImportAudit(card) {
-  var audit = auditCardImportLocalization(card);
-  return { audit: audit, suggested: recommendedCardImportMode(audit) };
-}
 function pendingImportMode(card, audit = null) {
   var current = _pendingImportModes.get(card);
   if (current === 'ai' || current === 'direct') return current;
-  return audit ? recommendedCardImportMode(audit) : pendingImportAudit(card).suggested;
+  return recommendedCardImportMode(audit || auditCardImportLocalization(card));
 }
 function setPendingImportMode(index, mode) {
   var card = pending[Number(index)];
@@ -2148,18 +2117,20 @@ async function handleFileImport(e) {
   }
 }
 
-function importModeOptionHtml(name, index, value, checked, handler, title, detail) {
+// `group` is a radio group { name, index, mode, handler }: the input name prefix, the entry's index, the
+// checked value and the global handler that receives the entry's data-import-index and the chosen value.
+function importModeOptionHtml(group, value, title, detail) {
   return (
     '<label class="import-mode-option"><input type="radio" name="' +
-    name +
+    group.name +
     '-' +
-    index +
+    group.index +
     '" value="' +
     value +
     '"' +
-    (checked ? ' checked' : '') +
+    (group.mode === value ? ' checked' : '') +
     ' onchange="' +
-    handler +
+    group.handler +
     "(this.closest('.import-mode-card').dataset.importIndex,'" +
     value +
     '\')"><span><strong>' +
@@ -2232,13 +2203,39 @@ function importAuditSectionHtml(audit, counts, extraHtml) {
     '</section>'
   );
 }
-// The handler receives the entry's data-import-index, so entries must carry it.
-function importContentModeHtml(name, index, mode, handler, aiDetail, directDetail) {
+// `group` is the radio group importModeOptionHtml takes; entries must carry data-import-index.
+function importContentModeHtml(group, aiDetail, directDetail) {
   return (
     '<div class="import-choice-group"><h4>内容处理</h4><div class="import-mode-options">' +
-    importModeOptionHtml(name, index, 'ai', mode === 'ai', handler, 'AI 汉化后导入', aiDetail) +
-    importModeOptionHtml(name, index, 'direct', mode === 'direct', handler, '直接导入', directDetail) +
+    importModeOptionHtml(group, 'ai', 'AI 汉化后导入', aiDetail) +
+    importModeOptionHtml(group, 'direct', '直接导入', directDetail) +
     '</div></div>'
+  );
+}
+// What the import does with a card's regex scripts; empty for a card without any.
+function importRegexScriptsHtml(summary) {
+  if (!summary.total) return '';
+  // An unrecognised macro is kept verbatim and the script still runs, so it is not a problem.
+  var problems = summary.unsupportedTarget + summary.unsupportedPhase + summary.unsafe;
+  return (
+    '<p class="import-regex-summary' +
+    (problems ? ' warn' : '') +
+    '">随卡正则脚本 ' +
+    summary.total +
+    ' 条将保存为这个角色的专属脚本' +
+    [
+      [summary.disabled, ' 条当前关闭'],
+      [summary.worldBook, ' 条作用于世界书正文'],
+      [summary.unsupportedTarget, ' 条没有当前支持的作用对象'],
+      [summary.unsupportedPhase, ' 条没有当前支持的作用环节'],
+      [summary.unsafe, ' 条正则不安全或无法在当前设备使用，导入后保留但不会执行'],
+      [summary.unrecognizedReplacement, ' 条替换内容含未识别的宏，照常执行，宏标记原样保留'],
+    ]
+      .map(function (part) {
+        return part[0] ? ' · ' + part[0] + part[1] : '';
+      })
+      .join('') +
+    '</p>'
   );
 }
 function renderImportPreview() {
@@ -2248,8 +2245,7 @@ function renderImportPreview() {
   }
   let h = '';
   pending.forEach((c, i) => {
-    const previewSrc =
-      typeof displayImageSrc === 'function' ? displayImageSrc(c, 'avatar_image') : safeImage(c.avatar_image, true);
+    const previewSrc = displayImageSrc(c, 'avatar_image');
     const hasRemote = remoteImageUrl(c.avatar_image) || (c.importMeta && remoteImageUrl(c.importMeta.sourceAvatar));
     const av = previewSrc
       ? `<img class="import-card-avatar" src="${escAttr(previewSrc)}" alt="" aria-hidden="true">`
@@ -2264,34 +2260,24 @@ function renderImportPreview() {
     const participantCount = (c.participantRegistry || []).length || 1;
     const originalDescription = String(c.description || c.personality || '').trim();
     const descriptionPreview = originalDescription.slice(0, 70) + (originalDescription.length > 70 ? '…' : '');
-    const risu = typeof isRisuCharacter === 'function' && isRisuCharacter(c);
+    const risu = isRisuCharacter(c);
     const audit = auditCardImportLocalization(c),
-      mode = pendingImportMode(c, audit),
-      componentMode = pendingComponentMode(c),
-      dependencyReport =
-        typeof analyzeCardDependencies === 'function'
-          ? analyzeCardDependencies(c)
-          : { items: [], counts: { ready: 0, preserved: 0, missing: 0 } },
+      contentGroup = {
+        name: 'import-mode',
+        index: i,
+        mode: pendingImportMode(c, audit),
+        handler: 'setPendingImportMode',
+      },
+      componentGroup = {
+        name: 'component-mode',
+        index: i,
+        mode: pendingComponentMode(c),
+        handler: 'setPendingComponentMode',
+      },
+      dependencyReport = analyzeCardDependencies(c),
       auditItems = cardImportAuditItems(c),
       unsupportedItems = auditItems.unsupported,
-      regexSummary =
-        !risu && typeof regexScriptImportSummary === 'function'
-          ? regexScriptImportSummary(c)
-          : {
-              total: 0,
-              disabled: 0,
-              unsupportedTarget: 0,
-              worldBook: 0,
-              unsupportedPhase: 0,
-              unsafe: 0,
-              unrecognizedReplacement: 0,
-              replacementMacros: {},
-            },
-      // An unrecognised macro is kept verbatim and the script still runs, so it is not a problem.
-      regexProblems = regexSummary.unsupportedTarget + regexSummary.unsupportedPhase + regexSummary.unsafe,
-      regexHint = regexSummary.total
-        ? `<p class="import-regex-summary${regexProblems ? ' warn' : ''}">随卡正则脚本 ${regexSummary.total} 条将保存为这个角色的专属脚本${regexSummary.disabled ? ' · ' + regexSummary.disabled + ' 条当前关闭' : ''}${regexSummary.worldBook ? ' · ' + regexSummary.worldBook + ' 条作用于世界书正文' : ''}${regexSummary.unsupportedTarget ? ' · ' + regexSummary.unsupportedTarget + ' 条没有当前支持的作用对象' : ''}${regexSummary.unsupportedPhase ? ' · ' + regexSummary.unsupportedPhase + ' 条没有当前支持的作用环节' : ''}${regexSummary.unsafe ? ' · ' + regexSummary.unsafe + ' 条正则不安全或无法在当前设备使用，导入后保留但不会执行' : ''}${regexSummary.unrecognizedReplacement ? ' · ' + regexSummary.unrecognizedReplacement + ' 条替换内容含未识别的宏，照常执行，宏标记原样保留' : ''}</p>`
-        : '',
+      regexHint = risu ? '' : importRegexScriptsHtml(regexScriptImportSummary(c)),
       meta = [c._src, imageHint, inlineCount + ' 条开场白图片', noteHint]
         .concat(participantCount > 1 ? ['检测到 ' + participantCount + ' 名成员'] : [])
         .filter(Boolean)
@@ -2310,8 +2296,8 @@ function renderImportPreview() {
         regexHint + importRuntimeNotesHtml(auditItems.notes) + importUnsupportedItemsHtml(unsupportedItems)
       )}
       <section class="import-card-section"><h4>运行依赖</h4>${cardDependencyReportHtml(dependencyReport, { context: 'import' })}</section>
-      ${importContentModeHtml('import-mode', i, mode, 'setPendingImportMode', '为名称和触发词补充中文，结果全部准备好后才保存；不改写开场白和正文', '不调用 AI，名称、关键词、正文和别名保持原样')}
-      ${risu ? '' : `<div class="import-choice-group"><h4>卡片脚本</h4><div class="import-mode-options">${importModeOptionHtml('component-mode', i, 'full', componentMode === 'full', 'setPendingComponentMode', '完整保留（推荐）', '保留全部材料；夜欲支持的组件按本卡开关运行，其余只保存不执行')}${importModeOptionHtml('component-mode', i, 'basic', componentMode === 'basic', 'setPendingComponentMode', '仅基础内容', '角色、素材和世界书照常导入；关闭随卡正则和本卡脚本，以后可在卡片设置开启。提示词模板（EJS）不受此项控制，照常执行')}</div></div>`}
+      ${importContentModeHtml(contentGroup, '为名称和触发词补充中文，结果全部准备好后才保存；不改写开场白和正文', '不调用 AI，名称、关键词、正文和别名保持原样')}
+      ${risu ? '' : `<div class="import-choice-group"><h4>卡片脚本</h4><div class="import-mode-options">${importModeOptionHtml(componentGroup, 'full', '完整保留（推荐）', '保留全部材料；夜欲支持的组件按本卡开关运行，其余只保存不执行')}${importModeOptionHtml(componentGroup, 'basic', '仅基础内容', '角色、素材和世界书照常导入；关闭随卡正则和本卡脚本，以后可在卡片设置开启。提示词模板（EJS）不受此项控制，照常执行')}</div></div>`}
       </article>`;
   });
   h += `<button type="button" class="btn primary import-confirm" onclick="confirmImport()"><span data-import-confirm-label>确认导入 ${pending.length} 个角色</span></button>`;
@@ -2375,10 +2361,7 @@ function worldBookImportUnsupportedItems(book, bookLabel) {
   worldBookImportEntryRows(book).forEach(function (row) {
     var entry = row.value;
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
-    var extensions =
-        entry.extensions && typeof entry.extensions === 'object' && !Array.isArray(entry.extensions)
-          ? entry.extensions
-          : {},
+    var extensions = objectRecord(entry.extensions) || {},
       label = worldBookImportEntryLabel(entry, row.index, row.key),
       position = firstCardValue(entry, ['position'], extensions.position),
       vectorized = firstCardValue(entry, ['vectorized'], extensions.vectorized),
@@ -2396,10 +2379,7 @@ function worldBookImportUnsupportedItems(book, bookLabel) {
       wbBool(vectorized, false) &&
       !keys.length &&
       !wbBool(constant, false) &&
-      !(
-        typeof vectorRetrievalConfigured === 'function' &&
-        vectorRetrievalConfigured(typeof D !== 'undefined' && D && D.settings)
-      )
+      !vectorRetrievalConfigured(D && D.settings)
     )
       add(label, '只设置了语义匹配且没有普通关键词；请先在“设置 > 语义检索”开启并配好语义检索，否则这条不会触发。');
     if (wbEntryForcesRegex(entry)) {
@@ -2414,18 +2394,12 @@ function worldBookImportUnsupportedItems(book, bookLabel) {
   return items;
 }
 function cardPlayableImportText(c, raw) {
-  var source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {},
-    root = source.data && typeof source.data === 'object' && !Array.isArray(source.data) ? source.data : source,
+  var source = objectRecord(raw) || {},
+    root = objectRecord(source.data) || source,
     parts = [],
     add = function (value) {
-      if (typeof value === 'string') {
-        if (value) parts.push(value);
-        return;
-      }
-      if (Array.isArray(value)) {
-        value.forEach(add);
-        return;
-      }
+      if (Array.isArray(value)) value.forEach(add);
+      else if (typeof value === 'string' && value) parts.push(value);
     };
   [
     'description',
@@ -2440,16 +2414,14 @@ function cardPlayableImportText(c, raw) {
   ].forEach(function (key) {
     add(root[key] != null ? root[key] : c && c[key]);
   });
-  function addBook(book) {
+  [rawCharacterBookForCard(c)].concat(exportedAdditionalCharacterBooks(c)).forEach(function (book) {
     worldBookImportEntryRows(book).forEach(function (row) {
       var entry = row.value;
       if (typeof entry === 'string') add(entry);
       else if (entry && typeof entry === 'object' && !Array.isArray(entry))
         add(firstCardValue(entry, ['content', 'text', 'value', 'entry', 'prompt'], ''));
     });
-  }
-  addBook(typeof rawCharacterBookForCard === 'function' ? rawCharacterBookForCard(c) : root.character_book);
-  (typeof exportedAdditionalCharacterBooks === 'function' ? exportedAdditionalCharacterBooks(c) : []).forEach(addBook);
+  });
   return parts.join('\n');
 }
 function cardImportMacroNameCount(text, name) {
@@ -2458,38 +2430,31 @@ function cardImportMacroNameCount(text, name) {
   while (re.exec(String(text || ''))) n += 1;
   return n;
 }
-// Two separate lists on purpose: `unsupported` is material the import recognises but will not
-// apply, `notes` is material that does run and only needs an explanation. Putting a line that ends
-// in "照常展开" under a "识别但不应用" heading contradicts itself, so the heading follows the bucket.
-function cardImportAuditItems(c) {
-  var raw =
-      c && c.importMeta && c.importMeta.rawCard && typeof c.importMeta.rawCard === 'object' ? c.importMeta.rawCard : {},
-    data = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : raw,
-    declaredAssets = Array.isArray(data.assets) ? data.assets : [],
+// What a card's media leaves out, for cards of either ecosystem: declared assets none of which
+// resolved, assets that could not be read, and a CHARX icon missing from its archive.
+function cardImportMediaItems(c, declaredAssets) {
+  var meta = (c && c.importMeta) || {},
     mediaAssets = Array.isArray(c && c.media_assets) ? c.media_assets : [],
+    embeddedIcon =
+      meta.container === 'charx' &&
+      meta.embeddedCardImage === true &&
+      /^data:image\//i.test(String(c.avatar_image || '')),
     declaredAssetCount = 0,
     availableAsset = false,
-    items = [],
-    notes = [];
+    items = [];
   declaredAssets.forEach(function (declared, index) {
     var uri = String((declared && (declared.uri || declared.url || declared.src)) || ''),
-      icon = declared && String(declared.type || '').toLowerCase() === 'icon',
-      meta = c && c.importMeta;
+      icon = !!declared && String(declared.type || '').toLowerCase() === 'icon';
     // ccdefault points to the card itself, not a separately materialized asset.
     if (icon && uri === 'ccdefault:') return;
     declaredAssetCount += 1;
-    var id = cardAssetStableId(declared, index, 'ccv3_asset_'),
-      resolvedIcon =
-        icon &&
-        ((meta &&
-          meta.container === 'charx' &&
-          meta.embeddedCardImage === true &&
-          /^data:image\//i.test(String(c.avatar_image || ''))) ||
-          (/^(?:data:image\/|https?:\/\/)/i.test(uri) &&
-            (String(c.avatar_image || '') === uri || String((meta && meta.sourceAvatar) || '') === uri)));
+    var id = cardAssetStableId(declared, index);
     availableAsset =
       availableAsset ||
-      resolvedIcon ||
+      (icon &&
+        (embeddedIcon ||
+          (/^(?:data:image\/|https?:\/\/)/i.test(uri) &&
+            (String(c.avatar_image || '') === uri || String(meta.sourceAvatar || '') === uri)))) ||
       mediaAssets.some(function (asset) {
         return (
           asset &&
@@ -2514,8 +2479,7 @@ function cardImportAuditItems(c) {
           .join('、') +
         '。其余卡片内容可继续导入。'
     );
-  var importMeta = (c && c.importMeta) || {};
-  if (importMeta.container === 'charx' && importMeta.embeddedCardImage !== true && !importMeta.avatarUserReplaced) {
+  if (meta.container === 'charx' && meta.embeddedCardImage !== true && !meta.avatarUserReplaced) {
     var embeddedIcons = declaredAssets.filter(function (asset) {
         return (
           asset &&
@@ -2534,8 +2498,20 @@ function cardImportAuditItems(c) {
           ' 在 CHARX 文件里找不到或不是图片，已使用默认头像，可在角色设置里更换。'
       );
   }
-  if (typeof isRisuCharacter === 'function' && isRisuCharacter(c)) {
-    var playableMedia = mediaAssets.filter(function (asset) {
+  return items;
+}
+// Two separate lists on purpose: `unsupported` is material the import recognises but will not
+// apply, `notes` is material that does run and only needs an explanation. Putting a line that ends
+// in "照常展开" under a "识别但不应用" heading contradicts itself, so the heading follows the bucket.
+function cardImportAuditItems(c) {
+  // An array rawCard carries no card fields, the same as none.
+  var raw = objectRecord(c && c.importMeta && c.importMeta.rawCard) || {},
+    data = objectRecord(raw.data) || raw,
+    declaredAssets = Array.isArray(data.assets) ? data.assets : [],
+    items = cardImportMediaItems(c, declaredAssets),
+    notes = [];
+  if (isRisuCharacter(c)) {
+    var playableMedia = (Array.isArray(c.media_assets) ? c.media_assets : []).filter(function (asset) {
       return (
         asset && asset.kind === 'ccv3_asset' && asset.status === 'ready' && /^(?:audio|video)\//i.test(asset.mime || '')
       );
@@ -2547,23 +2523,21 @@ function cardImportAuditItems(c) {
     return { unsupported: items, notes: notes };
   }
   var seen = new Set(items),
-    collect = function (list, text) {
-      text = String(text || '').trim();
-      if (text && !seen.has(text)) {
-        seen.add(text);
-        list.push(text);
-      }
+    collect = function (list) {
+      return function (text) {
+        text = String(text || '').trim();
+        if (text && !seen.has(text)) {
+          seen.add(text);
+          list.push(text);
+        }
+      };
     },
-    add = function (text) {
-      collect(items, text);
-    },
-    addNote = function (text) {
-      collect(notes, text);
-    };
+    add = collect(items),
+    addNote = collect(notes);
   var version = Number(String(raw.spec_version || '').split('.')[0]);
   if (Number.isFinite(version) && version > 3)
     add('「角色卡版本 ' + String(raw.spec_version) + '」：高于当前可识别规范，未认识的新功能不会生效。');
-  (Array.isArray(data.assets) ? data.assets : []).forEach(function (asset, index) {
+  declaredAssets.forEach(function (asset, index) {
     if (!asset || typeof asset !== 'object') return;
     var type = String(asset.type || '').toLowerCase(),
       ext = String(asset.ext || asset.name || asset.uri || ''),
@@ -2593,10 +2567,9 @@ function cardImportAuditItems(c) {
       '「ST 官方宏缺少宿主能力」：' +
         unavailableNames
           .map(function (name) {
-            var reason =
-              typeof CHARACTER_OFFICIAL_UNAVAILABLE_MACROS === 'object' && CHARACTER_OFFICIAL_UNAVAILABLE_MACROS[name]
-                ? '（' + CHARACTER_OFFICIAL_UNAVAILABLE_MACROS[name] + '）'
-                : '';
+            var reason = CHARACTER_OFFICIAL_UNAVAILABLE_MACROS[name]
+              ? '（' + CHARACTER_OFFICIAL_UNAVAILABLE_MACROS[name] + '）'
+              : '';
             return name + ' ' + unavailable[name] + ' 处' + reason;
           })
           .join('、') +
@@ -2612,7 +2585,7 @@ function cardImportAuditItems(c) {
   Object.keys(leftover)
     .sort()
     .forEach(function (name) {
-      if (typeof cardScriptHandlesMacro === 'function' && cardScriptHandlesMacro(c, name)) scripted.push(name);
+      if (cardScriptHandlesMacro(c, name)) scripted.push(name);
       else leftoverNames.push(name);
     });
   function macroList(names, counts) {
@@ -2634,18 +2607,16 @@ function cardImportAuditItems(c) {
         macroList(leftoverNames, leftover) +
         '。这些标记会原样进入提示词，通常由卡作者交给模型填写，或属于其他扩展。'
     );
-  if (typeof regexScriptImportSummary === 'function') {
-    var regexSummary = regexScriptImportSummary(c),
-      replacementNames = Object.keys(regexSummary.replacementMacros || {}).sort();
-    if (regexSummary.unrecognizedReplacement)
-      add(
-        '「随卡正则脚本」：有 ' +
-          regexSummary.unrecognizedReplacement +
-          ' 条脚本的替换内容含未识别的宏' +
-          (replacementNames.length ? '（' + replacementNames.join('、') + '）' : '') +
-          '；脚本照常执行，这些标记原样保留。'
-      );
-  }
+  var regexSummary = regexScriptImportSummary(c),
+    replacementNames = Object.keys(regexSummary.replacementMacros || {}).sort();
+  if (regexSummary.unrecognizedReplacement)
+    add(
+      '「随卡正则脚本」：有 ' +
+        regexSummary.unrecognizedReplacement +
+        ' 条脚本的替换内容含未识别的宏' +
+        (replacementNames.length ? '（' + replacementNames.join('、') + '）' : '') +
+        '；脚本照常执行，这些标记原样保留。'
+    );
   worldBookImportUnsupportedItems(rawCharacterBookForCard(c), canonicalCharacterName(c) + '的随卡世界书').forEach(add);
   exportedAdditionalCharacterBooks(c).forEach(function (book, index) {
     worldBookImportUnsupportedItems(book, canonicalCharacterName(c) + '的附加世界书 ' + (index + 1)).forEach(add);
@@ -2710,12 +2681,8 @@ function hasSemanticWorldBookValue(entry) {
   if (/^(?:世界书条目|未命名条目)$/.test(name)) name = '';
   return !!(
     name ||
-    keys.some(function (value) {
-      return text(value);
-    }) ||
-    list(entry.secondary_keys || entry.secondary || entry.keysecondary || entry.secondaryKeys).some(function (value) {
-      return text(value);
-    }) ||
+    keys.some(text) ||
+    list(entry.secondary_keys || entry.secondary || entry.keysecondary || entry.secondaryKeys).some(text) ||
     content ||
     text(entry.comment || entry.notes)
   );
@@ -2787,35 +2754,31 @@ function analyzeCharacterBookEntries(book) {
           'extensions',
         ].includes(key);
       });
+    },
+    // Up to three { data | entry | value } wrappers that hold nothing else but an id or a name are
+    // unwrapped; a wrapper cycle leaves nothing.
+    unwrap = function (value) {
+      var seen = new Set();
+      for (var depth = 0; isObjectRecord(value) && depth < 3; depth++) {
+        if (seen.has(value)) return null;
+        seen.add(value);
+        var wrapper = ['data', 'entry', 'value'].find(function (key) {
+          return Object.prototype.hasOwnProperty.call(value, key) && isObjectRecord(value[key]);
+        });
+        if (
+          !wrapper ||
+          !Object.keys(value).every(function (key) {
+            return [wrapper, 'id', 'uid', 'name', 'title'].includes(key);
+          })
+        )
+          break;
+        value = value[wrapper];
+      }
+      return value;
     };
   rows.forEach(function (row) {
-    var value = row.value,
-      seen = new Set(),
-      depth = 0;
-    while (value && typeof value === 'object' && !Array.isArray(value) && depth < 3) {
-      if (seen.has(value)) {
-        value = null;
-        break;
-      }
-      seen.add(value);
-      var wrapper = ['data', 'entry', 'value'].find(function (key) {
-          return (
-            Object.prototype.hasOwnProperty.call(value, key) &&
-            value[key] &&
-            typeof value[key] === 'object' &&
-            !Array.isArray(value[key])
-          );
-        }),
-        wrapperOnly =
-          wrapper &&
-          Object.keys(value).every(function (key) {
-            return [wrapper, 'id', 'uid', 'name', 'title'].includes(key);
-          });
-      if (!wrapperOnly) break;
-      value = value[wrapper];
-      depth++;
-    }
-    var normalized = null;
+    var value = unwrap(row.value),
+      normalized = null;
     if (typeof value === 'string' && row.key && !unsafeKey(row.key) && value.trim())
       normalized = { name: row.key, keys: [row.key], content: value };
     else if (
@@ -2825,8 +2788,7 @@ function analyzeCharacterBookEntries(book) {
       (typeof value[0] === 'string' || Array.isArray(value[0]))
     )
       normalized = { name: row.key || '', keys: Array.isArray(value[0]) ? value[0] : [value[0]], content: value[1] };
-    else if (value && typeof value === 'object' && !Array.isArray(value) && looksLikeEntry(value))
-      normalized = cloneOwn(value);
+    else if (isObjectRecord(value) && looksLikeEntry(value)) normalized = cloneOwn(value);
     if (!normalized) {
       unrecognized++;
       return;
@@ -2877,81 +2839,75 @@ function characterBookBaseName(c, book) {
   var candidate = String(book.localizedName || book.localized_name || book.name || '').trim();
   return !candidate || isGenericExportWorldBookName(candidate) ? canonicalCharacterName(c) + ' 世界书' : candidate;
 }
+// Called by importCharacterBookForCharacter only, once the card has its importMeta.
 function importCharacterBookCategoryForCharacter(c, book, sourceLabel, targetWorldBook) {
   if (!c || !book || typeof book !== 'object') return 0;
   var analysis = analyzeCharacterBookEntries(book),
-    sourceEntries = analysis.records;
-  if (!sourceEntries.length) {
-    var emptyReport = characterBookImportReport(c);
-    emptyReport.unrecognized += analysis.unrecognized;
-    emptyReport.source += analysis.source;
-    c.importMeta = c.importMeta || {};
-    c.importMeta.worldBookImportReport = emptyReport;
-    return 0;
-  }
-  var worldBook = targetWorldBook || D.worldBook;
-  if (!worldBook.categories) worldBook.categories = [];
-  var baseName = characterBookBaseName(c, book),
-    name = baseName,
-    n = 2;
-  while (
-    worldBook.categories.some(function (x) {
-      return x.name === name;
-    })
-  )
-    name = baseName + ' #' + n++;
-  var cat = {
-    id: 'cat_' + uid(),
-    name: name,
-    localizedName: String(book.localizedName || book.localized_name || ''),
-    color: '#6366f1',
-    entries: [],
-    settings: normalizeWBSettings(
-      Object.assign({}, book, book.settings && typeof book.settings === 'object' ? book.settings : {})
-    ),
-    description: String(book.description || ''),
-    extensions: book.extensions && typeof book.extensions === 'object' ? book.extensions : {},
-    sourceMeta: {
-      source: 'character_book',
-      rawPath: sourceLabel || 'character.importMeta.rawCard',
-      rawFormat: (c.importMeta && c.importMeta.format) || '',
-      rawName: String(book.name || ''),
-      importReport: { source: analysis.source, blank: 0, unrecognized: analysis.unrecognized, imported: 0 },
-    },
-    boundCharIds: [c.id],
-    ownerCharId: c.id,
-    sourceType: 'character_card',
-  };
-  sourceEntries.forEach(function (record) {
-    try {
-      var raw = Object.assign({}, record.value || {});
-      raw._fromChar = canonicalCharacterName(c);
-      if (!hasSemanticWorldBookValue(raw)) {
-        cat.sourceMeta.importReport.blank++;
-        return;
+    records = analysis.records,
+    counts = { source: analysis.source, blank: 0, unrecognized: analysis.unrecognized, imported: 0 };
+  if (records.length) {
+    var worldBook = targetWorldBook || D.worldBook;
+    if (!worldBook.categories) worldBook.categories = [];
+    var baseName = characterBookBaseName(c, book),
+      name = baseName,
+      n = 2;
+    while (
+      worldBook.categories.some(function (x) {
+        return x.name === name;
+      })
+    )
+      name = baseName + ' #' + n++;
+    var cat = {
+      id: 'cat_' + uid(),
+      name: name,
+      localizedName: String(book.localizedName || book.localized_name || ''),
+      color: '#6366f1',
+      entries: [],
+      settings: normalizeWBSettings(
+        Object.assign({}, book, book.settings && typeof book.settings === 'object' ? book.settings : {})
+      ),
+      description: String(book.description || ''),
+      extensions: book.extensions && typeof book.extensions === 'object' ? book.extensions : {},
+      sourceMeta: {
+        source: 'character_book',
+        rawPath: sourceLabel || 'character.importMeta.rawCard',
+        rawFormat: c.importMeta.format || '',
+        rawName: String(book.name || ''),
+        importReport: counts,
+      },
+      boundCharIds: [c.id],
+      ownerCharId: c.id,
+      sourceType: 'character_card',
+    };
+    records.forEach(function (record) {
+      try {
+        var raw = Object.assign({}, record.value || {});
+        raw._fromChar = canonicalCharacterName(c);
+        if (!hasSemanticWorldBookValue(raw)) {
+          counts.blank++;
+          return;
+        }
+        var normalized = normalizeWBEntry(raw);
+        normalized._rawIndex = record.index;
+        normalized._rawSource = 'character_card';
+        cat.entries.push(normalized);
+      } catch {
+        counts.unrecognized++;
       }
-      var normalized = normalizeWBEntry(raw);
-      normalized._rawIndex = record.index;
-      normalized._rawSource = 'character_card';
-      cat.entries.push(normalized);
-    } catch (_) {
-      cat.sourceMeta.importReport.unrecognized++;
+    });
+    normalizeWorldBookCategoryEntryIds(cat);
+    counts.imported = cat.entries.length;
+    if (cat.entries.length) {
+      worldBook.categories.push(cat);
+      worldBook.activeCategoryId = cat.id;
     }
-  });
-  normalizeWorldBookCategoryEntryIds(cat);
-  cat.sourceMeta.importReport.imported = cat.entries.length;
-  if (cat.entries.length) {
-    worldBook.categories.push(cat);
-    worldBook.activeCategoryId = cat.id;
   }
   var report = characterBookImportReport(c);
-  report.imported += cat.entries.length;
-  report.blank += cat.sourceMeta.importReport.blank;
-  report.unrecognized += cat.sourceMeta.importReport.unrecognized;
-  report.source += analysis.source;
-  c.importMeta = c.importMeta || {};
+  ['imported', 'blank', 'unrecognized', 'source'].forEach(function (key) {
+    report[key] += counts[key];
+  });
   c.importMeta.worldBookImportReport = report;
-  return cat.entries.length;
+  return counts.imported;
 }
 function importCharacterBookForCharacter(c, targetWorldBook) {
   if (!c) return 0;
@@ -2977,8 +2933,7 @@ function importCharacterBookForCharacter(c, targetWorldBook) {
 function pendingImportSnapshot(item) {
   return JSON.stringify(item, function (key, value) {
     if (value instanceof Uint8Array) return { binary: 'Uint8Array', length: value.byteLength };
-    if (typeof Blob !== 'undefined' && value instanceof Blob)
-      return { binary: 'Blob', size: value.size, type: value.type };
+    if (value instanceof Blob) return { binary: 'Blob', size: value.size, type: value.type };
     return value;
   });
 }
@@ -2986,14 +2941,8 @@ function pendingImportSnapshots(items) {
   return (items || []).map(pendingImportSnapshot);
 }
 function setPreparedComponentMode(card, mode) {
-  var extensions =
-      card.extensions && typeof card.extensions === 'object' && !Array.isArray(card.extensions)
-        ? Object.assign({}, card.extensions)
-        : {},
-    yeyu =
-      extensions.yeyu && typeof extensions.yeyu === 'object' && !Array.isArray(extensions.yeyu)
-        ? Object.assign({}, extensions.yeyu)
-        : {};
+  var extensions = Object.assign({}, objectRecord(card.extensions)),
+    yeyu = Object.assign({}, objectRecord(extensions.yeyu));
   yeyu.componentImportMode = mode === 'basic' ? 'basic' : 'full';
   extensions.yeyu = yeyu;
   card.extensions = extensions;
@@ -3055,10 +3004,7 @@ async function preparePendingCharacterCards(originals, modes, componentModes) {
   var parallel = await Promise.all([
     mapWithConcurrency(prepared, 3, async function (card) {
       await prepareCardMediaForImport(card, mediaBatch);
-      if (_importLocalizationCancelled) {
-        var cancelled = cardImageCancelError();
-        throw cancelled;
-      }
+      if (_importLocalizationCancelled) throw cardImageCancelError();
       updateImportProgress('正在处理角色头像和媒体', canonicalCharacterName(card));
       return card;
     }),
@@ -3167,9 +3113,12 @@ function planCharacterBookReplacement(card, previous, importedBooks, previousBoo
 }
 async function commitPreparedCharacterCards(prepared, options) {
   if (options && options.replaceId && prepared.length !== 1) throw new Error('替换角色时只能导入一张角色卡');
-  var before = { characters: D.characters, chats: D.chats, worldBook: D.worldBook },
+  // Conversations read from storage while the save is pending land in D.chats, so it is changed in
+  // place (only new characters' empty boxes) rather than swapped for a copy a rollback would restore.
+  var before = { characters: D.characters, worldBook: D.worldBook },
     nextCharacters = (D.characters || []).slice(),
-    nextChats = Object.assign({}, D.chats || {}),
+    addedChats = {},
+    replacedChats = {},
     nextWorldBook = copyJsonData(D.worldBook || { categories: [], globalCategoryIds: [] });
   try {
     prepared.forEach(function (card) {
@@ -3229,16 +3178,23 @@ async function commitPreparedCharacterCards(prepared, options) {
       if (previous) nextCharacters[nextCharacters.indexOf(previous)] = card;
       else {
         nextCharacters.push(card);
-        nextChats[card.id] = { sessions: [], activeSid: null };
+        addedChats[card.id] = { sessions: [], activeSid: null };
       }
     });
+    Object.keys(addedChats).forEach(function (id) {
+      if (Object.prototype.hasOwnProperty.call(D.chats, id)) replacedChats[id] = D.chats[id];
+    });
     D.characters = nextCharacters;
-    D.chats = nextChats;
+    Object.assign(D.chats, addedChats);
     D.worldBook = nextWorldBook;
     await saveData(['characters', 'sessions', 'worldbook']);
   } catch (error) {
     D.characters = before.characters;
-    D.chats = before.chats;
+    Object.keys(addedChats).forEach(function (id) {
+      if (D.chats[id] !== addedChats[id]) return;
+      if (Object.prototype.hasOwnProperty.call(replacedChats, id)) D.chats[id] = replacedChats[id];
+      else delete D.chats[id];
+    });
     D.worldBook = before.worldBook;
     throw new Error('保存失败，未写入任何角色或随卡世界书：' + String(error.message || error));
   }
@@ -3256,17 +3212,12 @@ async function confirmImport() {
     toast('没有待导入的角色', 'info');
     return;
   }
-  var accepted = pending.map(function (source) {
-    return { card: source, mode: pendingImportMode(source), componentMode: pendingComponentMode(source) };
-  });
-  var originals = accepted.map(function (row) {
-      return row.card;
+  var originals = pending.slice(),
+    modes = originals.map(function (card) {
+      return pendingImportMode(card);
     }),
-    modes = accepted.map(function (row) {
-      return row.mode;
-    }),
-    componentModes = accepted.map(function (row) {
-      return row.componentMode;
+    componentModes = originals.map(function (card) {
+      return pendingComponentMode(card);
     }),
     snapshots = pendingImportSnapshots(originals),
     prepared = [],
@@ -3369,32 +3320,16 @@ function imageBlobToDataUrl(blob) {
 }
 function cardImageContentType(bytes) {
   if (!bytes || bytes.length < 4) return '';
-  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
-    return 'image/png';
+  if (bytes.length >= 8 && bytes[0] === 0x89 && cardBytesHaveText(bytes, 1, 'PNG')) return 'image/png';
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38)
-    return 'image/gif';
-  if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  )
+  if (bytes.length >= 6 && cardBytesHaveText(bytes, 0, 'GIF8')) return 'image/gif';
+  if (bytes.length >= 12 && cardBytesHaveText(bytes, 0, 'RIFF') && cardBytesHaveText(bytes, 8, 'WEBP'))
     return 'image/webp';
-  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
-  if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+  if (cardBytesHaveText(bytes, 0, 'BM')) return 'image/bmp';
+  if (bytes.length >= 12 && cardBytesHaveText(bytes, 4, 'ftyp')) {
     var boxLength = Math.min(bytes.length, ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0);
-    if (boxLength >= 12) {
-      for (var offset = 8; offset + 3 < boxLength; offset += 4) {
-        var brand = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
-        if (brand === 'avif' || brand === 'avis') return 'image/avif';
-      }
-    }
+    for (var offset = 8; offset + 3 < boxLength; offset += 4)
+      if (cardBytesHaveText(bytes, offset, 'avif') || cardBytesHaveText(bytes, offset, 'avis')) return 'image/avif';
   }
   return '';
 }
@@ -3408,7 +3343,7 @@ async function validateCardImageBlob(blob) {
     try {
       bitmap = await createImageBitmap(imageBlob, { resizeWidth: 1, resizeHeight: 1 });
       if (!bitmap || !bitmap.width || !bitmap.height) throw new Error('图片内容损坏，无法读取');
-    } catch (error) {
+    } catch {
       throw new Error('图片内容损坏，无法读取');
     } finally {
       if (bitmap && typeof bitmap.close === 'function') bitmap.close();
@@ -3442,24 +3377,16 @@ function cardImageCancelError() {
   error.cancelled = true;
   return error;
 }
+function cardImageQueueRelease() {
+  _cardImageQueue.active--;
+  cardImageQueuePump();
+}
 function cardImageQueuePump() {
   while (_cardImageQueue.active < CARD_IMAGE_DOWNLOAD_CONCURRENCY && _cardImageQueue.pending.length) {
     var job = _cardImageQueue.pending.shift();
     if (job.detach) job.detach();
     _cardImageQueue.active++;
-    Promise.resolve()
-      .then(job.task)
-      .then(job.resolve, job.reject)
-      .then(
-        function () {
-          _cardImageQueue.active--;
-          cardImageQueuePump();
-        },
-        function () {
-          _cardImageQueue.active--;
-          cardImageQueuePump();
-        }
-      );
+    Promise.resolve().then(job.task).then(job.resolve, job.reject).then(cardImageQueueRelease, cardImageQueueRelease);
   }
 }
 function queueCardImageDownload(task, signal) {
@@ -3540,12 +3467,12 @@ function fetchCardImageNative(url, batch) {
   });
 }
 async function downloadCardImageNow(source, batch) {
-  var controller = typeof AbortController !== 'undefined' ? new AbortController() : null,
+  var controller = new AbortController(),
     parentSignal = batch && batch.signal,
     onParentAbort = function () {
       controller.abort();
     };
-  if (controller && parentSignal) {
+  if (parentSignal) {
     if (parentSignal.aborted) controller.abort();
     else parentSignal.addEventListener('abort', onParentAbort, { once: true });
   }
@@ -3554,7 +3481,7 @@ async function downloadCardImageNow(source, batch) {
     var resp = await fetch(source, {
       method: 'GET',
       cache: 'no-store',
-      signal: controller ? controller.signal : undefined,
+      signal: controller.signal,
     });
     if (cardImageCancelled(batch)) throw cardImageCancelError();
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -3599,6 +3526,13 @@ function downloadCardImage(url, batch) {
 var _cardMediaDownloads = new Map(),
   _openingMediaHydration = new Map();
 
+function cardImageDownloadFailureReason(error) {
+  var message = String((error && error.message) || error || ''),
+    http = message.match(/HTTP\s+(\d+)/i);
+  if (/超时|timeout|timed out|abort/i.test(message) || (error && error.name === 'AbortError')) return '下载超时';
+  if (http) return '图片服务器返回 HTTP ' + http[1];
+  return /图片(?:格式|内容)|PNG|JPEG|WebP|GIF/i.test(message) ? message : '网络连接失败';
+}
 async function resolveCardImageValue(card, field, sourceField, batch) {
   var meta = ensureImportMeta(card),
     raw = String(card[field] || '').trim() || String(meta[sourceField] || '').trim(),
@@ -3626,23 +3560,13 @@ async function resolveCardImageValue(card, field, sourceField, batch) {
     card[field] = '';
     meta[sourceField + 'Status'] = 'failed';
     meta[sourceField + 'Error'] = String(error.message || error);
-    var message = String((error && error.message) || error || ''),
-      http = message.match(/HTTP\s+(\d+)/i),
-      reason =
-        /超时|timeout|timed out|abort/i.test(message) || (error && error.name === 'AbortError')
-          ? '下载超时'
-          : http
-            ? '图片服务器返回 HTTP ' + http[1]
-            : /图片(?:格式|内容)|PNG|JPEG|WebP|GIF/i.test(message)
-              ? message
-              : '网络连接失败';
     throw new Error(
       '“' +
         canonicalCharacterName(card) +
         '”的' +
         (field === 'avatar_image' ? '头像' : '背景图') +
         '下载失败：' +
-        reason +
+        cardImageDownloadFailureReason(error) +
         '。请检查网络后重新导入，届时会重新下载。'
     );
   }
@@ -3653,14 +3577,11 @@ function initializeCardForImport(source) {
   card.importMeta = Object.assign({}, source.importMeta || {});
   card.importMeta.rawCard = (source.importMeta && source.importMeta.rawCard) || null;
   card.character_book = source.character_book || null;
-  card.regexScripts =
-    typeof normalizeRegexScriptList === 'function'
-      ? normalizeRegexScriptList(source.regexScripts)
-      : copyJsonData(source.regexScripts || []);
+  card.regexScripts = normalizeRegexScriptList(source.regexScripts);
   card.tags = Array.isArray(source.tags) ? source.tags.slice() : [];
   card.alternate_greetings = Array.isArray(source.alternate_greetings) ? source.alternate_greetings.slice() : [];
   card.source = Array.isArray(source.source) ? source.source.slice() : [];
-  card.assets = Array.isArray(source.assets) ? copyJsonData(source.assets || []) : [];
+  card.assets = Array.isArray(source.assets) ? copyJsonData(source.assets) : [];
   card.creator_notes_multilingual =
     source.creator_notes_multilingual && typeof source.creator_notes_multilingual === 'object'
       ? copyJsonData(source.creator_notes_multilingual)
@@ -3674,7 +3595,7 @@ function initializeCardForImport(source) {
         return Object.assign({}, asset);
       })
     : [];
-  var meta = ensureImportMeta(card);
+  ensureImportMeta(card);
   card.creator_notes = String(card.creator_notes || '');
   var note = window.YeyuPure.cleanCreatorNotes(card.creator_notes);
   card.creator_notes_clean = note.cleaned;
@@ -3689,14 +3610,15 @@ function initializeCardForImport(source) {
 async function prepareCardMediaForImport(card, batch) {
   var meta = ensureImportMeta(card),
     originalAvatar = String(card.avatar_image || meta.sourceAvatar || ''),
-    originalBackground = String(card.background_image || meta.sourceBackground || '');
-  if (originalBackground && originalBackground === originalAvatar && meta.backgroundExplicit !== false) {
+    originalBackground = String(card.background_image || meta.sourceBackground || ''),
+    sharedImage = !!originalBackground && originalBackground === originalAvatar;
+  if (sharedImage && meta.backgroundExplicit !== false) {
     await resolveCardImageValue(card, 'avatar_image', 'sourceAvatar', batch);
     if (card.avatar_image) {
       card.background_image = card.avatar_image;
       meta.sourceBackgroundStatus = 'shared-explicit';
     } else await resolveCardImageValue(card, 'background_image', 'sourceBackground', batch);
-  } else if (originalBackground && originalBackground === originalAvatar) {
+  } else if (sharedImage) {
     card.background_image = '';
     meta.sourceBackground = '';
     meta.sourceBackgroundStatus = 'auto-duplicate-omitted';
@@ -3729,21 +3651,27 @@ async function downloadCardAsset(card, asset, batch) {
   }
   return asset;
 }
+// The key an opening image is matched by: its normalized remote URL, else its trimmed source.
+function openingMediaSourceKey(url) {
+  return normalizeRemoteCardUrl(url) || String(url || '').trim();
+}
+// A stored greeting index, where anything that is not an integer stands for the first greeting.
+function openingMediaIndex(value) {
+  return Number.isInteger(Number(value)) ? Number(value) : 0;
+}
 function registerEditedOpeningMediaAssets(char, message) {
   if (!char || !message || message.opening !== true) return { assets: [], changed: false };
-  var openingIndex = Number.isInteger(Number(message.openingIndex)) ? Number(message.openingIndex) : 0,
+  var openingIndex = openingMediaIndex(message.openingIndex),
     all = Array.isArray(char.media_assets) ? char.media_assets : [],
     bySource = new Map(),
     assets = [],
     changed = false;
   all.forEach(function (asset) {
-    var source = normalizeRemoteCardUrl(asset && asset.sourceUrl) || String((asset && asset.sourceUrl) || '').trim();
+    var source = openingMediaSourceKey(asset && asset.sourceUrl);
     if (source && !bySource.has(source)) bySource.set(source, asset);
   });
   collectCardMediaAssets({ first_mes: String(message.content || '') }).forEach(function (candidate) {
-    var source =
-      normalizeRemoteCardUrl(candidate && candidate.sourceUrl) ||
-      String((candidate && candidate.sourceUrl) || '').trim();
+    var source = openingMediaSourceKey(candidate && candidate.sourceUrl);
     if (!source) return;
     var asset = bySource.get(source);
     if (!asset) {
@@ -3771,7 +3699,7 @@ function registerEditedOpeningMediaAssets(char, message) {
 }
 async function scheduleGreetingImageDownload(char, index) {
   if (!char || !Array.isArray(char.media_assets)) return;
-  var sess = typeof getActiveSession === 'function' ? getActiveSession(char.id) : null,
+  var sess = getActiveSession(char.id),
     sessId = sess && sess.id,
     assets = char.media_assets.filter(function (a) {
       return (
@@ -3805,32 +3733,21 @@ async function scheduleGreetingImageDownload(char, index) {
     })
   );
   if (downloaded) await saveData('characters');
-  var now = typeof getChar === 'function' ? getChar() : null,
-    nowSess = now && typeof getActiveSession === 'function' ? getActiveSession(now.id) : null;
-  if (now && now.id === char.id && (!sessId || (nowSess && nowSess.id === sessId)) && typeof renderChat === 'function')
-    renderChat();
-  var failed = assets.filter(function (a) {
+  var now = getChar(),
+    nowSess = now ? getActiveSession(now.id) : null;
+  if (now && now.id === char.id && (!sessId || (nowSess && nowSess.id === sessId))) renderChat();
+  var failed = assets.find(function (a) {
     return a.status === 'failed';
-  }).length;
-  if (failed)
-    toast(
-      '部分开场白图片加载失败：' +
-        String(
-          assets.find(function (a) {
-            return a.status === 'failed';
-          }).error || '已保留原文'
-        ),
-      'info'
-    );
+  });
+  if (failed) toast('部分开场白图片加载失败：' + String(failed.error || '已保留原文'), 'info');
 }
 function queueOpeningMediaHydration(char, index) {
   if (!char || !Array.isArray(char.media_assets)) return Promise.resolve();
-  var key = char.id + '|' + (Number.isInteger(Number(index)) ? Number(index) : 0),
+  var greeting = openingMediaIndex(index),
+    key = char.id + '|' + greeting,
     existing = _openingMediaHydration.get(key);
   if (existing) return existing;
-  var task = Promise.resolve(
-    scheduleGreetingImageDownload(char, Number.isInteger(Number(index)) ? Number(index) : 0)
-  ).finally(function () {
+  var task = Promise.resolve(scheduleGreetingImageDownload(char, greeting)).finally(function () {
     _openingMediaHydration.delete(key);
   });
   _openingMediaHydration.set(key, task);
@@ -3838,30 +3755,24 @@ function queueOpeningMediaHydration(char, index) {
 }
 function retryOpeningMediaAsset(source) {
   var char = getChar(),
-    wanted = normalizeRemoteCardUrl(source) || String(source || '').trim(),
+    wanted = openingMediaSourceKey(source),
     asset =
       char &&
       Array.isArray(char.media_assets) &&
       char.media_assets.find(function (item) {
-        return item && (normalizeRemoteCardUrl(item.sourceUrl) || String(item.sourceUrl || '').trim()) === wanted;
+        return item && openingMediaSourceKey(item.sourceUrl) === wanted;
       });
   if (!asset || !remoteImageUrl(asset.sourceUrl)) return Promise.resolve(false);
   asset.status = 'pending';
   asset.error = '';
   renderChat();
-  return queueOpeningMediaHydration(
-    char,
-    Number.isInteger(Number(asset.greetingIndex)) ? Number(asset.greetingIndex) : 0
-  ).then(function () {
+  return queueOpeningMediaHydration(char, openingMediaIndex(asset.greetingIndex)).then(function () {
     return asset.status === 'ready';
   });
 }
 
 function noteMissingStoredMedia(item, field, mediaKey) {
-  var meta =
-      item.importMeta && typeof item.importMeta === 'object' && !Array.isArray(item.importMeta)
-        ? item.importMeta
-        : (item.importMeta = {}),
+  var meta = objectRecord(item.importMeta) || (item.importMeta = {}),
     rows = Array.isArray(meta.mediaRecoveryDiagnostics) ? meta.mediaRecoveryDiagnostics : [],
     key = String(mediaKey || '');
   rows = rows.filter(function (row) {
@@ -3869,14 +3780,11 @@ function noteMissingStoredMedia(item, field, mediaKey) {
   });
   rows.push({ field: String(field || ''), mediaKey: key, reason: 'missing_blob', at: Date.now() });
   meta.mediaRecoveryDiagnostics = rows.slice(-8);
-  if (item._media && typeof item._media === 'object') {
-    delete item._media[field];
-    if (!Object.keys(item._media).length) delete item._media;
-  }
-  if (item._mediaHash && typeof item._mediaHash === 'object') {
-    delete item._mediaHash[field];
-    if (!Object.keys(item._mediaHash).length) delete item._mediaHash;
-  }
+  ['_media', '_mediaHash'].forEach(function (store) {
+    if (!item[store] || typeof item[store] !== 'object') return;
+    delete item[store][field];
+    if (!Object.keys(item[store]).length) delete item[store];
+  });
 }
 async function loadStoredMediaDataUrl(item, field) {
   if (!item) return '';
@@ -3900,7 +3808,7 @@ async function loadStoredMediaDataUrl(item, field) {
 }
 async function hydrateStoredMediaField(item, field) {
   if (!item) return '';
-  var existing = typeof displayImageSrc === 'function' ? displayImageSrc(item, field) : '';
+  var existing = displayImageSrc(item, field);
   if (existing) return existing;
   if (
     !item._media ||
@@ -3915,7 +3823,7 @@ async function hydrateStoredMediaField(item, field) {
     if (blob && typeof blob.arrayBuffer === 'function' && typeof blob.size === 'number') {
       item._mediaBlobs = item._mediaBlobs || {};
       item._mediaBlobs[field] = blob;
-      return typeof displayImageSrc === 'function' ? displayImageSrc(item, field) : '';
+      return displayImageSrc(item, field);
     }
     noteMissingStoredMedia(item, field, mediaKey);
     return '';

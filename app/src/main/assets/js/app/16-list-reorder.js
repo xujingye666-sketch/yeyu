@@ -12,7 +12,9 @@ function listReorderHapticTick() {
   if (!bridge || typeof bridge.hapticLongPress !== 'function') return;
   try {
     bridge.hapticLongPress();
-  } catch (_) {}
+  } catch {
+    // Native bridge missing on this build: the call is optional.
+  }
 }
 function listReorderScrollParent(node) {
   for (var current = node.parentElement; current; current = current.parentElement) {

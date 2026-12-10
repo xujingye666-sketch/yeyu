@@ -258,7 +258,7 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
   macroState.maxResponseTokens = generationSettings.maxTokens;
   try {
     macroState.model = (resolveApiRoute('chat', { settings: promptSettings }) || {}).model || '';
-  } catch (_) {
+  } catch {
     macroState.model = '';
   }
   const macroReplace =
@@ -563,7 +563,7 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
   }
   function requestTextForMessage(m) {
     if (conversationRequestText.has(m)) return conversationRequestText.get(m);
-    var source = regexScriptPromptSourceText(m, char);
+    var source = regexScriptPromptSourceText(m);
     if (
       typeof regexScriptMessageEligible === 'function' &&
       regexScriptMessageEligible(m) &&

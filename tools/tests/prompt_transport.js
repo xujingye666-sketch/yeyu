@@ -40,7 +40,7 @@ runStreamPage(async scenario => {
       assert.strictEqual(reply.seq, 4, '续写和重生成必须保持末尾回复身份');
       assert.strictEqual(reply.content, mode === 'continue' ? '已有回复生成结果' : '生成结果');
       await flushPendingSave();
-      const saved = (await YeyuRepository.load()).data.chats.c1.sessions[0];
+      const saved = (await YeyuRepository.readAll()).data.chats.c1.sessions[0];
       assert.strictEqual(saved.msgs[3].content, reply.content, '真实提交必须持久化生成结果');
     }
   `);

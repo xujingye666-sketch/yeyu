@@ -91,6 +91,8 @@ const {openStreamPage} = require('./helpers/stream-page');
               refreshSpeechUi();
             }, {i: index, active: speaking});
             const layout = await toolbar.evaluate(node => {
+              // Layout is judged at rest: a reveal still sliding in measures fractional boxes.
+              finishUiMotions();
               const bar = node.getBoundingClientRect();
               const controls = [...node.querySelectorAll(':scope > .btn, :scope > .opening-swipe-controls, :scope > .msg-more')]
                 .filter(el => getComputedStyle(el).display !== 'none').map(el => el.getBoundingClientRect());

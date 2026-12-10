@@ -1,8 +1,8 @@
 'use strict';
 // Real-provider evidence for the streaming display-transform backlog: one send against the configured
 // chat provider with reasoning on, reporting worker pressure, main-thread long tasks and the time from
-// the last fragment to idle. Credentials are read from the local file only and never printed; no reply
-// text, prompt content or card content leaves this probe.
+// the last fragment to idle. Credentials are read from the local file only and never printed; the page
+// holds only a placeholder key. No reply text, prompt content or card content leaves this probe.
 // node tools/probes/stream_display_backpressure_real_model.js --card <png> --credentials <file> [--cpu-throttle <rate>]
 //   [--prompt <text>] [--fake] [--preload <n>] [--preload-timeout <ms>]
 
@@ -10,6 +10,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('../tests/source');
+const {readTestCredentials, keepKeyOutOfPage, pageHoldsKey} = require('./helpers/test-credentials');
 
 const root = path.resolve(__dirname, '../..');
 const argument = (name, fallback) => {
@@ -28,23 +29,17 @@ const preloadTimeout = Number(argument('--preload-timeout', '180000')) || 180000
 assert(Number.isInteger(preload) && preload >= 0, '--preload 必须是非负整数');
 assert(cardPath && credentialFile, '用法：--card <角色卡.png> --credentials <测试 API 文件>');
 
-function credentials() {
-  const lines = fs.readFileSync(credentialFile, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/).map(value => value.trim()).filter(Boolean),
-    strip = value => String(value || '').replace(/^[^：:]+[：:]\s*/, '').trim(),
-    apiKey = (lines.join('\n').match(/sk-[A-Za-z0-9_-]{16,}/) || [])[0],
-    result = {apiUrl: strip(lines[0]), apiKey, model: strip(lines[2])};
-  assert(result.apiUrl.startsWith('http') && result.apiKey && result.model, '测试 API 文件格式不完整');
-  return result;
-}
-
 (async () => {
   assert(fs.existsSync(cardPath), `找不到角色卡：${cardPath}`);
+  const credentials = readTestCredentials(credentialFile);
   const server = createAssetServer(path.join(root, 'app/src/main/assets'));
   await listenOnBrowserSafePort(server);
   const browser = await loadPlaywright().chromium.launch({
     allowExternalNetwork: !fake,
   });
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
+  // --fake sends nothing to the network, so it leaves the page unrouted.
+  const pageProvider = await keepKeyOutOfPage(credentials, fake ? null : page);
   page.setDefaultTimeout(600000);
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(String((error && error.message) || error).slice(0, 160)));
@@ -177,7 +172,7 @@ function credentials() {
         cardIframesBeforeSend: document.querySelectorAll('.yeyu-card-frontend iframe').length,
         cardPlaceholdersBeforeSend: document.querySelectorAll('.yeyu-card-frontend[data-frontend-key]').length,
       };
-    }, {...credentials(), preload, preloadTimeout});
+    }, {...pageProvider, preload, preloadTimeout});
 
     // Debugging the probe itself must not spend real requests: --fake replays a deepseek-shaped local
     // SSE (1–11 events per read, ~13 ms apart, one or two characters per delta, reasoning first).
@@ -292,11 +287,13 @@ function credentials() {
         cardPlaceholdersAfterIdle: document.querySelectorAll('.yeyu-card-frontend[data-frontend-key]').length,
       };
     }, prompt);
+    const realKeyInPage = await pageHoldsKey(page, credentials);
+    assert(!realKeyInPage, 'the real API key reached the page');
 
     console.log(JSON.stringify({
       stage: 'stream-display-backpressure-real-model',
       privacy: 'counts-and-durations-only; no reply text, prompt text or credentials',
-      cpuThrottle, preload, preloadTimeout, fake, card: path.basename(cardPath), imported, measured, pageErrors,
+      cpuThrottle, preload, preloadTimeout, fake, card: path.basename(cardPath), realKeyInPage, imported, measured, pageErrors,
     }));
   } finally {
     await page.close();

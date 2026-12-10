@@ -18,7 +18,8 @@
   transition:
     background-color var(--motion-fast) var(--motion-ease),
     color var(--motion-fast) var(--motion-ease),
-    filter var(--motion-fast) var(--motion-ease);
+    filter var(--motion-fast) var(--motion-ease),
+    scale var(--press-transition);
 }
 .btn:hover {
   background: var(--bg-hover);
@@ -46,8 +47,13 @@
 .btn.text.danger {
   color: var(--danger);
 }
-.btn:active:not(:disabled) {
+.btn:active:not(:disabled, [aria-disabled='true']) {
   filter: brightness(0.88);
+}
+/* Standalone scale composes with controls' positioning transforms. */
+:is(.btn, .modal-close):active:not(:disabled, [aria-disabled='true']) {
+  scale: var(--press-scale);
+  transition-duration: var(--motion-fast);
 }
 .btn.sm {
   min-height: var(--button-small-h);
@@ -167,7 +173,8 @@ body.generation-active :is(.chat-popover, .modal) {
   cursor: pointer;
   transition:
     background-color var(--motion-fast) var(--motion-ease),
-    color var(--motion-fast) var(--motion-ease);
+    color var(--motion-fast) var(--motion-ease),
+    scale var(--press-transition);
 }
 .modal-close:hover {
   background: var(--bg-hover);
@@ -238,6 +245,7 @@ body.generation-active :is(.chat-popover, .modal) {
 .prompt-dialog > .modal-ft .btn {
   flex: 1 1 0;
   min-width: 0;
+  --press-scale: var(--press-scale-wide);
 }
 /* 三个选项放不下一行：竖排成整行按钮，完成操作在最上、取消在最下。 */
 .prompt-dialog > .modal-ft:has(> #app-prompt-alt:not([hidden])) {
@@ -293,9 +301,6 @@ body.generation-active :is(.chat-popover, .modal) {
   padding: var(--space-4) var(--space-6);
   background: var(--surface-shell);
 }
-body[data-page]:not([data-page='chat']) #app {
-  visibility: hidden;
-}
 
 /* ---------- Tabs ---------- */
 .tabs {
@@ -348,7 +353,8 @@ body[data-page]:not([data-page='chat']) #app {
   border-radius: 2px;
   background: linear-gradient(90deg, var(--accent-ink), var(--accent-ink-2));
   opacity: 0;
-  transition: opacity var(--motion-fast) var(--motion-ease);
+  /* revealUiTab glides the new tab's underline over from the previous one by scaling from its left edge. */
+  transform-origin: left center;
 }
 .tabs button.active::after {
   opacity: 1;
@@ -1207,13 +1213,17 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   body.keyboard-open .modal-overlay[data-panel]:not(.app-page) > .modal > .modal-body:last-child {
     padding-bottom: var(--space-4);
   }
-  body.keyboard-open .modal-overlay.app-page.open {
+  body.keyboard-open .modal-overlay.app-page:is(.open, .ui-leaving) {
     height: calc(var(--app-keyboard-viewport-height) - var(--mobile-bottom-nav-h));
   }
 }
 @media (min-width: 769px) {
   .app-page > .modal {
     padding-inline: max(0px, calc((100vw - 760px) / 2));
+  }
+  /* The chat has no navigation here; a page turning back to it carries the navigation's strip away. */
+  .modal-overlay.app-page.ui-leaving {
+    box-shadow: 0 calc(var(--mobile-bottom-nav-h) + var(--safe-bottom)) 0 var(--surface-shell);
   }
 }
 

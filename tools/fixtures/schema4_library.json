@@ -1,0 +1,893 @@
+{
+ "about": "Raw IndexedDB schema 4 stores written by v1.1.2 (8c765415 app code) over a synthetic mixed library; Blob/Uint8Array values are base64-encoded as {$blob,type}/{$bytes}.",
+ "version": 4,
+ "stores": {
+  "app_meta": [
+   [
+    "state",
+    {
+     "schemaVersion": 4,
+     "currentCharId": "schema4-st",
+     "activePersonaId": "schema4-persona",
+     "settings": {
+      "embeddingEnabled": false,
+      "vectorChatsEnabled": true,
+      "embeddingApiUrl": "",
+      "embeddingApiKey": "",
+      "embeddingModel": "embedding-3",
+      "embeddingDimensions": 0,
+      "providers": [
+       {
+        "id": "provider_default",
+        "name": "默认服务商",
+        "protocol": "openai",
+        "apiUrl": "https://api.deepseek.com/v1",
+        "apiKey": "",
+        "apiKeys": [],
+        "activeApiKeyId": "",
+        "model": "",
+        "models": [],
+        "promptPostProcessing": "none",
+        "enabled": true
+       }
+      ],
+      "activeProviderId": "provider_default",
+      "modelPresets": [
+       {
+        "id": "preset_default",
+        "name": "默认路由",
+        "routes": {}
+       }
+      ],
+      "activeModelPresetId": "preset_default",
+      "activeConnectionProfileId": "",
+      "imageSources": [],
+      "activeImageSourceId": "",
+      "assistantPromptOverrides": {},
+      "maxContextTokens": 0,
+      "authorsNote": "",
+      "anDepth": 2,
+      "anFreq": 2,
+      "chatCompletionPresets": [],
+      "activeChatCompletionPresetName": "",
+      "chatCompletionPresetInUse": null,
+      "presetEmbeddedTasksEnabled": false,
+      "regexScripts": [],
+      "regexPresets": [],
+      "activeRegexPresetId": "",
+      "useMemory": true,
+      "maxExampleTokens": 0,
+      "recentMsgLimit": 10,
+      "summaryTokenLimit": 0,
+      "autoSummaryEvery": 30,
+      "memoryQueryMessageLimit": 6,
+      "memoryRetrievalTokenBudget": 0,
+      "maxTokens": 0,
+      "styleAuditMaxTokens": 0,
+      "wheelSchemeMaxTokens": 0,
+      "temperature": null,
+      "top_p": null,
+      "frequency_penalty": null,
+      "presence_penalty": null,
+      "showThinking": true,
+      "streamOutput": true,
+      "reasoningEffort": "auto",
+      "innerOS": false,
+      "themeMode": "auto",
+      "messageStyle": "bubble",
+      "immersiveBackgroundBlur": 50,
+      "styleAuditEnabled": false,
+      "worldBookLocalizationBatchSize": 80,
+      "lastRequestUsage": null,
+      "schema4FutureSetting": {
+       "kept": [
+        1,
+        2
+       ]
+      },
+      "dataBankAttachments": [
+       {
+        "id": "global-file",
+        "url": "yeyu-attachment:global-file",
+        "name": "全局资料.txt",
+        "created": 1700000000000,
+        "mediaKey": "attachment:global:global-file",
+        "mediaHash": "1x1u8c6.kbdmao:8"
+       }
+      ]
+     },
+     "updatedAt": 1796707016981
+    }
+   ],
+   [
+    "stream_draft_v1:stream_v1_mxe8yuxh28yhi2",
+    {
+     "version": 1,
+     "draftId": "stream_v1_mxe8yuxh28yhi2",
+     "charId": "schema4-st",
+     "sessionId": "schema4-main",
+     "targetMode": "regenerate",
+     "targetMessageSeq": 5,
+     "committedBaseHash": "schema4-base",
+     "text": "草稿正文：阁楼的窗开着。",
+     "receivedChars": 12,
+     "state": "streaming",
+     "stopReason": "",
+     "updatedAt": 1796707016981,
+     "createdAt": 1796707016981,
+     "lastSavedChars": 12,
+     "lastSavedAt": 1796707016981,
+     "committedMessageHash": "",
+     "committedTargetSeq": 0,
+     "staleReason": ""
+    }
+   ]
+  ],
+  "characters": [
+   [
+    "all",
+    [
+     {
+      "name": "旧版守夜人",
+      "nickname": "",
+      "description": "{{char}}守着灯塔。",
+      "personality": "",
+      "scenario": "",
+      "first_mes": "灯塔的门开了。",
+      "mes_example": "",
+      "system_prompt": "",
+      "post_history_instructions": "",
+      "creator": "",
+      "creator_notes": "",
+      "creator_notes_clean": "",
+      "creator_notes_display": "",
+      "creator_notes_zh": "",
+      "creator_notes_multilingual": {},
+      "source": [],
+      "creation_date": null,
+      "modification_date": null,
+      "assets": [],
+      "character_version": "",
+      "alternate_greetings": [
+       "雨停了。"
+      ],
+      "extensions": {
+       "schema4Extension": {
+        "keep": true
+       },
+       "depth_prompt": {
+        "prompt": "深度",
+        "depth": 2
+       }
+      },
+      "avatar_emoji": "",
+      "avatar_image": "",
+      "background_image": "",
+      "tags": [],
+      "character_book": null,
+      "regexScripts": [],
+      "media_assets": [],
+      "importMeta": {
+       "format": "chara_card_v2",
+       "specVersion": "2.0",
+       "rawCard": {
+        "spec": "chara_card_v2",
+        "spec_version": "2.0",
+        "data": {
+         "name": "旧版守夜人",
+         "description": "{{char}}守着灯塔。",
+         "first_mes": "灯塔的门开了。",
+         "alternate_greetings": [
+          "雨停了。"
+         ],
+         "extensions": {
+          "schema4Extension": {
+           "keep": true
+          },
+          "depth_prompt": {
+           "prompt": "深度",
+           "depth": 2
+          }
+         }
+        }
+       },
+       "rawCharacterBook": null,
+       "rawCharacterBookPath": "",
+       "sourceAvatar": "",
+       "sourceBackground": "",
+       "backgroundExplicit": false,
+       "backgroundPresentation": "",
+       "backgroundPresentationVersion": 0,
+       "sourceBackgroundStatus": "not-provided",
+       "creatorNotesOriginal": "",
+       "creatorNotesClean": "",
+       "creatorNotesRemoved": [],
+       "creatorNotesLanguage": "zh",
+       "depthPrompt": {
+        "prompt": "深度",
+        "depth": 2
+       },
+       "chubExtensions": {}
+      },
+      "id": "schema4-st",
+      "schema4FutureField": {
+       "nested": [
+        "kept"
+       ]
+      },
+      "dataBankAttachments": [
+       {
+        "id": "char-file",
+        "url": "yeyu-attachment:char-file",
+        "name": "角色资料.txt",
+        "mediaKey": "attachment:schema4-st:char-file",
+        "mediaHash": "1isytmu.1f528tm:8"
+       }
+      ],
+      "_media": {
+       "avatar_image": "character:schema4-st:avatar_image"
+      },
+      "_mediaHash": {
+       "avatar_image": "racpj1.4ttrnz:120"
+      }
+     },
+     {
+      "name": "旧版 Risu",
+      "nickname": "",
+      "description": "Risu 角色",
+      "personality": "",
+      "scenario": "",
+      "first_mes": "你好",
+      "mes_example": "",
+      "system_prompt": "",
+      "post_history_instructions": "",
+      "creator": "",
+      "creator_notes": "",
+      "creator_notes_clean": "",
+      "creator_notes_display": "",
+      "creator_notes_zh": "",
+      "creator_notes_multilingual": {},
+      "source": [],
+      "creation_date": null,
+      "modification_date": null,
+      "assets": [],
+      "character_version": "",
+      "alternate_greetings": [],
+      "extensions": {
+       "risuai": {
+        "customScripts": [],
+        "schema4Unknown": "risu"
+       }
+      },
+      "avatar_emoji": "",
+      "avatar_image": "",
+      "background_image": "",
+      "tags": [],
+      "character_book": null,
+      "regexScripts": [],
+      "media_assets": [],
+      "importMeta": {
+       "format": "chara_card_v3",
+       "specVersion": "3.0",
+       "rawCard": {
+        "spec": "chara_card_v3",
+        "spec_version": "3.0",
+        "data": {
+         "name": "旧版 Risu",
+         "description": "Risu 角色",
+         "first_mes": "你好",
+         "extensions": {
+          "risuai": {
+           "customScripts": [],
+           "schema4Unknown": "risu"
+          }
+         }
+        }
+       },
+       "rawCharacterBook": null,
+       "rawCharacterBookPath": "",
+       "sourceAvatar": "",
+       "sourceBackground": "",
+       "backgroundExplicit": false,
+       "backgroundPresentation": "",
+       "backgroundPresentationVersion": 0,
+       "sourceBackgroundStatus": "not-provided",
+       "creatorNotesOriginal": "",
+       "creatorNotesClean": "",
+       "creatorNotesRemoved": [],
+       "creatorNotesLanguage": "zh",
+       "depthPrompt": null,
+       "chubExtensions": {}
+      },
+      "id": "schema4-risu"
+     },
+     {
+      "name": "旧版第三角色",
+      "nickname": "",
+      "description": "",
+      "personality": "",
+      "scenario": "",
+      "first_mes": "",
+      "mes_example": "",
+      "system_prompt": "",
+      "post_history_instructions": "",
+      "creator": "",
+      "creator_notes": "",
+      "creator_notes_clean": "",
+      "creator_notes_display": "",
+      "creator_notes_zh": "",
+      "creator_notes_multilingual": {},
+      "source": [],
+      "creation_date": null,
+      "modification_date": null,
+      "assets": [],
+      "character_version": "",
+      "alternate_greetings": [],
+      "extensions": {},
+      "avatar_emoji": "",
+      "avatar_image": "",
+      "background_image": "",
+      "tags": [],
+      "character_book": null,
+      "regexScripts": [],
+      "media_assets": [],
+      "importMeta": {
+       "format": "generic",
+       "specVersion": "",
+       "rawCard": {
+        "name": "旧版第三角色",
+        "first_mes": ""
+       },
+       "rawCharacterBook": null,
+       "rawCharacterBookPath": "",
+       "sourceAvatar": "",
+       "sourceBackground": "",
+       "backgroundExplicit": false,
+       "backgroundPresentation": "",
+       "backgroundPresentationVersion": 0,
+       "sourceBackgroundStatus": "not-provided",
+       "creatorNotesOriginal": "",
+       "creatorNotesClean": "",
+       "creatorNotesRemoved": [],
+       "creatorNotesLanguage": "zh",
+       "depthPrompt": null,
+       "chubExtensions": {}
+      },
+      "id": "schema4-plain"
+     }
+    ]
+   ]
+  ],
+  "media": [
+   [
+    "attachment:global:global-file",
+    {
+     "$blob": "5YWo5bGA6LWE5paZ5q2j5paH",
+     "type": "text/plain;charset=utf-8"
+    }
+   ],
+   [
+    "attachment:schema4-st:char-file",
+    {
+     "$blob": "6KeS6Imy6LWE5paZ5q2j5paH",
+     "type": "text/plain;charset=utf-8"
+    }
+   ],
+   [
+    "attachment:schema4-st~003aschema4-main:chat-file",
+    {
+     "$blob": "5Lya6K+d6LWE5paZ5q2j5paH",
+     "type": "text/plain;charset=utf-8"
+    }
+   ],
+   [
+    "character:schema4-st:avatar_image",
+    {
+     "$blob": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+     "type": "image/png"
+    }
+   ],
+   [
+    "inlay:risu-inlay:image",
+    {
+     "$blob": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAusB9Y9ZK1sAAAAASUVORK5CYII=",
+     "type": "image/png"
+    }
+   ],
+   [
+    "message-image:main-only-image:image",
+    {
+     "$blob": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAusB9Y9ZK1sAAAAASUVORK5CYII=",
+     "type": "image/png"
+    }
+   ],
+   [
+    "message-image:shared-image:image",
+    {
+     "$blob": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+     "type": "image/png"
+    }
+   ],
+   [
+    "persona:schema4-persona:avatar_image",
+    {
+     "$blob": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAusB9Y9ZK1sAAAAASUVORK5CYII=",
+     "type": "image/png"
+    }
+   ]
+  ],
+  "personas": [
+   [
+    "all",
+    [
+     {
+      "id": "schema4-persona",
+      "name": "旅人",
+      "desc": "浑身湿透。",
+      "avatar_image": "",
+      "schema4PersonaField": true,
+      "_media": {
+       "avatar_image": "persona:schema4-persona:avatar_image"
+      },
+      "_mediaHash": {
+       "avatar_image": "10vc4j0.tkjz0q:116"
+      }
+     }
+    ]
+   ]
+  ],
+  "sessions": [
+   [
+    "all",
+    {
+     "schema4-st": {
+      "activeSid": "schema4-main",
+      "schema4BoxField": "box",
+      "sessions": [
+       {
+        "id": "schema4-main",
+        "name": "主线",
+        "msgs": [
+         {
+          "seq": 1,
+          "role": "assistant",
+          "content": "灯塔的门开了。",
+          "time": 1700000001000,
+          "swipes": [
+           "灯塔的门开了。",
+           "雨停了。"
+          ],
+          "swipeId": 0,
+          "openingIndex": 0
+         },
+         {
+          "seq": 2,
+          "role": "user",
+          "content": "还有船吗？",
+          "time": 1700000002000
+         },
+         {
+          "seq": 3,
+          "role": "assistant",
+          "content": "等雨停。",
+          "time": 1700000003000,
+          "reasoning": "他在估算潮汐。",
+          "schema4MessageField": "kept",
+          "images": [
+           {
+            "id": "shared-image",
+            "mime": "image/png",
+            "prompt": "灯塔",
+            "createdAt": 1700000003000,
+            "mediaKey": "message-image:shared-image:image",
+            "mediaHash": "1ftm0w1.jb7t08:47"
+           }
+          ]
+         },
+         {
+          "seq": 4,
+          "role": "user",
+          "content": "我能留下吗？",
+          "time": 1700000004000
+         },
+         {
+          "seq": 5,
+          "role": "assistant",
+          "content": "阁楼还空着。",
+          "time": 1700000005000,
+          "images": [
+           {
+            "id": "main-only-image",
+            "mime": "image/png",
+            "prompt": "阁楼",
+            "createdAt": 1700000005000,
+            "mediaKey": "message-image:main-only-image:image",
+            "mediaHash": "1mg9o49.q8p1rv:50"
+           }
+          ]
+         }
+        ],
+        "created": 1796707016976,
+        "nextMessageSeq": 6,
+        "_messageSeqVersion": 1,
+        "_directiveParseVersion": 1,
+        "memoryStore": {
+         "version": 5,
+         "summaryModel": "rolling-history-v1",
+         "historySummary": null,
+         "longTermEntries": [],
+         "processedThroughSeq": 0,
+         "lastSuccess": null,
+         "_replayVersion": 5
+        },
+        "greetingChosen": true,
+        "schema4SessionField": {
+         "kept": 1
+        },
+        "dataBankAttachments": [
+         {
+          "id": "chat-file",
+          "url": "yeyu-attachment:chat-file",
+          "name": "会话资料.txt",
+          "mediaKey": "attachment:schema4-st~003aschema4-main:chat-file",
+          "mediaHash": "113igb5.1jojgi4:8"
+         }
+        ],
+        "stscriptVars": {
+         "mood": "calm"
+        },
+        "worldBookRuntime": {
+         "sticky": {
+          "lamp": 2
+         }
+        }
+       },
+       {
+        "id": "schema4-branch",
+        "name": "主线 · 支线 1",
+        "msgs": [
+         {
+          "seq": 1,
+          "role": "assistant",
+          "content": "灯塔的门开了。",
+          "time": 1700000001000,
+          "swipes": [
+           "灯塔的门开了。",
+           "雨停了。"
+          ],
+          "swipeId": 0,
+          "openingIndex": 0
+         },
+         {
+          "seq": 2,
+          "role": "user",
+          "content": "还有船吗？",
+          "time": 1700000002000
+         },
+         {
+          "seq": 3,
+          "role": "assistant",
+          "content": "等雨停。",
+          "time": 1700000003000,
+          "reasoning": "他在估算潮汐。",
+          "schema4MessageField": "kept",
+          "images": [
+           {
+            "id": "shared-image",
+            "mime": "image/png",
+            "prompt": "灯塔",
+            "createdAt": 1700000003000,
+            "mediaKey": "message-image:shared-image:image",
+            "mediaHash": "1ftm0w1.jb7t08:47"
+           }
+          ]
+         },
+         {
+          "seq": 6,
+          "role": "user",
+          "content": "支线里的一句。",
+          "time": 1700000006000
+         }
+        ],
+        "created": 1796707016976,
+        "nextMessageSeq": 7,
+        "_messageSeqVersion": 1,
+        "_directiveParseVersion": 1,
+        "memoryStore": {
+         "version": 5,
+         "summaryModel": "rolling-history-v1",
+         "historySummary": null,
+         "longTermEntries": [],
+         "processedThroughSeq": 0,
+         "lastSuccess": null,
+         "_replayVersion": 5
+        },
+        "greetingChosen": true,
+        "schema4SessionField": {
+         "kept": 1
+        },
+        "dataBankAttachments": [
+         {
+          "id": "chat-file",
+          "url": "yeyu-attachment:chat-file",
+          "name": "会话资料.txt",
+          "mediaKey": "attachment:schema4-st~003aschema4-main:chat-file",
+          "mediaHash": "113igb5.1jojgi4:8"
+         }
+        ],
+        "stscriptVars": {
+         "mood": "calm"
+        },
+        "parentSessionId": "schema4-main",
+        "branchFromSeq": 3
+       },
+       {
+        "id": "schema4-second",
+        "name": "第二个对话",
+        "msgs": [
+         {
+          "seq": 1,
+          "role": "assistant",
+          "content": "第二个对话开场。",
+          "time": 1700000001000
+         },
+         {
+          "seq": 2,
+          "role": "user",
+          "content": "你好。",
+          "time": 1700000002000
+         }
+        ],
+        "created": 1796707016980,
+        "nextMessageSeq": 3,
+        "_messageSeqVersion": 1,
+        "_directiveParseVersion": 1,
+        "memoryStore": {
+         "version": 5,
+         "summaryModel": "rolling-history-v1",
+         "historySummary": null,
+         "longTermEntries": [],
+         "processedThroughSeq": 0,
+         "lastSuccess": null,
+         "_replayVersion": 5
+        },
+        "greetingChosen": true
+       }
+      ]
+     },
+     "schema4-risu": {
+      "activeSid": "schema4-risu-session",
+      "sessions": [
+       {
+        "id": "schema4-risu-session",
+        "name": "Risu 对话",
+        "msgs": [
+         {
+          "seq": 1,
+          "role": "assistant",
+          "content": "你好 {{inlay::risu-inlay}}",
+          "time": 1700000001000
+         }
+        ],
+        "created": 1796707016980,
+        "nextMessageSeq": 2,
+        "_messageSeqVersion": 1,
+        "_directiveParseVersion": 1,
+        "memoryStore": {
+         "version": 5,
+         "summaryModel": "rolling-history-v1",
+         "historySummary": null,
+         "longTermEntries": [],
+         "processedThroughSeq": 0,
+         "lastSuccess": null,
+         "_replayVersion": 5
+        },
+        "greetingChosen": true,
+        "risu": {
+         "chatVars": {
+          "flag": "1"
+         },
+         "inlays": {
+          "risu-inlay": {
+           "id": "risu-inlay",
+           "mime": "image/png",
+           "mediaKey": "inlay:risu-inlay:image",
+           "mediaHash": "1s24dbc.ezc24w:37"
+          }
+         }
+        }
+       }
+      ]
+     },
+     "schema4-deleted-character": {
+      "activeSid": "orphan-session",
+      "sessions": [
+       {
+        "id": "orphan-session",
+        "name": "孤儿对话",
+        "msgs": [
+         {
+          "seq": 1,
+          "role": "user",
+          "content": "孤儿消息",
+          "time": 1700000001000
+         }
+        ],
+        "created": 1796707016980,
+        "nextMessageSeq": 2,
+        "_messageSeqVersion": 1,
+        "_directiveParseVersion": 1,
+        "memoryStore": {
+         "version": 5,
+         "summaryModel": "rolling-history-v1",
+         "historySummary": null,
+         "longTermEntries": [],
+         "processedThroughSeq": 0,
+         "lastSuccess": null,
+         "_replayVersion": 5
+        }
+       }
+      ]
+     },
+     "schema4-plain": {
+      "activeSid": null,
+      "sessions": [
+       {
+        "name": "无编号的对话",
+        "msgs": [
+         {
+          "seq": 1,
+          "role": "user",
+          "content": "没有 id",
+          "time": 1700000001000
+         }
+        ],
+        "schema4Odd": true
+       }
+      ]
+     }
+    }
+   ]
+  ],
+  "vector_cache": [],
+  "wheel_schemes": [
+   [
+    "all",
+    [
+     {
+      "id": "schema4-wheel",
+      "document": {
+       "title": "旧版转盘",
+       "schema4WheelField": 1
+      },
+      "progress": {
+       "round": 2
+      }
+     }
+    ]
+   ]
+  ],
+  "worldbook": [
+   [
+    "state",
+    {
+     "categories": [
+      {
+       "id": "schema4-book",
+       "name": "灯塔志",
+       "boundCharIds": [
+        "schema4-st"
+       ],
+       "schema4BookField": "kept",
+       "entries": [
+        {
+         "id": "lamp",
+         "name": "灯",
+         "localizedName": "",
+         "keys": [
+          "灯"
+         ],
+         "keyAliases": [],
+         "keyAliasMap": {},
+         "content": "灯油只够一夜。",
+         "comment": "",
+         "enabled": true,
+         "constant": false,
+         "selective": false,
+         "secondary_keys": [],
+         "secondaryKeyAliases": [],
+         "secondaryKeyAliasMap": {},
+         "position": "after_char",
+         "order": 100,
+         "depth": 4,
+         "decoratorDepth": null,
+         "instructDepth": null,
+         "reverseDepth": null,
+         "reverseInstructDepth": null,
+         "characterPosition": "",
+         "characterPositionFallbacks": [],
+         "scanDepth": null,
+         "instructScanDepth": null,
+         "activateOnlyAfter": null,
+         "activateOnlyEvery": null,
+         "keepActivateAfterMatch": false,
+         "dontActivateAfterMatch": false,
+         "additionalKeyGroups": [],
+         "excludeKeys": [],
+         "ignoreOnMaxContext": false,
+         "greetingIndex": null,
+         "greetingFallbacks": [],
+         "userIconDecorator": "",
+         "disableUiPrompt": "",
+         "probability": 100,
+         "useProbability": true,
+         "excludeRecursion": false,
+         "caseSensitive": null,
+         "characterFilter": null,
+         "triggers": [],
+         "ignoreBudget": false,
+         "matchPersonaDescription": false,
+         "matchCharacterDescription": false,
+         "matchCharacterPersonality": false,
+         "matchCharacterDepthPrompt": false,
+         "matchScenario": false,
+         "matchCreatorNotes": false,
+         "useGroupScoring": null,
+         "outletName": "",
+         "automationId": "",
+         "addMemo": false,
+         "insertionOrder": 100,
+         "sticky": 0,
+         "cooldown": 0,
+         "delay": 0,
+         "preventRecursion": false,
+         "matchWholeWords": null,
+         "group": "",
+         "groupOverride": false,
+         "groupWeight": 100,
+         "role": "system",
+         "useRegex": false,
+         "vectorized": false,
+         "forceActivate": false,
+         "dontActivate": false,
+         "decoratorLines": [],
+         "extensions": {
+          "_raw": {
+           "uid": 7,
+           "comment": "灯",
+           "schema4EntryField": "kept"
+          }
+         },
+         "_fromChar": "",
+         "_raw": {
+          "id": "lamp",
+          "name": "灯",
+          "keys": [
+           "灯"
+          ],
+          "content": "灯油只够一夜。",
+          "enabled": true,
+          "extensions": {
+           "_raw": {
+            "uid": 7,
+            "comment": "灯",
+            "schema4EntryField": "kept"
+           }
+          }
+         },
+         "localizationStatus": ""
+        }
+       ]
+      }
+     ],
+     "scan_depth": 20,
+     "token_budget": 0,
+     "recursive": false,
+     "case_sensitive": false,
+     "activeCategoryId": "",
+     "globalCategoryIds": []
+    }
+   ]
+  ]
+ }
+}

@@ -200,7 +200,9 @@ function stscriptGetStore(store, name, args) {
       var num = Number(args.index);
       value = Number.isNaN(num) ? value[args.index] : value[num];
       if (typeof value === 'object' && value != null) value = JSON.stringify(value);
-    } catch (_) {}
+    } catch {
+      // Not indexable JSON: return the raw value.
+    }
   }
   return stscriptNumericVar(value);
 }
@@ -218,7 +220,9 @@ function stscriptSetStore(store, name, value, args, kind) {
         parsed[num] = stscriptConvertType(value, args.as);
       }
       stscriptWriteProperty(store, name, JSON.stringify(parsed), kind);
-    } catch (_) {}
+    } catch {
+      // Not indexable JSON: leave the variable unchanged.
+    }
   } else stscriptWriteProperty(store, name, value, kind);
   if (kind && !_stscriptDryRunStores.has(store)) stscriptMarkVars(kind);
   return value;
@@ -1004,7 +1008,9 @@ stscriptAddCommand({
       var parsed = JSON.parse(text);
       if (Array.isArray(parsed)) return String(parsed.length);
       if (parsed && typeof parsed === 'object') return String(Object.keys(parsed).length);
-    } catch (_) {}
+    } catch {
+      // Not JSON: count it as text below.
+    }
     return String(text.length);
   },
 });
@@ -1075,7 +1081,7 @@ stscriptAddCommand({
       try {
         var list = JSON.parse(value);
         if (Array.isArray(list) && list.length) return String(list[Math.floor(Math.random() * list.length)]);
-      } catch (_) {
+      } catch {
         var parts = String(value).split(',');
         if (parts.length > 1) return parts[Math.floor(Math.random() * parts.length)].trim();
       }
@@ -1199,7 +1205,9 @@ stscriptAddCommand({
     var labels = args.labels;
     try {
       if (typeof labels === 'string') labels = JSON.parse(labels);
-    } catch (_) {}
+    } catch {
+      // Not JSON: keep the fallback value.
+    }
     if (!Array.isArray(labels) || !labels.length) throw new Error('/buttons 需要 labels 列表');
     var picked = await stscriptPromptButtons(
       labels.map(function (item) {
@@ -1411,7 +1419,7 @@ stscriptAddCommand({
     var parsed;
     try {
       parsed = typeof list === 'string' ? JSON.parse(list) : list;
-    } catch (_) {
+    } catch {
       throw new Error('/foreach 的列表不是有效 JSON');
     }
     var entries = Array.isArray(parsed)

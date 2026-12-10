@@ -36,7 +36,7 @@ async function renderPromptLayerList(built) {
         built = getBuiltMessages(char, getMsgs(char.id));
         if (built && typeof built.then === 'function') built = await built;
         if (getChar() !== char || getActiveSession(char.id) !== owner) return;
-      } catch (error) {
+      } catch {
         built = null;
       }
     }

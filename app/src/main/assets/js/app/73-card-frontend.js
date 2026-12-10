@@ -162,7 +162,7 @@ var CARD_FRONTEND_MARK_OPEN = 'FRONT',
   // Bumped whenever a remembered height actually changes, so a repaint can tell at a glance that a
   // placeholder already showing the current estimate needs no measuring and no writing at all.
   _cardFrontendHeightRevision = 0,
-  _cardFrontendPendingShown = typeof WeakMap === 'function' ? new WeakMap() : null,
+  _cardFrontendPendingShown = new WeakMap(),
   _cardFrontendUsed = new Map(),
   _cardFrontendUseSeq = 0,
   _cardFrontendScrolling = false,
@@ -262,7 +262,9 @@ function cardFrontendCopy(value) {
   if (value == null) return value;
   try {
     if (typeof structuredClone === 'function') return structuredClone(value);
-  } catch (_) {}
+  } catch {
+    // Not structured-cloneable: fall back to the JSON copy below.
+  }
   return JSON.parse(JSON.stringify(value));
 }
 function cardFrontendHash(value) {
@@ -281,21 +283,49 @@ function cardFrontendIgnoresRuntimeError(value) {
     message === 'ResizeObserver loop limit exceeded'
   );
 }
-function cardFrontendEnsureVendor() {
-  if (typeof self === 'undefined') return null;
-  var yamlSource = String(self.__yeyuMvuRuntimeVendorSource || ''),
-    workerSource = String(self.__yeyuMvuWorkerVendorSource || '');
-  if ((!self.YeyuMvuVendor || typeof self.YeyuMvuVendor.parseYaml !== 'function') && yamlSource) (0, eval)(yamlSource);
-  var yaml = self.YeyuMvuVendor || {};
-  if ((!self.YeyuMvuVendor || !self.YeyuMvuVendor.z || !self.YeyuMvuVendor._) && workerSource) {
-    (0, eval)(workerSource);
-    self.YeyuMvuVendor.parseYaml = yaml.parseYaml;
-    self.YeyuMvuVendor.stringifyYaml = yaml.stringifyYaml;
+// The MVU vendor (YAML, Zod, Lodash) is evaluated from its bundled sources on first read of
+// self.YeyuMvuVendor rather than at startup: every consumer reads that global synchronously, so a
+// self-replacing accessor keeps them unchanged while sparing cards that never use MVU the cost.
+function cardFrontendInstallLazyVendor() {
+  var initial = self.YeyuMvuVendor;
+  if (initial && initial.z && initial._ && typeof initial.parseYaml === 'function') return;
+  function settle(value) {
+    Object.defineProperty(self, 'YeyuMvuVendor', {
+      value: value,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
   }
-  return self.YeyuMvuVendor || null;
+  Object.defineProperty(self, 'YeyuMvuVendor', {
+    configurable: true,
+    enumerable: true,
+    get: function () {
+      settle(initial);
+      var yamlSource = String(self.__yeyuMvuRuntimeVendorSource || ''),
+        workerSource = String(self.__yeyuMvuWorkerVendorSource || '');
+      if ((!self.YeyuMvuVendor || typeof self.YeyuMvuVendor.parseYaml !== 'function') && yamlSource)
+        (0, eval)(yamlSource);
+      var yaml = self.YeyuMvuVendor || {};
+      if ((!self.YeyuMvuVendor || !self.YeyuMvuVendor.z || !self.YeyuMvuVendor._) && workerSource) {
+        (0, eval)(workerSource);
+        self.YeyuMvuVendor.parseYaml = yaml.parseYaml;
+        self.YeyuMvuVendor.stringifyYaml = yaml.stringifyYaml;
+      }
+      return self.YeyuMvuVendor;
+    },
+    set: function (value) {
+      initial = value;
+    },
+  });
 }
-cardFrontendEnsureVendor();
+cardFrontendInstallLazyVendor();
 
+// Markdown fence rules: both delimiters start a line, and the closing run repeats the opening character at
+// least as many times. A card frontend template regularly contains ``` inside its own JavaScript, so a
+// mid-line run must not be read as the end of the block. Global: callers copy it with new RegExp().
+var CARD_FRONTEND_FENCE =
+  /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n(?:([\s\S]*?)\r?\n)?[ \t]{0,3}\1[`~]*[ \t]*(?=\r?\n|$)/gm;
 function cardFrontendTagEnd(source, from) {
   var quote = '';
   for (var i = from; i < source.length; i++) {
@@ -333,14 +363,21 @@ function cardFrontendNextTag(source, from) {
   }
   return null;
 }
+// Void elements and self-closed tags have no content to skip.
+function cardFrontendSelfClosed(source, tag) {
+  return !!CARD_FRONTEND_VOID[tag.name] || source.charAt(tag.end - 2) === '/';
+}
+// Where a raw text element (script, style, ...) ends, or -1 while its closing tag has not arrived.
+function cardFrontendRawTextEnd(source, tag) {
+  var hit = new RegExp('</' + tag.name + '\\s*>', 'i').exec(source.slice(tag.end));
+  return hit ? tag.end + hit.index + hit[0].length : -1;
+}
 function cardFrontendElementEnd(source, tag) {
   var name = tag.name;
-  if (CARD_FRONTEND_VOID[name] || source.charAt(tag.end - 2) === '/') return tag.end;
+  if (cardFrontendSelfClosed(source, tag)) return tag.end;
   if (CARD_FRONTEND_RAW_TEXT[name]) {
-    var close = new RegExp('</' + name + '\\s*>', 'i'),
-      rest = source.slice(tag.end),
-      hit = close.exec(rest);
-    return hit ? tag.end + hit.index + hit[0].length : source.length;
+    var end = cardFrontendRawTextEnd(source, tag);
+    return end < 0 ? source.length : end;
   }
   var depth = 1,
     cursor = tag.end,
@@ -350,13 +387,7 @@ function cardFrontendElementEnd(source, tag) {
       cursor = cardFrontendElementEnd(source, token);
       continue;
     }
-    if (
-      token.kind === 'open' &&
-      token.name === name &&
-      !CARD_FRONTEND_VOID[name] &&
-      source.charAt(token.end - 2) !== '/'
-    )
-      depth++;
+    if (token.kind === 'open' && token.name === name && !cardFrontendSelfClosed(source, token)) depth++;
     else if (token.kind === 'close' && token.name === name) {
       depth--;
       if (!depth) return token.end;
@@ -388,28 +419,34 @@ function cardFrontendFence(value) {
     return String(value || '').indexOf(tag) >= 0;
   });
 }
+// A count, index or pixel size read from anything: non-numbers and negatives become 0, fractions round down.
+function cardFrontendWholeNumber(value) {
+  return Math.max(0, Math.floor(Number(value) || 0));
+}
 function cardFrontendClamp(value, min, max) {
   return Math.min(Math.max(Number(value) || 0, min), Math.max(min, max));
 }
 function cardFrontendMenuViewportOffset(rect, viewport) {
   var gap = 8,
-    left = Number(viewport && viewport.left) || 0,
-    top = Number(viewport && viewport.top) || 0,
-    right = left + Math.max(1, Number(viewport && viewport.width) || 1),
-    bottom = top + Math.max(1, Number(viewport && viewport.height) || 1);
+    box = rect || {},
+    view = viewport || {},
+    left = Number(view.left) || 0,
+    top = Number(view.top) || 0,
+    x = Number(box.left) || 0,
+    y = Number(box.top) || 0;
   return {
     x:
       cardFrontendClamp(
-        Number(rect && rect.left) || 0,
+        x,
         left + gap,
-        right - gap - Math.max(0, Number(rect && rect.width) || 0)
-      ) - (Number(rect && rect.left) || 0),
+        left + Math.max(1, Number(view.width) || 1) - gap - Math.max(0, Number(box.width) || 0)
+      ) - x,
     y:
       cardFrontendClamp(
-        Number(rect && rect.top) || 0,
+        y,
         top + gap,
-        bottom - gap - Math.max(0, Number(rect && rect.height) || 0)
-      ) - (Number(rect && rect.top) || 0),
+        top + Math.max(1, Number(view.height) || 1) - gap - Math.max(0, Number(box.height) || 0)
+      ) - y,
   };
 }
 function cardFrontendViewerZoom(startZoom, startDistance, distance) {
@@ -433,20 +470,20 @@ function cardFrontendGestureGeometry(payload, metrics, slot) {
 }
 function cardFrontendFullscreenActionsHtml(key) {
   if (!key) return '';
-  var safe = typeof escAttr === 'function' ? escAttr(key) : String(key).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  var safe = escAttr(key);
   return (
     '<div class="msg-more yeyu-card-frontend-fullscreen-menu"><button type="button" class="btn sm msg-more-toggle yeyu-card-frontend-fullscreen-toggle" aria-expanded="false" title="选择卡片全屏方式">' +
-    (typeof uiIcon === 'function' ? uiIcon('expand') : '') +
+    uiIcon('expand') +
     '全屏</button><div class="msg-more-menu">' +
     '<button type="button" class="btn sm yeyu-card-frontend-fullscreen-action" data-frontend-key="' +
     safe +
     '" data-frontend-mode="phone" title="按当前卡片的手机布局全屏打开">' +
-    (typeof uiIcon === 'function' ? uiIcon('expand') : '') +
+    uiIcon('expand') +
     '手机版全屏</button>' +
     '<button type="button" class="btn sm yeyu-card-frontend-fullscreen-action" data-frontend-key="' +
     safe +
     '" data-frontend-mode="desktop" title="只把当前卡片按电脑版排版全屏打开">' +
-    (typeof uiIcon === 'function' ? uiIcon('monitor') : '') +
+    uiIcon('monitor') +
     '电脑版全屏</button></div></div>'
   );
 }
@@ -507,10 +544,7 @@ function cardFrontendSegments(source) {
     segments = [],
     plain = [],
     cursor = 0,
-    // Markdown fence rules: both delimiters start a line, and the closing run repeats the opening
-    // character at least as many times. A card frontend template regularly contains ``` inside its
-    // own JavaScript, so a mid-line run must not be read as the end of the block.
-    fence = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n(?:([\s\S]*?)\r?\n)?[ \t]{0,3}\1[`~]*[ \t]*(?=\r?\n|$)/gm,
+    fence = new RegExp(CARD_FRONTEND_FENCE),
     match;
   while ((match = fence.exec(text))) {
     if (match.index > cursor) plain.push({ start: cursor, end: match.index });
@@ -542,7 +576,7 @@ function cardFrontendSegments(source) {
 // when the text ends on finished content.
 function cardFrontendOpenTailStart(source) {
   var text = String(source || ''),
-    fence = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n(?:([\s\S]*?)\r?\n)?[ \t]{0,3}\1[`~]*[ \t]*(?=\r?\n|$)/gm,
+    fence = new RegExp(CARD_FRONTEND_FENCE),
     tailOffset = 0,
     closed;
   while ((closed = fence.exec(text))) tailOffset = closed.index + closed[0].length;
@@ -563,21 +597,17 @@ function cardFrontendOpenTailStart(source) {
     token;
   while ((token = cardFrontendNextTag(tail, cursor))) {
     if (token.kind === 'open') {
-      if (CARD_FRONTEND_VOID[token.name] || tail.charAt(token.end - 2) === '/') {
-        cursor = token.end;
-        continue;
+      var end = token.end;
+      if (!cardFrontendSelfClosed(tail, token)) {
+        if (CARD_FRONTEND_RAW_TEXT[token.name]) end = cardFrontendRawTextEnd(tail, token);
+        else open.push(token);
       }
-      if (CARD_FRONTEND_RAW_TEXT[token.name]) {
-        var closing = new RegExp('</' + token.name + '\\s*>', 'i').exec(tail.slice(token.end));
-        if (!closing) {
-          open.push(token);
-          break;
-        }
-        cursor = token.end + closing.index + closing[0].length;
-        continue;
+      // A raw text element still waiting for its closing tag is the unfinished block itself.
+      if (end < 0) {
+        open.push(token);
+        break;
       }
-      open.push(token);
-      cursor = token.end;
+      cursor = end;
       continue;
     }
     if (token.kind === 'close')
@@ -618,14 +648,7 @@ function cardFrontendExtract(text, options) {
   // second node with the same key, so any pre-existing marker is removed before new ones are made.
   var source = cardFrontendStripMarkers(text),
     owner = objectRecord(options && options.frontendOwner);
-  if (!owner || !source) return { text: source, frames: [] };
-  var ownerChar =
-    typeof D !== 'undefined' && D && Array.isArray(D.characters)
-      ? D.characters.find(function (char) {
-          return String((char && char.id) || '') === String(owner.charId || '');
-        })
-      : null;
-  if (isRisuCharacter(ownerChar)) return { text: source, frames: [] };
+  if (!owner || !source || isRisuCharacter(cardFrontendCharacter(owner))) return { text: source, frames: [] };
   // Only the two callers that know the text may break off mid frontend ask for the unfinished tail to
   // be held back: the live stream, and a message an interruption left incomplete.
   var pending =
@@ -696,7 +719,7 @@ function cardFrontendStreamOwner(char) {
   if (!char || !cardFrontendReady(char)) return null;
   var session = cardFrontendSession(char);
   if (!session || !Array.isArray(session.msgs)) return null;
-  if (typeof ensureMessageSequences === 'function') ensureMessageSequences(session);
+  ensureMessageSequences(session);
   return {
     charId: String(char.id || ''),
     sessionId: String(session.id || ''),
@@ -711,17 +734,16 @@ function cardFrontendPendingHtml(frame) {
   if (frame.pending === 'streaming') return '<div class="yeyu-card-frontend-streaming" role="status">界面生成中…</div>';
   return (
     '<details class="yeyu-card-frontend-truncated"><summary>未完成的界面代码</summary><pre><code>' +
-    (typeof esc === 'function' ? esc(source) : source) +
+    esc(source) +
     '</code></pre></details>'
   );
 }
 function cardFrontendPlaceholderHtml(frame) {
   if (!frame) return '';
   if (frame.pending) return cardFrontendPendingHtml(frame);
-  var key = typeof escAttr === 'function' ? escAttr(frame.key) : String(frame.key);
   return (
     '<div class="yeyu-card-frontend" data-frontend-key="' +
-    key +
+    escAttr(frame.key) +
     '">' +
     '<div class="yeyu-card-frontend-bar"><span class="yeyu-card-frontend-label">卡片前端</span>' +
     cardFrontendFullscreenActionsHtml(frame.key) +
@@ -740,7 +762,7 @@ function cardFrontendPlaceholderHtml(frame) {
 // win and the extension block only answers for a card whose import left regexScripts empty.
 function cardFrontendRegexRows(char) {
   var live = Array.isArray(char && char.regexScripts) ? char.regexScripts : [],
-    standard = typeof cardScriptStandardExtensions === 'function' ? cardScriptStandardExtensions(char) : null,
+    standard = cardScriptStandardExtensions(char),
     raw = Array.isArray(standard && standard.regex_scripts) ? standard.regex_scripts : [];
   return live.length ? live : raw;
 }
@@ -765,11 +787,23 @@ var CARD_FRONTEND_UNBRIDGED = ['registerMvuSchema'];
 function cardFrontendMissingApis(source) {
   var text = String(source || '');
   return CARD_FRONTEND_UNBRIDGED.filter(function (name) {
-    if (!new RegExp('\\b' + name + '\\s*\\(').test(text)) return false;
-    return !(
-      name === 'registerMvuSchema' && new RegExp('\\bimport\\s*\\{[^}]*\\b' + name + '\\b[^}]*\\}\\s*from').test(text)
+    // A name the card imports from its own module is the module's, not a host call.
+    return (
+      new RegExp('\\b' + name + '\\s*\\(').test(text) &&
+      !new RegExp('\\bimport\\s*\\{[^}]*\\b' + name + '\\b[^}]*\\}\\s*from').test(text)
     );
   });
+}
+// The remote addresses a runtime's own resources load from; every bundled resource is local today.
+function cardFrontendRuntimeRemotes(resources) {
+  return resources
+    .concat(CARD_FRONTEND_PREDEFINE_RESOURCES)
+    .map(function (resource) {
+      return resource.url;
+    })
+    .filter(function (url) {
+      return /^https?:\/\//i.test(url);
+    });
 }
 function cardFrontendScan(char) {
   if (isRisuCharacter(char)) return cardFrontendEmptyScan();
@@ -808,15 +842,7 @@ function cardFrontendScan(char) {
   return {
     count: count,
     remotes: remotes,
-    runtimeRemotes: count
-      ? CARD_FRONTEND_MESSAGE_RESOURCES.concat(CARD_FRONTEND_PREDEFINE_RESOURCES)
-          .map(function (resource) {
-            return resource.url;
-          })
-          .filter(function (url) {
-            return /^https?:\/\//i.test(url);
-          })
-      : [],
+    runtimeRemotes: count ? cardFrontendRuntimeRemotes(CARD_FRONTEND_MESSAGE_RESOURCES) : [],
     missing: missing,
     usesParent: usesParent,
     usesHostInput: usesHostInput,
@@ -843,12 +869,7 @@ function cardScriptLibraryModuleAddresses(content) {
 }
 function cardScriptLibraryScan(char) {
   if (isRisuCharacter(char)) return cardFrontendEmptyScan();
-  var rows =
-      typeof cardFrontendAllScriptRows === 'function'
-        ? cardFrontendAllScriptRows(char)
-        : typeof cardScriptTavernHelperRows === 'function'
-          ? cardScriptTavernHelperRows(char)
-          : [],
+  var rows = cardFrontendAllScriptRows(char),
     scripts = [],
     unsupported = [];
   rows.forEach(function (row) {
@@ -877,15 +898,7 @@ function cardScriptLibraryScan(char) {
       return !row.enabled;
     }),
     remotes = [],
-    runtimeRemotes = active.length
-      ? CARD_SCRIPT_LIBRARY_RESOURCES.concat(CARD_FRONTEND_PREDEFINE_RESOURCES)
-          .map(function (resource) {
-            return resource.url;
-          })
-          .filter(function (url) {
-            return /^https?:\/\//i.test(url);
-          })
-      : [];
+    runtimeRemotes = active.length ? cardFrontendRuntimeRemotes(CARD_SCRIPT_LIBRARY_RESOURCES) : [];
   scripts.forEach(function (row) {
     row.remotes.forEach(function (address) {
       remotes.push({ name: row.name, address: address, source: row.source });
@@ -918,18 +931,14 @@ function cardFrontendSignature(char) {
   return cardFrontendHash(String((char && char.first_mes) || '') + '\u0000' + greetings);
 }
 function cardFrontendReady(char) {
-  if (!char) return false;
-  if (isRisuCharacter(char)) return false;
-  if (char.scriptsEnabled === false) return false;
-  if (typeof cardScriptsEnabled === 'function' && !cardScriptsEnabled(char)) return false;
-  return true;
+  return !!char && !isRisuCharacter(char) && char.scriptsEnabled !== false && !!cardScriptsEnabled(char);
 }
 
 // TavernHelper's extension_settings is application-global. Keep its established app settings branch;
 // saveData owns the app-wide debounce/coalescing queue, so no iframe-owned dirty timer can disappear
 // on a card/session switch.
 function cardFrontendExtensionSettingsSnapshot() {
-  var settings = typeof D !== 'undefined' && D && objectRecord(D.settings),
+  var settings = D && objectRecord(D.settings),
     tree = settings && objectRecord(settings.tavernHelperExtensionSettings);
   return tree ? cardFrontendCopy(tree) : {};
 }
@@ -977,7 +986,7 @@ function cardFrontendMergeExtensionSettings(base, next, current) {
 }
 function cardFrontendSyncAudioSettings() {
   var live = _cardScriptLibraryLive,
-    settings = typeof D !== 'undefined' && D && D.settings,
+    settings = D && D.settings,
     root = settings && objectRecord(settings.tavernHelperExtensionSettings),
     helper = root && objectRecord(root.tavern_helper),
     canonical = helper && objectRecord(helper.audio);
@@ -1004,11 +1013,13 @@ function cardFrontendSyncAudioSettings() {
   var frame = live.frame && live.frame.contentWindow;
   try {
     if (frame) syncTree(frame.extension_settings);
-  } catch (_) {}
+  } catch {
+    // The frame may already be torn down.
+  }
 }
 function cardFrontendPersistExtensionSettings(live, value, urgent) {
   if (!live || live.kind !== 'library') throw new Error('酒馆助手设置只提供给常驻脚本库');
-  if (typeof D === 'undefined' || !D || !objectRecord(D.settings)) throw new Error('设置尚未加载');
+  if (!D || !objectRecord(D.settings)) throw new Error('设置尚未加载');
   var tree = objectRecord(value);
   if (!tree) throw new Error('酒馆助手设置必须是对象');
   var current = objectRecord(D.settings.tavernHelperExtensionSettings) || {};
@@ -1018,36 +1029,43 @@ function cardFrontendPersistExtensionSettings(live, value, urgent) {
     current
   );
   live.extensionSettingsBase = cardFrontendCopy(tree);
-  if (typeof tavernAudioApplySettings === 'function') {
-    tavernAudioApplySettings('bgm');
-    tavernAudioApplySettings('ambient');
-  }
+  tavernAudioApplySettings('bgm');
+  tavernAudioApplySettings('ambient');
   cardFrontendSyncAudioSettings();
-  var revision = (Number(live.extensionSettingsRevision) || 0) + 1;
-  live.extensionSettingsRevision = revision;
+  live.extensionSettingsRevision = (Number(live.extensionSettingsRevision) || 0) + 1;
   live.extensionSettingsDirty = true;
-  if (typeof saveData !== 'function') throw new Error('设置保存入口不可用');
-  return Promise.resolve(saveData('meta', urgent ? { urgent: true } : undefined)).then(function () {
+  return cardFrontendSaveExtensionSettings(live, urgent ? { urgent: true } : undefined);
+}
+// Saves the app settings and clears the dirty mark unless a newer edit arrived meanwhile.
+function cardFrontendSaveExtensionSettings(live, options) {
+  var revision = live.extensionSettingsRevision;
+  return Promise.resolve(saveData('meta', options)).then(function () {
     if (live.extensionSettingsRevision === revision) live.extensionSettingsDirty = false;
     return true;
   });
 }
 function cardFrontendFlushExtensionSettings(live) {
   if (!live || !live.extensionSettingsDirty) return Promise.resolve(true);
-  if (typeof saveData !== 'function') return Promise.reject(new Error('设置保存入口不可用'));
-  var revision = live.extensionSettingsRevision;
-  return Promise.resolve(saveData('meta', { urgent: true })).then(function () {
-    if (live.extensionSettingsRevision === revision) live.extensionSettingsDirty = false;
-    return true;
-  });
+  return cardFrontendSaveExtensionSettings(live, { urgent: true });
 }
-function cardFrontendSettingsSaveFailed(error, live) {
-  if (typeof toast === 'function') toast('脚本设置保存失败：' + String((error && error.message) || error), 'err');
+function cardFrontendSettingsSaveFailed(error) {
+  toast('脚本设置保存失败：' + String((error && error.message) || error), 'err');
 }
 
 // ---- the data the frame is seeded with ----
 function cardFrontendSession(char) {
-  return char && typeof getActiveSession === 'function' ? getActiveSession(char.id) : null;
+  return char ? getActiveSession(char.id) : null;
+}
+function cardFrontendFindSession(char, sessionId) {
+  var box = char && D && D.chats && D.chats[char.id];
+  return (
+    (box &&
+      Array.isArray(box.sessions) &&
+      box.sessions.find(function (row) {
+        return row && String(row.id || '') === sessionId;
+      })) ||
+    null
+  );
 }
 var CARD_FRONTEND_ST_MESSAGE_KEYS = {
   role: 1,
@@ -1123,28 +1141,27 @@ var CARD_FRONTEND_ST_MESSAGE_KEYS = {
 function cardFrontendSafeOwnKey(key) {
   return key !== '__proto__' && key !== 'prototype' && key !== 'constructor';
 }
+// A message field a script owns: one the SillyTavern message view neither derives nor maps from Yeyu's own.
+function cardFrontendScriptOwnedKey(key) {
+  return cardFrontendSafeOwnKey(key) && !CARD_FRONTEND_ST_MESSAGE_KEYS[key];
+}
 function cardFrontendSillyTavernMessage(char, message) {
   var role = String((message && message.role) || 'assistant'),
     row = {};
-  Object.keys(message || {}).forEach(function (key) {
-    if (cardFrontendSafeOwnKey(key) && !CARD_FRONTEND_ST_MESSAGE_KEYS[key]) row[key] = cardFrontendCopy(message[key]);
-  });
-  row.name =
-    role === 'user'
-      ? typeof displayName === 'function'
-        ? displayName('user')
-        : 'User'
-      : typeof canonicalCharacterName === 'function'
-        ? canonicalCharacterName(char)
-        : String((char && char.name) || '');
+  Object.keys(message || {})
+    .filter(cardFrontendScriptOwnedKey)
+    .forEach(function (key) {
+      row[key] = cardFrontendCopy(message[key]);
+    });
+  row.name = role === 'user' ? displayName('user') : canonicalCharacterName(char);
   row.is_user = role === 'user';
   row.is_system = role === 'system';
   row.mes = String((message && message.content) || '');
   row.send_date = Number(message && message.time) || 0;
   row.swipe_id = messageActiveSwipeIndex(message || {});
   row.swipes = Array.isArray(message && message.swipes) ? message.swipes.map(String) : [row.mes];
-  row.__yeyu_seq = Math.max(0, Math.floor(Number(message && message.seq) || 0));
-  if (typeof hostWriteImageExtraView === 'function' && message) {
+  row.__yeyu_seq = cardFrontendWholeNumber(message && message.seq);
+  if (message) {
     var extra = hostWriteImageExtraView(message, row.swipe_id, objectRecord(row.extra) || {});
     if (Object.keys(extra).length) row.extra = extra;
   }
@@ -1154,7 +1171,7 @@ function cardFrontendSillyTavernMessage(char, message) {
   return row;
 }
 function cardFrontendSillyTavernContext(char, session) {
-  if (typeof hostVariableSchemaSync === 'function') hostVariableSchemaSync();
+  hostVariableSchemaSync();
   return {
     sillyTavernChat: (session && Array.isArray(session.msgs) ? session.msgs : []).map(function (message) {
       return cardFrontendSillyTavernMessage(char, message);
@@ -1175,27 +1192,27 @@ function cardFrontendTavernRegexes(char) {
   return rows;
 }
 function cardFrontendOwnedSession(live) {
-  var char = cardFrontendCharacter(live),
-    box = char && typeof D !== 'undefined' && D && D.chats && D.chats[char.id],
-    sessions = box && Array.isArray(box.sessions) ? box.sessions : [],
-    sessionId = String((live && live.owner && live.owner.sessionId) || '');
+  return cardFrontendFindSession(
+    cardFrontendCharacter(live),
+    String((live && live.owner && live.owner.sessionId) || '')
+  );
+}
+// Whether a running instance belongs to this character's chat.
+function cardFrontendLiveOwns(live, charId, sessionId) {
   return (
-    sessions.find(function (row) {
-      return row && String(row.id || '') === sessionId;
-    }) || null
+    !!live &&
+    String(live.charId || '') === String(charId || '') &&
+    String((live.owner && live.owner.sessionId) || '') === String(sessionId || '')
   );
 }
 function cardFrontendLiveIsCurrent(live) {
   var char = cardFrontendCharacter(live),
-    session = char && cardFrontendSession(char),
-    currentId = typeof D !== 'undefined' && D ? String(D.currentCharId || '') : '';
+    session = char && cardFrontendSession(char);
   return !!(
     live &&
     live.state !== 'disposed' &&
-    char &&
     session &&
-    currentId === String(char.id || '') &&
-    String(session.id || '') === String((live.owner && live.owner.sessionId) || '')
+    cardFrontendLiveOwns(live, D && D.currentCharId, session.id)
   );
 }
 // Losing ownership is a refusal, not a failure: the instance simply no longer speaks for what is on
@@ -1229,12 +1246,13 @@ function cardFrontendRequireCurrent(live) {
   }
   return { char: char, session: session };
 }
-function cardFrontendConfig(char, session, owner, token, liveContext, sillyTavern) {
-  var index = Math.max(0, Math.floor(Number(owner && owner.messageIndex) || 0)),
+// The script library reads the live chat and the SillyTavern globals; a message frame reads its own slot.
+function cardFrontendConfig(char, session, owner, token, library) {
+  var index = cardFrontendWholeNumber(owner && owner.messageIndex),
     rows = session && Array.isArray(session.msgs) ? session.msgs : [],
     result = {
       token: token,
-      liveContext: liveContext === true,
+      liveContext: library === true,
       messageId: index,
       lastMessageId: Math.max(0, rows.length - 1),
       events: CARD_FRONTEND_EVENTS.slice(),
@@ -1243,7 +1261,7 @@ function cardFrontendConfig(char, session, owner, token, liveContext, sillyTaver
       tavernRegexes: cardFrontendTavernRegexes(char),
       viewportHeight: cardFrontendViewportHeight(),
     };
-  if (sillyTavern === true)
+  if (library === true)
     Object.assign(
       result,
       { sillyTavern: true, extensionSettings: cardFrontendExtensionSettingsSnapshot() },
@@ -1252,41 +1270,37 @@ function cardFrontendConfig(char, session, owner, token, liveContext, sillyTaver
   return result;
 }
 function cardFrontendViewportHeight() {
-  var host = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null,
+  var host = cardFrontendChatHost(),
     available = Math.floor(Number(host && host.clientHeight) || 0),
     fallback = Math.floor(
-      Number(
-        typeof window !== 'undefined' &&
-          (window.innerHeight || (document.documentElement && document.documentElement.clientHeight))
-      ) || 1
+      Number(window.innerHeight || (document.documentElement && document.documentElement.clientHeight)) || 1
     );
   return Math.max(1, available || fallback);
 }
+// The instance a frame speaks for, found by its token and its own window; retiring frames included.
 function cardFrontendLiveForToken(token, source) {
   token = String(token || '');
-  var live = null;
-  _cardFrontendLive.forEach(function (row) {
-    if (!live && row.token === token && row.frame && row.frame.contentWindow === source) live = row;
-  });
-  if (
-    !live &&
-    _cardScriptLibraryLive &&
-    _cardScriptLibraryLive.token === token &&
-    _cardScriptLibraryLive.frame &&
-    _cardScriptLibraryLive.frame.contentWindow === source
-  )
-    live = _cardScriptLibraryLive;
-  var retiring = _cardFrontendRetiring.get(token);
-  if (!live && retiring && retiring.live && retiring.live.frame && retiring.live.frame.contentWindow === source)
-    live = retiring.live;
-  return live;
+  var owns = function (row) {
+      return !!row && row.token === token && !!row.frame && row.frame.contentWindow === source;
+    },
+    retiring = _cardFrontendRetiring.get(token);
+  return (
+    Array.from(_cardFrontendLive.values()).find(owns) ||
+    (owns(_cardScriptLibraryLive) ? _cardScriptLibraryLive : null) ||
+    (retiring && owns(retiring.live) ? retiring.live : null)
+  );
+}
+// The same, but only while the instance is not being torn down.
+function cardFrontendActiveLive(token, source) {
+  var live = cardFrontendLiveForToken(token, source);
+  return live && !_cardFrontendRetiring.has(live.token) ? live : null;
 }
 function cardFrontendDirectConfig(token, source) {
-  var live = cardFrontendLiveForToken(token, source);
-  if (!live || _cardFrontendRetiring.has(live.token)) throw new Error('卡片运行实例已经失效');
+  var live = cardFrontendActiveLive(token, source);
+  if (!live) throw new Error('卡片运行实例已经失效');
   var context = cardFrontendRequireCurrent(live),
     library = live.kind === 'library',
-    config = cardFrontendConfig(context.char, context.session, live.owner, live.token, library, library);
+    config = cardFrontendConfig(context.char, context.session, live.owner, live.token, library);
   if (!library && live.normalGeometry) config.viewportHeight = live.normalGeometry.viewportHeight;
   if (library) config.scripts = live.scripts || [];
   return config;
@@ -1294,12 +1308,12 @@ function cardFrontendDirectConfig(token, source) {
 // A frame asking whether it may still reach the host page needs the ownership verdict of a config
 // read, not the config: for the script library that config carries the whole chat.
 function cardFrontendDirectAlive(token, source) {
-  var live = cardFrontendLiveForToken(token, source);
-  if (!live || _cardFrontendRetiring.has(live.token)) return false;
+  var live = cardFrontendActiveLive(token, source);
+  if (!live) return false;
   try {
     cardFrontendRequireCurrent(live);
     return true;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -1309,8 +1323,8 @@ function cardFrontendDirectAlive(token, source) {
 // stands the instance down and starts nothing instead of reporting an error. Every other entry keeps
 // throwing, so a card script that is already running can never reach across a switch.
 function cardFrontendDirectStartup(token, source) {
-  var live = cardFrontendLiveForToken(token, source);
-  if (!live || _cardFrontendRetiring.has(live.token)) return null;
+  var live = cardFrontendActiveLive(token, source);
+  if (!live) return null;
   try {
     return cardFrontendDirectConfig(token, source);
   } catch (error) {
@@ -1333,7 +1347,7 @@ function cardFrontendCancelStartup(live) {
   return true;
 }
 function cardFrontendSurfaceHostApiError(live, name, error) {
-  if (!live || typeof toast !== 'function') return;
+  if (!live) return;
   var detail = String((error && error.message) || error || '未知错误'),
     key = String(name || '') + '\u0000' + detail;
   if (live.lastVisibleHostError === key) return;
@@ -1343,11 +1357,10 @@ function cardFrontendSurfaceHostApiError(live, name, error) {
   }, 100);
   toast('卡片操作失败：' + detail, 'err');
 }
+// A synchronous host call answers synchronously (the frame's requestSync relies on it); either way a
+// failure is shown to the reader as well as returned to the card.
 function cardFrontendDirectCall(token, source, name, args, eventSource) {
-  var live = cardFrontendLiveForToken(token, source);
-  if (!live || _cardFrontendRetiring.has(live.token)) throw new Error('卡片运行实例已经失效');
-  cardFrontendRequireCurrent(live);
-  cardFrontendEventSourceOptions(live, eventSource);
+  var live = cardFrontendDirectLive(token, source, eventSource);
   name = String(name || '');
   var called;
   try {
@@ -1356,22 +1369,23 @@ function cardFrontendDirectCall(token, source, name, args, eventSource) {
     cardFrontendSurfaceHostApiError(live, name, error);
     throw error;
   }
-  if (!called || typeof called.then !== 'function') {
-    return called;
-  }
-  return Promise.resolve(called).then(
-    function (value) {
-      return value;
-    },
-    function (error) {
-      cardFrontendSurfaceHostApiError(live, name, error);
-      throw error;
-    }
-  );
+  if (!called || typeof called.then !== 'function') return called;
+  return Promise.resolve(called).catch(function (error) {
+    cardFrontendSurfaceHostApiError(live, name, error);
+    throw error;
+  });
+}
+// The active, still current instance behind a frame's host call; throws for a stale or foreign caller.
+function cardFrontendDirectLive(token, source, eventSource) {
+  var live = cardFrontendActiveLive(token, source);
+  if (!live) throw new Error('卡片运行实例已经失效');
+  cardFrontendRequireCurrent(live);
+  cardFrontendEventSourceOptions(live, eventSource);
+  return live;
 }
 // ---- read-only worldbook bridge (Tavern Helper 4.11.3 shapes) ----
 function cardFrontendWorldbookCategories() {
-  return typeof D !== 'undefined' && D && D.worldBook && Array.isArray(D.worldBook.categories)
+  return D && D.worldBook && Array.isArray(D.worldBook.categories)
     ? D.worldBook.categories.filter(function (row) {
         return row && typeof row === 'object';
       })
@@ -1401,18 +1415,21 @@ function cardFrontendWorldbookPositive(value) {
   var number = Number(value);
   return Number.isFinite(number) && number > 0 ? number : null;
 }
+// The three-state switches: unset stays `unset`, anything else reads as a strict true.
+function cardFrontendWorldbookSwitch(value, unset) {
+  return value == null ? unset : value === true;
+}
+function cardFrontendWorldbookType(entry) {
+  return entry.constant === true ? 'constant' : entry.vectorized === true ? 'vectorized' : 'selective';
+}
+function cardFrontendWorldbookProbability(entry) {
+  return Math.max(0, Math.min(100, Number(entry.probability == null ? 100 : entry.probability) || 0));
+}
 function cardFrontendWorldbookUid(entry, index, used) {
   var raw = entry && entry.id,
     number = Number(raw);
-  if (!(Number.isSafeInteger(number) && number >= 0)) {
-    var text = String(raw == null ? 'entry:' + index : raw),
-      hash = 2166136261;
-    for (var at = 0; at < text.length; at++) {
-      hash ^= text.charCodeAt(at);
-      hash = Math.imul(hash, 16777619);
-    }
-    number = hash >>> 0;
-  }
+  if (!(Number.isSafeInteger(number) && number >= 0))
+    number = parseInt(cardFrontendHash(raw == null ? 'entry:' + index : raw), 36);
   while (used[number]) number = (number + 1) >>> 0;
   used[number] = true;
   return number;
@@ -1424,7 +1441,7 @@ function cardFrontendWorldbookRows(category) {
       return entry && typeof entry === 'object';
     })
     .map(function (entry, index) {
-      var runtime = typeof wbRuntimeEntry === 'function' ? wbRuntimeEntry(entry, category) : entry;
+      var runtime = wbRuntimeEntry(entry, category);
       return { entry: runtime, stored: entry, index: index, uid: cardFrontendWorldbookUid(runtime, index, used) };
     });
 }
@@ -1460,7 +1477,7 @@ function cardFrontendWorldbookPosition(entry) {
 }
 function cardFrontendWorldbookRegexKey(value) {
   var text = String(value == null ? '' : value),
-    parsed = typeof wbParseRegexKey === 'function' ? wbParseRegexKey(text) : null;
+    parsed = wbParseRegexKey(text);
   return parsed && parsed.valid ? new RegExp(parsed.pattern, parsed.flags) : text;
 }
 function cardFrontendWorldbookEntry(row) {
@@ -1472,7 +1489,7 @@ function cardFrontendWorldbookEntry(row) {
       name: String(entry.name || entry.comment || entry.id || ''),
       enabled: entry.enabled !== false,
       strategy: {
-        type: entry.constant === true ? 'constant' : entry.vectorized === true ? 'vectorized' : 'selective',
+        type: cardFrontendWorldbookType(entry),
         keys: (entry.keys || []).map(cardFrontendWorldbookRegexKey),
         keys_secondary: {
           logic: cardFrontendWorldbookLogic(entry.selectiveLogic),
@@ -1482,7 +1499,7 @@ function cardFrontendWorldbookEntry(row) {
       },
       position: position,
       content: String(entry.content || ''),
-      probability: Math.max(0, Math.min(100, Number(entry.probability == null ? 100 : entry.probability) || 0)),
+      probability: cardFrontendWorldbookProbability(entry),
       recursion: {
         prevent_incoming: entry.excludeRecursion === true,
         prevent_outgoing: entry.preventRecursion === true,
@@ -1503,9 +1520,9 @@ function cardFrontendWorldbookEntry(row) {
       group: String(entry.group || ''),
       groupOverride: entry.groupOverride === true,
       groupWeight: Math.max(1, Number(entry.groupWeight) || 100),
-      caseSensitive: entry.caseSensitive == null ? null : entry.caseSensitive === true,
-      matchWholeWords: entry.matchWholeWords == null ? null : entry.matchWholeWords === true,
-      useGroupScoring: entry.useGroupScoring == null ? null : entry.useGroupScoring === true,
+      caseSensitive: cardFrontendWorldbookSwitch(entry.caseSensitive, null),
+      matchWholeWords: cardFrontendWorldbookSwitch(entry.matchWholeWords, null),
+      useGroupScoring: cardFrontendWorldbookSwitch(entry.useGroupScoring, null),
       automationId: String(entry.automationId || ''),
       ignoreBudget: entry.ignoreBudget === true,
       outletName: String(entry.outletName || ''),
@@ -1523,7 +1540,6 @@ function cardFrontendLorebookEntry(row) {
   var entry = row.entry || {},
     position = cardFrontendWorldbookPosition(entry),
     atDepth = position.type === 'at_depth',
-    type = entry.constant === true ? 'constant' : entry.vectorized === true ? 'vectorized' : 'selective',
     keys = (entry.keys || []).map(String),
     filters = (entry.secondary_keys || []).map(String);
   return {
@@ -1531,20 +1547,20 @@ function cardFrontendLorebookEntry(row) {
     display_index: Number.isFinite(Number(entry.displayIndex)) ? Number(entry.displayIndex) : row.index,
     comment: String(entry.comment != null ? entry.comment : entry.name || ''),
     enabled: entry.enabled !== false,
-    type: type,
+    type: cardFrontendWorldbookType(entry),
     position: atDepth ? 'at_depth_as_' + position.role : position.type,
     depth: atDepth ? position.depth : null,
     order: position.order,
-    probability: Math.max(0, Math.min(100, Number(entry.probability == null ? 100 : entry.probability) || 0)),
+    probability: cardFrontendWorldbookProbability(entry),
     key: keys.slice(),
     keys: keys,
     logic: cardFrontendWorldbookLogic(entry.selectiveLogic),
     filter: filters.slice(),
     filters: filters,
     scan_depth: entry.scanDepth == null ? 'same_as_global' : Math.max(0, Number(entry.scanDepth) || 0),
-    case_sensitive: entry.caseSensitive == null ? 'same_as_global' : entry.caseSensitive === true,
-    match_whole_words: entry.matchWholeWords == null ? 'same_as_global' : entry.matchWholeWords === true,
-    use_group_scoring: entry.useGroupScoring == null ? 'same_as_global' : entry.useGroupScoring === true,
+    case_sensitive: cardFrontendWorldbookSwitch(entry.caseSensitive, 'same_as_global'),
+    match_whole_words: cardFrontendWorldbookSwitch(entry.matchWholeWords, 'same_as_global'),
+    use_group_scoring: cardFrontendWorldbookSwitch(entry.useGroupScoring, 'same_as_global'),
     automation_id: String(entry.automationId || '') || null,
     exclude_recursion: entry.excludeRecursion === true,
     prevent_recursion: entry.preventRecursion === true,
@@ -1585,36 +1601,51 @@ function cardFrontendSillyTavernWorldInfoEntry(row, category) {
     roleName = String(sourceRole == null ? entry.role || 'system' : sourceRole).toLowerCase(),
     role = roleName === 'user' || roleName === '1' ? 1 : roleName === 'assistant' || roleName === '2' ? 2 : 0,
     displayIndex = Number(raw.displayIndex ?? raw.display_index ?? entry.displayIndex ?? row.index),
-    filter = objectRecord(entry.characterFilter) || { isExclude: false, names: [], tags: [] };
-  var extensions = Object.assign(
-    {},
-    objectRecord(raw.extensions) || {},
-    objectRecord(entry.extensions) || {},
-    {
-      position: positionNumber,
-      display_index: displayIndex,
-      exclude_recursion: entry.excludeRecursion === true,
-      prevent_recursion: entry.preventRecursion === true,
-      delay_until_recursion: entry.delayUntilRecursion || false,
-      probability: Number(entry.probability ?? 100),
-      useProbability: entry.useProbability !== false,
-      depth: Number(entry.depth ?? 4),
-      selectiveLogic: Number(entry.selectiveLogic ?? 0),
-      group: String(entry.group || ''),
-      group_override: entry.groupOverride === true,
-      group_weight: Number(entry.groupWeight ?? 100),
-      scan_depth: entry.scanDepth == null ? null : Number(entry.scanDepth),
-      match_whole_words: entry.matchWholeWords == null ? null : entry.matchWholeWords === true,
-      use_group_scoring: entry.useGroupScoring == null ? null : entry.useGroupScoring === true,
-      case_sensitive: entry.caseSensitive == null ? null : entry.caseSensitive === true,
-      automation_id: String(entry.automationId || ''),
-      role: role,
-      vectorized: entry.vectorized === true,
-      sticky: Number(entry.sticky || 0),
-      cooldown: Number(entry.cooldown || 0),
-      delay: Number(entry.delay || 0),
-    }
-  );
+    filter = objectRecord(entry.characterFilter) || { isExclude: false, names: [], tags: [] },
+    // The fields the entry and its extensions block both carry, each under its own name.
+    excludeRecursion = entry.excludeRecursion === true,
+    preventRecursion = entry.preventRecursion === true,
+    delayUntilRecursion = entry.delayUntilRecursion || false,
+    probability = Number(entry.probability ?? 100),
+    useProbability = entry.useProbability !== false,
+    depth = Number(entry.depth ?? 4),
+    selectiveLogic = Number(entry.selectiveLogic ?? 0),
+    group = String(entry.group || ''),
+    groupOverride = entry.groupOverride === true,
+    groupWeight = Number(entry.groupWeight ?? 100),
+    scanDepth = entry.scanDepth == null ? null : Number(entry.scanDepth),
+    caseSensitive = cardFrontendWorldbookSwitch(entry.caseSensitive, null),
+    matchWholeWords = cardFrontendWorldbookSwitch(entry.matchWholeWords, null),
+    useGroupScoring = cardFrontendWorldbookSwitch(entry.useGroupScoring, null),
+    automationId = String(entry.automationId || ''),
+    vectorized = entry.vectorized === true,
+    sticky = Number(entry.sticky || 0),
+    cooldown = Number(entry.cooldown || 0),
+    delay = Number(entry.delay || 0);
+  var extensions = Object.assign({}, objectRecord(raw.extensions) || {}, objectRecord(entry.extensions) || {}, {
+    position: positionNumber,
+    display_index: displayIndex,
+    exclude_recursion: excludeRecursion,
+    prevent_recursion: preventRecursion,
+    delay_until_recursion: delayUntilRecursion,
+    probability,
+    useProbability,
+    depth,
+    selectiveLogic,
+    group,
+    group_override: groupOverride,
+    group_weight: groupWeight,
+    scan_depth: scanDepth,
+    match_whole_words: matchWholeWords,
+    use_group_scoring: useGroupScoring,
+    case_sensitive: caseSensitive,
+    automation_id: automationId,
+    role,
+    vectorized,
+    sticky,
+    cooldown,
+    delay,
+  });
   Object.assign(raw, {
     uid: row.uid,
     key: cardFrontendCopy(entry.keys || []),
@@ -1622,34 +1653,34 @@ function cardFrontendSillyTavernWorldInfoEntry(row, category) {
     comment: String(entry.comment != null ? entry.comment : entry.name || ''),
     content: String(entry.content || ''),
     constant: entry.constant === true,
-    vectorized: entry.vectorized === true,
+    vectorized,
     selective: entry.selective === true,
-    selectiveLogic: Number(entry.selectiveLogic ?? 0),
+    selectiveLogic,
     addMemo: entry.addMemo !== false,
     order: Number(entry.order ?? 100),
     position: positionNumber,
     disable: entry.enabled === false,
-    excludeRecursion: entry.excludeRecursion === true,
-    preventRecursion: entry.preventRecursion === true,
-    delayUntilRecursion: entry.delayUntilRecursion || false,
-    probability: Number(entry.probability ?? 100),
-    useProbability: entry.useProbability !== false,
-    depth: Number(entry.depth ?? 4),
-    group: String(entry.group || ''),
-    groupOverride: entry.groupOverride === true,
-    groupWeight: Number(entry.groupWeight ?? 100),
-    scanDepth: entry.scanDepth == null ? null : Number(entry.scanDepth),
-    caseSensitive: entry.caseSensitive == null ? null : entry.caseSensitive === true,
-    matchWholeWords: entry.matchWholeWords == null ? null : entry.matchWholeWords === true,
-    useGroupScoring: entry.useGroupScoring == null ? null : entry.useGroupScoring === true,
-    automationId: String(entry.automationId || ''),
-    role: role,
-    sticky: Number(entry.sticky || 0),
-    cooldown: Number(entry.cooldown || 0),
-    delay: Number(entry.delay || 0),
-    displayIndex: displayIndex,
+    excludeRecursion,
+    preventRecursion,
+    delayUntilRecursion,
+    probability,
+    useProbability,
+    depth,
+    group,
+    groupOverride,
+    groupWeight,
+    scanDepth,
+    caseSensitive,
+    matchWholeWords,
+    useGroupScoring,
+    automationId,
+    role,
+    sticky,
+    cooldown,
+    delay,
+    displayIndex,
     world: cardFrontendWorldbookName(category),
-    extensions: extensions,
+    extensions,
     triggers: cardFrontendCopy(entry.triggers || []),
     characterFilter: {
       isExclude: filter.isExclude === true,
@@ -1702,7 +1733,9 @@ function cardFrontendLorebookMerge(base, patch) {
 function cardFrontendLorebookHas(value, key) {
   return !!value && Object.prototype.hasOwnProperty.call(value, key);
 }
-function cardFrontendLorebookStoredPosition(value) {
+// A public position names the stored one; at_depth_as_<role> also carries the role, which the source
+// keeps as an index in _raw.
+function cardFrontendLorebookStorePosition(row, value) {
   var name = String(value == null ? '' : value),
     mapped = {
       before_character_definition: 'before_char',
@@ -1712,12 +1745,66 @@ function cardFrontendLorebookStoredPosition(value) {
       before_author_note: 'an_top',
       after_author_note: 'an_bottom',
       outlet: 'outlet',
-    }[name];
-  if (/^at_depth_as_(?:user|assistant|system)$/.test(name))
-    return { position: 'at_depth', role: name.slice('at_depth_as_'.length) };
-  if (name === 'at_depth') return { position: 'at_depth' };
-  return { position: mapped || 'after_char' };
+    }[name],
+    role = /^at_depth_as_(user|assistant|system)$/.exec(name);
+  row.position = role || name === 'at_depth' ? 'at_depth' : mapped || 'after_char';
+  row.sourcePosition = WB_POSITION_BY_INDEX.indexOf(row.position);
+  if (!role) return;
+  var roleIndex = ['system', 'user', 'assistant'].indexOf(role[1]);
+  row.role = role[1];
+  row._raw.role = roleIndex;
+  if (objectRecord(row._raw.extensions)) row._raw.extensions.role = roleIndex;
 }
+function cardFrontendLorebookStrings(value) {
+  return (Array.isArray(value) ? value : value == null ? [] : [value]).map(String);
+}
+// Each public field and how it lands on the stored entry, in writing order (a new entry keeps that key
+// order). A field with two names reads the first one the patch carries.
+var CARD_FRONTEND_LOREBOOK_STORED_FIELDS = [
+  ['display_index', (row, value) => (row.displayIndex = Number(value) || 0)],
+  ['comment', (row, value) => (row.comment = String(value == null ? '' : value))],
+  ['content', (row, value) => (row.content = String(value == null ? '' : value))],
+  ['enabled', (row, value) => (row.enabled = value !== false)],
+  [
+    'type',
+    (row, value) => {
+      var type = String(value || 'selective');
+      row.constant = type === 'constant';
+      row.vectorized = type === 'vectorized';
+    },
+  ],
+  ['position', cardFrontendLorebookStorePosition],
+  ['depth', (row, value) => (row.depth = value == null ? 4 : Math.max(0, Number(value) || 0))],
+  ['order', (row, value) => (row.order = Number.isFinite(Number(value)) ? Number(value) : 100)],
+  ['probability', (row, value) => (row.probability = Math.max(0, Math.min(100, Number(value) || 0)))],
+  [['keys', 'key'], (row, value) => (row.keys = cardFrontendLorebookStrings(value))],
+  [
+    ['filters', 'filter'],
+    (row, value) => {
+      row.secondary_keys = cardFrontendLorebookStrings(value);
+      row.selective = row.secondary_keys.length > 0;
+    },
+  ],
+  [
+    'logic',
+    (row, value) =>
+      (row.selectiveLogic = { and_any: 0, not_all: 1, not_any: 2, and_all: 3 }[cardFrontendWorldbookLogic(value)]),
+  ],
+  ['scan_depth', (row, value) => (row.scanDepth = value === 'same_as_global' ? null : Math.max(0, Number(value) || 0))],
+  ['case_sensitive', (row, value) => (row.caseSensitive = value === 'same_as_global' ? null : value === true)],
+  ['match_whole_words', (row, value) => (row.matchWholeWords = value === 'same_as_global' ? null : value === true)],
+  ['use_group_scoring', (row, value) => (row.useGroupScoring = value === 'same_as_global' ? null : value === true)],
+  ['automation_id', (row, value) => (row.automationId = String(value || ''))],
+  ['exclude_recursion', (row, value) => (row.excludeRecursion = value === true)],
+  ['prevent_recursion', (row, value) => (row.preventRecursion = value === true)],
+  ['delay_until_recursion', (row, value) => (row.delayUntilRecursion = value)],
+  ['group', (row, value) => (row.group = String(value || ''))],
+  ['group_prioritized', (row, value) => (row.groupOverride = value === true)],
+  ['group_weight', (row, value) => (row.groupWeight = Math.max(1, Number(value) || 100))],
+  ['sticky', (row, value) => (row.sticky = value == null ? 0 : Math.max(0, Number(value) || 0))],
+  ['cooldown', (row, value) => (row.cooldown = value == null ? 0 : Math.max(0, Number(value) || 0))],
+  ['delay', (row, value) => (row.delay = value == null ? 0 : Math.max(0, Number(value) || 0))],
+];
 // Writes a TavernHelper LorebookEntry onto a stored entry. Public fields land on the stored entry;
 // only fields TavernHelper does not define are kept in _raw, beside the role it maps back to the
 // source index. An existing entry keeps its stored id, so the uid scripts see does not move.
@@ -1729,70 +1816,12 @@ function cardFrontendLorebookStoredEntry(official, existing) {
     if (!cardFrontendLorebookHas(publicFields, key)) unknown[key] = official[key];
   });
   row._raw = cardFrontendLorebookMerge(objectRecord(row._raw) ? row._raw : {}, unknown);
-  if (!wbEntryIdText(row.id)) row.id = String(Math.max(0, Math.floor(Number(official.uid) || 0)));
-  if (cardFrontendLorebookHas(official, 'display_index')) row.displayIndex = Number(official.display_index) || 0;
-  if (cardFrontendLorebookHas(official, 'comment'))
-    row.comment = String(official.comment == null ? '' : official.comment);
-  if (cardFrontendLorebookHas(official, 'content'))
-    row.content = String(official.content == null ? '' : official.content);
-  if (cardFrontendLorebookHas(official, 'enabled')) row.enabled = official.enabled !== false;
-  if (cardFrontendLorebookHas(official, 'type')) {
-    var type = String(official.type || 'selective');
-    row.constant = type === 'constant';
-    row.vectorized = type === 'vectorized';
-  }
-  if (cardFrontendLorebookHas(official, 'position')) {
-    var placed = cardFrontendLorebookStoredPosition(official.position);
-    row.position = placed.position;
-    row.sourcePosition = WB_POSITION_BY_INDEX.indexOf(placed.position);
-    if (placed.role) {
-      var roleIndex = ['system', 'user', 'assistant'].indexOf(placed.role);
-      row.role = placed.role;
-      row._raw.role = roleIndex;
-      if (objectRecord(row._raw.extensions)) row._raw.extensions.role = roleIndex;
-    }
-  }
-  if (cardFrontendLorebookHas(official, 'depth'))
-    row.depth = official.depth == null ? 4 : Math.max(0, Number(official.depth) || 0);
-  if (cardFrontendLorebookHas(official, 'order'))
-    row.order = Number.isFinite(Number(official.order)) ? Number(official.order) : 100;
-  if (cardFrontendLorebookHas(official, 'probability'))
-    row.probability = Math.max(0, Math.min(100, Number(official.probability) || 0));
-  if (cardFrontendLorebookHas(official, 'keys') || cardFrontendLorebookHas(official, 'key')) {
-    var primary = cardFrontendLorebookHas(official, 'keys') ? official.keys : official.key;
-    row.keys = (Array.isArray(primary) ? primary : primary == null ? [] : [primary]).map(String);
-  }
-  if (cardFrontendLorebookHas(official, 'filters') || cardFrontendLorebookHas(official, 'filter')) {
-    var secondary = cardFrontendLorebookHas(official, 'filters') ? official.filters : official.filter;
-    row.secondary_keys = (Array.isArray(secondary) ? secondary : secondary == null ? [] : [secondary]).map(String);
-    row.selective = row.secondary_keys.length > 0;
-  }
-  if (cardFrontendLorebookHas(official, 'logic')) {
-    var logicName = cardFrontendWorldbookLogic(official.logic);
-    row.selectiveLogic = { and_any: 0, not_all: 1, not_any: 2, and_all: 3 }[logicName];
-  }
-  if (cardFrontendLorebookHas(official, 'scan_depth'))
-    row.scanDepth = official.scan_depth === 'same_as_global' ? null : Math.max(0, Number(official.scan_depth) || 0);
-  if (cardFrontendLorebookHas(official, 'case_sensitive'))
-    row.caseSensitive = official.case_sensitive === 'same_as_global' ? null : official.case_sensitive === true;
-  if (cardFrontendLorebookHas(official, 'match_whole_words'))
-    row.matchWholeWords = official.match_whole_words === 'same_as_global' ? null : official.match_whole_words === true;
-  if (cardFrontendLorebookHas(official, 'use_group_scoring'))
-    row.useGroupScoring = official.use_group_scoring === 'same_as_global' ? null : official.use_group_scoring === true;
-  if (cardFrontendLorebookHas(official, 'automation_id')) row.automationId = String(official.automation_id || '');
-  if (cardFrontendLorebookHas(official, 'exclude_recursion'))
-    row.excludeRecursion = official.exclude_recursion === true;
-  if (cardFrontendLorebookHas(official, 'prevent_recursion'))
-    row.preventRecursion = official.prevent_recursion === true;
-  if (cardFrontendLorebookHas(official, 'delay_until_recursion'))
-    row.delayUntilRecursion = official.delay_until_recursion;
-  if (cardFrontendLorebookHas(official, 'group')) row.group = String(official.group || '');
-  if (cardFrontendLorebookHas(official, 'group_prioritized')) row.groupOverride = official.group_prioritized === true;
-  if (cardFrontendLorebookHas(official, 'group_weight'))
-    row.groupWeight = Math.max(1, Number(official.group_weight) || 100);
-  ['sticky', 'cooldown', 'delay'].forEach(function (key) {
-    if (cardFrontendLorebookHas(official, key))
-      row[key] = official[key] == null ? 0 : Math.max(0, Number(official[key]) || 0);
+  if (!wbEntryIdText(row.id)) row.id = String(cardFrontendWholeNumber(official.uid));
+  CARD_FRONTEND_LOREBOOK_STORED_FIELDS.forEach(function (field) {
+    var name = [].concat(field[0]).find(function (alias) {
+      return cardFrontendLorebookHas(official, alias);
+    });
+    if (name) field[1](row, official[name]);
   });
   return row;
 }
@@ -1832,19 +1861,14 @@ function cardFrontendLorebookDefaults(uid, index) {
 async function cardFrontendPersistLorebook(category, journal) {
   journal.seal();
   try {
-    if (typeof persistWorldBookChange === 'function') await persistWorldBookChange({ urgent: true });
-    else {
-      var sessionsChanged = typeof invalidateCacheContexts === 'function' && invalidateCacheContexts();
-      if (typeof saveData === 'function')
-        await saveData(sessionsChanged ? ['worldbook', 'sessions'] : 'worldbook', { urgent: true });
-    }
+    await persistWorldBookChange({ urgent: true });
   } catch (error) {
     journal.rollback();
     throw new Error('世界书写入保存失败，原内容已恢复：' + String((error && error.message) || error));
   }
-  if (typeof renderWBAll === 'function') renderWBAll();
-  if (typeof renderWBSidebar === 'function') renderWBSidebar();
-  if (typeof updateChatUI === 'function') updateChatUI();
+  renderWBAll();
+  renderWBSidebar();
+  updateChatUI();
 }
 async function cardFrontendWriteLorebook(name, args) {
   var category = cardFrontendWorldbookCategory(args && args.name);
@@ -1865,11 +1889,10 @@ async function cardFrontendWriteLorebook(name, args) {
       while (used[uid]) uid++;
       used[uid] = true;
       newUids.push(uid);
-      var partial = objectRecord(value) ? value : {},
-        official = cardFrontendLorebookMerge(
-          cardFrontendLorebookDefaults(uid, (category.entries || []).length),
-          partial
-        );
+      var official = cardFrontendLorebookMerge(
+        cardFrontendLorebookDefaults(uid, category.entries.length),
+        objectRecord(value) ? value : {}
+      );
       official.uid = uid;
       journal.splice(category.entries, category.entries.length, 0, [cardFrontendLorebookStoredEntry(official, null)]);
     });
@@ -2060,7 +2083,9 @@ function cardFrontendFlushHeightWaiters(live) {
   waiters.forEach(function (fn) {
     try {
       fn();
-    } catch (_) {}
+    } catch {
+      // One failing callback must not stop the rest.
+    }
   });
 }
 function cardFrontendFinalizeRetire(live, force) {
@@ -2073,7 +2098,9 @@ function cardFrontendFinalizeRetire(live, force) {
     _cardFrontendRetiring.delete(live.token);
     try {
       (container || live.canvas || frame).remove();
-    } catch (_) {}
+    } catch {
+      // Best-effort teardown: the target may already be closed.
+    }
   };
   if (force) {
     remove();
@@ -2082,7 +2109,7 @@ function cardFrontendFinalizeRetire(live, force) {
   try {
     frame.addEventListener('load', remove, { once: true });
     frame.srcdoc = '<!doctype html><meta charset="utf-8">';
-  } catch (_) {
+  } catch {
     remove();
   }
 }
@@ -2117,8 +2144,8 @@ function cardFrontendTouchHeight(hash, record) {
 }
 function cardFrontendRememberHeight(key, height, width) {
   var hash = cardFrontendHtmlHash(key),
-    measured = Math.max(0, Math.floor(Number(height) || 0)),
-    measuredWidth = Math.max(0, Math.floor(Number(width) || 0)),
+    measured = cardFrontendWholeNumber(height),
+    measuredWidth = cardFrontendWholeNumber(width),
     hostWidth = cardFrontendHostWidth();
   if (hash && measured > 0 && measuredWidth > 0) {
     var before = _cardFrontendHeights.get(hash);
@@ -2128,55 +2155,41 @@ function cardFrontendRememberHeight(key, height, width) {
   }
   return measured;
 }
-function cardFrontendReservedHeight(key, width) {
+// The remembered height of this content while it still fits: `field` names the remembered width compared
+// with `width`, the frame's own ('width') or the chat's ('hostWidth'). A placeholder cannot be measured
+// against the width its frame will get: with the frame gone the bubble shrinks to the hint text, so the
+// slot reports a much narrower box and the remembered height never applied. The chat's own width is the
+// same before and after mounting, so placeholders compare that one.
+function cardFrontendReservedHeight(key, width, field) {
   var hash = cardFrontendHtmlHash(key),
     remembered = hash && _cardFrontendHeights.get(hash),
-    currentWidth = Math.max(0, Math.floor(Number(width) || 0));
+    currentWidth = cardFrontendWholeNumber(width);
   if (!remembered) return 0;
   cardFrontendTouchHeight(hash, remembered);
-  return currentWidth > 0 && Math.abs(Number(remembered.width) - currentWidth) <= 2
-    ? Math.max(0, Math.floor(Number(remembered.height) || 0))
-    : 0;
-}
-// A placeholder cannot be measured against the width its frame will get: with the frame gone the
-// bubble shrinks to the hint text, so the slot reports a much narrower box and the remembered height
-// never applied. The chat's own width is the same before and after mounting, so it is what decides
-// whether a remembered height still fits.
-function cardFrontendPlaceholderReservedHeight(key, hostWidth) {
-  var hash = cardFrontendHtmlHash(key),
-    remembered = hash && _cardFrontendHeights.get(hash),
-    currentWidth = Math.max(0, Math.floor(Number(hostWidth) || 0));
-  if (!remembered) return 0;
-  cardFrontendTouchHeight(hash, remembered);
-  return currentWidth > 0 && Math.abs(Number(remembered.hostWidth) - currentWidth) <= 2
-    ? Math.max(0, Math.floor(Number(remembered.height) || 0))
+  return currentWidth > 0 && Math.abs(Number(remembered[field]) - currentWidth) <= 2
+    ? cardFrontendWholeNumber(remembered.height)
     : 0;
 }
 function cardFrontendNormalMode() {
-  return typeof document !== 'undefined' && document.body && document.body.classList.contains('message-style-immersive')
-    ? 'immersive'
-    : 'bubble';
+  return document.body && document.body.classList.contains('message-style-immersive') ? 'immersive' : 'bubble';
 }
+// Every mounted instance has its frame and block (the library's block is its panel shell); only message
+// frames have a slot.
 function cardFrontendMeasureNormalGeometry(live) {
-  var host = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null,
-    frame = live && live.frame,
-    node = live && live.node,
+  var host = cardFrontendChatHost(),
+    frame = live.frame,
+    node = live.node,
     availableHeight = Math.max(1, Math.floor(Number(host && host.clientHeight) || cardFrontendViewportHeight())),
-    frameRect = frame && frame.getBoundingClientRect ? frame.getBoundingClientRect() : null,
-    nodeRect = node && node.getBoundingClientRect ? node.getBoundingClientRect() : null,
-    frameHeight = Math.max(0, Number(frameRect && frameRect.height) || Number(frame && frame.offsetHeight) || 0),
+    frameHeight = Math.max(0, Number(frame.getBoundingClientRect().height) || Number(frame.offsetHeight) || 0),
     nodeHeight = Math.max(
       frameHeight,
-      Number(nodeRect && nodeRect.height) || Number(node && node.offsetHeight) || frameHeight
+      Number(node.getBoundingClientRect().height) || Number(node.offsetHeight) || frameHeight
     ),
     chromeHeight = Math.max(0, Math.ceil(nodeHeight - frameHeight)),
     width = Math.max(
       1,
       Math.floor(
-        Number(frame && frame.clientWidth) ||
-          Number(live && live.slot && live.slot.clientWidth) ||
-          Number(node && node.clientWidth) ||
-          1
+        Number(frame.clientWidth) || Number(live.slot && live.slot.clientWidth) || Number(node.clientWidth) || 1
       )
     );
   return {
@@ -2189,12 +2202,12 @@ function cardFrontendMeasureNormalGeometry(live) {
 }
 function cardFrontendApplyNormalGeometry(live, height, deliver) {
   if (!live || live.fullscreenActive || !live.frame) return { layoutChanged: false, geometryChanged: false };
-  var incoming = Math.max(0, Math.floor(Number(height) || 0));
+  var incoming = cardFrontendWholeNumber(height);
   if (incoming > 0) live.contentHeight = incoming;
   var measured = cardFrontendMeasureNormalGeometry(live),
-    contentHeight = Math.max(0, Math.floor(Number(live.contentHeight) || 0)),
+    contentHeight = cardFrontendWholeNumber(live.contentHeight),
     applied = Math.max(1, contentHeight || measured.viewportHeight),
-    previous = Math.max(0, Math.floor(Number(live.appliedHeight) || 0)),
+    previous = cardFrontendWholeNumber(live.appliedHeight),
     before = live.normalGeometry,
     geometry = Object.assign(measured, {
       contentHeight: contentHeight,
@@ -2203,7 +2216,7 @@ function cardFrontendApplyNormalGeometry(live, height, deliver) {
   live.frame.style.setProperty('--TH-viewport-height', measured.viewportHeight + 'px');
   if (applied !== previous) {
     // The snapshots only serve the frame's own compensation, which a live bottom follow replaces.
-    var following = cardFrontendChatBottomFollowing();
+    var following = chatBottomFollowing();
     live.layoutViewport = following ? null : captureChatViewportLayout();
     live.layoutGrowth = following ? null : captureChatViewportBlock(live.node);
   }
@@ -2223,7 +2236,7 @@ function cardFrontendApplyNormalGeometry(live, height, deliver) {
   return { layoutChanged: applied !== previous, geometryChanged: geometryChanged };
 }
 function cardFrontendHostStyleSnapshot(live) {
-  var host = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null,
+  var host = cardFrontendChatHost(),
     node = live && live.node,
     rows = [],
     properties = [
@@ -2337,7 +2350,7 @@ function cardFrontendInspectHostStyleMutation(mutation) {
 function cardFrontendClearInteraction(live) {
   var state = live && live.interactionViewport;
   if (!state) return;
-  if (state.frameId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(state.frameId);
+  if (state.frameId) cancelAnimationFrame(state.frameId);
   if (state.timer) clearTimeout(state.timer);
   if (_cardFrontendHostInlineStyleObserver) _cardFrontendHostInlineStyleObserver.disconnect();
   live.interactionViewport = null;
@@ -2359,31 +2372,25 @@ function cardFrontendRestoreInteraction(live) {
     cardFrontendClearInteraction(live);
     return false;
   }
-  if (state.frameId && typeof cancelAnimationFrame === 'function') {
-    cancelAnimationFrame(state.frameId);
-    state.frameId = 0;
-  }
-  if (state.timer) {
-    clearTimeout(state.timer);
-    state.timer = 0;
-  }
+  if (state.frameId) cancelAnimationFrame(state.frameId);
+  if (state.timer) clearTimeout(state.timer);
+  state.frameId = 0;
   cardFrontendApplyHostContainerStyles(live, false);
   var current = state.anchorNode.getBoundingClientRect(),
     delta = Number(current && current.top) - state.top;
-  if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
-    var next = cardFrontendClamp(
-      (Number(state.host.scrollTop) || 0) + delta,
-      0,
-      Math.max(0, state.host.scrollHeight - state.host.clientHeight)
+  if (Number.isFinite(delta) && Math.abs(delta) > 0.5)
+    writeOwnedChatScrollTop(
+      state.host,
+      cardFrontendClamp(
+        (Number(state.host.scrollTop) || 0) + delta,
+        0,
+        Math.max(0, state.host.scrollHeight - state.host.clientHeight)
+      )
     );
-    if (typeof writeOwnedChatScrollTop === 'function') writeOwnedChatScrollTop(state.host, next);
-    else state.host.scrollTop = next;
-  }
-  var tick = function () {
-    cardFrontendRestoreInteraction(live);
-  };
-  if (state.settles-- > 0 && typeof requestAnimationFrame === 'function') state.frameId = requestAnimationFrame(tick);
-  if (state.timer) clearTimeout(state.timer);
+  if (state.settles-- > 0)
+    state.frameId = requestAnimationFrame(function () {
+      cardFrontendRestoreInteraction(live);
+    });
   state.timer = setTimeout(
     function () {
       cardFrontendClearInteraction(live);
@@ -2393,7 +2400,7 @@ function cardFrontendRestoreInteraction(live) {
   return true;
 }
 function cardFrontendBeginInteraction(live) {
-  var host = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null,
+  var host = cardFrontendChatHost(),
     node = live && live.node,
     now = Date.now(),
     current = live && live.interactionViewport;
@@ -2422,9 +2429,9 @@ function cardFrontendBeginInteraction(live) {
     });
   }
   var anchorNode = node.querySelector('.yeyu-card-frontend-bar') || node,
-    anchor = typeof captureChatReadingAnchor === 'function' ? captureChatReadingAnchor(true) : null,
+    anchor = captureChatReadingAnchor(true),
     rect = anchorNode.getBoundingClientRect();
-  if (typeof adoptChatViewportReading === 'function') adoptChatViewportReading('card-frontend-interaction', anchor);
+  adoptChatViewportReading('card-frontend-interaction', anchor);
   live.interactionViewport = {
     host: host,
     anchorNode: anchorNode,
@@ -2437,27 +2444,16 @@ function cardFrontendBeginInteraction(live) {
   };
   return cardFrontendRestoreInteraction(live);
 }
-// Mounting and disposing a frame both resize the block under the reader without any gesture, so a
-// live bottom follow is told where the list stands now rather than being left to judge the scroll
-// that arrives afterwards against numbers taken before the swap.
-function cardFrontendRepinChatBottom() {
-  return typeof chatBottomFollowRepin === 'function' ? chatBottomFollowRepin() : false;
-}
-function cardFrontendChatBottomFollowing() {
-  return typeof chatBottomFollowing === 'function' ? chatBottomFollowing() : false;
-}
 function cardFrontendNotifyLayout(live) {
-  var host = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null;
+  var host = cardFrontendChatHost();
   if (!host) return;
   if (live && live.interactionViewport && cardFrontendRestoreInteraction(live)) return;
   // With a live bottom follow the correction is one repin, skipped when the list is already there,
   // instead of the unconditional follow-mode write below (the snapshots would defer to it anyway).
-  if (cardFrontendRepinChatBottom()) return;
-  var owner = typeof getChatViewportState === 'function' ? getChatViewportState() : null;
+  if (chatBottomFollowRepin()) return;
+  var owner = getChatViewportState();
   if (owner && owner.mode === 'follow') {
-    if (typeof writeOwnedChatScrollTop === 'function')
-      writeOwnedChatScrollTop(host, Math.max(0, host.scrollHeight - host.clientHeight));
-    else host.scrollTop = Math.max(0, host.scrollHeight - host.clientHeight);
+    writeOwnedChatScrollTop(host, Math.max(0, host.scrollHeight - host.clientHeight));
     return;
   }
   if (!compensateChatViewportGrowth(live && live.layoutGrowth)) restoreChatViewportLayout(live && live.layoutViewport);
@@ -2467,24 +2463,22 @@ function cardFrontendNotifyLayout(live) {
   }
 }
 function cardFrontendScrollChat(live, delta) {
-  var host = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null,
+  var host = cardFrontendChatHost(),
     amount = Number(delta) || 0;
   if (!host || !amount) return false;
   cardFrontendClearInteraction(live);
   var before = Number(host.scrollTop) || 0,
     next = cardFrontendClamp(before + amount, 0, Math.max(0, host.scrollHeight - host.clientHeight));
   if (Math.abs(next - before) < 0.5) return false;
-  if (typeof writeOwnedChatScrollTop === 'function') writeOwnedChatScrollTop(host, next);
-  else host.scrollTop = next;
+  writeOwnedChatScrollTop(host, next);
   var changed = Math.abs((Number(host.scrollTop) || 0) - before) >= 0.5;
-  if (changed && _generationState !== 'idle' && typeof isNearChatBottom === 'function' && isNearChatBottom(host)) {
-    if (typeof adoptChatViewportFollow === 'function') adoptChatViewportFollow('card-frontend-scroll-bottom');
-  } else if (changed && typeof adoptChatViewportGesture === 'function')
-    adoptChatViewportGesture('card-frontend-scroll', true);
+  if (changed && _generationState !== 'idle' && isNearChatBottom(host))
+    adoptChatViewportFollow('card-frontend-scroll-bottom');
+  else if (changed) adoptChatViewportGesture('card-frontend-scroll', true);
   return changed;
 }
 function cardFrontendFullscreenElement() {
-  return (typeof document !== 'undefined' && (document.fullscreenElement || document.webkitFullscreenElement)) || null;
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
 }
 function cardFrontendSetOwnedStyle(node, name, value, priority) {
   if (!node || !node.style) return;
@@ -2496,103 +2490,118 @@ function cardFrontendSetOwnedStyle(node, name, value, priority) {
   if (node.style.getPropertyValue(name) !== value || node.style.getPropertyPriority(name) !== priority)
     node.style.setProperty(name, value, priority);
 }
+// cardFrontendSetOwnedStyle skips a box the frontend does not have (the library has no slot or canvas).
 function cardFrontendApplyHostContainerStyles(live, fullscreen, exitingFullscreen) {
   if (!live) return;
   if (!fullscreen && !exitingFullscreen && (live.fullscreenActive || live.fullscreenMode)) return;
   if (!fullscreen) {
-    var host = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null;
-    cardFrontendSetOwnedStyle(host, 'overflow-y', 'auto', 'important');
-    if (live.slot) {
-      cardFrontendSetOwnedStyle(live.slot, 'width', null);
-      cardFrontendSetOwnedStyle(live.slot, 'overflow', null);
-      cardFrontendSetOwnedStyle(live.slot, 'max-width', '100%', 'important');
-    }
-    if (live.canvas) {
-      cardFrontendSetOwnedStyle(live.canvas, 'width', null);
-      cardFrontendSetOwnedStyle(live.canvas, 'height', null);
-      cardFrontendSetOwnedStyle(live.canvas, 'overflow', null);
-      cardFrontendSetOwnedStyle(live.canvas, 'max-width', '100%', 'important');
-      cardFrontendSetOwnedStyle(live.canvas, 'margin', '0', 'important');
-      cardFrontendSetOwnedStyle(live.canvas, 'position', 'static', 'important');
-    }
-    if (live.frame) {
-      cardFrontendSetOwnedStyle(live.frame, 'width', null);
-      cardFrontendSetOwnedStyle(live.frame, 'max-width', '100%', 'important');
-    }
+    cardFrontendSetOwnedStyle(cardFrontendChatHost(), 'overflow-y', 'auto', 'important');
+    cardFrontendSetOwnedStyle(live.slot, 'width', null);
+    cardFrontendSetOwnedStyle(live.slot, 'overflow', null);
+    cardFrontendSetOwnedStyle(live.slot, 'max-width', '100%', 'important');
+    cardFrontendSetOwnedStyle(live.canvas, 'width', null);
+    cardFrontendSetOwnedStyle(live.canvas, 'height', null);
+    cardFrontendSetOwnedStyle(live.canvas, 'overflow', null);
+    cardFrontendSetOwnedStyle(live.canvas, 'max-width', '100%', 'important');
+    cardFrontendSetOwnedStyle(live.canvas, 'margin', '0', 'important');
+    cardFrontendSetOwnedStyle(live.canvas, 'position', 'static', 'important');
+    cardFrontendSetOwnedStyle(live.frame, 'width', null);
+    cardFrontendSetOwnedStyle(live.frame, 'max-width', '100%', 'important');
     return;
   }
-  if (live.slot) {
-    cardFrontendSetOwnedStyle(live.slot, 'width', '100%', 'important');
-    cardFrontendSetOwnedStyle(live.slot, 'max-width', '100%', 'important');
-    cardFrontendSetOwnedStyle(live.slot, 'overflow', 'hidden', 'important');
-  }
-  if (live.canvas) {
-    cardFrontendSetOwnedStyle(live.canvas, 'width', '100%', 'important');
-    cardFrontendSetOwnedStyle(live.canvas, 'max-width', 'none', 'important');
-    cardFrontendSetOwnedStyle(live.canvas, 'height', '100%', 'important');
-    cardFrontendSetOwnedStyle(live.canvas, 'position', 'relative', 'important');
-    cardFrontendSetOwnedStyle(live.canvas, 'overflow', 'auto', 'important');
-  }
-  if (live.frame) cardFrontendSetOwnedStyle(live.frame, 'max-width', 'none', 'important');
+  cardFrontendSetOwnedStyle(live.slot, 'width', '100%', 'important');
+  cardFrontendSetOwnedStyle(live.slot, 'max-width', '100%', 'important');
+  cardFrontendSetOwnedStyle(live.slot, 'overflow', 'hidden', 'important');
+  cardFrontendSetOwnedStyle(live.canvas, 'width', '100%', 'important');
+  cardFrontendSetOwnedStyle(live.canvas, 'max-width', 'none', 'important');
+  cardFrontendSetOwnedStyle(live.canvas, 'height', '100%', 'important');
+  cardFrontendSetOwnedStyle(live.canvas, 'position', 'relative', 'important');
+  cardFrontendSetOwnedStyle(live.canvas, 'overflow', 'auto', 'important');
+  cardFrontendSetOwnedStyle(live.frame, 'max-width', 'none', 'important');
 }
 function cardFrontendFullscreenMetrics(mode, zoom, reportedContentSize) {
-  var view = typeof window !== 'undefined' && window.visualViewport,
+  var view = window.visualViewport,
     width = Math.max(1, Math.floor(Number((view && view.width) || window.innerWidth) || 1)),
     height = Math.max(1, Math.floor(Number((view && view.height) || window.innerHeight) || 1)),
     logicalWidth = mode === 'desktop' ? 1080 : width,
     fitScale = mode === 'desktop' ? width / logicalWidth : 1,
     logicalViewportHeight = Math.max(1, height / fitScale),
-    content = objectRecord(reportedContentSize) || {},
-    contentWidth = Math.max(logicalWidth, Number(content.width) || 0),
-    contentHeight = Math.max(logicalViewportHeight, Number(content.height) || 0);
-  zoom = mode === 'desktop' ? cardFrontendClamp(Number(zoom) || 1, 1, 4) : 1;
-  var scale = fitScale * zoom;
-  return {
-    width: width,
-    height: height,
-    logicalWidth: logicalWidth,
-    logicalViewportHeight: logicalViewportHeight,
-    contentWidth: contentWidth,
-    contentHeight: contentHeight,
-    fitScale: fitScale,
+    content = objectRecord(reportedContentSize) || {};
+  return cardFrontendZoomMetrics(
+    {
+      width: width,
+      height: height,
+      logicalWidth: logicalWidth,
+      logicalViewportHeight: logicalViewportHeight,
+      contentWidth: Math.max(logicalWidth, Number(content.width) || 0),
+      contentHeight: Math.max(logicalViewportHeight, Number(content.height) || 0),
+      fitScale: fitScale,
+    },
+    mode === 'desktop' ? cardFrontendClamp(Number(zoom) || 1, 1, 4) : 1
+  );
+}
+// The rendered sizes follow from the logical ones at a zoom.
+function cardFrontendZoomMetrics(metrics, zoom) {
+  var scale = metrics.fitScale * zoom;
+  return Object.assign(metrics, {
     scale: scale,
     zoom: zoom,
-    renderedViewportWidth: logicalWidth * scale,
-    renderedViewportHeight: logicalViewportHeight * scale,
-    renderedContentWidth: contentWidth * scale,
-    renderedContentHeight: contentHeight * scale,
+    renderedViewportWidth: metrics.logicalWidth * scale,
+    renderedViewportHeight: metrics.logicalViewportHeight * scale,
+    renderedContentWidth: metrics.contentWidth * scale,
+    renderedContentHeight: metrics.contentHeight * scale,
+  });
+}
+function cardFrontendFullscreenViewer(live) {
+  return (
+    live.fullscreenViewer ||
+    (live.fullscreenViewer = { zoom: 1, metrics: null, resizeTimer: 0, gesture: false, pendingResize: false })
+  );
+}
+function cardFrontendFullscreenLayoutPayload(mode, metrics, zoom) {
+  return {
+    active: true,
+    mode: mode,
+    logicalWidth: metrics && metrics.logicalWidth,
+    logicalViewportHeight: metrics && metrics.logicalViewportHeight,
+    fitScale: metrics && metrics.fitScale,
+    scale: metrics && metrics.scale,
+    zoom: zoom,
   };
 }
+// Custom properties the fullscreen stylesheet sizes the slot by, with the metric each one carries.
+var CARD_FRONTEND_FULLSCREEN_PROPERTIES = [
+  ['--yeyu-frontend-logical-width', 'logicalWidth', 'px'],
+  ['--yeyu-frontend-logical-viewport-height', 'logicalViewportHeight', 'px'],
+  ['--yeyu-frontend-rendered-viewport-width', 'renderedViewportWidth', 'px'],
+  ['--yeyu-frontend-rendered-viewport-height', 'renderedViewportHeight', 'px'],
+  ['--yeyu-frontend-rendered-content-width', 'renderedContentWidth', 'px'],
+  ['--yeyu-frontend-rendered-content-height', 'renderedContentHeight', 'px'],
+  ['--yeyu-frontend-scale', 'scale', ''],
+];
 function cardFrontendNativeFullscreenMode(mode) {
   try {
-    var bridge = typeof window !== 'undefined' && window.AndroidBridge;
+    var bridge = window.AndroidBridge;
     if (bridge && typeof bridge.setCardFrontendFullscreenMode === 'function')
       bridge.setCardFrontendFullscreenMode(mode === 'desktop' || mode === 'phone' ? mode : '');
-  } catch (_) {}
+  } catch {
+    // Native bridge missing on this build: the call is optional.
+  }
 }
+// Only message frames have a slot, and every one of them has its frame.
 function cardFrontendApplyFullscreenLayout(live, options) {
   if (!live || !live.slot || !live.fullscreenMode) return false;
   options = options || {};
   var mode = live.fullscreenMode === 'desktop' ? 'desktop' : 'phone',
     slot = live.slot,
     scroller = live.canvas || slot,
-    viewer =
-      live.fullscreenViewer ||
-      (live.fullscreenViewer = { zoom: 1, metrics: null, resizeTimer: 0, gesture: false, pendingResize: false }),
+    viewer = cardFrontendFullscreenViewer(live),
     old = viewer.metrics,
     metrics =
       options.zoomOnly && old
-        ? Object.assign({}, old)
+        ? cardFrontendZoomMetrics(Object.assign({}, old), cardFrontendClamp(viewer.zoom, 1, 4))
         : cardFrontendFullscreenMetrics(mode, viewer.zoom, live.fullscreenContentSize),
     focus = options.focus || null;
-  if (options.zoomOnly && old) {
-    metrics.zoom = cardFrontendClamp(viewer.zoom, 1, 4);
-    metrics.scale = old.fitScale * metrics.zoom;
-    metrics.renderedViewportWidth = metrics.logicalWidth * metrics.scale;
-    metrics.renderedViewportHeight = metrics.logicalViewportHeight * metrics.scale;
-    metrics.renderedContentWidth = metrics.contentWidth * metrics.scale;
-    metrics.renderedContentHeight = metrics.contentHeight * metrics.scale;
-  }
   if (
     old &&
     !options.force &&
@@ -2611,35 +2620,21 @@ function cardFrontendApplyFullscreenLayout(live, options) {
   slot.setAttribute('data-yeyu-fullscreen-active', '');
   slot.setAttribute('data-yeyu-fullscreen-layout', mode);
   cardFrontendApplyHostContainerStyles(live, true);
-  slot.style.setProperty('--yeyu-frontend-logical-width', metrics.logicalWidth + 'px');
-  slot.style.setProperty('--yeyu-frontend-logical-viewport-height', metrics.logicalViewportHeight + 'px');
-  slot.style.setProperty('--yeyu-frontend-rendered-viewport-width', metrics.renderedViewportWidth + 'px');
-  slot.style.setProperty('--yeyu-frontend-rendered-viewport-height', metrics.renderedViewportHeight + 'px');
-  slot.style.setProperty('--yeyu-frontend-rendered-content-width', metrics.renderedContentWidth + 'px');
-  slot.style.setProperty('--yeyu-frontend-rendered-content-height', metrics.renderedContentHeight + 'px');
-  slot.style.setProperty('--yeyu-frontend-scale', String(metrics.scale));
+  CARD_FRONTEND_FULLSCREEN_PROPERTIES.forEach(function (property) {
+    slot.style.setProperty(property[0], metrics[property[1]] + property[2]);
+  });
   viewer.metrics = metrics;
   viewer.zoom = metrics.zoom;
   if (focus) {
     scroller.scrollLeft = focus.logicalX * metrics.scale - focus.x;
     scroller.scrollTop = focus.logicalY * metrics.scale - focus.y;
   }
-  if (live.frame) {
-    live.frame.setAttribute('scrolling', 'auto');
-    live.frame.style.setProperty('--TH-viewport-height', metrics.logicalViewportHeight + 'px');
-    live.frame.style.setProperty('width', metrics.logicalWidth + 'px', 'important');
-  }
+  live.frame.setAttribute('scrolling', 'auto');
+  live.frame.style.setProperty('--TH-viewport-height', metrics.logicalViewportHeight + 'px');
+  live.frame.style.setProperty('width', metrics.logicalWidth + 'px', 'important');
   cardFrontendSyncFullscreenViewport(live);
   if (options.notify !== false)
-    cardFrontendSend(live, 'fullscreenLayout', {
-      active: true,
-      mode: mode,
-      logicalWidth: metrics.logicalWidth,
-      logicalViewportHeight: metrics.logicalViewportHeight,
-      fitScale: metrics.fitScale,
-      scale: metrics.scale,
-      zoom: metrics.zoom,
-    });
+    cardFrontendSend(live, 'fullscreenLayout', cardFrontendFullscreenLayoutPayload(mode, metrics, metrics.zoom));
   return true;
 }
 function cardFrontendSyncFullscreenViewport(live) {
@@ -2673,19 +2668,15 @@ function cardFrontendScheduleFullscreenLayout(live) {
 }
 function cardFrontendFullscreenGesture(live, payload) {
   if (!live || live.fullscreenMode !== 'desktop' || !live.fullscreenActive) return false;
-  var viewer =
-      live.fullscreenViewer ||
-      (live.fullscreenViewer = { zoom: 1, metrics: null, resizeTimer: 0, gesture: false, pendingResize: false }),
-    slot = live.slot,
-    scroller = live.canvas || slot,
-    phase = String((payload && payload.phase) || ''),
-    kind = String((payload && payload.kind) || '');
-  if (phase === 'start') {
-    if (viewer.resizeTimer) {
-      clearTimeout(viewer.resizeTimer);
-      viewer.resizeTimer = 0;
-      viewer.pendingResize = true;
-    }
+  payload = payload || {};
+  var viewer = cardFrontendFullscreenViewer(live),
+    scroller = live.canvas || live.slot,
+    phase = String(payload.phase || ''),
+    kind = String(payload.kind || '');
+  if (phase === 'start' && viewer.resizeTimer) {
+    clearTimeout(viewer.resizeTimer);
+    viewer.resizeTimer = 0;
+    viewer.pendingResize = true;
   }
   if (phase === 'start' && kind === 'pinch') {
     var metrics = viewer.metrics;
@@ -2724,8 +2715,8 @@ function cardFrontendFullscreenGesture(live, payload) {
     return true;
   }
   if (phase === 'pan' && viewer.gesture && viewer.gesture.kind === 'pan') {
-    var deltaX = Number(payload && payload.deltaX) || 0,
-      deltaY = Number(payload && payload.deltaY) || 0;
+    var deltaX = Number(payload.deltaX) || 0,
+      deltaY = Number(payload.deltaY) || 0;
     if (deltaX) scroller.scrollLeft += deltaX;
     if (deltaY) scroller.scrollTop += deltaY;
     cardFrontendSyncFullscreenViewport(live);
@@ -2733,15 +2724,11 @@ function cardFrontendFullscreenGesture(live, payload) {
   }
   if (phase === 'end') {
     viewer.gesture = false;
-    cardFrontendSend(live, 'fullscreenLayout', {
-      active: true,
-      mode: 'desktop',
-      logicalWidth: viewer.metrics && viewer.metrics.logicalWidth,
-      logicalViewportHeight: viewer.metrics && viewer.metrics.logicalViewportHeight,
-      fitScale: viewer.metrics && viewer.metrics.fitScale,
-      scale: viewer.metrics && viewer.metrics.scale,
-      zoom: viewer.zoom,
-    });
+    cardFrontendSend(
+      live,
+      'fullscreenLayout',
+      cardFrontendFullscreenLayoutPayload('desktop', viewer.metrics, viewer.zoom)
+    );
     if (viewer.pendingResize) {
       viewer.pendingResize = false;
       cardFrontendScheduleFullscreenLayout(live);
@@ -2751,17 +2738,15 @@ function cardFrontendFullscreenGesture(live, payload) {
   return false;
 }
 function cardFrontendRestoreFullscreenHostScroll(live, finish) {
-  var host = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null;
-  if (!live || live.fullscreenHostScrollTop == null || !host) return false;
-  var top = Number(live.fullscreenHostScrollTop);
-  if (!Number.isFinite(top)) return false;
+  if (!live || live.fullscreenHostScrollTop == null || !cardFrontendChatHost()) return false;
+  if (!Number.isFinite(Number(live.fullscreenHostScrollTop))) return false;
   var apply = function () {
     restoreChatViewportLayout(live.fullscreenViewport);
   };
   apply();
   if (finish) {
     if (live.fullscreenHostScrollTimer) clearTimeout(live.fullscreenHostScrollTimer);
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(apply);
+    requestAnimationFrame(apply);
     live.fullscreenHostScrollTimer = setTimeout(function () {
       live.fullscreenHostScrollTimer = 0;
       if (live.fullscreenHostScrollTop == null) return;
@@ -2775,20 +2760,14 @@ function cardFrontendResetFullscreen(live) {
   if (!live) return;
   var slot = live.slot,
     hadMode = !!live.fullscreenMode,
-    viewer = live.fullscreenViewer,
-    host = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null,
-    hostScrollTop = Number(live.fullscreenHostScrollTop);
+    viewer = live.fullscreenViewer;
   if (viewer && viewer.resizeTimer) clearTimeout(viewer.resizeTimer);
   if (slot) {
     slot.removeAttribute('data-yeyu-fullscreen-active');
     slot.removeAttribute('data-yeyu-fullscreen-layout');
-    slot.style.removeProperty('--yeyu-frontend-logical-width');
-    slot.style.removeProperty('--yeyu-frontend-logical-viewport-height');
-    slot.style.removeProperty('--yeyu-frontend-rendered-viewport-width');
-    slot.style.removeProperty('--yeyu-frontend-rendered-viewport-height');
-    slot.style.removeProperty('--yeyu-frontend-rendered-content-width');
-    slot.style.removeProperty('--yeyu-frontend-rendered-content-height');
-    slot.style.removeProperty('--yeyu-frontend-scale');
+    CARD_FRONTEND_FULLSCREEN_PROPERTIES.forEach(function (property) {
+      slot.style.removeProperty(property[0]);
+    });
     slot.scrollLeft = 0;
     slot.scrollTop = 0;
   }
@@ -2814,8 +2793,8 @@ function cardFrontendResetFullscreen(live) {
     var normal = cardFrontendApplyNormalGeometry(live, 0, true);
     if (normal.layoutChanged) cardFrontendNotifyLayout(live);
     live.normalHostStyleSnapshot = cardFrontendHostStyleSnapshot(live);
+    cardFrontendRestoreFullscreenHostScroll(live, true);
   }
-  if (hadMode && host && Number.isFinite(hostScrollTop)) cardFrontendRestoreFullscreenHostScroll(live, true);
 }
 function cardFrontendCloseFullscreen(live) {
   if (!live) return;
@@ -2852,17 +2831,17 @@ function openCardFrontendFullscreen(key, mode) {
   var live = _cardFrontendLive.get(String(key || '')),
     record = live && _cardFrontendSource.get(live.key),
     slot = live && live.slot;
-  if (!live || !record || !slot || !slot.isConnected) {
-    if (typeof toast === 'function') toast('这段卡片前端还没有准备好', 'err');
-    return false;
-  }
-  if (cardFrontendFullscreenElement()) {
-    if (typeof toast === 'function') toast('请先退出当前全屏', 'err');
-    return false;
-  }
-  var request = slot.requestFullscreen || slot.webkitRequestFullscreen;
-  if (typeof request !== 'function') {
-    if (typeof toast === 'function') toast('当前系统网页组件不支持卡片全屏', 'err');
+  var request = slot && (slot.requestFullscreen || slot.webkitRequestFullscreen),
+    refusal =
+      !live || !record || !slot || !slot.isConnected
+        ? '这段卡片前端还没有准备好'
+        : cardFrontendFullscreenElement()
+          ? '请先退出当前全屏'
+          : typeof request !== 'function'
+            ? '当前系统网页组件不支持卡片全屏'
+            : '';
+  if (refusal) {
+    toast(refusal, 'err');
     return false;
   }
   cardFrontendClearInteraction(live);
@@ -2871,7 +2850,7 @@ function openCardFrontendFullscreen(key, mode) {
     clearTimeout(live.fullscreenHostScrollTimer);
     live.fullscreenHostScrollTimer = 0;
   }
-  var host = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null,
+  var host = cardFrontendChatHost(),
     requestId = (Number(live.fullscreenRequestId) || 0) + 1;
   live.fullscreenHostScrollTop = Number(host && host.scrollTop) || 0;
   adoptChatViewportReading('card-fullscreen', captureChatReadingAnchor(true));
@@ -2880,7 +2859,8 @@ function openCardFrontendFullscreen(key, mode) {
   live.fullscreenRequestPending = true;
   live.fullscreenMode = mode === 'desktop' ? 'desktop' : 'phone';
   live.fullscreenActive = true;
-  live.fullscreenViewer = { zoom: 1, metrics: null, resizeTimer: 0, gesture: false, pendingResize: false };
+  // The layout below starts a fresh viewer at zoom 1.
+  live.fullscreenViewer = null;
   cardFrontendNativeFullscreenMode(live.fullscreenMode);
   cardFrontendApplyFullscreenLayout(live, { force: true, preserve: false });
   Promise.resolve(request.call(slot)).then(
@@ -2892,7 +2872,7 @@ function openCardFrontendFullscreen(key, mode) {
     function (error) {
       if (live.fullscreenRequestId !== requestId) return;
       cardFrontendResetFullscreen(live);
-      if (typeof toast === 'function') toast('无法进入卡片全屏：' + String((error && error.message) || error), 'err');
+      toast('无法进入卡片全屏：' + String((error && error.message) || error), 'err');
     }
   );
   return true;
@@ -2906,14 +2886,18 @@ function cardFrontendDispose(key) {
   if (_cardFrontendLayoutObserver && live.node)
     try {
       _cardFrontendLayoutObserver.unobserve(live.node);
-    } catch (_) {}
+    } catch {
+      // Best-effort teardown: the target may already be closed.
+    }
   cardFrontendCloseFullscreen(live);
   cardFrontendClearToasts(live);
-  if (typeof stopCardFrontendGenerationsForLive === 'function') stopCardFrontendGenerationsForLive(live, false);
+  stopCardFrontendGenerationsForLive(live, false);
   cardFrontendClearOwnerRegistrations(live);
   cardFrontendFlushHeightWaiters(live);
   cardFrontendRetireFrame(live);
-  cardFrontendRepinChatBottom();
+  // Disposing a frame resizes the block under the reader without any gesture, so a live bottom follow is
+  // told where the list stands now rather than judging the scroll that follows against older numbers.
+  chatBottomFollowRepin();
   return true;
 }
 function cardScriptLibraryDispose() {
@@ -2929,21 +2913,19 @@ function cardScriptLibraryDispose() {
     _cardScriptEventWaiters.delete(eventId);
     waiter.reject(new Error('脚本库已停止'));
   });
-  if (typeof cardScriptSendInterceptDispose === 'function') cardScriptSendInterceptDispose(live);
+  cardScriptSendInterceptDispose(live);
   cardFrontendClearToasts(live);
-  cardFrontendFlushExtensionSettings(live).catch(function (error) {
-    cardFrontendSettingsSaveFailed(error, live);
-  });
-  if (typeof stopCardFrontendGenerationsForLive === 'function') stopCardFrontendGenerationsForLive(live, false);
+  cardFrontendFlushExtensionSettings(live).catch(cardFrontendSettingsSaveFailed);
+  stopCardFrontendGenerationsForLive(live, false);
   cardFrontendClearOwnerRegistrations(live);
   cardFrontendRetireFrame(live, live.shell || null);
-  if (live.char && typeof renderCardScriptStatus === 'function') renderCardScriptStatus(live.char);
+  if (live.char) renderCardScriptStatus(live.char);
   return true;
 }
 function cardScriptLibraryOwner(char) {
   var session = cardFrontendSession(char),
     rows = session && Array.isArray(session.msgs) ? session.msgs : [];
-  return session && !(typeof sessionAwaitsGreeting === 'function' && sessionAwaitsGreeting(session))
+  return session && !sessionAwaitsGreeting(session)
     ? {
         charId: String((char && char.id) || ''),
         sessionId: String(session.id || ''),
@@ -2952,15 +2934,12 @@ function cardScriptLibraryOwner(char) {
     : null;
 }
 function cardScriptLibraryMount(char, scan, page) {
-  if (typeof document === 'undefined' || !document.body) return null;
+  if (!document.body) return null;
   var owner = cardScriptLibraryOwner(char);
   if (!owner) return null;
   var token = 'l' + ++_cardFrontendSeq + '_' + cardFrontendHash(page + ':' + _cardFrontendSeq),
     shell = document.createElement('section'),
     frame = document.createElement('iframe'),
-    names = scan.active.map(function (row) {
-      return row.name;
-    }),
     firstScript = scan.active[0] || {};
   shell.className = 'yeyu-script-library-shell';
   shell.id = 'yeyu-script-library-panel';
@@ -2970,9 +2949,9 @@ function cardScriptLibraryMount(char, scan, page) {
   shell.hidden = true;
   shell.innerHTML =
     '<header><div class="yeyu-script-library-heading"><strong id="yeyu-script-library-title">卡片脚本库</strong><span>' +
-    names
-      .map(function (name) {
-        return typeof esc === 'function' ? esc(name) : String(name);
+    scan.active
+      .map(function (row) {
+        return esc(row.name);
       })
       .join('、') +
     '</span></div><button type="button" class="modal-close yeyu-script-library-close" aria-label="关闭脚本库"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></header>';
@@ -2987,10 +2966,7 @@ function cardScriptLibraryMount(char, scan, page) {
         name: String(row.name || ''),
         info: String(row.info || ''),
         button: cardFrontendCopy(row.button) || {},
-        content:
-          typeof mvuResidentScriptSource === 'function'
-            ? mvuResidentScriptSource(char, row)
-            : String(row.content || ''),
+        content: mvuResidentScriptSource(char, row),
         modules: Array.isArray(row.modules) ? row.modules.slice() : [],
       };
     }),
@@ -3021,21 +2997,14 @@ function cardScriptLibraryMount(char, scan, page) {
 
   frame.srcdoc = cardScriptLibraryDocument(token);
   shell.querySelector('.yeyu-script-library-close').addEventListener('click', closeCurrentCardScriptLibrary);
-  if (typeof renderCardScriptStatus === 'function') renderCardScriptStatus(char);
+  renderCardScriptStatus(char);
   return live;
 }
 function refreshCardScriptLibraryContext(char, session, preserveChat) {
   var live = _cardScriptLibraryLive,
     target = char || cardFrontendCharacter(live),
     active = session || cardFrontendSession(target);
-  if (
-    !live ||
-    !target ||
-    !active ||
-    live.charId !== String(target.id || '') ||
-    String((live.owner && live.owner.sessionId) || '') !== String(active.id || '')
-  )
-    return false;
+  if (!target || !active || !cardFrontendLiveOwns(live, target.id, active.id)) return false;
   var rows = Array.isArray(active.msgs) ? active.msgs : [],
     current = Math.max(0, rows.length - 1),
     preserve = preserveChat === true,
@@ -3059,27 +3028,32 @@ function cardScriptSendInterceptClose(record) {
 }
 function cardScriptSendInterceptSession(record) {
   var char = record && cardFrontendCharacter(record.live),
-    box = char && D.chats && D.chats[char.id],
-    session =
-      box && Array.isArray(box.sessions)
-        ? box.sessions.find(function (row) {
-            return String((row && row.id) || '') === String(record.sessionId || '');
-          })
-        : null;
+    session = cardFrontendFindSession(char, String((record && record.sessionId) || ''));
   return char && session ? { char: char, session: session } : null;
 }
 function cardScriptSendInterceptCurrent(record) {
   var pair = cardScriptSendInterceptSession(record);
   return !!(
     pair &&
-    record &&
     record.live === _cardScriptLibraryLive &&
     record.live.state === 'ready' &&
-    String(record.live.charId || '') === String(record.charId || '') &&
-    String((record.live.owner && record.live.owner.sessionId) || '') === String(record.sessionId || '') &&
-    typeof cardScriptSendInterceptGranted === 'function' &&
+    cardFrontendLiveOwns(record.live, record.charId, record.sessionId) &&
     cardScriptSendInterceptGranted(pair.char)
   );
+}
+// The round's user message while it is exactly as the intercept found it: still the last row, with the
+// same sequence number and text.
+function cardScriptSendInterceptMessage(record) {
+  var pair = cardScriptSendInterceptSession(record),
+    rows = pair.session.msgs || [],
+    message = rows[record.messageIndex];
+  return record.messageIndex === rows.length - 1 &&
+    message &&
+    message.role === 'user' &&
+    Number(message.seq) === record.messageSeq &&
+    String(message.content || '') === record.originalContent
+    ? { char: pair.char, rows: rows, message: message }
+    : null;
 }
 function cardScriptSendInterceptReject(record, error) {
   if (record && typeof record.reject === 'function') record.reject(error);
@@ -3088,13 +3062,8 @@ function cardScriptSendInterceptCancel(live) {
   var record = _cardScriptSendIntercept;
   if (!record || record.closed || (live && record.live !== live)) return false;
   record.cancelled = true;
-  if (typeof CardFrontendGenerationCycle === 'object') CardFrontendGenerationCycle.stop(record.live);
-  if (
-    typeof _generationState !== 'undefined' &&
-    _generationState !== 'idle' &&
-    _generationState !== 'stopping' &&
-    _generationState !== 'committing'
-  )
+  CardFrontendGenerationCycle.stop(record.live);
+  if (_generationState !== 'idle' && _generationState !== 'stopping' && _generationState !== 'committing')
     setGenerationState('stopping');
   if (record.controller && !record.controller.signal.aborted) record.controller.abort();
   return true;
@@ -3103,7 +3072,7 @@ function cardScriptSendInterceptHostStop() {
   var record = _cardScriptSendIntercept;
   if (!record || record.closed) return false;
   record.cancelled = true;
-  if (typeof CardFrontendGenerationCycle === 'object') CardFrontendGenerationCycle.stop(record.live);
+  CardFrontendGenerationCycle.stop(record.live);
   cardScriptSendInterceptReject(record, cardScriptSendInterceptAbortError('已由你停止'));
   cardScriptSendInterceptClose(record);
   if (record.controller && !record.controller.signal.aborted) record.controller.abort();
@@ -3118,7 +3087,6 @@ function cardScriptSendInterceptDispose(live) {
 }
 async function cardScriptSendInterceptApply(record, incoming) {
   if (
-    !record ||
     record.closed ||
     record.cancelled ||
     record.deleted ||
@@ -3128,41 +3096,28 @@ async function cardScriptSendInterceptApply(record, incoming) {
   )
     return false;
   if (!cardScriptSendInterceptCurrent(record)) throw new Error('发送拦截运行实例或所属对话已变化');
+  var source = Array.isArray(incoming) ? incoming[record.messageIndex] : null;
   if (record.preSave === true) {
-    var pendingSource = Array.isArray(incoming) ? incoming[record.messageIndex] : null;
-    if (!pendingSource || Number(pendingSource.__yeyu_seq) !== 0)
-      throw new Error('本轮待发送消息身份已变化，脚本改写被拒绝');
+    if (!source || Number(source.__yeyu_seq) !== 0) throw new Error('本轮待发送消息身份已变化，脚本改写被拒绝');
     record.writeUsed = true;
-    record.nextContent = String(pendingSource.mes == null ? '' : pendingSource.mes);
+    record.nextContent = String(source.mes == null ? '' : source.mes);
     return record.nextContent !== record.originalContent;
   }
-  var pair = cardScriptSendInterceptSession(record),
-    rows = pair.session.msgs || [],
-    message = rows[record.messageIndex],
-    source = Array.isArray(incoming) ? incoming[record.messageIndex] : null;
-  if (
-    record.messageIndex !== rows.length - 1 ||
-    !message ||
-    message.role !== 'user' ||
-    Number(message.seq) !== record.messageSeq ||
-    String(message.content || '') !== record.originalContent ||
-    !source ||
-    Number(source.__yeyu_seq) !== record.messageSeq
-  )
+  var found = cardScriptSendInterceptMessage(record);
+  if (!found || !source || Number(source.__yeyu_seq) !== record.messageSeq)
     throw new Error('本轮用户消息身份已变化，脚本改写被拒绝');
   record.writeUsed = true;
   var next = String(source.mes == null ? '' : source.mes);
   if (next === record.originalContent) return false;
-  message.content = next;
+  found.message.content = next;
   try {
     await saveData('sessions', { urgent: true });
   } catch (error) {
-    message.content = record.originalContent;
+    found.message.content = record.originalContent;
     throw new Error('发送拦截正文保存失败，已恢复原文：' + String((error && error.message) || error));
   }
-  if (typeof invalidateCacheContexts === 'function')
-    invalidateCacheContexts(record.charId, record.messageIndex + 1, true, record.sessionId);
-  if (typeof renderChat === 'function') renderChat();
+  invalidateCacheContexts(record.charId, record.messageIndex + 1, true, record.sessionId);
+  renderChat();
   return true;
 }
 function cardScriptSendInterceptResult(live, payload) {
@@ -3197,30 +3152,20 @@ async function cardScriptSendInterceptDelete(live) {
   }
   if (!Number.isInteger(record.messageIndex) || record.messageIndex < 0)
     throw new Error('当前生成没有可删除的本轮用户消息');
-  var pair = cardScriptSendInterceptSession(record),
-    rows = pair.session.msgs || [],
-    message = rows[record.messageIndex];
-  if (
-    record.messageIndex !== rows.length - 1 ||
-    !message ||
-    message.role !== 'user' ||
-    Number(message.seq) !== record.messageSeq ||
-    String(message.content || '') !== record.originalContent
-  )
-    throw new Error('只能删除本轮刚提交且尚未变化的用户消息');
-  rows.splice(record.messageIndex, 1);
+  var found = cardScriptSendInterceptMessage(record);
+  if (!found) throw new Error('只能删除本轮刚提交且尚未变化的用户消息');
+  found.rows.splice(record.messageIndex, 1);
   record.deleted = true;
   try {
     await saveData('sessions', { urgent: true });
   } catch (error) {
-    rows.splice(record.messageIndex, 0, message);
+    found.rows.splice(record.messageIndex, 0, found.message);
     record.deleted = false;
     throw new Error('本轮用户消息删除保存失败，已恢复：' + String((error && error.message) || error));
   }
-  if (typeof invalidateCacheContexts === 'function')
-    invalidateCacheContexts(record.charId, record.messageIndex, true, record.sessionId);
-  if (typeof renderChat === 'function') renderChat();
-  if (typeof updateTokensBar === 'function') updateTokensBar(pair.char);
+  invalidateCacheContexts(record.charId, record.messageIndex, true, record.sessionId);
+  renderChat();
+  updateTokensBar(found.char);
   return true;
 }
 // ===== One generation round's ST events =====
@@ -3308,76 +3253,62 @@ function cardFrontendRoundForgetReply(target) {
 function cardFrontendRoundHasReply(target) {
   return _cardFrontendRounds.get(target)?.committedIndex != null;
 }
+// The user message an intercept may rewrite: a send's text before it is saved, the submitted row (which
+// must be the chat's last row and the user's), or none for a request without a send.
+function cardScriptSendInterceptSubject(rows, submittedMessage, pendingContent) {
+  if (typeof pendingContent === 'string')
+    return { messageIndex: rows.length, messageSeq: 0, originalContent: String(pendingContent), preSave: true };
+  if (!submittedMessage) return { messageIndex: -1, messageSeq: 0, originalContent: '', preSave: false };
+  var index = rows.indexOf(submittedMessage);
+  if (index !== rows.length - 1 || index < 0 || submittedMessage.role !== 'user')
+    throw new Error('本轮用户消息身份无效，发送拦截未执行');
+  return {
+    messageIndex: index,
+    messageSeq: Number(submittedMessage.seq) || 0,
+    originalContent: String(submittedMessage.content || ''),
+    preSave: false,
+  };
+}
 async function cardScriptLibraryGenerationAfterCommands(target, submittedMessage, pendingContent) {
-  var targetChar =
-    target && typeof D !== 'undefined' && D && Array.isArray(D.characters)
-      ? D.characters.find(function (char) {
-          return String((char && char.id) || '') === String(target.charId || '');
-        })
-      : null;
-  if (isRisuCharacter(targetChar)) return false;
-  if (typeof completionPresetAwaitRuntime === 'function') await completionPresetAwaitRuntime();
+  if (target && isRisuCharacter(cardFrontendCharacter(target))) return false;
+  await completionPresetAwaitRuntime();
   var live = _cardScriptLibraryLive;
-  var readyController =
-    typeof abortController !== 'undefined' && abortController && abortController.signal ? abortController : null;
+  var readyController = abortController && abortController.signal ? abortController : null;
   if (live && live.state !== 'ready')
     if (!(await cardScriptLibraryAwaitReady(live, { signal: readyController && readyController.signal }))) return false;
   var char = live && cardFrontendCharacter(live),
     session = char && cardFrontendSession(char),
     mode = String((target && target.mode) || '');
-  if (
-    !live ||
-    !char ||
-    !session ||
-    ['new', 'regenerate', 'continue'].indexOf(mode) < 0 ||
-    typeof cardScriptSendInterceptGranted !== 'function' ||
-    !cardScriptSendInterceptGranted(char)
-  )
+  if (!session || ['new', 'regenerate', 'continue'].indexOf(mode) < 0 || !cardScriptSendInterceptGranted(char))
     return false;
-  if (
-    String(live.charId || '') !== String(target.charId || '') ||
-    String((live.owner && live.owner.sessionId) || '') !== String(target.sessionId || '')
-  )
-    return false;
+  if (!cardFrontendLiveOwns(live, target.charId, target.sessionId)) return false;
   if (_cardScriptSendIntercept) throw new Error('已有发送拦截事件正在处理');
   var rows = session.msgs || [],
-    messageIndex = -1,
-    messageSeq = 0,
-    originalContent = '',
-    preSave = typeof pendingContent === 'string';
-  if (preSave) {
-    messageIndex = rows.length;
-    originalContent = String(pendingContent);
-  } else if (submittedMessage) {
-    messageIndex = rows.indexOf(submittedMessage);
-    if (messageIndex !== rows.length - 1 || messageIndex < 0 || submittedMessage.role !== 'user')
-      throw new Error('本轮用户消息身份无效，发送拦截未执行');
-    messageSeq = Number(submittedMessage.seq) || 0;
-    originalContent = String(submittedMessage.content || '');
-  }
-  var controller =
-    typeof abortController !== 'undefined' && abortController && abortController.signal ? abortController : null;
+    subject = cardScriptSendInterceptSubject(rows, submittedMessage, pendingContent);
+  // Read again: the generation may have replaced its controller while the library was starting.
+  var controller = abortController && abortController.signal ? abortController : null;
   if (!controller) throw new Error('发送拦截缺少当前生成控制器');
-  var record = {
-    eventId: 'i' + ++_cardScriptSendInterceptSeq,
-    live: live,
-    target: target,
-    charId: String(target.charId || ''),
-    sessionId: String(target.sessionId || ''),
-    messageIndex: messageIndex,
-    messageSeq: messageSeq,
-    originalContent: originalContent,
-    nextContent: originalContent,
-    preSave: preSave,
-    controller: controller,
-    cancelled: false,
-    deleted: false,
-    writeUsed: false,
-    closed: false,
-    resolve: null,
-    reject: null,
-    abortListener: null,
-  };
+  var record = Object.assign(
+    {
+      eventId: 'i' + ++_cardScriptSendInterceptSeq,
+      live: live,
+      target: target,
+      charId: String(target.charId || ''),
+      sessionId: String(target.sessionId || ''),
+    },
+    subject,
+    {
+      nextContent: subject.originalContent,
+      controller: controller,
+      cancelled: false,
+      deleted: false,
+      writeUsed: false,
+      closed: false,
+      resolve: null,
+      reject: null,
+      abortListener: null,
+    }
+  );
   var waiting = new Promise(function (resolve, reject) {
     record.resolve = resolve;
     record.reject = reject;
@@ -3388,18 +3319,20 @@ async function cardScriptLibraryGenerationAfterCommands(target, submittedMessage
   };
   controller.signal.addEventListener('abort', record.abortListener, { once: true });
   _cardScriptSendIntercept = record;
-  if (preSave) {
-    var virtualSession = Object.assign({}, session, {
-      msgs: rows.concat([{ role: 'user', content: originalContent, time: Date.now(), seq: 0 }]),
-    });
-    refreshCardScriptLibraryContext(char, virtualSession);
-  } else refreshCardScriptLibraryContext(char, session);
-  var type = mode === 'regenerate' ? 'regenerate' : mode === 'continue' ? 'continue' : 'normal',
-    sent = cardFrontendSend(live, 'sillyTavernEvent', {
-      name: CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_AFTER_COMMANDS,
-      args: [type, {}, false],
-      eventId: record.eventId,
-    });
+  // A text not saved yet is shown to the library as the chat's newest row, with no sequence number.
+  refreshCardScriptLibraryContext(
+    char,
+    subject.preSave
+      ? Object.assign({}, session, {
+          msgs: rows.concat([{ role: 'user', content: subject.originalContent, time: Date.now(), seq: 0 }]),
+        })
+      : session
+  );
+  var sent = cardFrontendSend(live, 'sillyTavernEvent', {
+    name: CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_AFTER_COMMANDS,
+    args: [mode === 'new' ? 'normal' : mode, {}, false],
+    eventId: record.eventId,
+  });
   if (!sent) {
     cardScriptSendInterceptClose(record);
     return false;
@@ -3495,10 +3428,9 @@ async function cardScriptLibrarySillyTavernEmitAsync(name, args, live, options) 
 async function cardFrontendMessageReceived(target, options) {
   var index = target && target.index;
   if (!Number.isInteger(index) || index < 0) return false;
-  var char = typeof getChar === 'function' ? getChar() : null,
+  var char = getChar(),
     session = char && cardFrontendSession(char);
   if (
-    !char ||
     !session ||
     isRisuCharacter(char) ||
     String(char.id || '') !== String(target.charId || '') ||
@@ -3506,11 +3438,7 @@ async function cardFrontendMessageReceived(target, options) {
   )
     return false;
   var live = _cardScriptLibraryLive;
-  if (
-    live &&
-    String(live.charId || '') === String(char.id || '') &&
-    String((live.owner && live.owner.sessionId) || '') === String(session.id || '')
-  ) {
+  if (cardFrontendLiveOwns(live, char.id, session.id)) {
     try {
       await cardScriptLibraryAwaitReady(live, options);
     } catch (error) {
@@ -3520,7 +3448,7 @@ async function cardFrontendMessageReceived(target, options) {
   }
   await cardFrontendAwaitBroadcastEvent(
     CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_RECEIVED,
-    [index, typeof generationTypeForTarget === 'function' ? generationTypeForTarget(target) : 'normal'],
+    [index, generationTypeForTarget(target)],
     options
   );
   return true;
@@ -3531,28 +3459,25 @@ function cardScriptLibraryGenerationCommitted(target) {
   if (!Number.isInteger(index) || index < 0) return false;
   round.committedIndex = null;
   var live = _cardScriptLibraryLive;
-  if (
-    !live ||
-    String(live.charId || '') !== String(target.charId || '') ||
-    String((live.owner && live.owner.sessionId) || '') !== String(target.sessionId || '')
-  )
-    return false;
+  if (!cardFrontendLiveOwns(live, target.charId, target.sessionId)) return false;
   var char = cardFrontendCharacter(live),
     session = char && cardFrontendSession(char);
   if (!char || isRisuCharacter(char) || !session) return false;
   return refreshCardScriptLibraryContext(char, session);
 }
 function syncCardScriptLibrary(char) {
-  var target = char || (typeof getChar === 'function' ? getChar() : null),
+  var target = char || getChar(),
     scan = target ? cardScriptLibraryScan(target) : { active: [] },
     signature = target ? cardScriptLibrarySignature(target) : '',
     owner = target && cardScriptLibraryOwner(target),
     page = owner ? [owner.charId, owner.sessionId, signature].join('|') : '';
-  if (!target || !scan.active.length || !cardFrontendReady(target) || !owner) {
-    cardScriptLibraryDispose();
-    return null;
-  }
-  if (_cardScriptLibraryStopped[String(target.id || '')] === signature) {
+  if (
+    !target ||
+    !scan.active.length ||
+    !cardFrontendReady(target) ||
+    !owner ||
+    _cardScriptLibraryStopped[String(target.id || '')] === signature
+  ) {
     cardScriptLibraryDispose();
     return null;
   }
@@ -3569,15 +3494,14 @@ function syncCardScriptLibrary(char) {
   return cardScriptLibraryMount(target, scan, page);
 }
 function openCurrentCardScriptLibrary() {
-  var live = syncCardScriptLibrary(typeof getChar === 'function' ? getChar() : null);
+  var live = syncCardScriptLibrary(getChar());
   if (!live) {
-    if (typeof toast === 'function')
-      toast(
-        cardScriptLibraryStatus().kind === 'awaiting-greeting'
-          ? '选定开场白后脚本库才会启动'
-          : '这张卡没有可打开的常驻脚本，或卡片脚本尚未开启',
-        'info'
-      );
+    toast(
+      cardScriptLibraryStatus().kind === 'awaiting-greeting'
+        ? '选定开场白后脚本库才会启动'
+        : '这张卡没有可打开的常驻脚本，或卡片脚本尚未开启',
+      'info'
+    );
     return false;
   }
   showModalSurface(live.shell.id);
@@ -3595,7 +3519,7 @@ function closeCurrentCardScriptLibrary() {
   return true;
 }
 function stopCardScriptLibrary(char) {
-  var target = char || (typeof getChar === 'function' ? getChar() : null);
+  var target = char || getChar();
   if (!target) return false;
   _cardScriptLibraryStopped[String(target.id || '')] = cardScriptLibrarySignature(target);
   return _cardScriptLibraryLive && _cardScriptLibraryLive.charId === String(target.id || '')
@@ -3603,7 +3527,7 @@ function stopCardScriptLibrary(char) {
     : false;
 }
 function resumeCardScriptLibrary(char) {
-  var target = char || (typeof getChar === 'function' ? getChar() : null);
+  var target = char || getChar();
   if (!target) return false;
   delete _cardScriptLibraryStopped[String(target.id || '')];
   return !!syncCardScriptLibrary(target);
@@ -3631,7 +3555,7 @@ function cardScriptLibraryRecordScriptFailure(live, id, name, message) {
   return true;
 }
 function cardScriptLibraryStatus(char) {
-  var target = char || (typeof getChar === 'function' ? getChar() : null),
+  var target = char || getChar(),
     scan = target ? cardScriptLibraryScan(target) : { active: [] };
   if (!scan.active.length) return { kind: 'none', label: '没有启用的脚本库' };
   if (!cardFrontendReady(target)) return { kind: 'disabled', label: '卡片脚本未开启' };
@@ -3657,7 +3581,7 @@ function cardScriptLibraryStatus(char) {
 // Only the frontends around the reading position run. Everything else keeps an equal-height
 // placeholder that starts on its own once the reader scrolls near it.
 function cardFrontendChatHost() {
-  return typeof document !== 'undefined' ? document.getElementById('chat-messages') : null;
+  return document.getElementById('chat-messages');
 }
 function cardFrontendMarkUsed(key) {
   var id = String(key || '');
@@ -3686,7 +3610,7 @@ function cardFrontendCenterMessageIndex(host) {
     else if (center > rect.bottom) low = middle + 1;
     else break;
   }
-  return Math.max(0, Math.floor(Number(rows[best].getAttribute('data-msg-idx')) || 0));
+  return cardFrontendWholeNumber(rows[best].getAttribute('data-msg-idx'));
 }
 function cardFrontendCandidates(host) {
   var center = cardFrontendCenterMessageIndex(host),
@@ -3701,8 +3625,8 @@ function cardFrontendCandidates(host) {
       // The streaming draft has no row index yet; its owner already names the slot it will take, so
       // the reply being written ranks as the newest message and stays pinned while it grows.
       index = row
-        ? Math.max(0, Math.floor(Number(row.getAttribute('data-msg-idx')) || 0))
-        : Math.max(0, Math.floor(Number(source && source.owner && source.owner.messageIndex) || 0)),
+        ? cardFrontendWholeNumber(row.getAttribute('data-msg-idx'))
+        : cardFrontendWholeNumber(source && source.owner && source.owner.messageIndex),
       live = _cardFrontendLive.get(key);
     rows.push({
       key: key,
@@ -3752,7 +3676,6 @@ function cardFrontendRetirable(row) {
   if (live.fullscreenActive || live.fullscreenMode || live.fullscreenRequestPending) return false;
   if (live.interactionViewport) return false;
   if (
-    typeof _cardFrontendGenerations !== 'undefined' &&
     _cardFrontendGenerations &&
     Array.from(_cardFrontendGenerations.values()).some(function (run) {
       return run && run.live === live;
@@ -3763,20 +3686,20 @@ function cardFrontendRetirable(row) {
 }
 function cardFrontendClearPending(node) {
   if (!node) return;
-  if (_cardFrontendPendingShown) _cardFrontendPendingShown.delete(node);
+  _cardFrontendPendingShown.delete(node);
   node.removeAttribute('data-frontend-pending');
   var hint = node.querySelector('.yeyu-card-frontend-pending');
   if (hint) hint.remove();
 }
 function cardFrontendHostWidth() {
   var host = cardFrontendChatHost();
-  return host ? Math.max(0, Math.floor(Number(host.clientWidth) || 0)) : 0;
+  return host ? cardFrontendWholeNumber(host.clientWidth) : 0;
 }
 // True when this node is already showing the placeholder it would be given again: same slot, same
 // height memory and same chat width. Answering from bookkeeping keeps a repaint from measuring and
 // rewriting every placeholder of a long chat.
 function cardFrontendPendingUpToDate(node, key, hostWidth) {
-  var shown = _cardFrontendPendingShown && _cardFrontendPendingShown.get(node);
+  var shown = _cardFrontendPendingShown.get(node);
   return !!(
     shown &&
     shown.key === key &&
@@ -3801,12 +3724,11 @@ function cardFrontendShowPending(node, key, hostWidth) {
     hint.textContent = '卡片内容 · 滚动到此处时自动加载';
     slot.replaceChildren(hint);
   }
-  var measured = hostWidth === undefined ? cardFrontendHostWidth() : Math.max(0, Math.floor(Number(hostWidth) || 0)),
-    remembered = cardFrontendPlaceholderReservedHeight(key, measured),
+  var measured = hostWidth === undefined ? cardFrontendHostWidth() : cardFrontendWholeNumber(hostWidth),
+    remembered = cardFrontendReservedHeight(key, measured, 'hostWidth'),
     height = remembered > 0 ? remembered : CARD_FRONTEND_PLACEHOLDER_HEIGHT;
   if (hint.style.height !== height + 'px') hint.style.height = height + 'px';
-  if (_cardFrontendPendingShown)
-    _cardFrontendPendingShown.set(node, { key: key, revision: _cardFrontendHeightRevision, hostWidth: measured });
+  _cardFrontendPendingShown.set(node, { key: key, revision: _cardFrontendHeightRevision, hostWidth: measured });
   return height;
 }
 // The placeholder takes the height the frame had, so the rows below it do not move. Only a frontend
@@ -3856,14 +3778,12 @@ function cardFrontendHoldMountGate(key) {
   }, CARD_FRONTEND_MOUNT_STEP_MS);
 }
 function cardFrontendScheduleFrames() {
-  if (_cardFrontendScheduleQueued || typeof document === 'undefined') return;
+  if (_cardFrontendScheduleQueued) return;
   _cardFrontendScheduleQueued = true;
-  var run = function () {
+  requestAnimationFrame(function () {
     _cardFrontendScheduleQueued = false;
     cardFrontendRunScheduler(null);
-  };
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-  else setTimeout(run, 0);
+  });
 }
 function cardFrontendNoteChatScroll() {
   _cardFrontendScrolling = true;
@@ -3880,7 +3800,7 @@ function cardFrontendNoteChatScroll() {
 function cardFrontendRunScheduler(char, pinnedOnly) {
   var host = cardFrontendChatHost();
   if (!host) return;
-  var target = char || (typeof getChar === 'function' ? getChar() : null);
+  var target = char || getChar();
   if (!target || isRisuCharacter(target)) return;
   var rows = cardFrontendCandidates(host);
   if (!rows.length) return;
@@ -3940,10 +3860,7 @@ function cardFrontendMount(char, node, key) {
   frame.setAttribute('scrolling', 'auto');
   frame.setAttribute('title', '卡片前端');
   frame.id = frame.name =
-    'TH-message--' +
-    Math.max(0, Math.floor(Number(record.owner && record.owner.messageIndex) || 0)) +
-    '--' +
-    _cardFrontendSeq;
+    'TH-message--' + cardFrontendWholeNumber(record.owner && record.owner.messageIndex) + '--' + _cardFrontendSeq;
   frame.style.height = '1px';
   canvas.appendChild(range);
   canvas.appendChild(frame);
@@ -3976,7 +3893,7 @@ function cardFrontendMount(char, node, key) {
   _cardFrontendLive.set(key, mounted);
   cardFrontendApplyHostContainerStyles(mounted, false);
   var width = cardFrontendMeasureNormalGeometry(mounted).width,
-    reserved = cardFrontendReservedHeight(key, width);
+    reserved = cardFrontendReservedHeight(key, width, 'width');
   // Start from the box the placeholder already occupied — the remembered height, or the same modest
   // estimate — so mounting does not push the rows below it around before the real height arrives.
   mounted.contentHeight = reserved > 0 ? reserved : CARD_FRONTEND_PLACEHOLDER_HEIGHT;
@@ -3994,7 +3911,9 @@ function cardFrontendMount(char, node, key) {
   if (_cardFrontendLayoutObserver)
     try {
       _cardFrontendLayoutObserver.observe(node);
-    } catch (_) {}
+    } catch {
+      // Detached or unsupported node: it simply is not observed.
+    }
 
   cardFrontendNote(node, '', 'info');
   cardFrontendToggleButtons(node, true);
@@ -4003,10 +3922,10 @@ function cardFrontendMount(char, node, key) {
   // task later — by then the content is back to its old size, so a bottom follow comparing against
   // the position it wrote before the swap would read the browser's own clamp as the reader taking
   // over. Re-pinning writes the bottom again and re-notes the numbers the next scroll is judged by.
-  cardFrontendRepinChatBottom();
+  chatBottomFollowRepin();
 }
 function syncCardFrontends(char) {
-  var target = char || (typeof getChar === 'function' ? getChar() : null);
+  var target = char || getChar();
   if (syncCardFrontendSlots(target)) syncCardScriptLibrary(target);
   // The render that opened a newly created chat has announced it.
   _cardFrontendCreatedPage = '';
@@ -4016,10 +3935,9 @@ function syncCardFrontends(char) {
 // paint would hand it the same state again; the commit's own render brings the library up to date.
 // Returns whether the card runs SillyTavern frontends at all.
 function syncCardFrontendSlots(char) {
-  if (typeof document === 'undefined') return false;
   cardFrontendBind();
-  var target = char || (typeof getChar === 'function' ? getChar() : null),
-    host = document.getElementById('chat-messages'),
+  var target = char || getChar(),
+    host = cardFrontendChatHost(),
     nodes = host ? Array.prototype.slice.call(host.querySelectorAll('.yeyu-card-frontend[data-frontend-key]')) : [],
     present = Object.create(null),
     pending = [];
@@ -4032,7 +3950,7 @@ function syncCardFrontendSlots(char) {
   // card's whole script scan once per placeholder.
   var ready = cardFrontendReady(target),
     session = cardFrontendSession(target),
-    hostWidth = host ? Math.max(0, Math.floor(Number(host.clientWidth) || 0)) : 0;
+    hostWidth = cardFrontendHostWidth();
   nodes.forEach(function (node) {
     var key = String(node.getAttribute('data-frontend-key') || '');
     if (!key) return;
@@ -4050,9 +3968,7 @@ function syncCardFrontendSlots(char) {
     }
     if (live) cardFrontendDispose(key);
     if (_cardFrontendStopped[key]) {
-      cardFrontendClearPending(node);
-      cardFrontendNote(node, '这段卡片前端已停止。', 'info');
-      cardFrontendToggleButtons(node, false);
+      cardFrontendShowStopped(node);
       return;
     }
     // A frontend with no content or a card whose components are off says so in place; everything
@@ -4069,9 +3985,9 @@ function syncCardFrontendSlots(char) {
   Array.from(_cardFrontendSource.keys()).forEach(function (key) {
     if (!present[key]) _cardFrontendSource.delete(key);
   });
-  var page = String((target && target.id) || '') + '|' + String((session && session.id) || '');
+  var page = cardFrontendChatPage(target, session);
   if (page !== _cardFrontendPage) {
-    if (typeof generationPromptInvalidateNetwork === 'function') generationPromptInvalidateNetwork();
+    generationPromptInvalidateNetwork();
     _cardFrontendPage = page;
     cardFrontendEmitInOrder(cardFrontendChatOpenedEvents(target, session));
   }
@@ -4082,55 +3998,37 @@ function syncCardFrontendSlots(char) {
   return true;
 }
 function releaseCardFrontendsForMessageRender(char, start, messageIndexes) {
-  var target = char || (typeof getChar === 'function' ? getChar() : null),
+  var target = char || getChar(),
     session = target && cardFrontendSession(target),
     charId = String((target && target.id) || ''),
     sessionId = String((session && session.id) || ''),
-    first = Math.max(0, Math.floor(Number(start) || 0)),
-    exact = Array.isArray(messageIndexes)
-      ? new Set(
-          messageIndexes.map(function (value) {
-            return Math.max(0, Math.floor(Number(value) || 0));
-          })
-        )
-      : null,
+    first = cardFrontendWholeNumber(start),
+    exact = Array.isArray(messageIndexes) ? new Set(messageIndexes.map(cardFrontendWholeNumber)) : null,
     released = 0;
   if (!charId || !sessionId) return released;
   Array.from(_cardFrontendLive.keys()).forEach(function (key) {
     var live = _cardFrontendLive.get(key),
-      owner = live && live.owner,
-      index = Math.max(0, Math.floor(Number(owner && owner.messageIndex) || 0));
-    if (
-      !live ||
-      String(live.charId || '') !== charId ||
-      String((owner && owner.sessionId) || '') !== sessionId ||
-      (exact ? !exact.has(index) : index < first)
-    )
-      return;
+      index = cardFrontendWholeNumber(live && live.owner && live.owner.messageIndex);
+    if (!cardFrontendLiveOwns(live, charId, sessionId) || (exact ? !exact.has(index) : index < first)) return;
     if (cardFrontendDispose(key)) released++;
   });
   return released;
 }
+function cardFrontendShowStopped(node) {
+  cardFrontendClearPending(node);
+  cardFrontendNote(node, '这段卡片前端已停止。', 'info');
+  cardFrontendToggleButtons(node, false);
+}
 function stopCardFrontend(key) {
-  var selector =
-      window.CSS && typeof CSS.escape === 'function'
-        ? '.yeyu-card-frontend[data-frontend-key="' + CSS.escape(String(key)) + '"]'
-        : '',
-    live = _cardFrontendLive.get(key),
+  var live = _cardFrontendLive.get(key),
     node =
       (live && live.node) ||
-      (selector
-        ? document.querySelector(selector)
-        : Array.prototype.slice.call(document.querySelectorAll('.yeyu-card-frontend')).filter(function (row) {
-            return row.getAttribute('data-frontend-key') === String(key);
-          })[0]);
+      Array.prototype.find.call(document.querySelectorAll('.yeyu-card-frontend'), function (row) {
+        return row.getAttribute('data-frontend-key') === String(key);
+      });
   _cardFrontendStopped[key] = true;
   cardFrontendDispose(key);
-  if (node) {
-    cardFrontendClearPending(node);
-    cardFrontendNote(node, '这段卡片前端已停止。', 'info');
-    cardFrontendToggleButtons(node, false);
-  }
+  if (node) cardFrontendShowStopped(node);
   return true;
 }
 function resumeCardFrontend(key) {
@@ -4138,7 +4036,7 @@ function resumeCardFrontend(key) {
   // Reloading by hand is the strongest "I am using this one" there is: it must not be the first
   // frontend the limit gives up.
   cardFrontendMarkUsed(key);
-  syncCardFrontends(typeof getChar === 'function' ? getChar() : null);
+  syncCardFrontends(getChar());
   return true;
 }
 function releaseCardFrontends(charId) {
@@ -4229,7 +4127,7 @@ function cardFrontendClearListener(live, handler) {
   });
 }
 function cardFrontendClearOwnerRegistrations(live) {
-  if (typeof hostPromptReleaseOwner === 'function') hostPromptReleaseOwner(live);
+  hostPromptReleaseOwner(live);
   _cardFrontendEventListeners = _cardFrontendEventListeners.filter(function (row) {
     return row.live !== live;
   });
@@ -4241,15 +4139,14 @@ function cardFrontendClearOwnerRegistrations(live) {
   });
 }
 function cardFrontendReportEventError(live, error, name, showToast) {
-  if (typeof console !== 'undefined' && console.error) console.error(error);
+  console.error(error);
   if (!live) return;
   var message = '事件 ' + String(name || '') + ' 处理失败：' + String((error && error.message) || error || '未知错误');
   if (live.kind === 'library') {
     var changed = live.lastError !== message;
     live.lastError = message;
-    if (typeof renderCardScriptStatus === 'function') renderCardScriptStatus(cardFrontendCharacter(live));
-    if (showToast !== false && (changed || showToast === true) && typeof toast === 'function')
-      toast('卡片脚本运行失败：' + message, 'err');
+    renderCardScriptStatus(cardFrontendCharacter(live));
+    if (showToast !== false && (changed || showToast === true)) toast('卡片脚本运行失败：' + message, 'err');
   } else if (live.node) cardFrontendNote(live.node, '卡片前端报错：' + message, 'err');
 }
 function cardFrontendCancelEventOwner(live) {
@@ -4264,15 +4161,9 @@ function cardFrontendCancelEventOwner(live) {
     live.state = 'disposed';
   }
   Promise.resolve().then(function () {
-    var target = typeof getChar === 'function' ? getChar() : null,
-      session = target && typeof getActiveSession === 'function' ? getActiveSession(target.id) : null;
-    if (
-      !target ||
-      !session ||
-      String(target.id || '') !== String(live.charId || '') ||
-      String(session.id || '') !== String((live.owner && live.owner.sessionId) || '')
-    )
-      return;
+    var target = getChar(),
+      session = cardFrontendSession(target);
+    if (!session || !cardFrontendLiveOwns(live, target.id, session.id)) return;
     if (live.kind === 'library') syncCardScriptLibrary(target);
     else cardFrontendScheduleFrames();
   });
@@ -4357,8 +4248,10 @@ var _cardFrontendDryRuns = new Map(),
 function cardFrontendDryRun(live, notes, callback, signal) {
   var entry = _cardFrontendDryRuns.get(live) || { depth: 0, notes: notes };
   entry.depth++;
-  if (notes) entry.notes = notes;
-  if (notes && typeof generationPromptNoteScriptRan === 'function') generationPromptNoteScriptRan(notes);
+  if (notes) {
+    entry.notes = notes;
+    generationPromptNoteScriptRan(notes);
+  }
   _cardFrontendDryRuns.set(live, entry);
   var released = false,
     release = function () {
@@ -4462,8 +4355,7 @@ async function cardFrontendDispatchEvent(name, args, options) {
     return stscriptWithRequestController({ _abortController: options.stscriptRun.abort }, function (controller) {
       return cardFrontendDispatchEvent(name, args, Object.assign({}, options, { signal: controller.signal }));
     });
-  if (isRisuCharacter(typeof getChar === 'function' ? getChar() : null)) return Array.isArray(args) ? args : [];
-  var normalized = cardFrontendEventArguments(name, args);
+  var normalized = !isRisuCharacter(getChar()) && cardFrontendEventArguments(name, args);
   if (!normalized) return Array.isArray(args) ? args : [];
   var rows = cardFrontendClaimOwnRenders(
     _cardFrontendEventListeners.filter(function (row) {
@@ -4530,14 +4422,11 @@ async function cardFrontendDispatchEvent(name, args, options) {
 }
 function cardFrontendDispatchSyncEvent(name, args, options) {
   options = options || {};
-  if (isRisuCharacter(typeof getChar === 'function' ? getChar() : null)) return;
-  var normalized = cardFrontendEventArguments(name, args);
+  var normalized = !isRisuCharacter(getChar()) && cardFrontendEventArguments(name, args);
   if (!normalized) return;
-  var rows = _cardFrontendEventListeners
-    .filter(function (row) {
-      return row.name === normalized.key;
-    })
-    .slice();
+  var rows = _cardFrontendEventListeners.filter(function (row) {
+    return row.name === normalized.key;
+  });
   rows.forEach(function (row) {
     if (options.signal && options.signal.aborted) throw cardFrontendAbortError('事件 ' + normalized.key);
     if (row.once) cardFrontendRemoveEvent(row.live, row.name, row.handler);
@@ -4590,7 +4479,7 @@ function cardFrontendUnregisterMacroLike(regex) {
 }
 function cardFrontendApplyMacroLikes(value, context) {
   var text = String(value == null ? '' : value);
-  if (isRisuCharacter(typeof getChar === 'function' ? getChar() : null)) return text;
+  if (isRisuCharacter(getChar())) return text;
   _cardFrontendMacroLikes.slice().forEach(function (row) {
     text = text.replace(row.regex, function () {
       var args = Array.from(arguments);
@@ -4727,7 +4616,7 @@ function cardFrontendStreamTokenRelay(intervalMs) {
   return {
     continueFrom: function (base, join = (left, right) => left + right) {
       base = String(base ?? '');
-      mergePiece = piece => join(base, piece);
+      mergePiece = (piece) => join(base, piece);
       pendingBoundary = latest;
       latest = null;
     },
@@ -4772,9 +4661,6 @@ function cardFrontendStreamTokenRelay(intervalMs) {
 function cardFrontendAwaitBroadcastEvent(name, args, options) {
   return cardFrontendDispatchEvent(name, args, options);
 }
-function cardFrontendBroadcastSyncEvent(name, args, options) {
-  cardFrontendDispatchSyncEvent(name, args, options);
-}
 function cardFrontendBroadcastEvent(name, args) {
   var key = cardFrontendEventName(name),
     count = _cardFrontendEventListeners.filter(function (row) {
@@ -4788,14 +4674,13 @@ function cardFrontendBroadcastEvent(name, args) {
 
 // ---- same-origin direct runtime ----
 function cardFrontendSend(live, type, payload) {
-  if (!live || isRisuCharacter(cardFrontendCharacter(live)) || !live.frame || !live.frame.contentWindow)
-    return false;
+  if (!live || isRisuCharacter(cardFrontendCharacter(live)) || !live.frame || !live.frame.contentWindow) return false;
   try {
     var deliver = live.frame.contentWindow.__yeyuHostDeliver;
     if (typeof deliver !== 'function') return false;
     deliver(type, payload);
     return true;
-  } catch (error) {
+  } catch {
     return false;
   }
 }
@@ -4818,15 +4703,12 @@ var CardFrontendGenerationCycle = {
     if (!live || !action) return false;
     var label = String(action.textContent || '').trim();
     if (!/^(?:终止|停止|取消|中止)$/.test(label)) return false;
-    return (
-      typeof stopCardFrontendGenerationsForLive === 'function' &&
-      stopCardFrontendGenerationsForLive(live, false) === true
-    );
+    return stopCardFrontendGenerationsForLive(live, false) === true;
   },
 };
 function cardFrontendCharacter(live) {
   var id = String((live && live.charId) || '');
-  if (typeof D === 'undefined' || !D || !Array.isArray(D.characters)) return null;
+  if (!D || !Array.isArray(D.characters)) return null;
   return (
     D.characters.find(function (row) {
       return row && String(row.id || '') === id;
@@ -4836,13 +4718,7 @@ function cardFrontendCharacter(live) {
 async function cardFrontendSaveSillyTavernChat(live, args) {
   if (!live || live.kind !== 'library') throw new Error('SillyTavern.saveChat 只提供给常驻脚本库');
   var char = cardFrontendCharacter(live),
-    box = char && D.chats && D.chats[char.id],
-    session =
-      box && Array.isArray(box.sessions)
-        ? box.sessions.find(function (row) {
-            return String((row && row.id) || '') === String((live.owner && live.owner.sessionId) || '');
-          })
-        : null,
+    session = cardFrontendOwnedSession(live),
     incoming = Array.isArray(args && args.chat) ? args.chat : null;
   if (!char || !session || !incoming || incoming.length !== session.msgs.length)
     throw new Error('对话已变化，本次脚本消息字段未保存');
@@ -4850,51 +4726,46 @@ async function cardFrontendSaveSillyTavernChat(live, args) {
   try {
     session.msgs.forEach(function (message, index) {
       var source = objectRecord(incoming[index]);
-      if (
-        !source ||
-        Math.max(0, Math.floor(Number(source.__yeyu_seq) || 0)) !== Math.max(0, Math.floor(Number(message.seq) || 0))
-      )
+      if (!source || cardFrontendWholeNumber(source.__yeyu_seq) !== cardFrontendWholeNumber(message.seq))
         throw new Error('消息身份已变化');
-      var fields = Array.from(new Set(Object.keys(message).concat(Object.keys(source)))).filter(function (key) {
-        return cardFrontendSafeOwnKey(key) && !CARD_FRONTEND_ST_MESSAGE_KEYS[key];
-      });
-      journal.capture(message, fields, true);
+      journal.capture(
+        message,
+        Array.from(new Set(Object.keys(message).concat(Object.keys(source)))).filter(cardFrontendScriptOwnedKey),
+        true
+      );
       var previousExtra = message.extra;
-      Object.keys(message).forEach(function (key) {
-        if (cardFrontendSafeOwnKey(key) && !CARD_FRONTEND_ST_MESSAGE_KEYS[key]) delete message[key];
-      });
-      Object.keys(source).forEach(function (key) {
-        if (cardFrontendSafeOwnKey(key) && !CARD_FRONTEND_ST_MESSAGE_KEYS[key])
+      Object.keys(message)
+        .filter(cardFrontendScriptOwnedKey)
+        .forEach(function (key) {
+          delete message[key];
+        });
+      Object.keys(source)
+        .filter(cardFrontendScriptOwnedKey)
+        .forEach(function (key) {
           message[key] = cardFrontendCopy(source[key]);
-      });
+        });
       // chat[] 视图里投影进 extra.media 的夜欲图片不随 saveChat 写回。
-      if (objectRecord(message.extra) && typeof hostWriteWithoutImageMedia === 'function')
-        hostWriteWithoutImageMedia(message.extra, previousExtra);
+      if (objectRecord(message.extra)) hostWriteWithoutImageMedia(message.extra, previousExtra);
     });
     journal.seal();
-    if (typeof refreshMvuAfterMutation === 'function')
-      await refreshMvuAfterMutation(char, session, { mutation: journal });
-    if (typeof saveData === 'function') await saveData('sessions', { urgent: true });
+    await refreshMvuAfterMutation(char, session, { mutation: journal });
+    await saveData('sessions', { urgent: true });
   } catch (error) {
     journal.rollback();
-    if (typeof clearMvuSessionRuntime === 'function') clearMvuSessionRuntime(char.id, session.id);
+    clearMvuSessionRuntime(char.id, session.id);
     throw new Error('脚本消息字段保存失败，原对话已恢复：' + String((error && error.message) || error));
   }
   refreshCardScriptLibraryContext(char, session);
   return true;
 }
 function cardFrontendSelectOpeningMessage(live, args) {
-  var context = cardFrontendRequireCurrent(live),
-    char = context.char,
-    session = context.session,
-    rows = (session && session.msgs) || [],
+  var rows = cardFrontendRequireCurrent(live).session.msgs || [],
     index = hostWriteMessageTargetIndex(args && args.messageId, rows.length),
     message = index == null ? null : rows[index],
     option = (args && args.option) || {},
     target = Math.floor(Number(option.swipe_id)),
     swipes = message && Array.isArray(message.swipes) ? message.swipes : [];
   if (
-    index == null ||
     !message ||
     message.opening !== true ||
     target < 0 ||
@@ -4902,8 +4773,7 @@ function cardFrontendSelectOpeningMessage(live, args) {
     String((args && args.message) || '') !== String(swipes[target] || '')
   )
     throw new Error('setChatMessage 只允许选择第一条开场消息的既有候选');
-  if (typeof switchOpeningGreeting !== 'function') throw new Error('夜欲的开场白切换入口不可用');
-  var active = Math.max(0, Math.floor(Number(message.swipeId == null ? message.openingIndex : message.swipeId) || 0));
+  var active = cardFrontendWholeNumber(message.swipeId == null ? message.openingIndex : message.swipeId);
   if (active === target) return true;
   return Promise.resolve(switchOpeningGreeting(index, target - active, { targetIndex: target, hostFacade: true })).then(
     function (ok) {
@@ -4940,7 +4810,6 @@ function cardFrontendEventSourceOptions(live, source) {
   if (
     !event ||
     event.live !== live ||
-    typeof _qrTop === 'undefined' ||
     (event.run !== _qrTop && event.run.state !== 'completed') ||
     event.run.abort.signal.aborted ||
     event.signal.aborted
@@ -4948,141 +4817,110 @@ function cardFrontendEventSourceOptions(live, source) {
     throw cardFrontendAbortError('事件调用');
   return { stscriptRun: event.run, signal: event.signal, eventCancel: event.cancel };
 }
+// The host calls the bridge answers itself once the dry-run guard, the ownership check and the shared host
+// write contract (74) have had their turn. `context` is the owner's { char, session }. Handlers answer
+// synchronously wherever the call is synchronous: the frame's requestSync reads the value directly.
+var CARD_FRONTEND_CALLS = {
+  saveSettings: (live, args) => cardFrontendPersistExtensionSettings(live, args && args.extensionSettings, true),
+  saveChat: (live, args) => cardFrontendSaveSillyTavernChat(live, args),
+  setChatMessage: (live, args) => cardFrontendSelectOpeningMessage(live, args),
+  requestFullscreen: (live) => openCardFrontendFullscreen(live.key, 'desktop'),
+  exitFullscreen: (live) => {
+    cardFrontendCloseFullscreen(live);
+    return true;
+  },
+  eventRegister: (live, args) =>
+    cardFrontendRegisterEvent(live, args && args.name, args && args.handler, args && args.once, args && args.position),
+  eventRemove: (live, args) => cardFrontendRemoveEvent(live, args && args.name, args && args.handler),
+  eventClearEvent: (live, args) => cardFrontendClearEvent(live, args && args.name),
+  eventClearListener: (live, args) => cardFrontendClearListener(live, args && args.handler),
+  eventClearAll: (live) => {
+    _cardFrontendEventListeners = _cardFrontendEventListeners.filter(function (row) {
+      return row.live !== live;
+    });
+  },
+  clearOwnerRegistrations: (live) => cardFrontendClearOwnerRegistrations(live),
+  eventEmit: (live, args) =>
+    cardFrontendAwaitBroadcastEvent(
+      args && args.name,
+      args && args.args,
+      cardFrontendEventSourceOptions(live, args && args.eventSource)
+    ).then(function () {}),
+  eventEmitAndWait: (live, args) =>
+    cardFrontendDispatchSyncEvent(
+      args && args.name,
+      args && args.args,
+      cardFrontendEventSourceOptions(live, args && args.eventSource)
+    ),
+  substitudeMacros: (live, args, context) =>
+    cardFrontendSubstitudeMacros(context.char, context.session, args && args.value, args && args.messageId),
+  registerMacroLike: (live, args) => cardFrontendRegisterMacroLike(live, args && args.regex, args && args.replace),
+  unregisterMacroLike: (live, args) => cardFrontendUnregisterMacroLike(args && args.regex),
+  applyMacroLikes: (live, args) => cardFrontendApplyMacroLikes(args && args.value, args && args.context),
+  playAudio: (live, args) => playAudio.apply(window, cardFrontendAudioValues(args)),
+  pauseAudio: (live, args) => pauseAudio.apply(window, cardFrontendAudioValues(args)),
+  getAudioList: (live, args) => getAudioList.apply(window, cardFrontendAudioValues(args)),
+  replaceAudioList: (live, args) => replaceAudioList.apply(window, cardFrontendAudioValues(args)),
+  appendAudioList: (live, args) => appendAudioList.apply(window, cardFrontendAudioValues(args)),
+  getAudioSettings: (live, args) => getAudioSettings.apply(window, cardFrontendAudioValues(args)),
+  setAudioSettings: (live, args) => setAudioSettings.apply(window, cardFrontendAudioValues(args)),
+  getCurrentAudio: (live, args) => getCurrentAudio.apply(window, cardFrontendAudioValues(args)),
+  setAudioPlaying: (live, args) => tavernAudioSetPlaying.apply(window, cardFrontendAudioValues(args)),
+  triggerSlash: (live, args, context) => {
+    var command = String(args && args.command != null ? args.command : ''),
+      eventOptions = cardFrontendEventSourceOptions(live, args && args.eventSource),
+      // A library's chat may have changed under the command, whichever way it ends.
+      refresh = function () {
+        if (live.kind === 'library') refreshCardScriptLibraryContext(context.char, context.session);
+      };
+    return Promise.resolve(
+      executeStscriptFromCardFrontend(
+        command,
+        live.owner,
+        eventOptions.stscriptRun,
+        eventOptions.signal,
+        eventOptions.eventCancel
+      )
+    ).then(
+      function (value) {
+        refresh();
+        return String(value == null ? '' : value);
+      },
+      function (error) {
+        refresh();
+        throw error;
+      }
+    );
+  },
+  stopGeneration: (live) => cardScriptSendInterceptCancel(live) || cancelCardFrontendGeneration(live) === true,
+  stopGenerationById: (live, args) => stopCardFrontendGenerationById(args && args.generationId),
+  stopAllGeneration: () => stopAllCardFrontendGenerations(),
+  getModelList: (live, args) => cardFrontendGetModelList(args && args.config),
+  getProxyPresetNames: () => cardFrontendGetProxyPresetNames(),
+  deleteLastMessage: (live) => cardScriptSendInterceptDelete(live),
+  generate: (live, args) => executeCardFrontendGeneration(args && args.config, live, false),
+  generateRaw: (live, args) => executeCardFrontendGeneration(args && args.config, live, true),
+  loadWorldInfo: (live, args) => {
+    var name = String((args && args.name) || '');
+    if (live.kind === 'library' && cardFrontendAllowedLorebookNames(live).indexOf(name) < 0)
+      throw new Error('常驻脚本库只能读取当前启用的全局世界书或角色绑定世界书');
+    var category = cardFrontendWorldbookCategory(args && args.name);
+    if (!category) throw new Error("未能找到世界书 '" + name + "'");
+    return cardFrontendSillyTavernWorldInfo(category);
+  },
+};
+function cardFrontendAudioValues(args) {
+  return Array.isArray(args && args.values) ? args.values : [];
+}
 function cardFrontendCall(live, name, args) {
   var dryRun = cardFrontendDryRunCall(live, name, args);
   if (dryRun) return dryRun.value;
   var context = cardFrontendRequireCurrent(live),
-    char = context.char,
-    session = context.session;
-  if (typeof cardFrontendHostWriteCall === 'function') {
-    var hostWrite = cardFrontendHostWriteCall(live, name, args);
-    if (hostWrite && hostWrite.handled === true) return hostWrite.value;
-  }
-  if (name === 'saveSettings') return cardFrontendPersistExtensionSettings(live, args && args.extensionSettings, true);
-  if (name === 'saveChat') return cardFrontendSaveSillyTavernChat(live, args);
-  if (name === 'setChatMessage') return cardFrontendSelectOpeningMessage(live, args);
-  if (name === 'requestFullscreen') return openCardFrontendFullscreen(live.key, 'desktop');
-  if (name === 'exitFullscreen') {
-    cardFrontendCloseFullscreen(live);
-    return true;
-  }
-  if (name === 'eventRegister')
-    return cardFrontendRegisterEvent(
-      live,
-      args && args.name,
-      args && args.handler,
-      args && args.once,
-      args && args.position
-    );
-  if (name === 'eventRemove') return cardFrontendRemoveEvent(live, args && args.name, args && args.handler);
-  if (name === 'eventClearEvent') {
-    cardFrontendClearEvent(live, args && args.name);
-    return;
-  }
-  if (name === 'eventClearListener') {
-    cardFrontendClearListener(live, args && args.handler);
-    return;
-  }
-  if (name === 'eventClearAll') {
-    _cardFrontendEventListeners = _cardFrontendEventListeners.filter(function (row) {
-      return row.live !== live;
-    });
-    return;
-  }
-  if (name === 'clearOwnerRegistrations') {
-    cardFrontendClearOwnerRegistrations(live);
-    return;
-  }
-  if (name === 'eventEmit')
-    return cardFrontendAwaitBroadcastEvent(
-      args && args.name,
-      args && args.args,
-      cardFrontendEventSourceOptions(live, args && args.eventSource)
-    ).then(function () {});
-  if (name === 'eventEmitAndWait') {
-    cardFrontendBroadcastSyncEvent(
-      args && args.name,
-      args && args.args,
-      cardFrontendEventSourceOptions(live, args && args.eventSource)
-    );
-    return;
-  }
-  if (name === 'substitudeMacros') return cardFrontendSubstitudeMacros(char, session, args && args.value, args && args.messageId);
-  if (name === 'registerMacroLike')
-    return cardFrontendRegisterMacroLike(live, args && args.regex, args && args.replace);
-  if (name === 'unregisterMacroLike') return cardFrontendUnregisterMacroLike(args && args.regex);
-  if (name === 'applyMacroLikes') return cardFrontendApplyMacroLikes(args && args.value, args && args.context);
-  var audioFunctions = {
-    playAudio: typeof playAudio === 'function' ? playAudio : null,
-    pauseAudio: typeof pauseAudio === 'function' ? pauseAudio : null,
-    getAudioList: typeof getAudioList === 'function' ? getAudioList : null,
-    replaceAudioList: typeof replaceAudioList === 'function' ? replaceAudioList : null,
-    appendAudioList: typeof appendAudioList === 'function' ? appendAudioList : null,
-    getAudioSettings: typeof getAudioSettings === 'function' ? getAudioSettings : null,
-    setAudioSettings: typeof setAudioSettings === 'function' ? setAudioSettings : null,
-    getCurrentAudio: typeof getCurrentAudio === 'function' ? getCurrentAudio : null,
-    setAudioPlaying: typeof tavernAudioSetPlaying === 'function' ? tavernAudioSetPlaying : null,
-  };
-  if (Object.prototype.hasOwnProperty.call(audioFunctions, name)) {
-    var audioFunction = audioFunctions[name];
-    if (typeof audioFunction !== 'function') throw new Error('夜欲音频运行时尚未加载');
-    return audioFunction.apply(window, Array.isArray(args && args.values) ? args.values : []);
-  }
-  if (name === 'triggerSlash') {
-    if (typeof executeStscriptFromCardFrontend !== 'function') throw new Error('夜欲的 STScript 调用入口不可用');
-    var command = String(args && args.command != null ? args.command : ''),
-      eventOptions = cardFrontendEventSourceOptions(live, args && args.eventSource),
-      run = Promise.resolve(
-        executeStscriptFromCardFrontend(
-          command,
-          live.owner,
-          eventOptions.stscriptRun,
-          eventOptions.signal,
-          eventOptions.eventCancel
-        )
-      );
-    return run.then(
-      function (value) {
-        if (live.kind === 'library') refreshCardScriptLibraryContext(char, session);
-        return String(value == null ? '' : value);
-      },
-      function (error) {
-        if (live.kind === 'library') refreshCardScriptLibraryContext(char, session);
-        throw error;
-      }
-    );
-  }
-  if (name === 'stopGeneration')
-    return (
-      cardScriptSendInterceptCancel(live) ||
-      (typeof cancelCardFrontendGeneration === 'function' ? cancelCardFrontendGeneration(live) === true : false)
-    );
-  if (name === 'stopGenerationById')
-    return typeof stopCardFrontendGenerationById === 'function'
-      ? stopCardFrontendGenerationById(args && args.generationId)
-      : false;
-  if (name === 'stopAllGeneration')
-    return typeof stopAllCardFrontendGenerations === 'function' ? stopAllCardFrontendGenerations() : false;
-  if (name === 'getModelList')
-    return typeof cardFrontendGetModelList === 'function' ? cardFrontendGetModelList(args && args.config) : [];
-  if (name === 'getProxyPresetNames')
-    return typeof cardFrontendGetProxyPresetNames === 'function' ? cardFrontendGetProxyPresetNames() : [];
-  if (name === 'deleteLastMessage') return cardScriptSendInterceptDelete(live);
-  if (name === 'generate' || name === 'generateRaw') {
-    if (typeof executeCardFrontendGeneration !== 'function') throw new Error('夜欲的卡片生成入口不可用');
-    return executeCardFrontendGeneration(args && args.config, live, name === 'generateRaw');
-  }
-  if (name === 'loadWorldInfo') {
-    if (
-      live.kind === 'library' &&
-      cardFrontendAllowedLorebookNames(live).indexOf(String((args && args.name) || '')) < 0
-    )
-      throw new Error('常驻脚本库只能读取当前启用的全局世界书或角色绑定世界书');
-    var rawCategory = cardFrontendWorldbookCategory(args && args.name);
-    if (!rawCategory) throw new Error("未能找到世界书 '" + String((args && args.name) || '') + "'");
-    return cardFrontendSillyTavernWorldInfo(rawCategory);
-  }
-  throw new Error('夜欲卡片前端桥本期没有实现 ' + String(name));
+    hostWrite = cardFrontendHostWriteCall(live, name, args);
+  if (hostWrite && hostWrite.handled === true) return hostWrite.value;
+  if (!Object.prototype.hasOwnProperty.call(CARD_FRONTEND_CALLS, name))
+    throw new Error('夜欲卡片前端桥本期没有实现 ' + String(name));
+  return CARD_FRONTEND_CALLS[name](live, args, context);
 }
 function cardFrontendToastKey(live, id) {
   return String((live && live.token) || '') + '|' + String(id || '');
@@ -5097,7 +4935,9 @@ function cardFrontendToastReleaseMedia(root) {
     if ((media.tagName === 'AUDIO' || media.tagName === 'VIDEO') && typeof media.pause === 'function') {
       try {
         media.pause();
-      } catch (_) {}
+      } catch {
+        // The media element rejects this in its current state; nothing more to do.
+      }
     }
     media.removeAttribute('src');
     media.removeAttribute('srcset');
@@ -5105,7 +4945,9 @@ function cardFrontendToastReleaseMedia(root) {
     if ((media.tagName === 'AUDIO' || media.tagName === 'VIDEO') && typeof media.load === 'function') {
       try {
         media.load();
-      } catch (_) {}
+      } catch {
+        // The media element rejects this in its current state; nothing more to do.
+      }
     }
   });
 }
@@ -5120,16 +4962,19 @@ function cardFrontendToastFinish(record) {
     if (record.node) record.node.remove();
   }, 300);
   _cardFrontendToasts.delete(record.key);
-  if (record.options && typeof record.options.onHidden === 'function') {
-    try {
-      record.options.onHidden.call(record.proxy);
-    } catch (error) {
-      setTimeout(function () {
-        throw error;
-      }, 0);
-    }
-  }
+  cardFrontendToastCallback(record.options && record.options.onHidden, record.proxy, []);
   return true;
+}
+// A card's notification callback that throws must not break the notification; the error still surfaces.
+function cardFrontendToastCallback(callback, proxy, args) {
+  if (typeof callback !== 'function') return;
+  try {
+    callback.apply(proxy, args);
+  } catch (error) {
+    setTimeout(function () {
+      throw error;
+    }, 0);
+  }
 }
 function cardFrontendToastSchedule(record, delay) {
   if (!record || record.closed || delay <= 0) return;
@@ -5147,27 +4992,10 @@ function cardFrontendToastBody(message, escapeHtml) {
     body.textContent = message;
     return body;
   }
-  if (typeof RichDisplay === 'object' && RichDisplay && typeof RichDisplay.prepare === 'function') {
-    var prepared = RichDisplay.prepare(message);
-    body.classList.add('yeyu-rich-content', prepared.scopeClass);
-    if (prepared.hasMarkup) body.appendChild(prepared.fragment);
-    else body.textContent = prepared.text;
-    return body;
-  }
-  if (typeof DOMPurify !== 'undefined' && DOMPurify && typeof DOMPurify.sanitize === 'function') {
-    body.appendChild(
-      DOMPurify.sanitize(message, {
-        RETURN_DOM_FRAGMENT: true,
-        FORCE_BODY: true,
-        USE_PROFILES: { html: true },
-        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'template', 'base', 'meta', 'link'],
-        ADD_FORBID_CONTENTS: ['script', 'iframe', 'object', 'embed', 'template'],
-        FORBID_ATTR: ['srcdoc'],
-      })
-    );
-    return body;
-  }
-  body.textContent = message;
+  var prepared = RichDisplay.prepare(message);
+  body.classList.add('yeyu-rich-content', prepared.scopeClass);
+  if (prepared.hasMarkup) body.appendChild(prepared.fragment);
+  else body.textContent = prepared.text;
   return body;
 }
 // RichDisplay promotes card inline styles to !important so host CSS cannot restyle card bodies.
@@ -5191,22 +5019,21 @@ function cardFrontendToastNeutralizeStyles(root) {
   return root;
 }
 function cardFrontendToastShow(live, payload) {
-  var container = typeof document !== 'undefined' && document.getElementById('toasts'),
-    message = String((payload && payload.message) || ''),
-    options = objectRecord(payload && payload.options) || {};
-  if (!container || typeof DOMPurify === 'undefined') {
-    var fallbackLevel = String((payload && payload.level) || 'info');
-    if (typeof toast === 'function')
-      toast(message, fallbackLevel === 'success' ? 'ok' : fallbackLevel === 'error' ? 'err' : 'info');
+  payload = payload || {};
+  var container = document.getElementById('toasts'),
+    message = String(payload.message || ''),
+    options = objectRecord(payload.options) || {},
+    level = String(payload.level || 'info');
+  if (!container) {
+    toast(message, level === 'success' ? 'ok' : level === 'error' ? 'err' : 'info');
     return null;
   }
-  var id = String((payload && payload.id) || ''),
-    key = cardFrontendToastKey(live, id),
-    level = String((payload && payload.level) || 'info');
+  var id = String(payload.id || ''),
+    key = cardFrontendToastKey(live, id);
   if (['info', 'success', 'warning', 'error'].indexOf(level) < 0) level = 'info';
   var node = document.createElement('section'),
     content = document.createElement('div'),
-    title = String((payload && payload.title) || ''),
+    title = String(payload.title || ''),
     body = cardFrontendToastNeutralizeStyles(cardFrontendToastBody(message, options.escapeHtml === true)),
     close = null,
     progress = null,
@@ -5260,15 +5087,7 @@ function cardFrontendToastShow(live, payload) {
       cardFrontendToastFinish(record);
       return;
     }
-    if (typeof options.onclick === 'function') {
-      try {
-        options.onclick.call(record.proxy, event);
-      } catch (error) {
-        setTimeout(function () {
-          throw error;
-        }, 0);
-      }
-    }
+    cardFrontendToastCallback(options.onclick, record.proxy, [event]);
     if (options.tapToDismiss === true) cardFrontendToastFinish(record);
   });
   node.addEventListener('pointerenter', function () {
@@ -5286,10 +5105,19 @@ function cardFrontendToastShow(live, payload) {
   });
   if (options.newestOnTop === true && container.firstChild) container.insertBefore(node, container.firstChild);
   else container.appendChild(node);
-  record.proxy = {
+  record.proxy = cardFrontendToastProxy(record);
+  _cardFrontendToasts.set(key, record);
+  if (timeOut > 0) cardFrontendToastSchedule(record, timeOut);
+  cardFrontendToastCallback(options.onShown, record.proxy, []);
+  return record.proxy;
+}
+// What toastr hands back: the jQuery-like subset of its notification element that card scripts use.
+function cardFrontendToastProxy(record) {
+  var node = record.node;
+  return {
     0: node,
     length: 1,
-    __yeyuToastId: id,
+    __yeyuToastId: record.id,
     find: function (selector) {
       var nodes = Array.from(node.querySelectorAll(String(selector || '')));
       nodes.on = function (name, handler) {
@@ -5314,18 +5142,6 @@ function cardFrontendToastShow(live, payload) {
       cardFrontendToastFinish(record);
     },
   };
-  _cardFrontendToasts.set(key, record);
-  if (timeOut > 0) cardFrontendToastSchedule(record, timeOut);
-  if (typeof options.onShown === 'function') {
-    try {
-      options.onShown.call(record.proxy);
-    } catch (error) {
-      setTimeout(function () {
-        throw error;
-      }, 0);
-    }
-  }
-  return record.proxy;
 }
 function cardFrontendToastClear(live, id) {
   var wanted = String(id || ''),
@@ -5339,11 +5155,9 @@ function cardFrontendToastClear(live, id) {
 function cardFrontendClearToasts(live) {
   return cardFrontendToastClear(live, '');
 }
+// Seven positional parameters: the frame body's toastr calls this directly with them.
 function cardFrontendDirectToast(token, source, level, message, title, options, eventSource) {
-  var live = cardFrontendLiveForToken(token, source);
-  if (!live || _cardFrontendRetiring.has(live.token)) throw new Error('卡片运行实例已经失效');
-  cardFrontendRequireCurrent(live);
-  cardFrontendEventSourceOptions(live, eventSource);
+  var live = cardFrontendDirectLive(token, source, eventSource);
   if (cardFrontendInDryRun(live)) return null;
   return cardFrontendToastShow(live, {
     id: 't' + ++_cardFrontendSeq,
@@ -5369,105 +5183,102 @@ function cardFrontendDirectNotify(token, source, type, payload, eventSource) {
     cardFrontendFinalizeRetire(live);
     return;
   }
-  if (type === 'sillyTavernEventResult') {
-    var eventId = String(payload.eventId || ''),
-      waiter = _cardScriptEventWaiters.get(eventId);
-    if (waiter) {
-      // The event may itself switch the active conversation. Its originating frame,
-      // captured when dispatched, owns the reply regardless of the current UI, so the
-      // eventId plus that frame already determine where this receipt belongs.
-      if (waiter.live !== live) return false;
-      _cardScriptEventWaiters.delete(eventId);
-      waiter.resolve(payload);
-      return;
-    }
-    if (retiring || !cardFrontendLiveIsCurrent(live)) return false;
-    cardScriptSendInterceptResult(live, payload);
-    return;
-  }
+  if (type === 'sillyTavernEventResult') return cardFrontendEventReceipt(live, payload, retiring);
   if (retiring) return;
   if (!cardFrontendLiveIsCurrent(live)) return false;
-  if (type === 'globalWait') {
+  if (Object.prototype.hasOwnProperty.call(CARD_FRONTEND_NOTICES, type))
+    return CARD_FRONTEND_NOTICES[type](live, payload);
+}
+// A library's answer to an awaited ST event. The event may itself switch the active conversation: its
+// originating frame, captured when dispatched, owns the reply regardless of the current UI, so the eventId
+// plus that frame already determine where this receipt belongs. Without a waiter it is the answer of the
+// send intercept, which only a current instance may give.
+function cardFrontendEventReceipt(live, payload, retiring) {
+  var eventId = String(payload.eventId || ''),
+    waiter = _cardScriptEventWaiters.get(eventId);
+  if (waiter) {
+    if (waiter.live !== live) return false;
+    _cardScriptEventWaiters.delete(eventId);
+    waiter.resolve(payload);
+    return;
+  }
+  if (retiring || !cardFrontendLiveIsCurrent(live)) return false;
+  cardScriptSendInterceptResult(live, payload);
+}
+// What a current frame reports, by type. The frame reads `false` as "not delivered", so a handler returns
+// nothing unless its answer is part of the protocol (normalScroll says whether the chat moved).
+var CARD_FRONTEND_NOTICES = {
+  globalWait: function (live, payload) {
     var globalName = String(payload.name || '脚本组件'),
       noticeKey = 'global-wait-' + globalName;
     live.visibleRuntimeNotices = live.visibleRuntimeNotices || {};
-    if (!live.visibleRuntimeNotices[noticeKey]) {
-      live.visibleRuntimeNotices[noticeKey] = true;
-      if (typeof toast === 'function') toast('卡片仍在等待 ' + globalName + ' 初始化，超时后会结束本次等待', 'info');
-    }
-    return;
-  }
+    if (live.visibleRuntimeNotices[noticeKey]) return;
+    live.visibleRuntimeNotices[noticeKey] = true;
+    toast('卡片仍在等待 ' + globalName + ' 初始化，超时后会结束本次等待', 'info');
+  },
   // The frame announces itself once its bridge is running; its own render follows when its scripts
   // have run (see cardFrontendDeliverOwnRender).
-  if (type === 'ready') {
+  ready: function (live) {
     cardFrontendDeliverOwnRender(live);
-    return;
-  }
-  if (type === 'libraryReady') {
-    if (live.kind === 'library') {
-      var failures = Array.isArray(payload.failures) ? payload.failures : [];
-      live.state = 'ready';
-      // A row that failed to load is exactly one dead script; the rest of the library is running and
-      // must keep answering generation events, so the failure stays on that row.
-      failures.forEach(function (row) {
-        cardScriptLibraryRecordScriptFailure(
-          live,
-          row && row.id,
-          row && row.name,
-          String((row && row.message) || '加载失败')
-        );
-      });
-      if (live.readyResolve) {
-        live.readyResolve(live);
-        live.readyResolve = null;
-      }
-      var context = cardFrontendRequireCurrent(live),
-        char = context.char,
-        session = context.session;
-      refreshCardScriptLibraryContext(char, session);
-      failures.forEach(function (row) {
-        var message =
-          '脚本库「' +
+  },
+  libraryReady: function (live, payload) {
+    if (live.kind !== 'library') return;
+    var failures = Array.isArray(payload.failures) ? payload.failures : [];
+    live.state = 'ready';
+    // A row that failed to load is exactly one dead script; the rest of the library is running and
+    // must keep answering generation events, so the failure stays on that row.
+    failures.forEach(function (row) {
+      cardScriptLibraryRecordScriptFailure(
+        live,
+        row && row.id,
+        row && row.name,
+        String((row && row.message) || '加载失败')
+      );
+    });
+    if (live.readyResolve) {
+      live.readyResolve(live);
+      live.readyResolve = null;
+    }
+    var context = cardFrontendRequireCurrent(live);
+    refreshCardScriptLibraryContext(context.char, context.session);
+    failures.forEach(function (row) {
+      toast(
+        '脚本库「' +
           String((row && row.name) || '未命名脚本') +
           '」加载失败：' +
-          String((row && row.message) || '未知错误');
-        if (typeof toast === 'function') toast(message, 'err');
-      });
-      var queued = (live.sillyTavernPending || []).slice();
-      live.sillyTavernPending = [];
-      // One at a time, each awaited as ST awaits it, so the chat's opening events keep their order.
-      queued.reduce(function (previous, event) {
-        return previous.then(function () {
-          if (live !== _cardScriptLibraryLive) return;
-          return cardScriptLibrarySillyTavernEmitAsync(event.name, event.args, live).catch(function (error) {
-            if (live === _cardScriptLibraryLive) cardFrontendReportEventError(live, error, event.name);
-          });
+          String((row && row.message) || '未知错误'),
+        'err'
+      );
+    });
+    var queued = (live.sillyTavernPending || []).slice();
+    live.sillyTavernPending = [];
+    // One at a time, each awaited as ST awaits it, so the chat's opening events keep their order.
+    queued.reduce(function (previous, event) {
+      return previous.then(function () {
+        if (live !== _cardScriptLibraryLive) return;
+        return cardScriptLibrarySillyTavernEmitAsync(event.name, event.args, live).catch(function (error) {
+          if (live === _cardScriptLibraryLive) cardFrontendReportEventError(live, error, event.name);
         });
-      }, Promise.resolve());
-      if (typeof renderCardScriptStatus === 'function') renderCardScriptStatus(char);
-    }
-    return;
-  }
-  if (type === 'libraryFailed') {
-    if (live.kind === 'library') {
-      live.state = 'failed';
-      live.lastError = String(payload.message || '脚本库启动失败');
-      if (typeof renderCardScriptStatus === 'function') renderCardScriptStatus(cardFrontendCharacter(live));
-      if (typeof toast === 'function') toast('卡片脚本库启动失败：' + live.lastError, 'err');
-    }
-    return;
-  }
-  if (type === 'height') {
-    var height = Math.max(0, Math.floor(Number(payload.height) || 0)),
-      previous = Math.max(0, Math.floor(Number(live.appliedHeight) || 0));
+      });
+    }, Promise.resolve());
+    renderCardScriptStatus(context.char);
+  },
+  libraryFailed: function (live, payload) {
+    if (live.kind !== 'library') return;
+    live.state = 'failed';
+    live.lastError = String(payload.message || '脚本库启动失败');
+    renderCardScriptStatus(cardFrontendCharacter(live));
+    toast('卡片脚本库启动失败：' + live.lastError, 'err');
+  },
+  height: function (live, payload) {
+    var height = cardFrontendWholeNumber(payload.height);
     if (live.fullscreenActive) return;
     cardFrontendApplyHostContainerStyles(live, false);
     // A freshly remounted frame can report 0 before its document paints. That must not undo the
     // reserved box or the chat layout collapses again.
-    if (height <= 0 && previous > 0) return;
     if (height <= 0) return;
     var normal = cardFrontendApplyNormalGeometry(live, height, true),
-      following = normal.layoutChanged && cardFrontendChatBottomFollowing();
+      following = normal.layoutChanged && chatBottomFollowing();
     live.heightReady = true;
     cardFrontendRememberHeight(live.key, height, live.normalGeometry && live.normalGeometry.width);
     if (normal.layoutChanged && !following) cardFrontendNotifyLayout(live);
@@ -5480,18 +5291,17 @@ function cardFrontendDirectNotify(token, source, type, payload, eventSource) {
     if (following) cardFrontendNotifyLayout(live);
     // The frontend that was holding the start queue has laid out; the next one may begin.
     if (_cardFrontendMountingKey === live.key) cardFrontendReleaseMountGate(true);
-    return;
-  }
-  if (type === 'fullscreenScroll') {
+  },
+  fullscreenScroll: function (live, payload) {
     var delta = Number(payload.delta) || 0;
-    if (live.fullscreenActive && delta) {
-      (live.canvas || live.slot).scrollTop += delta;
-      cardFrontendSyncFullscreenViewport(live);
-    }
-    return;
-  }
-  if (type === 'normalScroll') return cardFrontendScrollChat(live, payload.delta);
-  if (type === 'fullscreenContentSize') {
+    if (!live.fullscreenActive || !delta) return;
+    (live.canvas || live.slot).scrollTop += delta;
+    cardFrontendSyncFullscreenViewport(live);
+  },
+  normalScroll: function (live, payload) {
+    return cardFrontendScrollChat(live, payload.delta);
+  },
+  fullscreenContentSize: function (live, payload) {
     var contentSize = {
         width: Math.max(1, Number(payload.width) || 0),
         height: Math.max(1, Number(payload.height) || 0),
@@ -5506,58 +5316,52 @@ function cardFrontendDirectNotify(token, source, type, payload, eventSource) {
       live.fullscreenContentSize = contentSize;
       cardFrontendApplyFullscreenLayout(live, { force: true, preserve: true });
     }
-    return;
-  }
-  if (type === 'fullscreenGesture') {
+  },
+  fullscreenGesture: function (live, payload) {
     cardFrontendFullscreenGesture(live, payload);
-    return;
-  }
-  if (type === 'error') {
+  },
+  error: function (live, payload) {
     if (cardFrontendIgnoresRuntimeError(payload.message)) return;
-
-    if (live.kind === 'library') {
-      var message = String(payload.message || '脚本库运行出错'),
-        failedScript = String(payload.scriptId || ''),
-        changed;
-      if (failedScript) changed = cardScriptLibraryRecordScriptFailure(live, failedScript, payload.scriptName, message);
-      else if (live.state === 'loading') {
-        // Nothing has reported ready yet, so no script is known to be running and the ready promise
-        // has nothing left to resolve it: a send must fail here instead of waiting for a frame that
-        // never started.
-        changed = live.state !== 'failed' || live.lastError !== message;
-        live.state = 'failed';
-        live.lastError = message;
-      } else {
-        // The library is demonstrably running; an error nothing can be pinned on stays a warning so
-        // the scripts that are alive keep answering generation events.
-        changed = live.lastError !== message;
-        live.lastError = message;
-      }
-      if (typeof renderCardScriptStatus === 'function') renderCardScriptStatus(cardFrontendCharacter(live));
-      if (changed && typeof toast === 'function') toast('卡片脚本运行失败：' + message, 'err');
-    } else cardFrontendNote(live.node, '卡片前端报错：' + String(payload.message || ''), 'err');
-    return;
-  }
-  if (type === 'userAction') {
+    if (live.kind !== 'library') {
+      cardFrontendNote(live.node, '卡片前端报错：' + String(payload.message || ''), 'err');
+      return;
+    }
+    var message = String(payload.message || '脚本库运行出错'),
+      failedScript = String(payload.scriptId || ''),
+      changed;
+    if (failedScript) changed = cardScriptLibraryRecordScriptFailure(live, failedScript, payload.scriptName, message);
+    else if (live.state === 'loading') {
+      // Nothing has reported ready yet, so no script is known to be running and the ready promise
+      // has nothing left to resolve it: a send must fail here instead of waiting for a frame that
+      // never started.
+      changed = live.state !== 'failed' || live.lastError !== message;
+      live.state = 'failed';
+      live.lastError = message;
+    } else {
+      // The library is demonstrably running; an error nothing can be pinned on stays a warning so
+      // the scripts that are alive keep answering generation events.
+      changed = live.lastError !== message;
+      live.lastError = message;
+    }
+    renderCardScriptStatus(cardFrontendCharacter(live));
+    if (changed) toast('卡片脚本运行失败：' + message, 'err');
+  },
+  userAction: function (live) {
     cardFrontendBeginInteraction(live);
     CardFrontendGenerationCycle.resume();
-    return;
-  }
-  if (type === 'settings' && cardFrontendInDryRun(live)) {
-    cardFrontendDryRunCall(live, type);
-    return;
-  }
-  if (type === 'settings') {
+  },
+  settings: function (live, payload) {
+    if (cardFrontendInDryRun(live)) {
+      cardFrontendDryRunCall(live, 'settings');
+      return;
+    }
     Promise.resolve()
       .then(function () {
         return cardFrontendPersistExtensionSettings(live, payload.extensionSettings, false);
       })
-      .catch(function (error) {
-        cardFrontendSettingsSaveFailed(error, live);
-      });
-    return;
-  }
-}
+      .catch(cardFrontendSettingsSaveFailed);
+  },
+};
 function cardFrontendToggleFullscreenMenu(button, event) {
   if (event) {
     event.preventDefault();
@@ -5566,15 +5370,7 @@ function cardFrontendToggleFullscreenMenu(button, event) {
   var root = button && button.closest && button.closest('.msg-more');
   if (!root) return false;
   var open = !root.classList.contains('open');
-  if (typeof closeMessageMore === 'function') closeMessageMore(root);
-  else
-    document.querySelectorAll('.msg-more.open').forEach(function (node) {
-      if (node !== root) {
-        node.classList.remove('open');
-        var toggle = node.querySelector('.msg-more-toggle');
-        if (toggle) toggle.setAttribute('aria-expanded', 'false');
-      }
-    });
+  closeMessageMore(root);
   root.classList.toggle('open', open);
   button.setAttribute('aria-expanded', open ? 'true' : 'false');
   var menu = root.querySelector('.msg-more-menu');
@@ -5595,7 +5391,7 @@ function cardFrontendToggleFullscreenMenu(button, event) {
   return open;
 }
 function cardFrontendBind() {
-  if (_cardFrontendBound || typeof document === 'undefined') return;
+  if (_cardFrontendBound) return;
   _cardFrontendBound = true;
   document.addEventListener('fullscreenchange', cardFrontendSyncFullscreen);
   document.addEventListener('webkitfullscreenchange', cardFrontendSyncFullscreen);
@@ -5607,6 +5403,15 @@ function cardFrontendBind() {
         cardFrontendResizeFullscreen();
         cardFrontendScheduleFrames();
       });
+    },
+    inspectStyles = function (rows) {
+      rows.forEach(cardFrontendInspectHostStyleMutation);
+    },
+    // A trusted gesture anywhere ends every frame's interaction hold and lets stopped generations resume.
+    userGesture = function (event) {
+      if (event.isTrusted === false) return;
+      _cardFrontendLive.forEach(cardFrontendClearInteraction);
+      CardFrontendGenerationCycle.resume();
     };
   // Scroll does not bubble, and the chat host is replaced when the page is rebuilt, so the capture
   // phase on the document is what reliably reports every chat scroll.
@@ -5620,45 +5425,23 @@ function cardFrontendBind() {
   );
   if (typeof ResizeObserver === 'function') {
     _cardFrontendLayoutObserver = new ResizeObserver(scheduleResize);
-    var host = document.getElementById('chat-messages');
+    var host = cardFrontendChatHost();
     if (host) _cardFrontendLayoutObserver.observe(host);
   }
   if (typeof MutationObserver === 'function' && document.documentElement) {
-    _cardFrontendHostStyleObserver = new MutationObserver(function (rows) {
-      rows.forEach(cardFrontendInspectHostStyleMutation);
-    });
+    _cardFrontendHostStyleObserver = new MutationObserver(inspectStyles);
     _cardFrontendHostStyleObserver.observe(document.documentElement, {
       subtree: true,
       childList: true,
       characterData: true,
     });
-    _cardFrontendHostInlineStyleObserver = new MutationObserver(function (rows) {
-      rows.forEach(cardFrontendInspectHostStyleMutation);
-    });
+    _cardFrontendHostInlineStyleObserver = new MutationObserver(inspectStyles);
   }
   window.addEventListener('resize', scheduleResize);
   if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function')
     window.visualViewport.addEventListener('resize', scheduleResize);
-  document.addEventListener(
-    'pointerdown',
-    function (event) {
-      if (event.isTrusted !== false) {
-        _cardFrontendLive.forEach(cardFrontendClearInteraction);
-        CardFrontendGenerationCycle.resume();
-      }
-    },
-    true
-  );
-  document.addEventListener(
-    'keydown',
-    function (event) {
-      if (event.isTrusted !== false) {
-        _cardFrontendLive.forEach(cardFrontendClearInteraction);
-        CardFrontendGenerationCycle.resume();
-      }
-    },
-    true
-  );
+  document.addEventListener('pointerdown', userGesture, true);
+  document.addEventListener('keydown', userGesture, true);
   document.addEventListener('click', function (event) {
     var button =
       event.target && event.target.closest
@@ -5679,7 +5462,7 @@ function cardFrontendBind() {
         var toggle = menu.querySelector('.msg-more-toggle');
         if (toggle) toggle.setAttribute('aria-expanded', 'false');
       }
-      if (typeof closeMessageMore === 'function') closeMessageMore();
+      closeMessageMore();
       openCardFrontendFullscreen(button.getAttribute('data-frontend-key'), button.getAttribute('data-frontend-mode'));
       return;
     }
@@ -5689,7 +5472,7 @@ function cardFrontendBind() {
     event.preventDefault();
     if (button.classList.contains('yeyu-card-frontend-stop')) {
       stopCardFrontend(key);
-      if (typeof toast === 'function') toast('已停止这段卡片前端', 'ok');
+      toast('已停止这段卡片前端', 'ok');
       return;
     }
     resumeCardFrontend(key);

@@ -93,7 +93,7 @@ function tavernAudioTitle(url) {
     title = base.split('.')[0] || base || source;
   try {
     return decodeURIComponent(title);
-  } catch (_) {
+  } catch {
     return title;
   }
 }
@@ -115,7 +115,9 @@ function tavernAudioElement(type, recreate) {
       runtime.audio.pause();
       runtime.audio.removeAttribute('src');
       runtime.audio.load();
-    } catch (_) {}
+    } catch {
+      // The media element rejects this in its current state; nothing more to do.
+    }
   }
   var audio = document.createElement('audio');
   audio.preload = 'auto';
@@ -253,7 +255,9 @@ function tavernAudioStart(type, item) {
     audio.pause();
     audio.src = normalized.url;
     audio.currentTime = 0;
-  } catch (_) {}
+  } catch {
+    // The media element rejects this in its current state; nothing more to do.
+  }
   var settings = tavernAudioApplySettings(type);
   if (!settings.enabled)
     tavernAudioFeedback((type === 'bgm' ? '背景音乐' : '环境音') + '已停用，启用后将继续播放', false);

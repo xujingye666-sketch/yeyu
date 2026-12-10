@@ -100,7 +100,7 @@ const jqueryStub = `
     const dom = {
       textarea: frame.parent.document.getElementById('send_textarea') === document.getElementById('user-input'),
       button: frame.parent.document.querySelector('#send_but') === document.getElementById('composer-action-btn'),
-      avatar: (() => { const image = document.getElementById('user_avatar_image'), expected = displayImageSrc(getActivePersona(D.currentCharId), 'avatar_image'); const normalize = value => { try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); } }; return frame.parent.document.querySelector('#user_avatar_image') === image && image.tagName === 'IMG' && normalize(image.getAttribute('src')) === normalize(expected); })(),
+      avatar: (() => { const image = document.getElementById('user_avatar_image'), expected = displayImageSrc(getActivePersona(D.currentCharId), 'avatar_image'); const normalize = value => { try { return decodeURIComponent(String(value || '')); } catch { return String(value || ''); } }; return frame.parent.document.querySelector('#user_avatar_image') === image && image.tagName === 'IMG' && normalize(image.getAttribute('src')) === normalize(expected); })(),
       jquery: frame.parent.$('#send_textarea')[0] === document.getElementById('user-input'),
     };
 

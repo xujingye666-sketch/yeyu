@@ -96,6 +96,7 @@
 }
 .wb-settings-save > .btn {
   width: 100%;
+  --press-scale: var(--press-scale-wide);
 }
 #wb-settings-status .status-line {
   justify-content: center;
@@ -715,14 +716,17 @@
 .wheel-scheme-swatch.wheel-multicolor {
   background: linear-gradient(135deg, var(--accent), var(--accent-2), var(--accent-3));
 }
-/* Game page: a header band in the scheme colour, the stats panel, the record feed and the current wheel
-   stack top to bottom. Stats and the wheel area shrink and scroll on their own so the record feed always
-   keeps some reading room. Everything reads the scheme's palette-scope tokens (DESIGN.md 转盘配色). */
+/* Game page, a narrative ledger: a plain header, the stats ledger, the chronicle of turns and the current
+   wheel stack top to bottom on the scheme's own surface. Stats and the wheel area shrink and scroll on their
+   own so the chronicle always keeps reading room. Nothing inside paints an opaque base over the scheme's
+   ambient glow; everything reads the scheme's palette-scope tokens (DESIGN.md 转盘配色). */
 .wheel-game-view {
   position: fixed;
   inset: 0;
   z-index: 90;
   display: grid;
+  /* One column held to the screen, so a long scheme name truncates instead of widening the page. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, auto) minmax(16dvh, 1fr) minmax(0, auto);
   visibility: hidden;
   opacity: 0;
@@ -741,26 +745,26 @@
 .wheel-game-view.wheel-multicolor {
   background: var(--bg-ambient);
 }
-/* The band carries the primary-button pairing (on-accent over the accent gradient), so its text keeps the
-   same contrast in both themes; nothing on it is dimmed or laid over a translucent chip. */
 .wheel-game-header {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   min-height: calc(var(--page-header-h) + var(--safe-top));
-  padding: calc(var(--space-3) + var(--safe-top)) var(--space-6) var(--space-3) var(--space-3);
-  background: var(--accent-grad);
-  color: var(--on-accent);
+  padding: calc(var(--space-3) + var(--safe-top)) var(--space-3) var(--space-3);
 }
-.wheel-game-back.btn.text {
+.wheel-game-header > .btn {
   flex: none;
-  color: var(--on-accent);
+  color: var(--t);
 }
-.wheel-game-back .ui-icon {
+.wheel-game-header .ui-icon {
   width: 20px;
   height: 20px;
 }
+.wheel-game-header > #wheel-game-restart {
+  padding: 0 var(--space-5) 0 var(--space-4);
+}
 .wheel-game-heading {
+  flex: 1;
   min-width: 0;
 }
 .wheel-game-heading h1,
@@ -772,21 +776,23 @@
 }
 .wheel-game-heading h1 {
   margin: 0;
+  color: var(--t-bright);
   font: 600 var(--type-identity) / 1.3 var(--font);
 }
 .wheel-game-heading span {
-  font: 500 var(--type-help) / 1.4 var(--font);
+  color: var(--t-dim);
+  font: 500 var(--type-meta) / 1.4 var(--font);
   font-variant-numeric: tabular-nums;
 }
-/* Stats: the first three as attribute blocks on the scheme wash, the rest as compact tags held to two
-   rows until expanded. The latest turn's changes carry a signed delta in accent ink; a change is not
-   judged good or bad, so it never takes the success or danger colours. */
+/* Stats: a hairline ledger in two columns (three on wide screens), each row a name and a tabular value.
+   The title row stays put while the rows scroll beneath it. A change is not judged good or bad, so its
+   signed delta takes accent ink, never the success or danger colours. */
 .wheel-game-stats {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
-  max-height: 48dvh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 0 var(--space-6) var(--space-5);
+  max-height: 44dvh;
+  padding: 0 var(--space-6) var(--space-4);
   border-bottom: 1px solid var(--ui-line);
 }
 .wheel-game-stats > * {
@@ -795,21 +801,17 @@
   margin-inline: auto;
 }
 .wheel-game-stats-hd {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  min-height: var(--control-h);
-  padding-top: var(--space-3);
-  background: var(--bg-base);
+  min-height: var(--button-small-h);
 }
 .wheel-game-stats-hd h2 {
   margin: 0;
-  color: var(--t-bright);
-  font: 600 var(--type-section) / 1.4 var(--font);
+  color: var(--t-dim);
+  font: 600 var(--type-help) / 1.4 var(--font);
 }
 .wheel-game-stats-count {
   color: var(--t-dim);
@@ -837,7 +839,9 @@
   border: solid currentColor;
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
-  transition: transform var(--motion-fast) var(--motion-ease);
+  transition:
+    transform var(--motion-normal) var(--motion-ease),
+    margin var(--motion-normal) var(--motion-ease);
 }
 .wheel-game-stats-toggle[aria-expanded='true']::after {
   margin-bottom: -3px;
@@ -846,41 +850,43 @@
 .wheel-game-stats-toggle:hover {
   background: var(--bg-hover);
 }
-.wheel-game-attrs {
+.wheel-game-ledger {
   display: grid;
-  grid-template-columns: repeat(var(--wheel-attr-count), minmax(0, 1fr));
-  gap: var(--space-3);
-  margin-top: var(--space-2);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  column-gap: var(--space-8);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.wheel-game-attr {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-  padding: var(--space-3) var(--space-4) var(--space-4);
-  border-radius: var(--radius-sm);
-  background: var(--accent-wash);
-}
-.wheel-game-attr-hd {
+.wheel-game-ledger > li {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
   gap: var(--space-2);
   min-width: 0;
-  color: var(--t-dim);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--ui-line);
   font-size: var(--type-help);
   line-height: var(--line-compact);
 }
-.wheel-game-attr-hd > span:first-child {
+.wheel-game-ledger > li > span:first-child {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
+  color: var(--t-dim);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.wheel-game-attr > strong {
+.wheel-game-ledger > li > b {
+  flex: none;
+  max-width: 60%;
   color: var(--t-bright);
-  font: 700 var(--type-stat) / 1.2 var(--font);
+  font: 600 var(--type-item) / var(--line-compact) var(--font);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   overflow-wrap: anywhere;
 }
 .wheel-game-delta {
@@ -890,64 +896,23 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.wheel-game-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  max-height: calc(2 * var(--button-small-h) + var(--space-2));
-  overflow: hidden;
-  margin: var(--space-3) 0 0;
-  padding: 0;
-  list-style: none;
+.wheel-game-stats:not([data-expanded]) .wheel-game-stat-more,
+.wheel-game-stats:not([data-expanded]) .wheel-game-full,
+.wheel-game-stats[data-expanded] .wheel-game-compact {
+  display: none;
 }
-.wheel-game-tags[data-expanded] {
-  max-height: none;
-}
-.wheel-game-tag {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  box-sizing: border-box;
-  max-width: 100%;
-  min-height: var(--button-small-h);
-  padding: 5px var(--space-3) 0;
-  border-radius: var(--radius-xs);
-  background: var(--surface-soft);
-  font-size: var(--type-help);
-  line-height: var(--line-compact);
-  white-space: nowrap;
-}
-.wheel-game-tags[data-expanded] .wheel-game-tag {
-  padding-bottom: 5px;
+.wheel-game-stats[data-expanded] .wheel-game-ledger > li > span:first-child {
   white-space: normal;
-}
-.wheel-game-tag.changed {
-  background: var(--accent-tint);
-}
-.wheel-game-tag > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--t-dim);
-}
-.wheel-game-tags[data-expanded] .wheel-game-tag > span {
   overflow-wrap: anywhere;
-}
-.wheel-game-tag > b {
-  flex: none;
-  color: var(--t);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 .wheel-game-stats-empty {
   margin: 0;
-  padding: var(--space-4) 0 0;
+  padding: var(--space-3) 0 0;
   color: var(--t-dim);
   font-size: var(--type-help);
-  text-align: center;
 }
-/* Record feed: one card per turn led by its number badge; each record is the wheel and its result on one
-   line, the option note below, and the stat changes as small signed tags. */
+/* Chronicle: each turn is a full-width entry under a hairline, led by a light turn number. A record is the
+   wheel and its result on one line, the option note below and its changes as one line of text. */
 .wheel-game-feed {
   min-height: 0;
   overflow-y: auto;
@@ -960,45 +925,36 @@
   margin-inline: auto;
 }
 .wheel-game-opening {
-  margin-block: 0 var(--space-6);
+  margin-block: 0 var(--space-5);
   color: var(--t-dim);
   font-size: var(--type-help);
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.wheel-game-turn-badge {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  min-height: calc(var(--type-meta) + var(--space-3));
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-xs);
-  background: var(--accent-fill);
-  color: var(--on-accent);
-  font: 600 var(--type-meta) / 1 var(--font);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.wheel-game-turn-badge:empty {
-  display: none;
-}
 .wheel-game-turn {
-  margin-block: 0 var(--space-4);
-  padding: var(--space-4) var(--space-5) var(--space-1);
-  border-radius: var(--radius);
-  background: var(--surface-soft);
+  padding-block: var(--space-5);
+  border-top: 1px solid var(--ui-line);
+}
+.wheel-game-turn-no {
+  display: block;
+  margin-bottom: var(--space-1);
+  color: var(--t-dim);
+  font: 500 var(--type-meta) / 1.4 var(--font);
+  font-variant-numeric: tabular-nums;
 }
 .wheel-game-record {
-  padding: var(--space-3) 0;
   overflow-wrap: anywhere;
 }
 .wheel-game-record + .wheel-game-record {
-  border-top: 1px solid var(--ui-line);
+  margin-top: var(--space-4);
 }
 .wheel-game-record-result {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0 var(--space-3);
+  margin: 0;
+  font: inherit;
   line-height: var(--line-compact);
 }
 .wheel-game-record-result > span {
@@ -1011,27 +967,20 @@
 }
 .wheel-game-record > p {
   margin: var(--space-1) 0 0;
-  color: var(--t-dim);
+  color: var(--t);
   font-size: var(--type-help);
-  line-height: 1.55;
+  line-height: 1.6;
 }
 .wheel-game-record-changes {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1);
+  gap: 0 var(--space-5);
   margin: var(--space-2) 0 0;
   padding: 0;
   list-style: none;
-}
-.wheel-game-record-changes li {
-  display: inline-flex;
-  gap: var(--space-1);
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-xs);
-  background: var(--accent-tint);
-  color: var(--t);
+  color: var(--t-dim);
   font-size: var(--type-meta);
-  line-height: var(--line-compact);
+  line-height: 1.6;
 }
 .wheel-game-record-changes b {
   color: var(--accent-ink);
@@ -1039,7 +988,9 @@
   font-variant-numeric: tabular-nums;
 }
 .wheel-game-biography {
-  margin-block: var(--space-7) var(--space-6);
+  margin-block: 0 var(--space-6);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--ui-line);
 }
 .wheel-game-biography h3 {
   margin: 0 0 var(--space-4);
@@ -1059,6 +1010,7 @@
 .wheel-game-biography-actions .btn {
   flex: 1;
   min-width: 0;
+  --press-scale: var(--press-scale-wide);
 }
 .wheel-game-biography-thinking:empty {
   display: none;
@@ -1066,7 +1018,8 @@
 .wheel-game-biography-thinking .think-block {
   overflow-wrap: anywhere;
 }
-/* Current wheel: its turn badge and name, the outcomes as chips with their chance, then the actions. */
+/* Current wheel: its name and turn, a note, the outcomes as a list of names and right-aligned chances,
+   each over a thin bar of its share, then the one primary action. */
 .wheel-game-stage {
   min-height: 0;
   max-height: 46dvh;
@@ -1081,8 +1034,9 @@
 }
 .wheel-game-stage-hd {
   display: flex;
-  align-items: center;
-  gap: var(--space-3);
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
   min-width: 0;
 }
 .wheel-game-stage-hd h2 {
@@ -1092,18 +1046,22 @@
   font: 600 var(--type-section) / 1.4 var(--font);
   overflow-wrap: anywhere;
 }
-.wheel-game-stage-card p {
-  margin: var(--space-1) 0 var(--space-4);
+.wheel-game-stage-hd > span {
+  flex: none;
+  color: var(--t-dim);
+  font-size: var(--type-meta);
+  font-variant-numeric: tabular-nums;
+}
+.wheel-game-stage-card > p {
+  margin: var(--space-1) 0 var(--space-3);
   color: var(--t-dim);
   font-size: var(--type-help);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
+/* About four and a half rows, so a cut-off row shows the list scrolls. */
 .wheel-game-option-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  max-height: calc(3 * var(--button-small-h) + 2 * var(--space-2));
+  max-height: 152px;
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0 0 var(--space-5);
@@ -1111,15 +1069,11 @@
   list-style: none;
 }
 .wheel-game-option-list li {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
-  gap: var(--space-2);
-  box-sizing: border-box;
-  max-width: 100%;
-  min-height: var(--button-small-h);
-  padding: 5px var(--space-3);
-  border-radius: var(--radius-xs);
-  background: var(--surface-soft);
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-2) 0;
   color: var(--t);
   font-size: var(--type-help);
   line-height: var(--line-compact);
@@ -1128,22 +1082,21 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.wheel-game-option-list li::after {
+  content: '';
+  grid-column: 1 / -1;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--accent-fill) var(--wheel-chance), var(--ui-line) var(--wheel-chance));
+}
 .wheel-game-option-chance {
-  flex: none;
-  color: var(--accent-ink);
-  font-size: var(--type-meta);
+  color: var(--t-bright);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.wheel-game-stage-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-.wheel-game-stage-actions .btn.primary {
-  flex: 0 1 60%;
-  min-width: 0;
+.wheel-game-stage-card > .btn.primary {
+  width: 100%;
+  --press-scale: var(--press-scale-wide);
 }
 /* The single status line while the biography is written; the feed above only shows its text. */
 .wheel-game-live {
@@ -1198,21 +1151,21 @@
 .wheel-game-finished p {
   margin: var(--space-1) 0 var(--space-4);
 }
-.wheel-game-finished p:only-child,
-p.wheel-game-finished {
+.wheel-game-finished p:only-child {
   margin: 0 auto;
 }
 .wheel-game-recovery .btn,
 .wheel-game-finished .btn {
   min-width: 60%;
 }
-@media (max-width: 520px) {
-  .wheel-game-feed {
-    padding: var(--space-5) var(--space-6);
+@media (min-width: 560px) {
+  .wheel-game-ledger {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .wheel-game-view {
+  .wheel-game-view,
+  .wheel-game-stats-toggle::after {
     transition: none;
   }
   .wheel-game-live > i {
@@ -1852,7 +1805,8 @@ p.wheel-game-finished {
 .story-direction-add:focus-visible {
   outline-offset: -2px;
 }
-/* 转盘方案抽取 */
+/* 转盘方案抽取: the turn and a one-line hint, the wheel under a slim pointer with a hairline rim, a compact
+   legend, then the result and its confirm button once the wheel stops. */
 .modal.wheel-scheme-dialog {
   width: min(390px, 100%);
 }
@@ -1866,53 +1820,51 @@ p.wheel-game-finished {
   gap: var(--space-5);
 }
 .wheel-scheme-intro {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-3);
   margin: 0;
   color: var(--t-dim);
   font-size: var(--type-help);
   line-height: 1.55;
 }
+#wheel-scheme-spin-turn {
+  margin-right: var(--space-3);
+  color: var(--t-bright);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 .wheel-scheme-stage {
   position: relative;
   align-self: center;
+  box-sizing: border-box;
   width: min(300px, 100%);
   aspect-ratio: 1;
   flex: none;
-  margin-top: var(--space-3);
+  margin-top: var(--space-2);
+  padding: var(--space-1);
+  border: 1px solid var(--ui-line-bright);
   border-radius: var(--radius-pill);
-  box-shadow: 0 0 0 var(--space-2) var(--accent-tint);
 }
 .wheel-scheme-stage > svg {
   display: block;
   width: 100%;
   height: 100%;
 }
+/* A slim notch over the rim in the strongest text colour, readable on every sector colour beneath it. */
 .wheel-scheme-pointer {
   position: absolute;
   z-index: 3;
-  top: 0;
+  top: -6px;
   left: 50%;
-  display: grid;
-  place-items: center;
-  width: var(--icon-button);
-  height: var(--icon-button);
-  transform: translate(-50%, -38%);
-  border-radius: var(--radius-pill);
-  background: var(--accent-fill);
-  color: var(--on-accent);
-  box-shadow: var(--shadow-soft);
-  pointer-events: none;
-}
-.wheel-scheme-pointer .ui-icon {
   width: 16px;
-  height: 16px;
+  height: 20px;
+  transform: translateX(-50%);
+  background: var(--t-bright);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  pointer-events: none;
 }
 .wheel-scheme-sector {
   fill: var(--wheel-sector-fill);
   stroke: var(--bg-panel);
-  stroke-width: 2;
+  stroke-width: 1.5;
 }
 #wheel-scheme-spin-rotor {
   transform-origin: 160px 160px;
@@ -1936,23 +1888,30 @@ p.wheel-game-finished {
   height: calc(var(--control-h) + var(--button-small-h));
   padding: 0;
   transform: translate(-50%, -50%);
-  border: 0;
+  /* The press scale applies after the centring translate, so it scales about the corner that translate
+     brings to the visual centre. */
+  transform-origin: 0 0;
+  border: 1px solid var(--ui-line-bright);
   border-radius: var(--radius-pill);
   background: var(--surface-raised);
-  color: var(--accent-ink);
+  color: var(--t-bright);
   font: 600 var(--type-section) / 1 var(--font);
-  box-shadow: var(--shadow-soft);
   cursor: pointer;
+  transition: scale var(--press-transition);
+}
+.wheel-scheme-stage > #wheel-scheme-spin-button:active:not(:disabled) {
+  scale: var(--press-scale);
+  transition-duration: var(--motion-fast);
 }
 .wheel-scheme-stage > #wheel-scheme-spin-button:disabled {
   opacity: 1;
   color: var(--t-dim);
 }
 .wheel-scheme-legend {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2) var(--space-5);
-  max-height: 96px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-5);
+  max-height: 84px;
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0;
@@ -1961,35 +1920,34 @@ p.wheel-game-finished {
 }
 .wheel-scheme-legend li {
   display: flex;
-  align-items: flex-start;
+  align-items: baseline;
   gap: var(--space-2);
   min-width: 0;
-  color: var(--t);
+  max-width: 100%;
+  color: var(--t-dim);
   font-size: var(--type-help);
   line-height: var(--line-compact);
 }
 .wheel-scheme-legend i {
   flex: none;
-  width: 10px;
-  height: 10px;
-  margin-top: 2px;
-  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
   background: var(--wheel-sector-fill);
 }
 .wheel-scheme-legend span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* Once the wheel stops, the outcome is one row on the scheme wash: the result and the button that
-   records it. */
+/* Once the wheel stops, the outcome rises in under a hairline: the result and the button that records it. */
 .wheel-scheme-outcome {
   display: flex;
   align-items: center;
   gap: var(--space-4);
   min-width: 0;
-  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
-  border-radius: var(--radius-sm);
-  background: var(--accent-wash);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--ui-line);
+  animation: wheelSchemeOutcomeIn var(--motion-normal) var(--motion-ease);
 }
 .wheel-scheme-outcome:not(:has(> :not([hidden]))) {
   display: none;
@@ -2004,9 +1962,18 @@ p.wheel-game-finished {
 .wheel-scheme-outcome > .btn {
   flex: none;
 }
+@keyframes wheelSchemeOutcomeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   #wheel-scheme-spin-rotor {
     transition-duration: 0.01ms !important;
+  }
+  .wheel-scheme-outcome {
+    animation: none;
   }
 }
 .yeyu-card-frontend {

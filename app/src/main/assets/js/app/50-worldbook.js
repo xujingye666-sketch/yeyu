@@ -154,7 +154,7 @@ function wbParseRegexPattern(raw) {
   pattern = pattern.replace(/\\\//g, '/');
   try {
     return { valid: true, pattern: pattern, flags: flags, regex: new RegExp(pattern, flags) };
-  } catch (_) {
+  } catch {
     return { valid: false, reason: '正则语法无效' };
   }
 }
@@ -170,7 +170,7 @@ function wbParseRegexValue(value, _caseSens, forceRegex) {
   if (raw.charAt(0) === '/' && /^\/([\w\W]+?)\/([gimsuy]*)$/.test(raw)) return wbParseRegexPattern(raw);
   try {
     return { valid: true, pattern: raw, flags: '', regex: new RegExp(raw) };
-  } catch (_) {
+  } catch {
     return { valid: false, reason: '正则语法无效' };
   }
 }
@@ -215,6 +215,78 @@ function wbRegexGuardSkip(guard, entryId, reason) {
   if (!guard) return;
   guard.skipped[String(entryId || '')] = reason;
 }
+// Every content decorator SillyTavern knows: how its value parses (undefined rejects the line), the
+// parsed field it fills, and the entry field an @@@ fallback row overrides at generation time. A rule
+// without an entry field is never a runtime fallback; placement is the position such a fallback forces.
+var WB_DECORATOR_RULES = (function () {
+  function integer(min) {
+    return function (value) {
+      var number = Number(value);
+      return Number.isInteger(number) && number >= min ? number : undefined;
+    };
+  }
+  function oneOf(names) {
+    return function (value) {
+      var name = value.toLowerCase();
+      return names.includes(name) ? name : undefined;
+    };
+  }
+  function bare(value) {
+    return value ? undefined : true;
+  }
+  function keyList(value) {
+    var list = wbKeyList(value);
+    return list.length ? list : undefined;
+  }
+  function text(value) {
+    return value || undefined;
+  }
+  var nonNegativeInteger = integer(0),
+    depthRule = { parse: nonNegativeInteger, placement: 'at_depth' };
+  return new Map([
+    ['depth', Object.assign({ field: 'depth', entryField: 'decoratorDepth' }, depthRule)],
+    ['instruct_depth', Object.assign({ field: 'instructDepth', entryField: 'instructDepth' }, depthRule)],
+    ['reverse_depth', Object.assign({ field: 'reverseDepth', entryField: 'reverseDepth' }, depthRule)],
+    [
+      'reverse_instruct_depth',
+      Object.assign({ field: 'reverseInstructDepth', entryField: 'reverseInstructDepth' }, depthRule),
+    ],
+    ['role', { parse: oneOf(['system', 'user', 'assistant']), field: 'role', entryField: 'role' }],
+    [
+      'position',
+      {
+        parse: oneOf(['before_desc', 'after_desc', 'personality', 'scenario']),
+        field: 'position',
+        entryField: 'characterPosition',
+        placement: 'character_card',
+      },
+    ],
+    ['scan_depth', { parse: nonNegativeInteger, field: 'scanDepth', entryField: 'scanDepth' }],
+    ['instruct_scan_depth', { parse: nonNegativeInteger, field: 'instructScanDepth', entryField: 'instructScanDepth' }],
+    ['activate_only_after', { parse: nonNegativeInteger, field: 'activateOnlyAfter', entryField: 'activateOnlyAfter' }],
+    ['activate_only_every', { parse: integer(1), field: 'activateOnlyEvery', entryField: 'activateOnlyEvery' }],
+    [
+      'keep_activate_after_match',
+      { parse: bare, field: 'keepActivateAfterMatch', entryField: 'keepActivateAfterMatch' },
+    ],
+    [
+      'dont_activate_after_match',
+      { parse: bare, field: 'dontActivateAfterMatch', entryField: 'dontActivateAfterMatch' },
+    ],
+    [
+      'additional_keys',
+      { parse: keyList, field: 'additionalKeyGroups', entryField: 'additionalKeyGroups', repeatable: true },
+    ],
+    ['exclude_keys', { parse: keyList, field: 'excludeKeys', entryField: 'excludeKeys' }],
+    ['ignore_on_max_context', { parse: bare, field: 'ignoreOnMaxContext', entryField: 'ignoreOnMaxContext' }],
+    ['is_greeting', { parse: nonNegativeInteger, field: 'greetingIndex', entryField: 'greetingIndex' }],
+    // SillyTavern records the icon name yet keeps trying the group's fallbacks.
+    ['is_user_icon', { parse: text, field: 'userIcon', keepsLooking: true }],
+    ['disable_ui_prompt', { parse: oneOf(['post_history_instructions', 'system_prompt']), field: 'disableUiPrompt' }],
+    ['activate', { parse: bare, field: 'activate', entryField: 'forceActivate' }],
+    ['dont_activate', { parse: bare, field: 'dontActivate', entryField: 'dontActivate' }],
+  ]);
+})();
 function parseWorldBookDecorators(value) {
   var lines = String(value || '')
       .replace(/\r\n?/g, '\n')
@@ -222,18 +294,16 @@ function parseWorldBookDecorators(value) {
     prefix = [],
     groups = [],
     current = null,
-    index = 0,
-    started = false;
+    index = 0;
   for (; index < lines.length; index++) {
     var line = lines[index],
       trimmed = line.trim();
-    if (!trimmed && !started) {
+    if (!trimmed && !current) {
       prefix.push(line);
       continue;
     }
     var match = trimmed.match(/^(@@@?)([a-z_]+)(?:\s+([\s\S]*))?$/i);
     if (!match) break;
-    started = true;
     prefix.push(line);
     var row = {
       name: String(match[2] || '').toLowerCase(),
@@ -276,133 +346,24 @@ function parseWorldBookDecorators(value) {
       dontActivate: false,
     },
     seen = {};
-  function integer(value, min) {
-    var number = Number(value);
-    return Number.isInteger(number) && number >= min ? number : null;
-  }
   function apply(row) {
-    var name = row.name,
-      value = row.value,
-      number;
-    if (name === 'depth') {
-      number = integer(value, 0);
-      if (number == null) return false;
-      out.depth = number;
-      return true;
-    }
-    if (name === 'instruct_depth') {
-      number = integer(value, 0);
-      if (number == null) return false;
-      out.instructDepth = number;
-      return true;
-    }
-    if (name === 'reverse_depth') {
-      number = integer(value, 0);
-      if (number == null) return false;
-      out.reverseDepth = number;
-      return true;
-    }
-    if (name === 'reverse_instruct_depth') {
-      number = integer(value, 0);
-      if (number == null) return false;
-      out.reverseInstructDepth = number;
-      return true;
-    }
-    if (name === 'role') {
-      var role = value.toLowerCase();
-      if (!['system', 'user', 'assistant'].includes(role)) return false;
-      out.role = role;
-      return true;
-    }
-    if (name === 'position') {
-      var position = value.toLowerCase();
-      if (!['before_desc', 'after_desc', 'personality', 'scenario'].includes(position)) return false;
-      out.position = position;
-      return true;
-    }
-    if (name === 'scan_depth') {
-      number = integer(value, 0);
-      if (number == null) return false;
-      out.scanDepth = number;
-      return true;
-    }
-    if (name === 'instruct_scan_depth') {
-      number = integer(value, 0);
-      if (number == null) return false;
-      out.instructScanDepth = number;
-      return true;
-    }
-    if (name === 'activate_only_after') {
-      number = integer(value, 0);
-      if (number == null) return false;
-      out.activateOnlyAfter = number;
-      return true;
-    }
-    if (name === 'activate_only_every') {
-      number = integer(value, 1);
-      if (number == null) return false;
-      out.activateOnlyEvery = number;
-      return true;
-    }
-    if (name === 'keep_activate_after_match' && !value) {
-      out.keepActivateAfterMatch = true;
-      return true;
-    }
-    if (name === 'dont_activate_after_match' && !value) {
-      out.dontActivateAfterMatch = true;
-      return true;
-    }
-    if (name === 'additional_keys') {
-      var additional = wbKeyList(value);
-      if (!additional.length) return false;
-      out.additionalKeyGroups.push(additional);
-      return true;
-    }
-    if (name === 'exclude_keys') {
-      var excluded = wbKeyList(value);
-      if (!excluded.length) return false;
-      out.excludeKeys = excluded;
-      return true;
-    }
-    if (name === 'ignore_on_max_context' && !value) {
-      out.ignoreOnMaxContext = true;
-      return true;
-    }
-    if (name === 'is_greeting') {
-      number = integer(value, 0);
-      if (number == null) return false;
-      out.greetingIndex = number;
-      return true;
-    }
-    if (name === 'is_user_icon' && value) {
-      out.userIcon = value;
-      return false;
-    }
-    if (name === 'disable_ui_prompt') {
-      var promptType = value.toLowerCase();
-      if (!['post_history_instructions', 'system_prompt'].includes(promptType)) return false;
-      out.disableUiPrompt = promptType;
-      return true;
-    }
-    if (name === 'activate' && !value) {
-      out.activate = true;
-      return true;
-    }
-    if (name === 'dont_activate' && !value) {
-      out.dontActivate = true;
-      return true;
-    }
-    return false;
+    var rule = WB_DECORATOR_RULES.get(row.name),
+      parsed = rule && rule.parse(row.value);
+    if (parsed === undefined) return false;
+    if (rule.repeatable) out[rule.field].push(parsed);
+    else out[rule.field] = parsed;
+    return !rule.keepsLooking;
+  }
+  function fallbackRows(group) {
+    return group.slice(1, 6).map(function (row) {
+      return { name: row.name, value: row.value };
+    });
   }
   groups.forEach(function (group) {
-    if (group[0] && group[0].name === 'position' && !out.positionFallbackRows.length)
-      out.positionFallbackRows = group.slice(1, 6).map(function (row) {
-        return { name: row.name, value: row.value };
-      });
-    if (group[0] && group[0].name === 'is_greeting' && !out.greetingFallbackRows.length)
-      out.greetingFallbackRows = group.slice(1, 6).map(function (row) {
-        return { name: row.name, value: row.value };
-      });
+    if (group[0].name === 'position' && !out.positionFallbackRows.length)
+      out.positionFallbackRows = fallbackRows(group);
+    if (group[0].name === 'is_greeting' && !out.greetingFallbackRows.length)
+      out.greetingFallbackRows = fallbackRows(group);
     for (var candidateIndex = 0; candidateIndex < Math.min(6, group.length); candidateIndex++) {
       var row = group[candidateIndex],
         multiple = row.name === 'additional_keys';
@@ -415,6 +376,47 @@ function parseWorldBookDecorators(value) {
   });
   if (out.activate) out.dontActivate = false;
   return out;
+}
+// Resolves an entry's @@@ fallback rows for what this generation lacks: a character card section the
+// prompt has no slot for, or a greeting when the chat did not open on one. The first row that applies
+// wins; a greeting row never applies without an active greeting.
+// environment: { positionSupported(position) -> boolean, hasGreeting: boolean }
+function wbResolveDecoratorFallbacks(entry, environment) {
+  function fallbackEntry(base, row) {
+    var rule = WB_DECORATOR_RULES.get(String((row && row.name) || '')),
+      value = rule && rule.entryField ? rule.parse(String((row && row.value) || '')) : undefined;
+    if (value === undefined || (rule.placement === 'character_card' && !environment.positionSupported(value)))
+      return null;
+    var next = Object.assign({}, base);
+    if (rule.placement) next.position = rule.placement;
+    next[rule.entryField] = rule.repeatable ? (next[rule.entryField] || []).concat([value]) : value;
+    return next;
+  }
+  function firstFallback(base, rows) {
+    for (var index = 0; index < rows.length; index++) {
+      var row = rows[index],
+        resolved = fallbackEntry(base, row);
+      if (resolved && !(row.name === 'is_greeting' && !environment.hasGreeting)) return resolved;
+    }
+    return base;
+  }
+  var next = entry,
+    primary = String((next && next.characterPosition) || '');
+  if (primary && !environment.positionSupported(primary))
+    next = firstFallback(
+      Object.assign({}, next, {
+        position: wbPosition(next.sourcePosition),
+        characterPosition: '',
+        characterPositionFallbacks: [],
+      }),
+      Array.isArray(next.characterPositionFallbacks) ? next.characterPositionFallbacks : []
+    );
+  if (next.greetingIndex != null && !environment.hasGreeting)
+    next = firstFallback(
+      Object.assign({}, next, { greetingIndex: null, greetingFallbacks: [] }),
+      Array.isArray(next.greetingFallbacks) ? next.greetingFallbacks : []
+    );
+  return next;
 }
 function wbConstantFlag(e) {
   e = e || {};
@@ -456,249 +458,258 @@ function wbEntryTriggerAliases(e, secondary) {
   });
   return { aliases: wbFirstNonEmptyKeyList(lists), map: map || {} };
 }
-function normalizeWBEntry(e) {
-  e = e || {};
-  var ext = e.extensions && typeof e.extensions === 'object' ? e.extensions : {};
-  const keys = wbEntryTriggerKeys(e, false);
-  const secondary = wbEntryTriggerKeys(e, true),
-    primaryAliasSource = wbEntryTriggerAliases(e, false),
-    secondaryAliasSource = wbEntryTriggerAliases(e, true),
-    keyAliases = primaryAliasSource.aliases,
-    secondaryAliases = secondaryAliasSource.aliases,
-    rawPrimaryMap = primaryAliasSource.map,
-    rawSecondaryMap = secondaryAliasSource.map,
-    primaryAliasMap = {},
-    secondaryAliasMap = {};
-  if (rawPrimaryMap && typeof rawPrimaryMap === 'object' && !Array.isArray(rawPrimaryMap))
-    Object.keys(rawPrimaryMap).forEach(function (key) {
-      var aliases = wbKeyList(rawPrimaryMap[key]);
-      if (aliases.length) primaryAliasMap[String(key)] = aliases;
-    });
-  if (rawSecondaryMap && typeof rawSecondaryMap === 'object' && !Array.isArray(rawSecondaryMap))
-    Object.keys(rawSecondaryMap).forEach(function (key) {
-      var aliases = wbKeyList(rawSecondaryMap[key]);
-      if (aliases.length) secondaryAliasMap[String(key)] = aliases;
-    });
-  const probabilitySource = wbHas(e.probability)
-    ? e.probability
-    : wbHas(e.chance)
-      ? e.chance
-      : wbHas(ext.probability)
-        ? ext.probability
-        : 100;
-  const useProbability = e.useProbability !== false && e.use_probability !== false && ext.useProbability !== false;
-  const probability = useProbability ? wbClamp(wbNumber(probabilitySource, 100), 0, 100) : 100;
-  const orderSource = wbHas(e.order) ? e.order : wbHas(e.insertion_order) ? e.insertion_order : e.priority;
-  const depthSource = wbHas(e.depth) ? e.depth : wbHas(e.insertion_depth) ? e.insertion_depth : ext.depth;
-  var rawComment = e.comment != null ? String(e.comment) : e.notes != null ? String(e.notes) : '',
-    rawContent = e.content || e.text || e.value || e.entry || e.prompt || '',
-    decorators =
-      typeof parseWorldBookDecorators === 'function'
-        ? parseWorldBookDecorators(rawContent)
-        : { content: rawContent, lines: [], depth: null, role: '', activate: false, dontActivate: false },
-    rawRole = decorators.role || String(wbHas(e.role) ? e.role : ext.role || '').toLowerCase(),
-    normalizedRole =
-      rawRole === 'user' || rawRole === '1'
-        ? 'user'
-        : rawRole === 'assistant' || rawRole === '2'
-          ? 'assistant'
-          : 'system',
-    useRegex = wbEntryForcesRegex(e),
-    positionSource = wbEntryPositionSource(e, ext),
-    decoratorDepth =
-      decorators.depth != null ||
-      decorators.instructDepth != null ||
-      decorators.reverseDepth != null ||
-      decorators.reverseInstructDepth != null;
-  var caseSensitive = wbHas(e.case_sensitive)
-      ? wbBool(e.case_sensitive, false)
-      : wbHas(e.caseSensitive)
-        ? wbBool(e.caseSensitive, false)
-        : wbHas(ext.case_sensitive)
-          ? wbBool(ext.case_sensitive, false)
-          : null,
-    entryId = wbEntryIdText(e.id) || wbEntryIdText(e.uid) || uid();
-  var pick = function () {
-      for (var i = 0; i < arguments.length; i++) if (wbHas(arguments[i])) return arguments[i];
-      return undefined;
-    },
-    nullableBool = function (value) {
-      return value === undefined ? null : wbBool(value, false);
-    },
-    rawFilter = e.characterFilter || e.character_filter || ext.character_filter || ext.characterFilter || null,
-    filterNames = wbKeyList(rawFilter && (Array.isArray(rawFilter) ? rawFilter : rawFilter.names)).concat(
-      wbKeyList(pick(e.characterFilterNames, e.character_filter_names, ext.character_filter_names))
-    ),
-    filterTags = wbKeyList(rawFilter && !Array.isArray(rawFilter) && rawFilter.tags).concat(
-      wbKeyList(pick(e.characterFilterTags, e.character_filter_tags, ext.character_filter_tags))
-    ),
-    filterExclude = wbBool(
-      pick(
-        rawFilter && !Array.isArray(rawFilter) && rawFilter.isExclude,
-        e.characterFilterExclude,
-        e.character_filter_exclude,
-        ext.character_filter_exclude
-      ),
-      false
-    ),
-    characterFilter =
-      filterNames.length || filterTags.length || filterExclude
-        ? { isExclude: filterExclude, names: Array.from(new Set(filterNames)), tags: Array.from(new Set(filterTags)) }
-        : null;
-  return {
-    id: entryId,
-    name: e.name || e.title || '',
-    localizedName: e.localizedName || e.localized_name || '',
-    keys: keys,
-    keyAliases: keyAliases,
-    keyAliasMap: primaryAliasMap,
-    content: decorators.content,
-    comment: rawComment,
-    enabled: e.enabled !== false && e.disable !== true && e.disabled !== true && e.active !== false,
-    constant: wbConstantFlag(e),
-    selective: wbBool(wbHas(e.selective) ? e.selective : secondary.length > 0 ? true : false, false),
-    secondary_keys: secondary,
-    secondaryKeyAliases: secondaryAliases,
-    secondaryKeyAliasMap: secondaryAliasMap,
-    position: decorators.position ? 'character_card' : decoratorDepth ? 'at_depth' : wbPosition(positionSource),
-    order: wbNumber(orderSource, 100),
-    depth: decorators.depth != null ? decorators.depth : wbDepth(depthSource),
-    decoratorDepth: decorators.depth,
-    instructDepth: decorators.instructDepth,
-    reverseDepth: decorators.reverseDepth,
-    reverseInstructDepth: decorators.reverseInstructDepth,
-    characterPosition: decorators.position,
-    characterPositionFallbacks: decorators.positionFallbackRows,
-    scanDepth:
-      decorators.scanDepth != null
-        ? decorators.scanDepth
-        : wbHas(e.scanDepth)
-          ? Math.max(0, wbNumber(e.scanDepth, 0))
-          : wbHas(e.scan_depth)
-            ? Math.max(0, wbNumber(e.scan_depth, 0))
-            : wbHas(ext.scanDepth)
-              ? Math.max(0, wbNumber(ext.scanDepth, 0))
-              : wbHas(ext.scan_depth)
-                ? Math.max(0, wbNumber(ext.scan_depth, 0))
-                : null,
-    instructScanDepth: decorators.instructScanDepth,
-    activateOnlyAfter: decorators.activateOnlyAfter,
-    activateOnlyEvery: decorators.activateOnlyEvery,
-    keepActivateAfterMatch: decorators.keepActivateAfterMatch,
-    dontActivateAfterMatch: decorators.dontActivateAfterMatch,
-    additionalKeyGroups: decorators.additionalKeyGroups,
-    excludeKeys: decorators.excludeKeys,
-    ignoreOnMaxContext: decorators.ignoreOnMaxContext,
-    greetingIndex: decorators.greetingIndex,
-    greetingFallbacks: decorators.greetingFallbackRows,
-    userIconDecorator: decorators.userIcon,
-    disableUiPrompt: decorators.disableUiPrompt,
-    probability: probability,
-    useProbability: useProbability,
-    selectiveLogic: wbHas(e.selectiveLogic)
-      ? e.selectiveLogic
-      : wbHas(e.selective_logic)
-        ? e.selective_logic
-        : ext.selectiveLogic,
-    excludeRecursion: wbBool(
-      wbHas(e.excludeRecursion)
-        ? e.excludeRecursion
-        : wbHas(e.exclude_recursion)
-          ? e.exclude_recursion
-          : ext.exclude_recursion,
-      false
-    ),
-    caseSensitive: caseSensitive,
-    characterFilter: characterFilter,
-    // Official generation-type filter. Non generation-type values are dropped from the
-    // filter but stay untouched in extensions and _raw, matching the official arrayFilter.
-    triggers: wbGenerationTriggerList(pick(e.triggers, ext.triggers)),
-    ignoreBudget: wbBool(pick(e.ignoreBudget, e.ignore_budget, ext.ignore_budget, ext.ignoreBudget), false),
-    matchPersonaDescription: wbBool(
-      pick(e.matchPersonaDescription, e.match_persona_description, ext.match_persona_description),
-      false
-    ),
-    matchCharacterDescription: wbBool(
-      pick(e.matchCharacterDescription, e.match_character_description, ext.match_character_description),
-      false
-    ),
-    matchCharacterPersonality: wbBool(
-      pick(e.matchCharacterPersonality, e.match_character_personality, ext.match_character_personality),
-      false
-    ),
-    matchCharacterDepthPrompt: wbBool(
-      pick(e.matchCharacterDepthPrompt, e.match_character_depth_prompt, ext.match_character_depth_prompt),
-      false
-    ),
-    matchScenario: wbBool(pick(e.matchScenario, e.match_scenario, ext.match_scenario), false),
-    matchCreatorNotes: wbBool(pick(e.matchCreatorNotes, e.match_creator_notes, ext.match_creator_notes), false),
-    useGroupScoring: nullableBool(pick(e.useGroupScoring, e.use_group_scoring, ext.use_group_scoring)),
-    outletName: String(pick(e.outletName, e.outlet_name, ext.outlet_name) || '').trim(),
-    automationId: String(pick(e.automationId, e.automation_id, ext.automation_id) || '').trim(),
-    addMemo: wbBool(e.addMemo, false),
-    insertionOrder: wbNumber(wbHas(e.insertion_order) ? e.insertion_order : orderSource, 100),
-    sticky: Math.max(
-      0,
-      wbNumber(
-        wbHas(e.sticky) ? e.sticky : wbHas(e.sticky_depth) ? e.sticky_depth : wbHas(ext.sticky) ? ext.sticky : 0,
-        0
-      )
-    ),
-    cooldown: Math.max(
-      0,
-      wbNumber(
-        wbHas(e.cooldown)
-          ? e.cooldown
-          : wbHas(e.cooldown_turns)
-            ? e.cooldown_turns
-            : wbHas(ext.cooldown)
-              ? ext.cooldown
-              : 0,
-        0
-      )
-    ),
-    delay: Math.max(0, wbNumber(wbHas(e.delay) ? e.delay : wbHas(ext.delay) ? ext.delay : 0, 0)),
-    delayUntilRecursion: wbHas(e.delayUntilRecursion)
-      ? e.delayUntilRecursion
-      : wbHas(e.delay_until_recursion)
-        ? e.delay_until_recursion
-        : ext.delay_until_recursion,
-    preventRecursion: wbBool(
-      wbHas(e.preventRecursion)
-        ? e.preventRecursion
-        : wbHas(e.prevent_recursion)
-          ? e.prevent_recursion
-          : ext.prevent_recursion,
-      false
-    ),
-    matchWholeWords: nullableBool(
-      pick(e.matchWholeWords, e.match_whole_words, ext.match_whole_words, ext.matchWholeWords)
-    ),
-    group: String(wbHas(e.group) ? e.group : ext.group || '').trim(),
-    groupOverride: wbBool(
-      wbHas(e.group_override) ? e.group_override : wbHas(e.groupOverride) ? e.groupOverride : ext.group_override,
-      false
-    ),
-    groupWeight: Math.max(
-      1,
-      wbNumber(wbHas(e.group_weight) ? e.group_weight : wbHas(e.groupWeight) ? e.groupWeight : ext.group_weight, 100)
-    ),
-    role: normalizedRole,
-    useRegex: useRegex,
-    // Trigger strategy is a three-way choice: constant, keyword or vector. Data that
-    // carries both flags keeps the constant meaning, so the entry never stops being
-    // delivered when embedding retrieval is unavailable.
-    vectorized: !wbConstantFlag(e) && wbBool(wbHas(e.vectorized) ? e.vectorized : ext.vectorized, false),
-    forceActivate: decorators.activate,
-    dontActivate: decorators.dontActivate,
-    decoratorLines: decorators.lines,
-    sourcePosition: positionSource,
-    extensions: ext,
-    _fromChar: e._fromChar || '',
-    _raw: e._raw || e,
-    localizationStatus: e.localizationStatus || e.localization_status || '',
+var normalizeWBEntry = (function () {
+  // Where SillyTavern world info, card V2 character_book and older Yeyu exports keep each field, in
+  // the priority order they agree on; "ext." reads the entry's extensions.
+  var SOURCES = {
+    name: ['name', 'title'],
+    localizedName: ['localizedName', 'localized_name'],
+    content: ['content', 'text', 'value', 'entry', 'prompt'],
+    fromChar: ['_fromChar'],
+    localizationStatus: ['localizationStatus', 'localization_status'],
+    order: ['order', 'insertion_order', 'priority'],
+    insertionOrder: ['insertion_order', 'order', 'priority'],
+    depth: ['depth', 'insertion_depth', 'ext.depth'],
+    scanDepth: ['scanDepth', 'scan_depth', 'ext.scanDepth', 'ext.scan_depth'],
+    probability: ['probability', 'chance', 'ext.probability'],
+    caseSensitive: ['case_sensitive', 'caseSensitive', 'ext.case_sensitive'],
+    selectiveLogic: ['selectiveLogic', 'selective_logic', 'ext.selectiveLogic'],
+    excludeRecursion: ['excludeRecursion', 'exclude_recursion', 'ext.exclude_recursion'],
+    characterFilterNames: ['characterFilterNames', 'character_filter_names', 'ext.character_filter_names'],
+    characterFilterTags: ['characterFilterTags', 'character_filter_tags', 'ext.character_filter_tags'],
+    characterFilterExclude: ['characterFilterExclude', 'character_filter_exclude', 'ext.character_filter_exclude'],
+    triggers: ['triggers', 'ext.triggers'],
+    ignoreBudget: ['ignoreBudget', 'ignore_budget', 'ext.ignore_budget', 'ext.ignoreBudget'],
+    matchPersonaDescription: ['matchPersonaDescription', 'match_persona_description', 'ext.match_persona_description'],
+    matchCharacterDescription: [
+      'matchCharacterDescription',
+      'match_character_description',
+      'ext.match_character_description',
+    ],
+    matchCharacterPersonality: [
+      'matchCharacterPersonality',
+      'match_character_personality',
+      'ext.match_character_personality',
+    ],
+    matchCharacterDepthPrompt: [
+      'matchCharacterDepthPrompt',
+      'match_character_depth_prompt',
+      'ext.match_character_depth_prompt',
+    ],
+    matchScenario: ['matchScenario', 'match_scenario', 'ext.match_scenario'],
+    matchCreatorNotes: ['matchCreatorNotes', 'match_creator_notes', 'ext.match_creator_notes'],
+    useGroupScoring: ['useGroupScoring', 'use_group_scoring', 'ext.use_group_scoring'],
+    outletName: ['outletName', 'outlet_name', 'ext.outlet_name'],
+    automationId: ['automationId', 'automation_id', 'ext.automation_id'],
+    sticky: ['sticky', 'sticky_depth', 'ext.sticky'],
+    cooldown: ['cooldown', 'cooldown_turns', 'ext.cooldown'],
+    delay: ['delay', 'ext.delay'],
+    delayUntilRecursion: ['delayUntilRecursion', 'delay_until_recursion', 'ext.delay_until_recursion'],
+    preventRecursion: ['preventRecursion', 'prevent_recursion', 'ext.prevent_recursion'],
+    matchWholeWords: ['matchWholeWords', 'match_whole_words', 'ext.match_whole_words', 'ext.matchWholeWords'],
+    groupOverride: ['group_override', 'groupOverride', 'ext.group_override'],
+    groupWeight: ['group_weight', 'groupWeight', 'ext.group_weight'],
+    vectorized: ['vectorized', 'ext.vectorized'],
   };
-}
+  function sourceReader(e) {
+    var ext = e.extensions && typeof e.extensions === 'object' ? e.extensions : {};
+    function at(path) {
+      return path.indexOf('ext.') === 0 ? ext[path.slice(4)] : e[path];
+    }
+    // The first source whose value passes accept, read in order and no further.
+    function find(name, accept) {
+      var paths = SOURCES[name];
+      for (var i = 0; i < paths.length; i++) {
+        var value = at(paths[i]);
+        if (accept(value)) return value;
+      }
+      return undefined;
+    }
+    function first(name) {
+      return find(name, wbHas);
+    }
+    return {
+      ext: ext,
+      // The first stored value, or undefined when no source holds one.
+      first: first,
+      // Like first, but with nothing stored it keeps the last source's own empty value, the way
+      // SillyTavern's a ? a : b ? b : c chains read it ('' then counts as true for a flag).
+      orLast: function (name) {
+        var paths = SOURCES[name],
+          found = first(name);
+        return found === undefined ? at(paths[paths.length - 1]) : found;
+      },
+      flag: function (name) {
+        return wbBool(first(name), false);
+      },
+      // A flag that stays null when unset, so the world book setting decides.
+      optionalFlag: function (name) {
+        var value = first(name);
+        return value === undefined ? null : wbBool(value, false);
+      },
+      // Display text where any falsy value counts as missing.
+      text: function (name) {
+        return (
+          find(name, function (value) {
+            return !!value;
+          }) || ''
+        );
+      },
+    };
+  }
+  function triggerKeySet(e, secondary) {
+    var aliasSource = wbEntryTriggerAliases(e, secondary),
+      rawMap = aliasSource.map,
+      aliasMap = Object.create(null);
+    if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap))
+      Object.keys(rawMap).forEach(function (key) {
+        var aliases = wbKeyList(rawMap[key]);
+        if (aliases.length) aliasMap[String(key)] = aliases;
+      });
+    return { keys: wbEntryTriggerKeys(e, secondary), aliases: aliasSource.aliases, aliasMap: aliasMap };
+  }
+  function characterFilter(e, read) {
+    var ext = read.ext,
+      rawFilter = e.characterFilter || e.character_filter || ext.character_filter || ext.characterFilter || null,
+      objectFilter = rawFilter && !Array.isArray(rawFilter) ? rawFilter : null,
+      names = wbKeyList(objectFilter ? objectFilter.names : rawFilter).concat(
+        wbKeyList(read.first('characterFilterNames'))
+      ),
+      tags = wbKeyList(objectFilter && objectFilter.tags).concat(wbKeyList(read.first('characterFilterTags'))),
+      leadingExclude = rawFilter && !Array.isArray(rawFilter) && rawFilter.isExclude,
+      exclude = wbBool(wbHas(leadingExclude) ? leadingExclude : read.first('characterFilterExclude'), false);
+    return names.length || tags.length || exclude
+      ? { isExclude: exclude, names: Array.from(new Set(names)), tags: Array.from(new Set(tags)) }
+      : null;
+  }
+  // The role an in-chat entry speaks as; a @@role decorator wins over the stored field.
+  function insertionRole(decorators, e, ext) {
+    var role = decorators.role || String(wbHas(e.role) ? e.role : ext.role || '').toLowerCase();
+    return role === 'user' || role === '1' ? 'user' : role === 'assistant' || role === '2' ? 'assistant' : 'system';
+  }
+  // Where the entry is inserted; a decorator in the content wins over the stored field.
+  function placement(decorators, e, read) {
+    var ext = read.ext,
+      depthDecorated =
+        decorators.depth != null ||
+        decorators.instructDepth != null ||
+        decorators.reverseDepth != null ||
+        decorators.reverseInstructDepth != null,
+      scanDepth = read.first('scanDepth');
+    return {
+      position: decorators.position
+        ? 'character_card'
+        : depthDecorated
+          ? 'at_depth'
+          : wbPosition(wbEntryPositionSource(e, ext)),
+      depth: decorators.depth != null ? decorators.depth : wbDepth(read.first('depth')),
+      scanDepth:
+        decorators.scanDepth != null
+          ? decorators.scanDepth
+          : scanDepth === undefined
+            ? null
+            : Math.max(0, wbNumber(scanDepth, 0)),
+    };
+  }
+  return function normalizeWBEntry(e) {
+    e = e || {};
+    var read = sourceReader(e),
+      ext = read.ext,
+      primary = triggerKeySet(e, false),
+      secondary = triggerKeySet(e, true),
+      useProbability = e.useProbability !== false && e.use_probability !== false && ext.useProbability !== false,
+      probability = useProbability ? wbClamp(wbNumber(read.first('probability'), 100), 0, 100) : 100,
+      comment = e.comment != null ? String(e.comment) : e.notes != null ? String(e.notes) : '',
+      decorators = parseWorldBookDecorators(read.text('content')),
+      role = insertionRole(decorators, e, ext),
+      constant = wbConstantFlag(e),
+      // A fresh id is drawn only after the conversions that can reject the entry, as it always was.
+      id = wbEntryIdText(e.id) || wbEntryIdText(e.uid) || uid(),
+      place = placement(decorators, e, read);
+    return {
+      id: id,
+      name: read.text('name'),
+      localizedName: read.text('localizedName'),
+      keys: primary.keys,
+      keyAliases: primary.aliases,
+      keyAliasMap: primary.aliasMap,
+      content: decorators.content,
+      comment: comment,
+      enabled: e.enabled !== false && e.disable !== true && e.disabled !== true && e.active !== false,
+      constant: constant,
+      selective: wbBool(wbHas(e.selective) ? e.selective : secondary.keys.length > 0, false),
+      secondary_keys: secondary.keys,
+      secondaryKeyAliases: secondary.aliases,
+      secondaryKeyAliasMap: secondary.aliasMap,
+      position: place.position,
+      order: wbNumber(read.first('order'), 100),
+      depth: place.depth,
+      decoratorDepth: decorators.depth,
+      instructDepth: decorators.instructDepth,
+      reverseDepth: decorators.reverseDepth,
+      reverseInstructDepth: decorators.reverseInstructDepth,
+      characterPosition: decorators.position,
+      characterPositionFallbacks: decorators.positionFallbackRows,
+      scanDepth: place.scanDepth,
+      instructScanDepth: decorators.instructScanDepth,
+      activateOnlyAfter: decorators.activateOnlyAfter,
+      activateOnlyEvery: decorators.activateOnlyEvery,
+      keepActivateAfterMatch: decorators.keepActivateAfterMatch,
+      dontActivateAfterMatch: decorators.dontActivateAfterMatch,
+      additionalKeyGroups: decorators.additionalKeyGroups,
+      excludeKeys: decorators.excludeKeys,
+      ignoreOnMaxContext: decorators.ignoreOnMaxContext,
+      greetingIndex: decorators.greetingIndex,
+      greetingFallbacks: decorators.greetingFallbackRows,
+      userIconDecorator: decorators.userIcon,
+      disableUiPrompt: decorators.disableUiPrompt,
+      probability: probability,
+      useProbability: useProbability,
+      selectiveLogic: read.orLast('selectiveLogic'),
+      excludeRecursion: wbBool(read.orLast('excludeRecursion'), false),
+      caseSensitive: read.optionalFlag('caseSensitive'),
+      characterFilter: characterFilter(e, read),
+      // Official generation-type filter. Non generation-type values are dropped from the
+      // filter but stay untouched in extensions and _raw, matching the official arrayFilter.
+      triggers: wbGenerationTriggerList(read.first('triggers')),
+      ignoreBudget: read.flag('ignoreBudget'),
+      matchPersonaDescription: read.flag('matchPersonaDescription'),
+      matchCharacterDescription: read.flag('matchCharacterDescription'),
+      matchCharacterPersonality: read.flag('matchCharacterPersonality'),
+      matchCharacterDepthPrompt: read.flag('matchCharacterDepthPrompt'),
+      matchScenario: read.flag('matchScenario'),
+      matchCreatorNotes: read.flag('matchCreatorNotes'),
+      useGroupScoring: read.optionalFlag('useGroupScoring'),
+      outletName: String(read.first('outletName') || '').trim(),
+      automationId: String(read.first('automationId') || '').trim(),
+      addMemo: wbBool(e.addMemo, false),
+      insertionOrder: wbNumber(read.first('insertionOrder'), 100),
+      sticky: Math.max(0, wbNumber(read.first('sticky'), 0)),
+      cooldown: Math.max(0, wbNumber(read.first('cooldown'), 0)),
+      delay: Math.max(0, wbNumber(read.first('delay'), 0)),
+      delayUntilRecursion: read.orLast('delayUntilRecursion'),
+      preventRecursion: wbBool(read.orLast('preventRecursion'), false),
+      matchWholeWords: read.optionalFlag('matchWholeWords'),
+      group: String(wbHas(e.group) ? e.group : ext.group || '').trim(),
+      groupOverride: wbBool(read.orLast('groupOverride'), false),
+      groupWeight: Math.max(1, wbNumber(read.first('groupWeight'), 100)),
+      role: role,
+      useRegex: wbEntryForcesRegex(e),
+      // Trigger strategy is a three-way choice: constant, keyword or vector. Data that
+      // carries both flags keeps the constant meaning, so the entry never stops being
+      // delivered when embedding retrieval is unavailable.
+      vectorized: !constant && wbBool(read.orLast('vectorized'), false),
+      forceActivate: decorators.activate,
+      dontActivate: decorators.dontActivate,
+      decoratorLines: decorators.lines,
+      sourcePosition: wbEntryPositionSource(e, ext),
+      extensions: ext,
+      _fromChar: read.text('fromChar'),
+      _raw: e._raw || e,
+      localizationStatus: read.text('localizationStatus'),
+    };
+  };
+})();
 // Official world info settings with SillyTavern 1.19.0 defaults.
 var WB_INSERTION_STRATEGIES = ['evenly', 'character_first', 'global_first'];
 function worldBookSettings() {
@@ -978,7 +989,16 @@ function wbScanBuffer(messages, globalScanData, settings) {
     skew = 0,
     MATCHER = String.fromCharCode(1),
     JOINER = '\n' + String.fromCharCode(1),
-    MAX_SCAN_DEPTH = 1000;
+    MAX_SCAN_DEPTH = 1000,
+    // Extra scan sources an entry opts into: [entry flag, globalScanData field], in SillyTavern's order.
+    GLOBAL_SOURCES = [
+      ['matchPersonaDescription', 'personaDescription'],
+      ['matchCharacterDescription', 'characterDescription'],
+      ['matchCharacterPersonality', 'characterPersonality'],
+      ['matchCharacterDepthPrompt', 'characterDepthPrompt'],
+      ['matchScenario', 'scenario'],
+      ['matchCreatorNotes', 'creatorNotes'],
+    ];
   return {
     messageCount: depthBuffer.length,
     addRecurse: function (text) {
@@ -1010,16 +1030,9 @@ function wbScanBuffer(messages, globalScanData, settings) {
       if (!(depth > 0)) return '';
       if (depth > MAX_SCAN_DEPTH) depth = MAX_SCAN_DEPTH;
       var result = MATCHER + depthBuffer.slice(0, depth).join(JOINER);
-      if (entry.matchPersonaDescription && globalScanData.personaDescription)
-        result += JOINER + globalScanData.personaDescription;
-      if (entry.matchCharacterDescription && globalScanData.characterDescription)
-        result += JOINER + globalScanData.characterDescription;
-      if (entry.matchCharacterPersonality && globalScanData.characterPersonality)
-        result += JOINER + globalScanData.characterPersonality;
-      if (entry.matchCharacterDepthPrompt && globalScanData.characterDepthPrompt)
-        result += JOINER + globalScanData.characterDepthPrompt;
-      if (entry.matchScenario && globalScanData.scenario) result += JOINER + globalScanData.scenario;
-      if (entry.matchCreatorNotes && globalScanData.creatorNotes) result += JOINER + globalScanData.creatorNotes;
+      GLOBAL_SOURCES.forEach(function (source) {
+        if (entry[source[0]] && globalScanData[source[1]]) result += JOINER + globalScanData[source[1]];
+      });
       if (inject.length) result += JOINER + inject.join(JOINER);
       if (recurse.length && scanState !== 3) result += JOINER + recurse.join(JOINER);
       return result;
@@ -1058,102 +1071,151 @@ function wbRegexKeyLookup(parsed, text, regexGuard, entryId) {
   wbRegexGuardSkip(regexGuard, entryId, '正则关键词尚未在隔离环境中算完，本次按未命中处理');
   return false;
 }
-async function prepareWorldBookRegexKeys(char, rows, options) {
-  if (!Array.isArray(rows) || !rows.length) return 0;
-  // Without the Worker there is no way to answer a regex key. Returning here would leave the
-  // caller rediscovering the same misses forever, so fail the generation with a readable cause.
-  if (
-    typeof callScriptWorker !== 'function' ||
-    typeof scriptWorkerHandle !== 'function' ||
-    typeof cardRegexWorkerName !== 'function'
-  )
-    throw new Error('正则关键词需要隔离 Worker，当前环境不可用，本次生成已停止');
-  options = options || {};
-  var signal = options.signal || (options.controller && options.controller.signal) || null,
-    workerName = cardRegexWorkerName(char),
-    handle = scriptWorkerHandle(workerName),
-    done = 0,
-    abortError = function () {
-      var error = new Error('已取消');
-      error.name = 'AbortError';
-      return error;
-    },
-    onAbort = function () {
-      if (typeof terminateScriptWorker === 'function') terminateScriptWorker(workerName);
-    };
-  if (signal && signal.aborted) throw abortError();
-  if (signal && typeof signal.addEventListener === 'function')
-    signal.addEventListener('abort', onAbort, { once: true });
-  try {
-    for (var index = 0; index < rows.length; index++) {
-      if (signal && signal.aborted) throw abortError();
-      var row = rows[index];
-      try {
-        var value = await callScriptWorker(handle, {
-          type: 'regexTest',
-          pattern: String(row.pattern),
-          flags: String(row.flags || ''),
-          input: String(row.input || ''),
-        });
-        if (signal && signal.aborted) throw abortError();
-        _wbRegexKeyResults.set(row.cacheKey, value === true);
-        done++;
-      } catch (error) {
-        if (signal && signal.aborted) throw abortError();
-        var note = '正则关键词已被停止或执行失败：' + String((error && error.message) || error);
-        _wbRegexKeyErrors.set(row.cacheKey, note);
-        // These rows run one at a time, so the queue never holds more than this call and every row
-        // would pay its own RPC budget. A Worker-level fault is the environment, not this pattern:
-        // the remaining rows would only buy the same answer M budgets later, so they are recorded
-        // unanswered here and the loop stops. A regex-level fault belongs to this pattern alone and
-        // leaves the rest of the rows to run. Either way the send continues with these keys treated
-        // as misses.
-        if (error && error.cardScriptCode === 'worker') {
-          for (var rest = index + 1; rest < rows.length; rest++) _wbRegexKeyErrors.set(rows[rest].cacheKey, note);
-          break;
+var prepareWorldBookRegexKeys = (function () {
+  function abortError() {
+    var error = new Error('已取消');
+    error.name = 'AbortError';
+    return error;
+  }
+  function throwIfAborted(signal) {
+    if (signal && signal.aborted) throw abortError();
+  }
+  // Records a failed row and says whether the remaining rows must stop. These rows run one at a time,
+  // so the queue never holds more than this call and every row would pay its own RPC budget. A
+  // Worker-level fault is the environment, not this pattern: the remaining rows would only buy the same
+  // answer M budgets later, so they are recorded unanswered here and the loop stops. A regex-level
+  // fault belongs to this pattern alone and leaves the rest of the rows to run. Either way the send
+  // continues with these keys treated as misses.
+  function recordFailure(rows, index, row, error) {
+    var note = '正则关键词已被停止或执行失败：' + String((error && error.message) || error);
+    _wbRegexKeyErrors.set(row.cacheKey, note);
+    if (!error || error.cardScriptCode !== 'worker') return false;
+    for (var rest = index + 1; rest < rows.length; rest++) _wbRegexKeyErrors.set(rows[rest].cacheKey, note);
+    return true;
+  }
+  return async function prepareWorldBookRegexKeys(char, rows, options) {
+    if (!Array.isArray(rows) || !rows.length) return 0;
+    // Without the Worker there is no way to answer a regex key. Returning here would leave the
+    // caller rediscovering the same misses forever, so fail the generation with a readable cause.
+    if (
+      typeof callScriptWorker !== 'function' ||
+      typeof scriptWorkerHandle !== 'function' ||
+      typeof cardRegexWorkerName !== 'function'
+    )
+      throw new Error('正则关键词需要隔离 Worker，当前环境不可用，本次生成已停止');
+    options = options || {};
+    var signal = options.signal || (options.controller && options.controller.signal) || null,
+      workerName = cardRegexWorkerName(char),
+      handle = scriptWorkerHandle(workerName),
+      done = 0,
+      onAbort = function () {
+        if (typeof terminateScriptWorker === 'function') terminateScriptWorker(workerName);
+      };
+    throwIfAborted(signal);
+    if (signal && typeof signal.addEventListener === 'function')
+      signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      for (var index = 0; index < rows.length; index++) {
+        throwIfAborted(signal);
+        var row = rows[index];
+        try {
+          var value = await callScriptWorker(handle, {
+            type: 'regexTest',
+            pattern: String(row.pattern),
+            flags: String(row.flags || ''),
+            input: String(row.input || ''),
+          });
+          throwIfAborted(signal);
+          _wbRegexKeyResults.set(row.cacheKey, value === true);
+          done++;
+        } catch (error) {
+          throwIfAborted(signal);
+          if (recordFailure(rows, index, row, error)) break;
         }
       }
+      return done;
+    } finally {
+      if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
     }
-    return done;
-  } finally {
-    if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
-  }
-}
+  };
+})();
 // ---- Official key matching -------------------------------------------------------
-function wbMatch(keys, text, caseSens, wholeWords, regexGuard, entryId, forceRegex) {
-  const source = String(text || ''),
-    t = caseSens ? source : source.toLowerCase();
-  var candidates = forceRegex ? (keys || []).slice(0, 1) : keys || [];
-  for (const k of candidates) {
-    const key = String(k || ''),
-      kk = caseSens ? key : key.toLowerCase();
-    var plan = wbKeyMatchPlan(key, caseSens, forceRegex);
+// One entry's keys against one scan text, the way SillyTavern matchKeys reads them: case and whole-word
+// options resolve per entry, a regex key overrides both and answers from the Worker oracle, and an
+// invalid forced pattern is noted in regexGuard. renderKey, when given, rewrites each key list first.
+function wbEntryKeyMatcher(e, text, settings, regexGuard, renderKey) {
+  var sensitive = wbEntryCaseSensitive(e, settings),
+    wholeWords = wbEntryWholeWords(e, settings),
+    runtimeKey = wbEntryRuntimeKey(e),
+    aliasKeys = null;
+  // The alias-widened key lists, read once before any key is rendered; group scoring never reads them.
+  function keyLists() {
+    if (aliasKeys) return aliasKeys;
+    var primaryKeys = e.keys || [],
+      primaryAliases = e.keyAliases || [],
+      primaryFor = wbAliasResolver(primaryKeys, e.keyAliasMap, primaryAliases),
+      primaryMapped = primaryKeys.reduce(function (all, key) {
+        return all.concat(primaryFor(key));
+      }, []),
+      secondary = e.secondary_keys || [];
+    aliasKeys = {
+      // A forced-regex entry matches its raw keys only.
+      primary: e.useRegex ? primaryKeys : primaryKeys.concat(primaryAliases, primaryMapped),
+      secondary: secondary,
+      secondaryFor: wbAliasResolver(secondary, e.secondaryKeyAliasMap, e.secondaryKeyAliases || []),
+    };
+    return aliasKeys;
+  }
+  function keyMatches(value, forceRegex, source, folded) {
+    var key = String(value || ''),
+      lowered = sensitive ? key : key.toLowerCase(),
+      plan = wbKeyMatchPlan(key, sensitive, forceRegex);
     if (plan.mode === 'invalid') {
       // Only an explicit regex field stays skipped, so only that branch records a guard note;
       // a literal fallback is not a skipped regex.
-      wbRegexGuardSkip(regexGuard, entryId, plan.reason);
-      continue;
+      wbRegexGuardSkip(regexGuard, runtimeKey, plan.reason);
+      return false;
     }
-    var parsed = plan.mode === 'regex' ? plan.parsed : null;
-    if (parsed) {
-      // A regex key overrides case and whole-word options, exactly like SillyTavern matchKeys.
-      if (wbRegexKeyLookup(parsed, source, regexGuard, entryId)) return true;
-    } else if (wholeWords) {
-      var words = kk.split(/\s+/);
-      if (words.length > 1) {
-        if (t.includes(kk)) return true;
-      } else {
-        var boundary = new RegExp('(?:^|\\W)(' + wbEscapeRegex(kk) + ')(?:$|\\W)');
-        if (boundary.test(t)) return true;
-      }
-    } else if (t.includes(kk)) return true;
+    if (plan.mode === 'regex') return wbRegexKeyLookup(plan.parsed, source, regexGuard, runtimeKey);
+    if (!wholeWords || lowered.split(/\s+/).length > 1) return folded.includes(lowered);
+    return new RegExp('(?:^|\\W)(' + wbEscapeRegex(lowered) + ')(?:$|\\W)').test(folded);
   }
-  return false;
+  // Whether any of these keys matches; a forced-regex entry only ever reads its first key.
+  function matches(keys, forceRegex) {
+    var list = renderKey
+        ? (keys || []).map(function (key) {
+            return renderKey(key);
+          })
+        : keys,
+      source = String(text || ''),
+      folded = sensitive ? source : source.toLowerCase(),
+      candidates = forceRegex ? (list || []).slice(0, 1) : list || [];
+    for (const key of candidates) if (keyMatches(key, forceRegex, source, folded)) return true;
+    return false;
+  }
+  return {
+    matches: matches,
+    primary: function () {
+      var primary = keyLists().primary;
+      return primary.length > 0 && matches(primary, e.useRegex);
+    },
+    // The selective secondary-key logic; true when the entry does not use it.
+    secondary: function () {
+      var lists = keyLists();
+      if (e.useRegex || !e.selective || !lists.secondary.length) return true;
+      var results = lists.secondary.map(function (key) {
+        return matches([key].concat(lists.secondaryFor(key)), false);
+      });
+      return window.YeyuPure.worldBookSelectiveMatch(e.selectiveLogic, results);
+    },
+  };
 }
+// Keys and group names come from imported books, so lookups use prototype-free maps: a key named
+// `constructor` or `__proto__` is just a key.
 function wbAliasResolver(sources, map, legacy) {
-  var byKey = {},
+  var byKey = Object.create(null),
     unique = [],
-    seen = {};
+    seen = Object.create(null);
   if (map && typeof map === 'object' && !Array.isArray(map))
     Object.keys(map).forEach(function (key) {
       var values = wbKeyList(map[key]);
@@ -1199,7 +1261,7 @@ function wbPruneKeyAliases(aliases, map, previousKeys, nextKeys) {
           return !next.has(key);
         })
     ),
-    keptMap = {},
+    keptMap = Object.create(null),
     dropped = new Set(),
     kept = new Set();
   Object.keys(map && typeof map === 'object' && !Array.isArray(map) ? map : {}).forEach(function (key) {
@@ -1270,27 +1332,8 @@ function wbEntryWholeWords(e, settings) {
 }
 function wbEntryMatchesText(e, text, charId, regexGuard) {
   if (!wbEntryPassesCharacterFilter(e, charId)) return false;
-  var settings = worldBookSettings(),
-    sensitive = wbEntryCaseSensitive(e, settings),
-    wholeWords = wbEntryWholeWords(e, settings),
-    primaryKeys = e.keys || [],
-    primaryAliases = e.keyAliases || [],
-    primaryFor = wbAliasResolver(primaryKeys, e.keyAliasMap, primaryAliases),
-    primaryMapped = primaryKeys.reduce(function (all, key) {
-      return all.concat(primaryFor(key));
-    }, []),
-    primary = e.useRegex ? primaryKeys : primaryKeys.concat(primaryAliases, primaryMapped),
-    secondary = e.secondary_keys || [],
-    secondaryAliases = e.secondaryKeyAliases || [],
-    secondaryFor = wbAliasResolver(secondary, e.secondaryKeyAliasMap, secondaryAliases),
-    runtimeKey = wbEntryRuntimeKey(e);
-  if (!primary.length || !wbMatch(primary, text, sensitive, wholeWords, regexGuard, runtimeKey, e.useRegex))
-    return false;
-  if (e.useRegex || !e.selective || !secondary.length) return true;
-  var results = secondary.map(function (k) {
-    return wbMatch([k].concat(secondaryFor(k)), text, sensitive, wholeWords, regexGuard, runtimeKey, false);
-  });
-  return window.YeyuPure.worldBookSelectiveMatch(e.selectiveLogic, results);
+  var matcher = wbEntryKeyMatcher(e, text, worldBookSettings(), regexGuard, null);
+  return matcher.primary() && matcher.secondary();
 }
 function worldBookNameGlossaryForMessages(messages, charId, maxPairs) {
   if (typeof D === 'undefined' || !D || !D.worldBook) return '';
@@ -1364,9 +1407,23 @@ function worldBookNameGlossaryForMessages(messages, charId, maxPairs) {
   });
   return pairs.join('\n');
 }
-
-function resolveWorldBook(recentText, charId, session, options) {
-  function wbTailByTokenLimit(value, limit) {
+// ---- Official activation engine (SillyTavern 1.19.0 checkWorldInfo) ----------------
+var resolveWorldBook = (function () {
+  // Where each resolved position lands: [item list, text list, text list for stable entries].
+  // at_depth and outlet rows are placed on their own; any other position reads as after_char.
+  var SLOT_LISTS = new Map([
+      ['before_char', ['beforeCharItems', 'beforeChar', 'stableBeforeChar']],
+      ['after_char', ['afterCharItems', 'afterChar', 'stableAfterChar']],
+      ['character_card', ['beforeCharItems']],
+      ['em_top', ['emTopItems']],
+      ['em_bottom', ['emBottomItems']],
+      ['an_top', ['anTopItems']],
+      ['an_bottom', ['anBottomItems']],
+      ['before_user', ['beforeUserItems', 'beforeUser']],
+    ]),
+    DEFAULT_SLOT = ['afterCharItems', 'afterChar'],
+    RUNTIME_GROUPS = ['sticky', 'cooldown', 'matched'];
+  function tailByTokenLimit(value, limit) {
     var source = String(value || ''),
       budget = Math.max(0, Number(limit) || 0);
     if (!budget) return '';
@@ -1380,7 +1437,7 @@ function resolveWorldBook(recentText, charId, session, options) {
     }
     return source.slice(low);
   }
-  function wbMessageDepthForTokenDepth(messages, depth) {
+  function messageDepthForTokenDepth(messages, depth) {
     var target = Math.max(0, Number(depth) || 0);
     if (!target) return 0;
     var used = 0,
@@ -1392,30 +1449,7 @@ function resolveWorldBook(recentText, charId, session, options) {
     }
     return count;
   }
-  options = options || {};
-  const wb = D.worldBook,
-    rawEntries = getAllWBEntries(charId),
-    forcedPromptEntries =
-      typeof promptTemplateForcedWorldInfoEntries === 'function'
-        ? promptTemplateForcedWorldInfoEntries(options.promptTemplateRun)
-        : [],
-    commitRuntime = options.commitRuntime === true,
-    vectorHitKeys =
-      options.vectorHitKeys && typeof options.vectorHitKeys.has === 'function' ? options.vectorHitKeys : new Set(),
-    entryRuntimeKey = wbEntryRuntimeKey,
-    runtimeDetail = function (entry, status, extra) {
-      return Object.assign(
-        {
-          id: entry.id,
-          runtimeKey: entryRuntimeKey(entry),
-          categoryId: String(entry._catId || ''),
-          name: entry.name || entry.comment || entry.id,
-          status: status,
-        },
-        extra || {}
-      );
-    };
-  if (!rawEntries.length && !forcedPromptEntries.length)
+  function emptyResult() {
     return {
       beforeChar: '',
       afterChar: '',
@@ -1440,287 +1474,137 @@ function resolveWorldBook(recentText, charId, session, options) {
       maxContextReached: false,
       details: [],
     };
-  const rawScanMessages = Array.isArray(recentText) ? recentText : null,
-    scanMessages = rawScanMessages
-      ? rawScanMessages.map(function (x) {
-          return typeof x === 'string' ? x : String((x && x.text) || '');
-        })
-      : null,
-    scanText = scanMessages ? scanMessages.join('\n') : recentText || '',
-    sessionMessages = session && Array.isArray(session.msgs) ? session.msgs : rawScanMessages || [],
-    currentTurn = sessionMessages.filter(function (x) {
-      return x && x.role === 'user';
-    }).length,
-    assistantTurn = sessionMessages.filter(function (x) {
-      return x && x.role === 'assistant';
-    }).length,
-    totalMessageCount = sessionMessages.filter(function (x) {
-      return x && ['user', 'assistant'].includes(x.role);
-    }).length,
-    openingMessage = sessionMessages.find(function (x) {
-      return x && x.opening === true && Number.isInteger(Number(x.openingIndex));
-    }),
-    activeGreetingIndex = openingMessage
-      ? greetingCardIndex(
-          (D.characters || []).find(function (row) {
-            return row && String(row.id) === String(charId);
-          }),
-          Number(openingMessage.openingIndex)
-        )
-      : null,
-    sourceRuntime =
-      session && session.worldBookRuntime
-        ? session.worldBookRuntime
-        : commitRuntime && session
-          ? (session.worldBookRuntime = {})
-          : null,
-    runtime = sourceRuntime ? (commitRuntime ? sourceRuntime : JSON.parse(JSON.stringify(sourceRuntime))) : null,
-    details = [],
-    regexGuard = { skipped: Object.create(null) };
-  const recursiveScanText = function (value) {
+  }
+  function runtimeDetail(entry, status, extra) {
+    return Object.assign(
+      {
+        id: entry.id,
+        runtimeKey: wbEntryRuntimeKey(entry),
+        categoryId: String(entry._catId || ''),
+        name: entry.name || entry.comment || entry.id,
+        status: status,
+      },
+      extra || {}
+    );
+  }
+  function sortByOrder(a, b) {
+    return wbNumber(b.order, 100) - wbNumber(a.order, 100);
+  }
+  function delayLevel(e) {
+    return e.delayUntilRecursion === true ? 1 : Math.max(0, wbNumber(e.delayUntilRecursion, 0));
+  }
+  function recursiveScanText(value) {
     var text = String(value || '');
     return typeof stripCharacterComments === 'function'
       ? stripCharacterComments(text)
       : text.replace(/\{\{\/\/[\s\S]*?\}\}|\{\{comment\s*:[\s\S]*?\}\}/gi, '');
-  };
-  const scanSettings = worldBookSettings(),
-    globalScanData = options.globalScanData && typeof options.globalScanData === 'object' ? options.globalScanData : {},
-    generationType = wbGenerationTypeForMode(options.generationType),
-    randomSource =
-      typeof options.randomSource === 'function'
-        ? options.randomSource
-        : worldBookRoundRandom(
-            session,
-            [String((session && session.id) || charId), totalMessageCount, String(options.generationType || '')].join(
-              '|'
-            )
-          );
-  // Callers may pass either a message list or one pre-joined block of text.
-  const scanBuffer = wbScanBuffer(scanMessages || (scanText ? [scanText] : []), globalScanData, scanSettings),
-    messageCount = totalMessageCount;
-  if (String(globalScanData.authorNote || '').trim()) scanBuffer.addInject(String(globalScanData.authorNote));
-  (options.scanInjections || []).forEach(function (text) {
-    if (String(text || '').trim()) scanBuffer.addInject(String(text));
-  });
-  const entryCaseSensitive = function (e) {
-    return wbEntryCaseSensitive(e, scanSettings);
-  };
-  const entryWholeWords = function (e) {
-    return wbEntryWholeWords(e, scanSettings);
-  };
-  const entryScanText = function (e, scanState) {
-    var text = scanBuffer.get(e, scanState);
-    return e.instructScanDepth != null ? wbTailByTokenLimit(text, e.instructScanDepth) : text;
-  };
-  const passesCharacterFilter = function (e) {
-    return wbEntryPassesCharacterFilter(e, charId);
-  };
-  const matchesEntry = function (e, text) {
-    if (!passesCharacterFilter(e)) return false;
-    function matchKeys(keys, forceRegex) {
-      var expanded = (keys || []).map(function (key) {
-        return typeof options.renderScanText === 'function' ? options.renderScanText(key) : key;
+  }
+  function resolvedEntryPosition(e) {
+    return e.characterPosition
+      ? { position: 'character_card', characterPosition: e.characterPosition }
+      : { position: e.position, characterPosition: '' };
+  }
+
+  // ---- Run setup ----
+  // The chat the scan reads: the scan window as text rows, plus the counts decorators gate on.
+  function readTimeline(recentText, charId, session) {
+    var rawScanMessages = Array.isArray(recentText) ? recentText : null,
+      scanMessages = rawScanMessages
+        ? rawScanMessages.map(function (x) {
+            return typeof x === 'string' ? x : String((x && x.text) || '');
+          })
+        : null,
+      sessionMessages = session && Array.isArray(session.msgs) ? session.msgs : rawScanMessages || [],
+      timeline = {
+        scanMessages: scanMessages,
+        // Callers may pass either a message list or one pre-joined block of text.
+        scanText: scanMessages ? scanMessages.join('\n') : recentText || '',
+        assistantTurn: sessionMessages.filter(function (x) {
+          return x && x.role === 'assistant';
+        }).length,
+        messageCount: sessionMessages.filter(function (x) {
+          return x && ['user', 'assistant'].includes(x.role);
+        }).length,
+        activeGreetingIndex: null,
+      },
+      openingMessage = sessionMessages.find(function (x) {
+        return x && x.opening === true && Number.isInteger(Number(x.openingIndex));
       });
-      return wbMatch(expanded, text, sensitive, whole, regexGuard, runtimeKey, forceRegex);
-    }
-    var aliasResolver = wbAliasResolver;
-    var sensitive = entryCaseSensitive(e),
-      whole = entryWholeWords(e),
-      primaryKeys = e.keys || [],
-      primaryAliases = e.keyAliases || [],
-      primaryFor = aliasResolver(primaryKeys, e.keyAliasMap, primaryAliases),
-      primaryMapped = primaryKeys.reduce(function (all, key) {
-        return all.concat(primaryFor(key));
-      }, []),
-      primary = e.useRegex ? primaryKeys : primaryKeys.concat(primaryAliases, primaryMapped),
-      secondary = e.secondary_keys || [],
-      secondaryAliases = e.secondaryKeyAliases || [],
-      secondaryFor = aliasResolver(secondary, e.secondaryKeyAliasMap, secondaryAliases),
-      runtimeKey = entryRuntimeKey(e);
-    if (!primary.length || !matchKeys(primary, e.useRegex)) return false;
-    if (!e.useRegex && e.excludeKeys && e.excludeKeys.length && matchKeys(e.excludeKeys, false)) return false;
-    if (
-      (e.additionalKeyGroups || []).some(function (group) {
-        return !matchKeys(group, e.useRegex);
-      })
-    )
-      return false;
-    if (e.useRegex || !e.selective || !secondary.length) return true;
-    var results = secondary.map(function (k) {
-      return matchKeys([k].concat(secondaryFor(k)), false);
-    });
-    return window.YeyuPure.worldBookSelectiveMatch(e.selectiveLogic, results);
-  };
-  const bookChar =
-    (typeof D !== 'undefined' && D && Array.isArray(D.characters) ? D.characters : []).find(function (row) {
-      return row && String(row.id) === String(charId);
-    }) || null;
-  const userIconNames = function (char) {
-      var names = [],
-        add = function (item) {
-          var type = String((item && (item.type || item.assetType)) || '').toLowerCase(),
-            name = String((item && item.name) || '').trim();
-          if (type === 'user_icon' && name && names.indexOf(name) < 0) names.push(name);
-        };
-      ((char && char.assets) || []).forEach(add);
-      ((char && char.media_assets) || []).forEach(add);
-      return names;
-    },
-    availableUserIcons = userIconNames(bookChar),
-    activeUserIcon = (function () {
-      if (!availableUserIcons.length) return '';
-      var selected = String((bookChar && bookChar.activeUserIcon) || '').trim();
-      if (selected && availableUserIcons.indexOf(selected) >= 0) return selected;
-      var main = availableUserIcons.find(function (name) {
-        return name.toLowerCase() === 'main';
-      });
-      return main || availableUserIcons[0];
-    })();
-  const passesDecoratorGates = function (e, state) {
-    if (e.activateOnlyAfter != null && assistantTurn < e.activateOnlyAfter) return false;
-    if (e.activateOnlyEvery != null && assistantTurn % e.activateOnlyEvery !== 0) return false;
-    if (e.greetingIndex != null && activeGreetingIndex != null && activeGreetingIndex !== e.greetingIndex) return false;
-    if (e.userIconDecorator && availableUserIcons.length && activeUserIcon !== e.userIconDecorator) return false;
-    if (e.ignoreOnMaxContext && options.maxContextReached === true) return false;
-    if (e.dontActivateAfterMatch && state && state.matched === true) return false;
-    return true;
-  };
-  const sections =
-      options.characterSections && typeof options.characterSections === 'object' ? options.characterSections : null,
-    positionSupported = function (position) {
-      return !((position === 'personality' || position === 'scenario') && sections && sections[position] !== true);
-    },
-    runtimeFallbackEntry = function (entry, row) {
-      var name = String((row && row.name) || ''),
-        value = String((row && row.value) || ''),
-        number = Number(value),
-        next = Object.assign({}, entry);
-      if (name === 'position') {
-        var position = value.toLowerCase();
-        if (
-          !['before_desc', 'after_desc', 'personality', 'scenario'].includes(position) ||
-          !positionSupported(position)
-        )
-          return null;
-        next.position = 'character_card';
-        next.characterPosition = position;
-        return next;
-      }
-      if (['depth', 'instruct_depth', 'reverse_depth', 'reverse_instruct_depth'].includes(name)) {
-        if (!Number.isInteger(number) || number < 0) return null;
-        next.position = 'at_depth';
-        if (name === 'depth') next.decoratorDepth = number;
-        else if (name === 'instruct_depth') next.instructDepth = number;
-        else if (name === 'reverse_depth') next.reverseDepth = number;
-        else next.reverseInstructDepth = number;
-        return next;
-      }
-      if (name === 'role') {
-        var role = value.toLowerCase();
-        if (!['system', 'user', 'assistant'].includes(role)) return null;
-        next.role = role;
-        return next;
-      }
-      if (name === 'scan_depth' && Number.isInteger(number) && number >= 0) {
-        next.scanDepth = number;
-        return next;
-      }
-      if (name === 'instruct_scan_depth' && Number.isInteger(number) && number >= 0) {
-        next.instructScanDepth = number;
-        return next;
-      }
-      if (name === 'activate_only_after' && Number.isInteger(number) && number >= 0) {
-        next.activateOnlyAfter = number;
-        return next;
-      }
-      if (name === 'activate_only_every' && Number.isInteger(number) && number >= 1) {
-        next.activateOnlyEvery = number;
-        return next;
-      }
-      if (name === 'keep_activate_after_match' && !value) {
-        next.keepActivateAfterMatch = true;
-        return next;
-      }
-      if (name === 'dont_activate_after_match' && !value) {
-        next.dontActivateAfterMatch = true;
-        return next;
-      }
-      if (name === 'additional_keys') {
-        var additional = wbKeyList(value);
-        if (!additional.length) return null;
-        next.additionalKeyGroups = (next.additionalKeyGroups || []).concat([additional]);
-        return next;
-      }
-      if (name === 'exclude_keys') {
-        var excluded = wbKeyList(value);
-        if (!excluded.length) return null;
-        next.excludeKeys = excluded;
-        return next;
-      }
-      if (name === 'ignore_on_max_context' && !value) {
-        next.ignoreOnMaxContext = true;
-        return next;
-      }
-      if (name === 'is_greeting' && Number.isInteger(number) && number >= 0) {
-        next.greetingIndex = number;
-        return next;
-      }
-      if (name === 'activate' && !value) {
-        next.forceActivate = true;
-        return next;
-      }
-      if (name === 'dont_activate' && !value) {
-        next.dontActivate = true;
-        return next;
-      }
-      return null;
-    },
-    runtimeFallback = function (entry, rows) {
-      for (var index = 0; index < rows.length; index++) {
-        var row = rows[index],
-          resolved = runtimeFallbackEntry(entry, row);
-        if (resolved && !(row.name === 'is_greeting' && activeGreetingIndex == null)) return resolved;
-      }
-      return entry;
-    },
-    environmentEntry = function (entry) {
-      var next = entry,
-        primary = String((next && next.characterPosition) || '');
-      if (primary && !positionSupported(primary)) {
-        var positionFallbacks = Array.isArray(next.characterPositionFallbacks) ? next.characterPositionFallbacks : [],
-          positionBase = Object.assign({}, next, {
-            position: wbPosition(next.sourcePosition),
-            characterPosition: '',
-            characterPositionFallbacks: [],
-          });
-        next = runtimeFallback(positionBase, positionFallbacks);
-      }
-      if (next.greetingIndex != null && activeGreetingIndex == null) {
-        var greetingFallbacks = Array.isArray(next.greetingFallbacks) ? next.greetingFallbacks : [],
-          greetingBase = Object.assign({}, next, { greetingIndex: null, greetingFallbacks: [] });
-        next = runtimeFallback(greetingBase, greetingFallbacks);
-      }
-      if (typeof promptTemplateWorldInfoRuntimeEntry === 'function')
-        next = promptTemplateWorldInfoRuntimeEntry(next, options.promptTemplateRun);
-      if (next && entry.__wbHash != null) next = Object.assign({}, next, { __wbHash: entry.__wbHash });
-      return next;
-    },
-    candidateKeys = new Set(),
-    candidateEntries = rawEntries.concat(forcedPromptEntries).filter(function (entry) {
-      var key = entryRuntimeKey(entry);
-      if (candidateKeys.has(key)) return false;
-      candidateKeys.add(key);
-      return true;
-    }),
-    allEntries = candidateEntries.map(environmentEntry).filter(Boolean),
-    resolvedEntryPosition = function (e) {
-      return e.characterPosition
-        ? { position: 'character_card', characterPosition: e.characterPosition }
-        : { position: e.position, characterPosition: '' };
+    if (openingMessage)
+      timeline.activeGreetingIndex = greetingCardIndex(
+        (D.characters || []).find(function (row) {
+          return row && String(row.id) === String(charId);
+        }),
+        Number(openingMessage.openingIndex)
+      );
+    return timeline;
+  }
+  // The persisted runtime this resolve reads; a dry run works on a copy, a committed one writes back.
+  function runtimeStores(session, commitRuntime) {
+    var source =
+      session && session.worldBookRuntime
+        ? session.worldBookRuntime
+        : commitRuntime && session
+          ? (session.worldBookRuntime = {})
+          : null;
+    return { source: source, working: source ? (commitRuntime ? source : JSON.parse(JSON.stringify(source))) : null };
+  }
+  function roundRandom(run, session) {
+    var options = run.options,
+      source =
+        typeof options.randomSource === 'function'
+          ? options.randomSource
+          : worldBookRoundRandom(
+              session,
+              [
+                String((session && session.id) || run.charId),
+                run.messageCount,
+                String(options.generationType || ''),
+              ].join('|')
+            );
+    return function () {
+      return source();
     };
-  const scanContentByKey = new Map(),
-    entryScanContent = function (entry) {
-      var key = entryRuntimeKey(entry);
+  }
+  function scanBufferFor(run, globalScanData) {
+    var scanBuffer = wbScanBuffer(
+      run.scanMessages || (run.scanText ? [run.scanText] : []),
+      globalScanData,
+      run.settings
+    );
+    if (String(globalScanData.authorNote || '').trim()) scanBuffer.addInject(String(globalScanData.authorNote));
+    (run.options.scanInjections || []).forEach(function (text) {
+      if (String(text || '').trim()) scanBuffer.addInject(String(text));
+    });
+    return scanBuffer;
+  }
+  // The card's user_icon assets and the one in use, for @@is_user_icon.
+  function userIconState(charId) {
+    var char =
+        (typeof D !== 'undefined' && D && Array.isArray(D.characters) ? D.characters : []).find(function (row) {
+          return row && String(row.id) === String(charId);
+        }) || null,
+      names = [],
+      add = function (item) {
+        var type = String((item && (item.type || item.assetType)) || '').toLowerCase(),
+          name = String((item && item.name) || '').trim();
+        if (type === 'user_icon' && name && names.indexOf(name) < 0) names.push(name);
+      };
+    ((char && char.assets) || []).forEach(add);
+    ((char && char.media_assets) || []).forEach(add);
+    if (!names.length) return { available: names, active: '' };
+    var selected = String((char && char.activeUserIcon) || '').trim();
+    if (selected && names.indexOf(selected) >= 0) return { available: names, active: selected };
+    var main = names.find(function (name) {
+      return name.toLowerCase() === 'main';
+    });
+    return { available: names, active: main || names[0] };
+  }
+  function contentRenderer(options) {
+    var scanContentByKey = new Map(),
+      renderedContentByKey = new Map();
+    function scan(entry) {
+      var key = wbEntryRuntimeKey(entry);
       if (!scanContentByKey.has(key))
         scanContentByKey.set(
           key,
@@ -1729,183 +1613,319 @@ function resolveWorldBook(recentText, charId, session, options) {
             : String(entry.content || '')
         );
       return scanContentByKey.get(key);
-    },
-    renderedContentByKey = new Map(),
-    entryContent = function (entry) {
-      var key = entryRuntimeKey(entry);
-      if (renderedContentByKey.has(key)) return renderedContentByKey.get(key);
-      var content =
-        typeof options.renderContent === 'function'
-          ? String(options.renderContent(entryScanContent(entry), entry) || '')
-          : entryScanContent(entry);
-      renderedContentByKey.set(key, content);
-      return content;
-    };
-  const entryDepth = function (e) {
-    if (e.decoratorDepth != null) return Math.max(0, Number(e.decoratorDepth) || 0);
-    if (e.instructDepth != null) return wbMessageDepthForTokenDepth(scanMessages || [], e.instructDepth);
-    if (e.reverseDepth != null) return Math.max(0, totalMessageCount - e.reverseDepth);
-    if (e.reverseInstructDepth != null) {
-      var totalTokens = (scanMessages || []).reduce(function (sum, text) {
-        return sum + estTokens(text);
-      }, 0);
-      return wbMessageDepthForTokenDepth(scanMessages || [], Math.max(0, totalTokens - e.reverseInstructDepth));
     }
-    return wbDepth(e.depth);
-  };
-  // ---- Official activation engine (SillyTavern 1.19.0 checkWorldInfo) ----------------
-  var matchedKeys = new Set(),
-    budgetDroppedCount = 0,
-    newlyActivated = new Set();
-  var timedStore = runtime
-    ? (function () {
-        ['sticky', 'cooldown', 'matched'].forEach(function (type) {
-          if (!runtime[type] || typeof runtime[type] !== 'object' || Array.isArray(runtime[type])) runtime[type] = {};
-        });
-        return runtime;
-      })()
-    : null;
-  var timedBuffer = { sticky: [], cooldown: [], delay: [] },
-    entryByHash = new Map();
-  var commitMatchedState = function (e) {
-    var runtimeKey = entryRuntimeKey(e);
-    if (!commitRuntime || !timedStore || !newlyActivated.has(runtimeKey)) return;
-    var row = timedStore.matched[runtimeKey] || (timedStore.matched[runtimeKey] = {});
-    row.matched = true;
-    row.at = messageCount;
-  };
-  var sortByOrder = function (a, b) {
-    return wbNumber(b.order, 100) - wbNumber(a.order, 100);
-  };
-  var loreOf = function (scope) {
-      return allEntries
-        .filter(function (e) {
-          return (e._catScope || 'global') === scope;
-        })
-        .sort(sortByOrder);
-    },
-    characterLore = loreOf('character'),
-    globalLore = loreOf('global'),
-    sortedEntries;
-  if (scanSettings.insertionStrategy === 'evenly') sortedEntries = globalLore.concat(characterLore).sort(sortByOrder);
-  else if (scanSettings.insertionStrategy === 'global_first') sortedEntries = globalLore.concat(characterLore);
-  else sortedEntries = characterLore.concat(globalLore);
-  // SillyTavern getSortedEntries: chat lore always goes first, then persona lore, then the rest.
-  sortedEntries = loreOf('chat').concat(loreOf('persona'), sortedEntries);
-  var entryIndex = new Map();
-  sortedEntries.forEach(function (e, index) {
-    if (e.__wbHash == null && wbEntryHasTimedEffect(e)) e.__wbHash = wbEntryHash(e);
-    if (e.__wbHash != null) entryByHash.set(String(e.__wbHash), e);
-    entryIndex.set(e, index);
-  });
-  var timedValue = function (type, e, isProtected) {
     return {
-      hash: e.__wbHash,
-      start: messageCount,
-      end: messageCount + Math.max(0, wbNumber(e[type], 0)),
-      protected: !!isProtected,
+      // The content as the recursion scan reads it.
+      scan: scan,
+      // The content as it is injected and counted against budgets.
+      rendered: function (entry) {
+        var key = wbEntryRuntimeKey(entry);
+        if (renderedContentByKey.has(key)) return renderedContentByKey.get(key);
+        var content =
+          typeof options.renderContent === 'function'
+            ? String(options.renderContent(scan(entry), entry) || '')
+            : scan(entry);
+        renderedContentByKey.set(key, content);
+        return content;
+      },
     };
-  };
-  var onStickyEnded = function (e) {
-    if (!timedStore || !Math.max(0, wbNumber(e.cooldown, 0))) return;
-    timedStore.cooldown[entryRuntimeKey(e)] = timedValue('cooldown', e, true);
-    timedBuffer.cooldown.push(e);
-  };
-  var checkTimedType = function (type, onEnded) {
-    if (!timedStore) return;
-    Object.keys(timedStore[type]).forEach(function (key) {
-      var value = timedStore[type][key];
-      if (!value || typeof value !== 'object') {
-        delete timedStore[type][key];
-        return;
-      }
-      var entry = entryByHash.get(String(value.hash));
-      if (messageCount <= Number(value.start) && !value.protected) {
-        delete timedStore[type][key];
-        return;
-      }
-      if (!entry) {
-        if (messageCount >= Number(value.end)) delete timedStore[type][key];
-        return;
-      }
-      if (!Math.max(0, wbNumber(entry[type], 0))) {
-        delete timedStore[type][key];
-        return;
-      }
-      if (messageCount >= Number(value.end)) {
-        delete timedStore[type][key];
-        if (onEnded) onEnded(entry);
-        return;
-      }
-      timedBuffer[type].push(entry);
-    });
-  };
-  var isEffectActive = function (type, e) {
-    return timedBuffer[type].some(function (row) {
-      return row.__wbHash === e.__wbHash;
-    });
-  };
-  checkTimedType('sticky', onStickyEnded);
-  checkTimedType('cooldown', null);
-  sortedEntries.forEach(function (e) {
-    if (Math.max(0, wbNumber(e.delay, 0)) > 0 && messageCount < Math.max(0, wbNumber(e.delay, 0)))
-      timedBuffer.delay.push(e);
-  });
-  var recursionEnabled =
-    scanSettings.recursive ||
-    sortedEntries.some(function (e) {
-      return e._catSettings && e._catSettings.recursive === true;
-    });
-  // budget 为 0 表示本次不限世界书用量：比例要求上下文上限已设定，比例为 0 时同样不限。
-  var contextTokens = Math.max(0, Number(options.maxContext) || 0),
-    budget =
-      contextTokens > 0 && scanSettings.budgetPercent > 0
-        ? Math.round((scanSettings.budgetPercent * contextTokens) / 100) || 1
-        : 0;
-  if (scanSettings.budgetCap > 0 && (budget === 0 || budget > scanSettings.budgetCap)) budget = scanSettings.budgetCap;
-  var delayLevels = Array.from(
-      new Set(
-        sortedEntries
+  }
+  // Fills a run with everything a non-empty book needs, reading options and settings in the order the
+  // resolve has always read them.
+  function startRun(run, recentText, session) {
+    var options = run.options;
+    Object.assign(run, readTimeline(recentText, run.charId, session));
+    var stores = runtimeStores(session, run.commitRuntime);
+    run.sourceRuntime = stores.source;
+    run.runtime = stores.working;
+    run.details = [];
+    run.regexGuard = { skipped: Object.create(null) };
+    run.settings = worldBookSettings();
+    var globalScanData =
+      options.globalScanData && typeof options.globalScanData === 'object' ? options.globalScanData : {};
+    run.generationType = wbGenerationTypeForMode(options.generationType);
+    run.random = roundRandom(run, session);
+    run.scanBuffer = scanBufferFor(run, globalScanData);
+    run.userIcons = userIconState(run.charId);
+    var sections =
+      options.characterSections && typeof options.characterSections === 'object' ? options.characterSections : null;
+    run.decoratorEnvironment = {
+      positionSupported: function (position) {
+        return !((position === 'personality' || position === 'scenario') && sections && sections[position] !== true);
+      },
+      hasGreeting: run.activeGreetingIndex != null,
+    };
+    run.renderKey = function (key) {
+      return typeof options.renderScanText === 'function' ? options.renderScanText(key) : key;
+    };
+    run.content = contentRenderer(options);
+  }
+  // Each candidate once, with its fallback decorators and prompt-template overrides applied.
+  function environmentEntries(run, candidates) {
+    var seen = new Set();
+    return candidates
+      .filter(function (entry) {
+        var key = wbEntryRuntimeKey(entry);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .map(function (entry) {
+        var next = wbResolveDecoratorFallbacks(entry, run.decoratorEnvironment);
+        if (typeof promptTemplateWorldInfoRuntimeEntry === 'function')
+          next = promptTemplateWorldInfoRuntimeEntry(next, run.options.promptTemplateRun);
+        if (next && entry.__wbHash != null) next = Object.assign({}, next, { __wbHash: entry.__wbHash });
+        return next;
+      })
+      .filter(Boolean);
+  }
+  // SillyTavern getSortedEntries: chat lore, then persona lore, then character and global lore by
+  // the insertion strategy, each list by descending order.
+  function sortedLore(entries, strategy) {
+    var loreOf = function (scope) {
+        return entries
           .filter(function (e) {
-            return e.delayUntilRecursion;
+            return (e._catScope || 'global') === scope;
           })
-          .map(function (e) {
-            return e.delayUntilRecursion === true ? 1 : Math.max(0, wbNumber(e.delayUntilRecursion, 0));
-          })
-      )
-    ).sort(function (a, b) {
-      return a - b;
-    }),
-    currentDelayLevel = delayLevels.shift() || 0;
-  var wbEntryScore = function (e, text) {
-    var sensitive = entryCaseSensitive(e),
-      whole = entryWholeWords(e),
+          .sort(sortByOrder);
+      },
+      characterLore = loreOf('character'),
+      globalLore = loreOf('global'),
+      sorted;
+    if (strategy === 'evenly') sorted = globalLore.concat(characterLore).sort(sortByOrder);
+    else if (strategy === 'global_first') sorted = globalLore.concat(characterLore);
+    else sorted = characterLore.concat(globalLore);
+    return loreOf('chat').concat(loreOf('persona'), sorted);
+  }
+  // budget 为 0 表示本次不限世界书用量：比例要求上下文上限已设定，比例为 0 时同样不限。
+  function tokenBudget(settings, maxContext) {
+    var contextTokens = Math.max(0, Number(maxContext) || 0),
+      budget =
+        contextTokens > 0 && settings.budgetPercent > 0
+          ? Math.round((settings.budgetPercent * contextTokens) / 100) || 1
+          : 0;
+    if (settings.budgetCap > 0 && (budget === 0 || budget > settings.budgetCap)) budget = settings.budgetCap;
+    return budget;
+  }
+
+  // ---- Timed effects ----
+  // SillyTavern WorldInfoTimedEffects over the runtime store: which entries are sticky, cooling down or
+  // delayed this round, and the records a committed round writes back.
+  function timedEffects(run, entries) {
+    var store = run.runtime,
+      messageCount = run.messageCount,
+      buffer = { sticky: [], cooldown: [], delay: [] },
+      entryByHash = new Map();
+    if (store)
+      RUNTIME_GROUPS.forEach(function (type) {
+        if (!store[type] || typeof store[type] !== 'object' || Array.isArray(store[type])) store[type] = {};
+      });
+    entries.forEach(function (e) {
+      if (e.__wbHash == null && wbEntryHasTimedEffect(e)) e.__wbHash = wbEntryHash(e);
+      if (e.__wbHash != null) entryByHash.set(String(e.__wbHash), e);
+    });
+    function record(type, e, isProtected) {
+      return {
+        hash: e.__wbHash,
+        start: messageCount,
+        end: messageCount + Math.max(0, wbNumber(e[type], 0)),
+        protected: !!isProtected,
+      };
+    }
+    function sweep(type, onEnded) {
+      if (!store) return;
+      Object.keys(store[type]).forEach(function (key) {
+        var value = store[type][key];
+        if (!value || typeof value !== 'object') {
+          delete store[type][key];
+          return;
+        }
+        var entry = entryByHash.get(String(value.hash));
+        if (messageCount <= Number(value.start) && !value.protected) {
+          delete store[type][key];
+          return;
+        }
+        if (!entry) {
+          if (messageCount >= Number(value.end)) delete store[type][key];
+          return;
+        }
+        if (!Math.max(0, wbNumber(entry[type], 0))) {
+          delete store[type][key];
+          return;
+        }
+        if (messageCount >= Number(value.end)) {
+          delete store[type][key];
+          if (onEnded) onEnded(entry);
+          return;
+        }
+        buffer[type].push(entry);
+      });
+    }
+    // An ended sticky starts its cooldown, which the cooldown sweep then sees.
+    sweep('sticky', function (e) {
+      if (!store || !Math.max(0, wbNumber(e.cooldown, 0))) return;
+      store.cooldown[wbEntryRuntimeKey(e)] = record('cooldown', e, true);
+      buffer.cooldown.push(e);
+    });
+    sweep('cooldown', null);
+    entries.forEach(function (e) {
+      if (Math.max(0, wbNumber(e.delay, 0)) > 0 && messageCount < Math.max(0, wbNumber(e.delay, 0)))
+        buffer.delay.push(e);
+    });
+    return {
+      isActive: function (type, e) {
+        return buffer[type].some(function (row) {
+          return row.__wbHash === e.__wbHash;
+        });
+      },
+      matchedState: function (runtimeKey) {
+        return store ? store.matched[runtimeKey] : null;
+      },
+      // Marks an entry that activated this round as matched, for the after-match decorators.
+      commitMatched: function (e) {
+        var runtimeKey = wbEntryRuntimeKey(e);
+        if (!run.commitRuntime || !store || !run.newlyActivated.has(runtimeKey)) return;
+        var row = store.matched[runtimeKey] || (store.matched[runtimeKey] = {});
+        row.matched = true;
+        row.at = messageCount;
+      },
+      // Starts sticky and cooldown records for activated entries that have none yet.
+      commitActivated: function (activated) {
+        if (!store) return;
+        activated.forEach(function (e) {
+          ['sticky', 'cooldown'].forEach(function (type) {
+            if (!Math.max(0, wbNumber(e[type], 0))) return;
+            var key = wbEntryRuntimeKey(e);
+            if (!store[type][key]) store[type][key] = record(type, e, false);
+          });
+        });
+      },
+    };
+  }
+
+  // ---- Per-entry checks ----
+  function entryScanText(run, e, scanState) {
+    var text = run.scanBuffer.get(e, scanState);
+    return e.instructScanDepth != null ? tailByTokenLimit(text, e.instructScanDepth) : text;
+  }
+  function matchesEntry(run, e, text) {
+    if (!wbEntryPassesCharacterFilter(e, run.charId)) return false;
+    var matcher = wbEntryKeyMatcher(e, text, run.settings, run.regexGuard, run.renderKey);
+    if (!matcher.primary()) return false;
+    if (!e.useRegex && e.excludeKeys && e.excludeKeys.length && matcher.matches(e.excludeKeys, false)) return false;
+    if (
+      (e.additionalKeyGroups || []).some(function (group) {
+        return !matcher.matches(group, e.useRegex);
+      })
+    )
+      return false;
+    return matcher.secondary();
+  }
+  // SillyTavern group scoring: how many primary keys (and, with AND_ANY or AND_ALL, secondary keys)
+  // match. Aliases and key rendering stay out of the score.
+  function entryScore(run, e, text) {
+    var matcher = wbEntryKeyMatcher(e, text, run.settings, run.regexGuard, null),
       primary = e.keys || [],
       secondary = e.secondary_keys || [],
-      runtimeKey = entryRuntimeKey(e),
       primaryScore = 0,
       secondaryScore = 0;
     if (!primary.length) return 0;
     primary.forEach(function (k) {
-      if (wbMatch([k], text, sensitive, whole, regexGuard, runtimeKey, e.useRegex)) primaryScore++;
+      if (matcher.matches([k], e.useRegex)) primaryScore++;
     });
     if (!secondary.length) return primaryScore;
     secondary.forEach(function (k) {
-      if (wbMatch([k], text, sensitive, whole, regexGuard, runtimeKey, false)) secondaryScore++;
+      if (matcher.matches([k], false)) secondaryScore++;
     });
     var logic = wbNumber(e.selectiveLogic, 0);
     if (logic === 0) return primaryScore + secondaryScore;
     if (logic === 3) return secondaryScore === secondary.length ? primaryScore + secondaryScore : primaryScore;
     return primaryScore;
-  };
-  var scanState = 1,
-    loopCount = 0,
-    budgetOverflowed = false,
-    activatedMap = new Map(),
-    failedProbability = new Set(),
-    activatedText = '';
-  var filterInclusionGroups = function (newEntries) {
-    var grouped = {};
+  }
+  function passesDecoratorGates(run, e, state) {
+    if (e.activateOnlyAfter != null && run.assistantTurn < e.activateOnlyAfter) return false;
+    if (e.activateOnlyEvery != null && run.assistantTurn % e.activateOnlyEvery !== 0) return false;
+    if (e.greetingIndex != null && run.activeGreetingIndex != null && run.activeGreetingIndex !== e.greetingIndex)
+      return false;
+    if (e.userIconDecorator && run.userIcons.available.length && run.userIcons.active !== e.userIconDecorator)
+      return false;
+    if (e.ignoreOnMaxContext && run.options.maxContextReached === true) return false;
+    if (e.dontActivateAfterMatch && state && state.matched === true) return false;
+    return true;
+  }
+  // Scan state 2 is a recursion step: delayed-until-recursion entries wait for their level, and
+  // excluded or non-recursive books sit it out.
+  function passesRecursionGates(run, entry, scanState, isSticky, held) {
+    if (scanState !== 2) return !(entry.delayUntilRecursion && !isSticky && !held);
+    if (entry.delayUntilRecursion && delayLevel(entry) > run.currentDelayLevel && !isSticky) return false;
+    if (run.recursionEnabled && entry.excludeRecursion && !isSticky) return false;
+    return !(entry._catSettings && entry._catSettings.recursive === false);
+  }
+  // Whether the entry may activate in this scan at all: null when it may not, otherwise its sticky
+  // and held (@@keep_activate_after_match) state.
+  function entryGate(run, entry, runtimeKey, scanState) {
+    if (run.failedProbability.has(entry) || run.activatedMap.has(runtimeKey) || !entry.enabled) return null;
+    if (entry.triggers.length && entry.triggers.indexOf(run.generationType) < 0) {
+      run.details.push(runtimeDetail(entry, 'trigger-filtered', { trigger: run.generationType }));
+      return null;
+    }
+    if (!wbEntryPassesCharacterFilter(entry, run.charId)) return null;
+    var matchedState = run.timed.matchedState(runtimeKey),
+      matched = !!matchedState && matchedState.matched === true,
+      held = entry.keepActivateAfterMatch && matched,
+      isSticky = run.timed.isActive('sticky', entry);
+    if (run.timed.isActive('delay', entry)) {
+      run.details.push(runtimeDetail(entry, 'delayed'));
+      return null;
+    }
+    if (run.timed.isActive('cooldown', entry) && !isSticky) {
+      run.details.push(runtimeDetail(entry, 'cooldown'));
+      return null;
+    }
+    if (entry.dontActivateAfterMatch && matched) return null;
+    if (!held && !passesDecoratorGates(run, entry, matchedState)) return null;
+    if (!passesRecursionGates(run, entry, scanState, isSticky, held)) return null;
+    return { isSticky: isSticky, held: held };
+  }
+  // Why the entry activates in this scan, or null when it does not.
+  function activationReason(run, entry, runtimeKey, scanState) {
+    var gate = entryGate(run, entry, runtimeKey, scanState);
+    if (!gate) return null;
+    if (entry.forceActivate) return 'forced';
+    if (entry.dontActivate) return null;
+    if (entry.vectorized === true && run.vectorHitKeys.has(runtimeKey)) return 'vector';
+    if (entry.constant) return 'constant';
+    if (gate.isSticky || gate.held) return gate.isSticky ? 'sticky' : 'held';
+    if (!(entry.keys || []).length) return null;
+    if (matchesEntry(run, entry, entryScanText(run, entry, scanState)))
+      return scanState === 2 ? 'recursive' : 'keyword';
+    var skipped = run.regexGuard.skipped[runtimeKey];
+    if (skipped) run.details.push(runtimeDetail(entry, 'regex-skipped', { reason: skipped }));
+    return null;
+  }
+
+  // ---- One scan ----
+  // The entries this scan activates, sticky ones first, then in sorted order.
+  function activateRound(run, scanState) {
+    var activatedNow = [];
+    run.sortedEntries.forEach(function (entry) {
+      var runtimeKey = wbEntryRuntimeKey(entry),
+        reason = activationReason(run, entry, runtimeKey, scanState);
+      if (!reason) return;
+      entry.__wbReason = reason;
+      activatedNow.push(entry);
+      run.matchedKeys.add(runtimeKey);
+    });
+    return activatedNow.sort(function (a, b) {
+      var stickyA = run.timed.isActive('sticky', a) ? 1 : 0,
+        stickyB = run.timed.isActive('sticky', b) ? 1 : 0;
+      return stickyB - stickyA || run.entryIndex.get(a) - run.entryIndex.get(b);
+    });
+  }
+  // SillyTavern filterByInclusionGroups: sticky members win their group, timed-out members leave it,
+  // group scoring keeps the best scores, and otherwise one member survives by override or weighted roll.
+  function filterInclusionGroups(run, newEntries, scanState) {
+    var grouped = Object.create(null);
     newEntries
       .filter(function (e) {
         return e.group;
@@ -1920,40 +1940,40 @@ function resolveWorldBook(recentText, charId, session, options) {
     var removeEntry = function (e) {
         var at = newEntries.indexOf(e);
         if (at >= 0) newEntries.splice(at, 1);
-        details.push(runtimeDetail(e, 'group-dropped'));
+        run.details.push(runtimeDetail(e, 'group-dropped'));
       },
-      hasSticky = {};
+      hasSticky = Object.create(null);
     names.forEach(function (name) {
       var group = grouped[name],
         stickyRows = group.filter(function (e) {
-          return isEffectActive('sticky', e);
+          return run.timed.isActive('sticky', e);
         });
       hasSticky[name] = stickyRows.length > 0;
       if (stickyRows.length)
-        group.slice().forEach(function (e) {
+        group.forEach(function (e) {
           if (stickyRows.indexOf(e) < 0) removeEntry(e);
         });
-      group.slice().forEach(function (e) {
-        if (isEffectActive('cooldown', e) || isEffectActive('delay', e)) removeEntry(e);
+      group.forEach(function (e) {
+        if (run.timed.isActive('cooldown', e) || run.timed.isActive('delay', e)) removeEntry(e);
       });
     });
     names.forEach(function (name) {
       var group = grouped[name];
       if (hasSticky[name]) return;
       if (
-        !scanSettings.useGroupScoring &&
+        !run.settings.useGroupScoring &&
         !group.some(function (e) {
           return e.useGroupScoring === true;
         })
       )
         return;
       var scores = group.map(function (e) {
-          return wbEntryScore(e, entryScanText(e, scanState));
+          return entryScore(run, e, entryScanText(run, e, scanState));
         }),
         maxScore = Math.max.apply(null, scores);
       for (var index = 0; index < group.length; index++) {
         var scored =
-          group[index].useGroupScoring == null ? scanSettings.useGroupScoring : group[index].useGroupScoring === true;
+          group[index].useGroupScoring == null ? run.settings.useGroupScoring : group[index].useGroupScoring === true;
         if (!scored) continue;
         if (scores[index] < maxScore) {
           removeEntry(group[index]);
@@ -1967,393 +1987,319 @@ function resolveWorldBook(recentText, charId, session, options) {
       var group = grouped[name];
       if (hasSticky[name]) return;
       if (
-        Array.from(activatedMap.values()).some(function (e) {
+        Array.from(run.activatedMap.values()).some(function (e) {
           return wbEntryGroupNames(e).includes(name);
         })
       ) {
-        group.slice().forEach(removeEntry);
+        group.forEach(removeEntry);
         return;
       }
       if (group.length <= 1) return;
       var prios = group
-        .filter(function (e) {
-          return e.groupOverride;
-        })
-        .sort(sortByOrder);
-      if (prios.length) {
-        group.slice().forEach(function (e) {
-          if (e !== prios[0]) removeEntry(e);
-        });
-        return;
-      }
-      var total = group.reduce(function (sum, e) {
-          return sum + Math.max(1, wbNumber(e.groupWeight, 100));
-        }, 0),
-        roll = randomSource() * total,
-        acc = 0,
-        winner = null;
-      for (var index = 0; index < group.length; index++) {
-        acc += Math.max(1, wbNumber(group[index].groupWeight, 100));
-        if (roll <= acc) {
-          winner = group[index];
-          break;
+          .filter(function (e) {
+            return e.groupOverride;
+          })
+          .sort(sortByOrder),
+        winner = prios[0];
+      if (!winner) {
+        var total = group.reduce(function (sum, e) {
+            return sum + Math.max(1, wbNumber(e.groupWeight, 100));
+          }, 0),
+          roll = run.random() * total,
+          acc = 0;
+        for (var index = 0; index < group.length; index++) {
+          acc += Math.max(1, wbNumber(group[index].groupWeight, 100));
+          if (roll <= acc) {
+            winner = group[index];
+            break;
+          }
         }
       }
       if (!winner) return;
-      group.slice().forEach(function (e) {
+      group.forEach(function (e) {
         if (e !== winner) removeEntry(e);
       });
     });
-  };
-  while (scanState) {
-    if (scanSettings.maxRecursionSteps && scanSettings.maxRecursionSteps <= loopCount) break;
-    loopCount++;
-    var nextScanState = 0,
-      activatedNow = [];
-    for (var scanIndex = 0; scanIndex < sortedEntries.length; scanIndex++) {
-      var entry = sortedEntries[scanIndex],
-        runtimeKey = entryRuntimeKey(entry);
-      if (failedProbability.has(entry) || activatedMap.has(runtimeKey)) continue;
-      if (!entry.enabled) continue;
-      if (entry.triggers.length && entry.triggers.indexOf(generationType) < 0) {
-        details.push(runtimeDetail(entry, 'trigger-filtered', { trigger: generationType }));
-        continue;
-      }
-      if (!passesCharacterFilter(entry)) continue;
-      var matchedState = timedStore ? timedStore.matched[runtimeKey] : null,
-        held = entry.keepActivateAfterMatch && matchedState && matchedState.matched === true;
-      var isSticky = isEffectActive('sticky', entry),
-        isCooldown = isEffectActive('cooldown', entry),
-        isDelay = isEffectActive('delay', entry);
-      if (isDelay) {
-        details.push(runtimeDetail(entry, 'delayed'));
-        continue;
-      }
-      if (isCooldown && !isSticky) {
-        details.push(runtimeDetail(entry, 'cooldown'));
-        continue;
-      }
-      if (entry.dontActivateAfterMatch && matchedState && matchedState.matched === true) continue;
-      if (!held && !passesDecoratorGates(entry, matchedState)) continue;
-      if (scanState !== 2 && entry.delayUntilRecursion && !isSticky && !held) continue;
-      if (
-        scanState === 2 &&
-        entry.delayUntilRecursion &&
-        (entry.delayUntilRecursion === true ? 1 : Math.max(0, wbNumber(entry.delayUntilRecursion, 0))) >
-          currentDelayLevel &&
-        !isSticky
-      )
-        continue;
-      if (scanState === 2 && recursionEnabled && entry.excludeRecursion && !isSticky) continue;
-      if (scanState === 2 && entry._catSettings && entry._catSettings.recursive === false) continue;
-      if (entry.forceActivate) {
-        entry.__wbReason = 'forced';
-        activatedNow.push(entry);
-        matchedKeys.add(runtimeKey);
-        continue;
-      }
-      if (entry.dontActivate) continue;
-      if (entry.vectorized === true && vectorHitKeys.has(runtimeKey)) {
-        entry.__wbReason = 'vector';
-        activatedNow.push(entry);
-        matchedKeys.add(runtimeKey);
-        continue;
-      }
-      if (entry.constant) {
-        entry.__wbReason = 'constant';
-        activatedNow.push(entry);
-        matchedKeys.add(runtimeKey);
-        continue;
-      }
-      if (isSticky || held) {
-        entry.__wbReason = isSticky ? 'sticky' : 'held';
-        activatedNow.push(entry);
-        matchedKeys.add(runtimeKey);
-        continue;
-      }
-      if (!(entry.keys || []).length) continue;
-      if (!matchesEntry(entry, entryScanText(entry, scanState))) {
-        var skipped = regexGuard.skipped[runtimeKey];
-        if (skipped) details.push(runtimeDetail(entry, 'regex-skipped', { reason: skipped }));
-        continue;
-      }
-      entry.__wbReason = scanState === 2 ? 'recursive' : 'keyword';
-      activatedNow.push(entry);
-      matchedKeys.add(runtimeKey);
-    }
-    var newEntries = activatedNow.slice().sort(function (a, b) {
-      var stickyA = isEffectActive('sticky', a) ? 1 : 0,
-        stickyB = isEffectActive('sticky', b) ? 1 : 0;
-      return stickyB - stickyA || entryIndex.get(a) - entryIndex.get(b);
-    });
-    filterInclusionGroups(newEntries);
-    var baseTokens = estTokens(activatedText),
+  }
+  // Rolls probability and spends the scan budget over this scan's entries; whatever survives is
+  // activated for good.
+  function admitActivated(run, newEntries, loopCount) {
+    var baseTokens = estTokens(run.activatedText),
       newContent = '',
       ignoresBudget = newEntries.filter(function (e) {
         return e.ignoreBudget;
       }).length;
-    for (var newIndex = 0; newIndex < newEntries.length; newIndex++) {
-      var candidate = newEntries[newIndex];
+    for (var index = 0; index < newEntries.length; index++) {
+      var candidate = newEntries[index],
+        roll = null;
       if (candidate.ignoreBudget) ignoresBudget--;
-      if (budgetOverflowed && !candidate.ignoreBudget) {
+      if (run.budgetOverflowed && !candidate.ignoreBudget) {
         if (ignoresBudget > 0) continue;
         break;
       }
-      var candidateSticky = isEffectActive('sticky', candidate),
-        roll = null;
       if (
         candidate.useProbability &&
         wbNumber(candidate.probability, 100) < 100 &&
-        !candidateSticky &&
+        !run.timed.isActive('sticky', candidate) &&
         candidate.__wbReason !== 'held'
       ) {
-        roll = randomSource() * 100;
+        roll = run.random() * 100;
         if (roll > wbNumber(candidate.probability, 100)) {
-          failedProbability.add(candidate);
-          details.push(runtimeDetail(candidate, 'probability', { roll: roll }));
+          run.failedProbability.add(candidate);
+          run.details.push(runtimeDetail(candidate, 'probability', { roll: roll }));
           continue;
         }
       }
-      newContent += entryContent(candidate) + '\n';
-      if (!candidate.ignoreBudget && budget > 0 && baseTokens + estTokens(newContent) >= budget) {
-        budgetOverflowed = true;
-        budgetDroppedCount++;
-        details.push(runtimeDetail(candidate, 'budget-dropped'));
+      newContent += run.content.rendered(candidate) + '\n';
+      if (!candidate.ignoreBudget && run.budget > 0 && baseTokens + estTokens(newContent) >= run.budget) {
+        run.budgetOverflowed = true;
+        run.budgetDroppedCount++;
+        run.details.push(runtimeDetail(candidate, 'budget-dropped'));
         continue;
       }
-      activatedMap.set(entryRuntimeKey(candidate), candidate);
-      newlyActivated.add(entryRuntimeKey(candidate));
-      details.push(runtimeDetail(candidate, wbActivationStatus(candidate), { roll: roll, loop: loopCount }));
+      run.activatedMap.set(wbEntryRuntimeKey(candidate), candidate);
+      run.newlyActivated.add(wbEntryRuntimeKey(candidate));
+      run.details.push(runtimeDetail(candidate, wbActivationStatus(candidate), { roll: roll, loop: loopCount }));
     }
-    var successful = newEntries.filter(function (e) {
-        return !failedProbability.has(e);
-      }),
-      forRecursion = successful.filter(function (e) {
-        return !e.preventRecursion && !(e._catSettings && e._catSettings.recursive === false);
-      });
-    if (recursionEnabled && !budgetOverflowed && forRecursion.length) nextScanState = 2;
-    if (recursionEnabled && !budgetOverflowed && scanState === 3 && scanBuffer.hasRecurse()) nextScanState = 2;
-    if (
-      !nextScanState &&
-      !budgetOverflowed &&
-      scanSettings.minActivations > 0 &&
-      activatedMap.size < scanSettings.minActivations
-    ) {
+  }
+  // 0 ends the scan; 2 recurses on what just activated (or the next delay level); 3 widens the window
+  // for min activations.
+  function nextScanState(run, scanState, forRecursion) {
+    var settings = run.settings,
+      scanBuffer = run.scanBuffer,
+      recursionOpen = run.recursionEnabled && !run.budgetOverflowed;
+    if (recursionOpen && forRecursion.length) return 2;
+    if (recursionOpen && scanState === 3 && scanBuffer.hasRecurse()) return 2;
+    if (!run.budgetOverflowed && settings.minActivations > 0 && run.activatedMap.size < settings.minActivations) {
       var overMax =
-        (scanSettings.minActivationsDepthMax > 0 && scanBuffer.getDepth() > scanSettings.minActivationsDepthMax) ||
+        (settings.minActivationsDepthMax > 0 && scanBuffer.getDepth() > settings.minActivationsDepthMax) ||
         scanBuffer.getDepth() > scanBuffer.messageCount;
       if (!overMax) {
-        nextScanState = 3;
         scanBuffer.advanceScan();
+        return 3;
       }
     }
-    if (!nextScanState && delayLevels.length) {
-      nextScanState = 2;
-      currentDelayLevel = delayLevels.shift();
+    if (run.delayLevels.length) {
+      run.currentDelayLevel = run.delayLevels.shift();
+      return 2;
     }
-    scanState = nextScanState;
-    if (scanState) {
+    return 0;
+  }
+  function scan(run) {
+    var scanState = 1,
+      loopCount = 0;
+    while (scanState) {
+      if (run.settings.maxRecursionSteps && run.settings.maxRecursionSteps <= loopCount) break;
+      loopCount++;
+      var newEntries = activateRound(run, scanState);
+      filterInclusionGroups(run, newEntries, scanState);
+      admitActivated(run, newEntries, loopCount);
+      var forRecursion = newEntries.filter(function (e) {
+        return (
+          !run.failedProbability.has(e) &&
+          !e.preventRecursion &&
+          !(e._catSettings && e._catSettings.recursive === false)
+        );
+      });
+      scanState = nextScanState(run, scanState, forRecursion);
+      if (!scanState) continue;
       var recursionText = forRecursion
         .map(function (e) {
-          return recursiveScanText(entryScanContent(e));
+          return recursiveScanText(run.content.scan(e));
         })
         .join('\n');
       if (recursionText) {
-        scanBuffer.addRecurse(recursionText);
-        activatedText = recursionText + '\n' + activatedText;
+        run.scanBuffer.addRecurse(recursionText);
+        run.activatedText = recursionText + '\n' + run.activatedText;
       }
     }
   }
-  if (timedStore)
-    Array.from(activatedMap.values()).forEach(function (e) {
-      ['sticky', 'cooldown'].forEach(function (type) {
-        if (!Math.max(0, wbNumber(e[type], 0))) return;
-        var key = entryRuntimeKey(e);
-        if (!timedStore[type][key]) timedStore[type][key] = timedValue(type, e, false);
-      });
+
+  // ---- Selection and placement ----
+  // Activated entries by descending order, minus empty ones; and whether the max-context threshold
+  // is reached, which drops @@ignore_on_max_context entries and their UI-prompt switches.
+  function selectActivated(run) {
+    var options = run.options,
+      activated = Array.from(run.activatedMap.values()).sort(sortByOrder),
+      emptySelected = [],
+      selected = activated.filter(function (e) {
+        if (String(run.content.rendered(e)).trim()) return true;
+        emptySelected.push(e);
+        run.details.push(runtimeDetail(e, 'empty-content'));
+        return false;
+      }),
+      maxThreshold = Math.max(0, Number(options.maxContextThreshold) || 0),
+      baseContextTokens = Math.max(0, Number(options.contextBaseTokens) || 0),
+      selectedTokens = selected.reduce(function (total, e) {
+        return total + estTokens(run.content.rendered(e));
+      }, 0),
+      maxContextReached =
+        options.maxContextReached === true || (maxThreshold > 0 && baseContextTokens + selectedTokens >= maxThreshold),
+      disabledUiPrompts = Array.from(
+        new Set(
+          activated
+            .filter(function (e) {
+              return !(maxContextReached && e.ignoreOnMaxContext);
+            })
+            .map(function (e) {
+              return e.disableUiPrompt;
+            })
+            .filter(Boolean)
+        )
+      );
+    emptySelected.forEach(function (e) {
+      if (!(maxContextReached && e.ignoreOnMaxContext)) run.timed.commitMatched(e);
     });
-  var selected = Array.from(activatedMap.values()).slice().sort(sortByOrder);
-  var matchedSelected = selected.slice(),
-    emptySelected = [];
-  selected = selected.filter(function (e) {
-    if (String(entryContent(e)).trim()) return true;
-    emptySelected.push(e);
-    details.push(runtimeDetail(e, 'empty-content'));
-    return false;
-  });
-  var maxThreshold = Math.max(0, Number(options.maxContextThreshold) || 0),
-    baseContextTokens = Math.max(0, Number(options.contextBaseTokens) || 0),
-    selectedTokens = selected.reduce(function (total, e) {
-      return total + estTokens(entryContent(e));
-    }, 0),
-    maxContextReached =
-      options.maxContextReached === true || (maxThreshold > 0 && baseContextTokens + selectedTokens >= maxThreshold),
-    disabledUiPrompts = Array.from(
-      new Set(
-        matchedSelected
-          .filter(function (e) {
-            return !(maxContextReached && e.ignoreOnMaxContext);
-          })
-          .map(function (e) {
-            return e.disableUiPrompt;
-          })
-          .filter(Boolean)
-      )
-    );
-  emptySelected.forEach(function (e) {
-    if (!(maxContextReached && e.ignoreOnMaxContext)) commitMatchedState(e);
-  });
-  let tok = 0;
-  const injected = [],
-    catTokens = {};
-  var droppedCount = 0;
-  for (const e of selected) {
-    const content = entryContent(e),
-      entryTokens = estTokens(content),
-      hasCatBudget = e._catSettings && e._catSettings.token_budget != null,
-      catBudget = hasCatBudget ? Number(e._catSettings.token_budget) || 0 : 0,
-      catKey = e._catId || '__global__',
-      usedCat = catTokens[catKey] || 0;
-    if (maxContextReached && e.ignoreOnMaxContext) {
-      droppedCount++;
-      details.push(runtimeDetail(e, 'max-context-dropped'));
-      continue;
-    }
-    if (!e.ignoreBudget && catBudget > 0 && usedCat + entryTokens > catBudget) {
-      droppedCount++;
-      details.push(runtimeDetail(e, 'budget-dropped', { tokens: entryTokens }));
-      continue;
-    }
-    catTokens[catKey] = usedCat + entryTokens;
-    tok += entryTokens;
-    injected.push(e);
+    return { selected: selected, maxContextReached: maxContextReached, disabledUiPrompts: disabledUiPrompts };
   }
-  // Entries arrive sorted by descending order and are unshifted into their slot, so the
-  // final prompt reads in ascending order — the same arrangement SillyTavern builds.
-  const beforeChar = [],
-    afterChar = [],
-    stableBeforeChar = [],
-    stableAfterChar = [],
-    beforeCharItems = [],
-    afterCharItems = [],
-    inChat = new Map(),
-    beforeUser = [],
-    beforeUserItems = [],
-    anTopItems = [],
-    anBottomItems = [],
-    emTopItems = [],
-    emBottomItems = [],
-    outletItems = [];
-  injected.forEach(function (e, sequence) {
-    var stable =
-        (e.constant || e.forceActivate) &&
-        e.probability >= 100 &&
-        !e.group &&
-        e.delay === 0 &&
-        e.sticky === 0 &&
-        e.cooldown === 0,
-      runtimeKey = entryRuntimeKey(e),
-      resolvedPosition = resolvedEntryPosition(e),
-      content = entryContent(e),
-      item = {
-        content: content,
-        entryId: String(e.id || ''),
-        entryKey: runtimeKey,
-        groupKey: wbEntryGroupNames(e)[0] || '',
-        groupKeys: wbEntryGroupNames(e),
-        groupOverride: e.groupOverride === true,
-        order: wbNumber(e.order, 100),
-        sequence: sequence,
-        stable: stable,
-        characterPosition: resolvedPosition.characterPosition,
-        ignoreOnMaxContext: e.ignoreOnMaxContext === true,
-      };
-    commitMatchedState(e);
-    switch (resolvedPosition.position) {
-      case 'before_char':
-        beforeCharItems.unshift(item);
-        (stable ? stableBeforeChar : beforeChar).unshift(content);
-        break;
-      case 'after_char':
-        afterCharItems.unshift(item);
-        (stable ? stableAfterChar : afterChar).unshift(content);
-        break;
-      case 'character_card':
-        beforeCharItems.unshift(item);
-        break;
-      case 'em_top':
-        emTopItems.unshift(item);
-        break;
-      case 'em_bottom':
-        emBottomItems.unshift(item);
-        break;
-      case 'an_top':
-        anTopItems.unshift(item);
-        break;
-      case 'an_bottom':
-        anBottomItems.unshift(item);
-        break;
-      case 'at_depth':
-        var depth = entryDepth(e);
-        if (!inChat.has(depth)) inChat.set(depth, []);
-        inChat.get(depth).unshift({
+  // Per-book token budgets over the selection.
+  function applyCategoryBudgets(run, selection) {
+    var injected = [],
+      catTokens = {},
+      tokens = 0,
+      dropped = 0;
+    selection.selected.forEach(function (e) {
+      var content = run.content.rendered(e),
+        entryTokens = estTokens(content),
+        hasCatBudget = e._catSettings && e._catSettings.token_budget != null,
+        catBudget = hasCatBudget ? Number(e._catSettings.token_budget) || 0 : 0,
+        catKey = e._catId || '__global__',
+        usedCat = catTokens[catKey] || 0;
+      if (selection.maxContextReached && e.ignoreOnMaxContext) {
+        dropped++;
+        run.details.push(runtimeDetail(e, 'max-context-dropped'));
+        return;
+      }
+      if (!e.ignoreBudget && catBudget > 0 && usedCat + entryTokens > catBudget) {
+        dropped++;
+        run.details.push(runtimeDetail(e, 'budget-dropped', { tokens: entryTokens }));
+        return;
+      }
+      catTokens[catKey] = usedCat + entryTokens;
+      tokens += entryTokens;
+      injected.push(e);
+    });
+    return { entries: injected, tokens: tokens, dropped: dropped };
+  }
+  function entryDepth(run, e) {
+    if (e.decoratorDepth != null) return Math.max(0, Number(e.decoratorDepth) || 0);
+    if (e.instructDepth != null) return messageDepthForTokenDepth(run.scanMessages || [], e.instructDepth);
+    if (e.reverseDepth != null) return Math.max(0, run.messageCount - e.reverseDepth);
+    if (e.reverseInstructDepth != null) {
+      var totalTokens = (run.scanMessages || []).reduce(function (sum, text) {
+        return sum + estTokens(text);
+      }, 0);
+      return messageDepthForTokenDepth(run.scanMessages || [], Math.max(0, totalTokens - e.reverseInstructDepth));
+    }
+    return wbDepth(e.depth);
+  }
+  function depthItem(e, item) {
+    return {
+      content: item.content,
+      role: e.role || 'system',
+      entryId: String(e.id || ''),
+      entryKey: item.entryKey,
+      groupKey: item.groupKey,
+      groupKeys: item.groupKeys.slice(),
+      groupOverride: item.groupOverride,
+      order: item.order,
+      sequence: item.sequence,
+      stable: item.stable,
+      ignoreOnMaxContext: item.ignoreOnMaxContext,
+    };
+  }
+  // Entries arrive sorted by descending order and are unshifted into their slot, so the final prompt
+  // reads in ascending order — the same arrangement SillyTavern builds.
+  function distributeToSlots(run, injected) {
+    var slots = {
+      beforeChar: [],
+      afterChar: [],
+      stableBeforeChar: [],
+      stableAfterChar: [],
+      beforeCharItems: [],
+      afterCharItems: [],
+      inChat: new Map(),
+      beforeUser: [],
+      beforeUserItems: [],
+      anTopItems: [],
+      anBottomItems: [],
+      emTopItems: [],
+      emBottomItems: [],
+      outletItems: [],
+      dropped: 0,
+    };
+    injected.forEach(function (e, sequence) {
+      var stable =
+          (e.constant || e.forceActivate) &&
+          e.probability >= 100 &&
+          !e.group &&
+          e.delay === 0 &&
+          e.sticky === 0 &&
+          e.cooldown === 0,
+        runtimeKey = wbEntryRuntimeKey(e),
+        resolvedPosition = resolvedEntryPosition(e),
+        position = resolvedPosition.position,
+        content = run.content.rendered(e),
+        item = {
           content: content,
-          role: e.role || 'system',
           entryId: String(e.id || ''),
           entryKey: runtimeKey,
-          groupKey: item.groupKey,
-          groupKeys: item.groupKeys.slice(),
-          groupOverride: item.groupOverride,
-          order: item.order,
+          groupKey: wbEntryGroupNames(e)[0] || '',
+          groupKeys: wbEntryGroupNames(e),
+          groupOverride: e.groupOverride === true,
+          order: wbNumber(e.order, 100),
           sequence: sequence,
           stable: stable,
-          ignoreOnMaxContext: item.ignoreOnMaxContext,
-        });
-        break;
-      // Same-name outlets keep official arrival order, so they are pushed while every other
-      // slot unshifts.
-      case 'outlet':
-        if (!e.outletName) {
-          droppedCount++;
-          details.push(runtimeDetail(e, 'outlet-unnamed'));
-          break;
+          characterPosition: resolvedPosition.characterPosition,
+          ignoreOnMaxContext: e.ignoreOnMaxContext === true,
+        };
+      run.timed.commitMatched(e);
+      if (position === 'at_depth') {
+        var depth = entryDepth(run, e);
+        if (!slots.inChat.has(depth)) slots.inChat.set(depth, []);
+        slots.inChat.get(depth).unshift(depthItem(e, item));
+      } else if (position === 'outlet') {
+        // Same-name outlets keep official arrival order, so they are pushed while every other slot
+        // unshifts.
+        if (e.outletName) slots.outletItems.push(Object.assign({}, item, { outletName: e.outletName }));
+        else {
+          slots.dropped++;
+          run.details.push(runtimeDetail(e, 'outlet-unnamed'));
         }
-        outletItems.push(Object.assign({}, item, { outletName: e.outletName }));
-        break;
-      case 'before_user':
-        beforeUserItems.unshift(item);
-        beforeUser.unshift(content);
-        break;
-      default:
-        afterCharItems.unshift(item);
-        afterChar.unshift(content);
-    }
-  });
-  // Slots were filled by unshift, so the stored sequence has to be renumbered to the final
-  // official order; downstream consumers order depth rows by sequence.
-  var renumberSlot = function (items) {
-    (items || []).forEach(function (item, index) {
-      item.sequence = index;
+      } else {
+        var [itemList, textList, stableTextList] = SLOT_LISTS.get(position) || DEFAULT_SLOT;
+        slots[itemList].unshift(item);
+        if (textList) slots[(stable && stableTextList) || textList].unshift(content);
+      }
     });
-  };
-  [
-    beforeCharItems,
-    afterCharItems,
-    beforeUserItems,
-    anTopItems,
-    anBottomItems,
-    emTopItems,
-    emBottomItems,
-    outletItems,
-  ].forEach(renumberSlot);
-  inChat.forEach(renumberSlot);
-  // Runtime state is now grouped per effect type, so pruning walks each group instead of the
-  // top level; anything that is not one of the known groups is stale and dropped outright.
-  if (commitRuntime && sourceRuntime) {
-    var validIds = new Set(allEntries.map(entryRuntimeKey)),
-      groups = ['sticky', 'cooldown', 'matched'];
+    // Slots were filled by unshift, so the stored sequence has to be renumbered to the final
+    // official order; downstream consumers order depth rows by sequence.
+    var renumberSlot = function (items) {
+      items.forEach(function (item, index) {
+        item.sequence = index;
+      });
+    };
+    [
+      slots.beforeCharItems,
+      slots.afterCharItems,
+      slots.beforeUserItems,
+      slots.anTopItems,
+      slots.anBottomItems,
+      slots.emTopItems,
+      slots.emBottomItems,
+      slots.outletItems,
+    ].forEach(renumberSlot);
+    slots.inChat.forEach(renumberSlot);
+    return slots;
+  }
+  // Runtime state is grouped per effect type, so pruning walks each group instead of the top level;
+  // anything that is not one of the known groups is stale and dropped outright.
+  function pruneRuntime(run) {
+    var sourceRuntime = run.sourceRuntime;
+    if (!run.commitRuntime || !sourceRuntime) return;
+    var validIds = new Set(run.allEntries.map(wbEntryRuntimeKey));
     Object.keys(sourceRuntime).forEach(function (name) {
-      if (groups.indexOf(name) < 0) {
+      if (RUNTIME_GROUPS.indexOf(name) < 0) {
         delete sourceRuntime[name];
         return;
       }
@@ -2367,44 +2313,109 @@ function resolveWorldBook(recentText, charId, session, options) {
       });
     });
   }
-  if (commitRuntime && injected.length && typeof qrQueueWorldInfo === 'function') qrQueueWorldInfo(injected);
-  if (
-    commitRuntime &&
-    D.worldBook.overflow_alert === true &&
-    details.some(function (row) {
-      return row.status === 'budget-dropped';
-    })
-  )
-    toast('世界书已超出预算，部分条目未加入本次提示词', 'info');
-  return {
-    beforeChar: beforeChar.join('\n'),
-    afterChar: afterChar.join('\n'),
-    stableBeforeChar: stableBeforeChar.join('\n'),
-    stableAfterChar: stableAfterChar.join('\n'),
-    beforeCharItems: beforeCharItems,
-    afterCharItems: afterCharItems,
-    inChat: inChat,
-    beforeUser: beforeUser.join('\n'),
-    beforeUserItems: beforeUserItems,
-    anTopItems: anTopItems,
-    anBottomItems: anBottomItems,
-    emTopItems: emTopItems,
-    emBottomItems: emBottomItems,
-    outletItems: outletItems,
-    disabledUiPrompts: disabledUiPrompts,
-    count: injected.length,
-    matchedCount: matchedKeys.size,
-    activatedCount: selected.length + budgetDroppedCount,
-    droppedCount: droppedCount + budgetDroppedCount,
-    injectedTokens: tok,
-    maxContextReached: maxContextReached,
-    budget: budget,
-    budgetCap: scanSettings.budgetCap,
-    statusCounts: details.reduce(function (all, row) {
-      var status = String((row && row.status) || '');
-      all[status] = (all[status] || 0) + 1;
-      return all;
-    }, {}),
-    details: details.slice(0, 200),
+  function buildResult(run, selection, budgets, slots) {
+    return {
+      beforeChar: slots.beforeChar.join('\n'),
+      afterChar: slots.afterChar.join('\n'),
+      stableBeforeChar: slots.stableBeforeChar.join('\n'),
+      stableAfterChar: slots.stableAfterChar.join('\n'),
+      beforeCharItems: slots.beforeCharItems,
+      afterCharItems: slots.afterCharItems,
+      inChat: slots.inChat,
+      beforeUser: slots.beforeUser.join('\n'),
+      beforeUserItems: slots.beforeUserItems,
+      anTopItems: slots.anTopItems,
+      anBottomItems: slots.anBottomItems,
+      emTopItems: slots.emTopItems,
+      emBottomItems: slots.emBottomItems,
+      outletItems: slots.outletItems,
+      disabledUiPrompts: selection.disabledUiPrompts,
+      count: budgets.entries.length,
+      matchedCount: run.matchedKeys.size,
+      activatedCount: selection.selected.length + run.budgetDroppedCount,
+      droppedCount: budgets.dropped + slots.dropped + run.budgetDroppedCount,
+      injectedTokens: budgets.tokens,
+      maxContextReached: selection.maxContextReached,
+      budget: run.budget,
+      budgetCap: run.settings.budgetCap,
+      statusCounts: run.details.reduce(function (all, row) {
+        var status = String((row && row.status) || '');
+        all[status] = (all[status] || 0) + 1;
+        return all;
+      }, {}),
+      details: run.details.slice(0, 200),
+    };
+  }
+  // Scan limits fixed for the whole resolve, and the activation state the scans accumulate.
+  function prepareScan(run) {
+    run.entryIndex = new Map(
+      run.sortedEntries.map(function (e, index) {
+        return [e, index];
+      })
+    );
+    run.timed = timedEffects(run, run.sortedEntries);
+    run.recursionEnabled =
+      run.settings.recursive ||
+      run.sortedEntries.some(function (e) {
+        return e._catSettings && e._catSettings.recursive === true;
+      });
+    run.budget = tokenBudget(run.settings, run.options.maxContext);
+    run.delayLevels = Array.from(
+      new Set(
+        run.sortedEntries
+          .filter(function (e) {
+            return e.delayUntilRecursion;
+          })
+          .map(delayLevel)
+      )
+    ).sort(function (a, b) {
+      return a - b;
+    });
+    run.currentDelayLevel = run.delayLevels.shift() || 0;
+    run.matchedKeys = new Set();
+    run.newlyActivated = new Set();
+    run.activatedMap = new Map();
+    run.failedProbability = new Set();
+    run.budgetDroppedCount = 0;
+    run.budgetOverflowed = false;
+    run.activatedText = '';
+  }
+
+  return function resolveWorldBook(recentText, charId, session, options) {
+    options = options || {};
+    var rawEntries = getAllWBEntries(charId),
+      forcedPromptEntries =
+        typeof promptTemplateForcedWorldInfoEntries === 'function'
+          ? promptTemplateForcedWorldInfoEntries(options.promptTemplateRun)
+          : [],
+      run = {
+        options: options,
+        charId: charId,
+        commitRuntime: options.commitRuntime === true,
+        vectorHitKeys:
+          options.vectorHitKeys && typeof options.vectorHitKeys.has === 'function' ? options.vectorHitKeys : new Set(),
+      };
+    if (!rawEntries.length && !forcedPromptEntries.length) return emptyResult();
+    startRun(run, recentText, session);
+    run.allEntries = environmentEntries(run, rawEntries.concat(forcedPromptEntries));
+    run.sortedEntries = sortedLore(run.allEntries, run.settings.insertionStrategy);
+    prepareScan(run);
+    scan(run);
+    run.timed.commitActivated(Array.from(run.activatedMap.values()));
+    var selection = selectActivated(run),
+      budgets = applyCategoryBudgets(run, selection),
+      slots = distributeToSlots(run, budgets.entries);
+    pruneRuntime(run);
+    if (run.commitRuntime && budgets.entries.length && typeof qrQueueWorldInfo === 'function')
+      qrQueueWorldInfo(budgets.entries);
+    if (
+      run.commitRuntime &&
+      D.worldBook.overflow_alert === true &&
+      run.details.some(function (row) {
+        return row.status === 'budget-dropped';
+      })
+    )
+      toast('世界书已超出预算，部分条目未加入本次提示词', 'info');
+    return buildResult(run, selection, budgets, slots);
   };
-}
+})();
