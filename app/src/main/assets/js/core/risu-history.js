@@ -16,6 +16,7 @@
  * @property {number} right
  * @property {number} length
  */
+/** @typedef {{value: string, added?: boolean, removed?: boolean}} RisuHistoryDiffPart */
 /**
  * A trace node placed in rendered text: `start`/`end` in the rendered text, `sourceStart`/`sourceEnd`
  * in the evaluated source.
@@ -46,17 +47,39 @@
 /** @param {typeof globalThis} g */
 function installYeyuRisuHistory(g) {
   'use strict';
+  // Diff time grows with the square of the edit distance: a status block replaced by a page of HTML takes
+  // seconds. Past this distance everything between the shared start and end counts as rewritten.
+  const MAX_EDIT_LENGTH = 2000;
   /**
    * @param {string} before
    * @param {string} after
+   * @returns {RisuHistoryDiffPart[]}
+   */
+  function differences(before, after) {
+    if (before === after) return [{ value: before }];
+    const parts = g.YeyuTextDiff.diffChars(before, after, { maxEditLength: MAX_EDIT_LENGTH });
+    if (parts) return parts;
+    const shorter = Math.min(before.length, after.length);
+    let head = 0,
+      tail = 0;
+    while (head < shorter && before[head] === after[head]) head++;
+    while (tail < shorter - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+    return [
+      { value: before.slice(0, head) },
+      { value: before.slice(head, before.length - tail), removed: true },
+      { value: after.slice(head, after.length - tail), added: true },
+      { value: before.slice(before.length - tail) },
+    ].filter((part) => part.value);
+  }
+  /**
+   * @param {RisuHistoryDiffPart[]} parts
    * @returns {RisuHistoryRun[]}
    */
-  function equalRuns(before, after) {
-    if (before === after) return [{ left: 0, right: 0, length: before.length }];
+  function equalRuns(parts) {
     let left = 0,
       right = 0;
     const equals = [];
-    for (const part of g.YeyuTextDiff.diffChars(before, after)) {
+    for (const part of parts) {
       if (!part.added && !part.removed) equals.push({ left, right, length: part.value.length });
       if (!part.added) left += part.value.length;
       if (!part.removed) right += part.value.length;
@@ -64,16 +87,13 @@ function installYeyuRisuHistory(g) {
     return equals;
   }
   /**
-   * Moves each span into `after`; spans not inside one shared stretch are dropped.
+   * Moves each span into the new text; spans not inside one shared stretch are dropped.
    * @template {{ start: number, end: number }} T
-   * @param {string} before
-   * @param {string} after
+   * @param {RisuHistoryRun[]} equals
    * @param {T[]} spans
-   * @param {RisuHistoryRun[]} [runs]  equalRuns(before, after) when the caller has it.
    * @returns {T[]}
    */
-  function remap(before, after, spans, runs) {
-    const equals = runs || equalRuns(before, after);
+  function remap(equals, spans) {
     return spans.flatMap((span) => {
       const match = equals.find((eq) => span.start >= eq.left && span.end <= eq.left + eq.length);
       return match
@@ -93,7 +113,7 @@ function installYeyuRisuHistory(g) {
      */
     function visit(rows, actual, offset, parent) {
       const joined = rows.map((row) => row.text).join(''),
-        runs = equalRuns(joined, actual);
+        runs = equalRuns(differences(joined, actual));
       let at = 0;
       for (const row of rows) {
         const id = nodes.length;
@@ -108,7 +128,7 @@ function installYeyuRisuHistory(g) {
           sourceEnd: row.end,
           children: row.children.length,
         };
-        const mapped = remap(joined, actual, [span], runs)[0];
+        const mapped = remap(runs, [span])[0];
         if (mapped) {
           mapped.start += offset;
           mapped.end += offset;
@@ -119,11 +139,12 @@ function installYeyuRisuHistory(g) {
       }
     }
     visit(trace, before, 0, -1);
+    const parts = differences(before, after);
     /** @type {RisuHistoryEdit[]} */
     const hunks = [];
     let oldOffset = 0,
       active;
-    for (const part of g.YeyuTextDiff.diffChars(before, after)) {
+    for (const part of parts) {
       if (!part.added && !part.removed) {
         oldOffset += part.value.length;
         active = null;
@@ -138,7 +159,7 @@ function installYeyuRisuHistory(g) {
         active.end = oldOffset;
       } else active.text += part.value;
     }
-    const retained = remap(before, after, nodes).filter((row) => row.macro);
+    const retained = remap(equalRuns(parts), nodes).filter((row) => row.macro);
     for (const block of nodes.filter((row) => row.macro && row.children)) {
       if (retained.some((row) => row.id === block.id)) continue;
       const edits = hunks.filter((h) => h.end > block.start && h.start < block.end);
@@ -231,7 +252,7 @@ function installYeyuRisuHistory(g) {
   function mapOffset(before, after, offset) {
     let left = 0,
       right = 0;
-    for (const part of g.YeyuTextDiff.diffChars(before, after)) {
+    for (const part of differences(before, after)) {
       if (left >= offset) return right;
       if (part.added) {
         right += part.value.length;

@@ -136,6 +136,8 @@ async function holdImage(page, image) {
       state.hung = route;
       return undefined;
     }
+    if (state.image === 'partial')
+      return route.fulfill(json({data: [{b64_json: PNGS[0], mime_type: 'image/png'}, {b64_json: btoa('not an image'), mime_type: 'image/png'}]}));
     return route.fulfill(json({data: Array.from({length: body.n || 1}, () => ({b64_json: PNGS[state.served++ % PNGS.length], mime_type: 'image/png'}))}));
   });
   const page = await context.newPage();
@@ -400,6 +402,20 @@ async function holdImage(page, image) {
   assert.strictEqual(await page.locator('#composer-image-btn').getAttribute('aria-label'), '为最新 AI 回复生图');
   assert.deepStrictEqual((await message(page)).images, imageKeys, '停止后没有新图');
   if (state.hung) await state.hung.abort().catch(() => {});
+  state.image = 'ok';
+
+  // 几张里坏了一张：已得到的图照常保存，并说明少了几张。
+  state.image = 'partial';
+  await generate(page, 1);
+  await waitIdle(page);
+  assert.strictEqual((await message(page)).images.length, imageKeys.length + 1, '部分失败仍保存已得到的图片');
+  await page.waitForFunction(() => [...document.querySelectorAll('#toasts .toast')].some(node => node.textContent.includes('少了 1 张图片')));
+  await page.evaluate(async count => {
+    const target = getActiveSession('image-char').msgs[1];
+    setMessageCandidateImages(target, target.swipeId, target.images.slice(0, count));
+    await saveData('sessions', {urgent: true});
+    renderChat();
+  }, imageKeys.length);
   state.image = 'ok';
 
   // 写提示词期间输入区不变成停止键（照常可发送），消息内的「停止」仍能取消，且不再出图。

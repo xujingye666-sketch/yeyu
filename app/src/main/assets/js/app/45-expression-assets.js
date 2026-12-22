@@ -1,11 +1,19 @@
 (function (root) {
   'use strict';
 
-  var IMAGE_EXTENSION = /\.(png|jpe?g|jfif|webp|gif|apng|bmp|avif)$/i,
-    NON_IMAGE_EXTENSION = /\.(mp3|wav|ogg|mp4|webm|avi|m4p|m4v)$/i,
+  var MEDIA_TYPES = root.YeyuPure.mediaTypes,
+    IMAGE_EXTENSION = extensionPattern(true),
+    NON_IMAGE_EXTENSION = extensionPattern(false),
     NON_IMAGE_TYPE = ['audio', 'sound', 'voice', 'video'],
     sourceLoads = new WeakMap(),
     validatedImageSources = new WeakMap();
+
+  function extensionPattern(image) {
+    var extensions = Object.keys(MEDIA_TYPES).filter(function (ext) {
+      return MEDIA_TYPES[ext].startsWith('image/') === image;
+    });
+    return new RegExp('\\.(' + extensions.join('|') + ')$', 'i');
+  }
 
   function object(value) {
     return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
@@ -83,15 +91,9 @@
     var match = String(filename || '').match(IMAGE_EXTENSION);
     if (match) return match[1].toLowerCase().replace('jpeg', 'jpg');
     return (
-      {
-        'image/png': 'png',
-        'image/jpeg': 'jpg',
-        'image/webp': 'webp',
-        'image/gif': 'gif',
-        'image/apng': 'apng',
-        'image/bmp': 'bmp',
-        'image/avif': 'avif',
-      }[String(mime || '').toLowerCase()] || ''
+      Object.keys(MEDIA_TYPES).find(function (ext) {
+        return MEDIA_TYPES[ext] === String(mime || '').toLowerCase();
+      }) || ''
     );
   }
 

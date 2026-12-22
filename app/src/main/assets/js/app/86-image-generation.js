@@ -166,7 +166,6 @@ async function requestGeminiImage(source, model, prompt, aspectRatio, signal) {
     block = String((json && json.promptFeedback && json.promptFeedback.blockReason) || '').toUpperCase(),
     candidates = (json && Array.isArray(json.candidates) && json.candidates) || [];
   if (GEMINI_IMAGE_BLOCK_REASONS.includes(block)) throw imageModerationError(source, block);
-  var images = [];
   for (var i = 0; i < candidates.length; i++) {
     var candidate = candidates[i],
       finish = String((candidate && candidate.finishReason) || '').toUpperCase();
@@ -177,13 +176,36 @@ async function requestGeminiImage(source, model, prompt, aspectRatio, signal) {
       var inline = parts[j] && parts[j].inlineData;
       if (!inline || !inline.data || !/^image\//i.test(String(inline.mimeType || ''))) continue;
       var blob = await validateCardImageBlob(imageBase64Blob(inline.data, inline.mimeType));
-      images.push({ blob: blob, mime: blob.type });
+      return { blob: blob, mime: blob.type };
     }
   }
-  if (!images.length) throw new Error('图片来源没有返回图片。');
-  return [images[0]];
+  throw new Error('图片来源没有返回图片。');
 }
-// 出图：返回 [{blob, mime}]，blob 已按内容校验并带正确的类型。options 可覆盖来源的 n、model、aspectRatio、size。
+// 逐张取图：第一张之后的失败不丢掉已经得到的图（它们可能已计费），少了几张与首个原因放进 shortfall；
+// 一张都没有时抛出原因，取消则整批丢弃。stopAtFailure 用于每张各发一次请求的来源，失败后不再继续计费。
+async function collectImages(count, produce, signal, stopAtFailure) {
+  var images = [],
+    failure = null;
+  for (var index = 0; index < count && !(failure && stopAtFailure); index++) {
+    if (signal && signal.aborted) throw imageAbortError();
+    try {
+      images.push(await produce(index));
+    } catch (error) {
+      if ((signal && signal.aborted) || (error && error.name === 'AbortError')) throw error;
+      failure = failure || error;
+    }
+  }
+  if (signal && signal.aborted) throw imageAbortError();
+  if (!images.length) throw failure;
+  return {
+    images: images,
+    shortfall: failure
+      ? { missing: count - images.length, reason: String((failure && failure.message) || failure) }
+      : null,
+  };
+}
+// 出图：返回 {images: [{blob, mime}], shortfall}，blob 已按内容校验并带正确的类型，shortfall 见 collectImages。
+// options 可覆盖来源的 n、model、aspectRatio、size。
 async function requestImages(source, prompt, options) {
   options = options || {};
   source = resolveImageSource(source);
@@ -195,15 +217,15 @@ async function requestImages(source, prompt, options) {
   if (source.format === 'gemini' && source.type === 'openai') {
     if (!source.apiUrl) throw new Error('请先填写图片来源「' + source.name + '」的接口地址。');
     if (!model) throw new Error('请先为图片来源「' + source.name + '」选择模型。');
-    var geminiImages = [],
-      geminiAspect = String(options.aspectRatio || source.aspectRatio || '').trim();
-    for (var requestIndex = 0; requestIndex < imageCount; requestIndex++) {
-      if (options.signal && options.signal.aborted) throw imageAbortError();
-      var generated = await requestGeminiImage(source, model, prompt, geminiAspect, options.signal);
-      geminiImages.push.apply(geminiImages, generated);
-    }
-    if (options.signal && options.signal.aborted) throw imageAbortError();
-    return geminiImages;
+    var geminiAspect = String(options.aspectRatio || source.aspectRatio || '').trim();
+    return collectImages(
+      imageCount,
+      function () {
+        return requestGeminiImage(source, model, prompt, geminiAspect, options.signal);
+      },
+      options.signal,
+      true
+    );
   }
   var gptImage = /^(?:gpt-image-|chatgpt-image-latest$)/i.test(model),
     body = { prompt: prompt, n: /^dall-e-3$/i.test(model) ? 1 : imageCount },
@@ -234,12 +256,14 @@ async function requestImages(source, prompt, options) {
   var json = await response.json(),
     rows = json && Array.isArray(json.data) ? json.data : [];
   if (!rows.length) throw new Error('图片来源没有返回图片。');
-  var images = [];
-  for (var i = 0; i < rows.length; i++) {
-    var blob = await validateCardImageBlob(await imageResultBlob(rows[i], options.signal));
-    images.push({ blob: blob, mime: blob.type });
-  }
-  return images;
+  return collectImages(
+    rows.length,
+    async function (index) {
+      var blob = await validateCardImageBlob(await imageResultBlob(rows[index], options.signal));
+      return { blob: blob, mime: blob.type };
+    },
+    options.signal
+  );
 }
 
 // ----- 写出图提示词 -----
@@ -368,7 +392,7 @@ async function writeImagePrompt(options) {
 }
 // 三类入口（手动生图、ST /imagine、Risu 出图）共用：按来源的处理方式写提示词，再出图。
 // beforeRequest(prompt) 可在出图前改写提示词（/imagine edit=true 的确认框），返回空值即取消。
-// 返回 {source, prompt, images}；prompt 是实际发给出图模型的提示词。
+// 返回 {source, prompt, images, shortfall}；prompt 是实际发给出图模型的提示词。
 async function runImageGeneration(options) {
   options = options || {};
   var source = resolveImageSource(options.source),
@@ -386,14 +410,14 @@ async function runImageGeneration(options) {
     prompt = String((await options.beforeRequest(prompt)) || '').trim();
     if (!prompt) throw imageAbortError();
   }
-  var images = await requestImages(source, prompt, {
+  var result = await requestImages(source, prompt, {
     n: options.n,
     model: options.model,
     aspectRatio: options.aspectRatio,
     size: options.size,
     signal: options.signal,
   });
-  return { source: source, prompt: prompt, images: images };
+  return Object.assign({ source: source, prompt: prompt }, result);
 }
 
 // ----- 夜欲保存的图片：条目、显示地址与 TavernHelper 视图 -----
@@ -966,15 +990,7 @@ async function generateMessageImage(idx) {
               return edited;
             },
           }),
-      entries = [];
-    for (var i = 0; i < result.images.length; i++)
-      entries.push(
-        await createStoredImage('message-image', result.images[i].blob, {
-          prompt: result.prompt,
-          sourceId: result.source.id,
-          model: result.source.model,
-        })
-      );
+      entries = await storeMessageImages(result);
     if (run.controller.signal.aborted) return false;
     var target = messageImageTarget(run);
     if (!target) {
@@ -983,7 +999,10 @@ async function generateMessageImage(idx) {
     }
     run.saving = true;
     refreshMessageImages(target.char, target.session, target.message);
-    return await appendMessageImages(target.char, target.session, target.message, run.swipe, entries);
+    var appended = await appendMessageImages(target.char, target.session, target.message, run.swipe, entries);
+    if (appended && result.shortfall)
+      toast('这次少了 ' + result.shortfall.missing + ' 张图片：' + result.shortfall.reason, 'err');
+    return appended;
   } catch (error) {
     if (!(error && error.name === 'AbortError')) toast((error && error.message) || '生图失败', 'err');
     return false;
@@ -1006,10 +1025,25 @@ function stopMessageImage(idx) {
   refreshMessageImages(char, session, message);
   return true;
 }
+async function storeMessageImages(result) {
+  var entries = [];
+  for (var i = 0; i < result.images.length; i++)
+    entries.push(
+      await createStoredImage('message-image', result.images[i].blob, {
+        prompt: result.prompt,
+        sourceId: result.source.id,
+        model: result.source.model,
+      })
+    );
+  return entries;
+}
 async function regenerateImageMessagePicture(source, message, signal) {
   var images = Array.isArray(message.images) ? message.images : [],
     prompt = String((images.length && images[images.length - 1].prompt) || message.content || '');
-  return { source: source, prompt: prompt, images: await requestImages(source, prompt, { n: 1, signal: signal }) };
+  return Object.assign(
+    { source: source, prompt: prompt },
+    await requestImages(source, prompt, { n: 1, signal: signal })
+  );
 }
 // 把图片追加到消息某个候选的末尾并保存；保存失败只撤销这两个图片字段。
 async function appendMessageImages(char, session, message, swipe, entries) {

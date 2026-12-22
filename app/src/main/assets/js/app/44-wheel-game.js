@@ -919,8 +919,11 @@ async function beginWheelSchemeBiography(item, replaceExisting) {
   renderWheelSchemeGame();
   try {
     if (!current()) return false;
-    var customPrompt = typeof assistantPromptText === 'function' ? assistantPromptText('wheelScheme', 'biography') : '',
-      input = YeyuWheelScheme.buildBiographyInput(scheme, progress, customPrompt),
+    var input = YeyuWheelScheme.buildBiographyInput(
+        scheme,
+        progress,
+        assistantPromptText('wheelScheme', 'biography')
+      ),
       biography = String(await wheelSchemeBiographyRequest(input, paintWheelSchemeBiographyProgress)).trim();
     if (!current()) return false;
     if (!biography) throw new Error('模型没有返回人物志');

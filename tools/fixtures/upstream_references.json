@@ -1,0 +1,29 @@
+{
+  "sillyTavern": {
+    "repository": "https://github.com/SillyTavern/SillyTavern",
+    "version": "1.20.1",
+    "commit": "591f1ebe607ef8939317be695b4c6235b98ae4fc"
+  },
+  "jsSlashRunner": {
+    "repository": "https://github.com/N0VI028/JS-Slash-Runner",
+    "version": "4.13.1",
+    "commit": "f7c907d74ed82d496e92d3ab5d4ce2899df862a8",
+    "distSha256": "919a2392749e76e3b5239908eb8e64fb62c77fd50936a36448805e231cc9ac16"
+  },
+  "promptTemplate": {
+    "repository": "https://github.com/zonde306/ST-Prompt-Template",
+    "version": "1.17.10.1",
+    "commit": "49bc7edb87fa41f2283d5eec31c91a73ce9338dd",
+    "distSha256": "21e439bf0b1d70873a10b96e7dce2b222fbb285e637227517cbd5088adaded5f"
+  },
+  "mvu": {
+    "repository": "https://github.com/MagicalAstrogy/MagVarUpdate",
+    "version": "beta",
+    "commit": "008f155167284a2201dd68c700199eef195845cb"
+  },
+  "risuAI": {
+    "repository": "https://github.com/kwaroran/RisuAI",
+    "version": "2026.10.295",
+    "commit": "95b12369d10604849a8b9b0fb3c6f401dd146afb"
+  }
+}

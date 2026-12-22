@@ -23,7 +23,6 @@
  * @property {Map<string, RepoHeld>} chatLoad  charId -> held state; absent means unread.
  * @property {Map<string, string>} sessionHashes
  * @property {Map<string, string>} boxHashes
- * @property {Map<string, Set<string>>} runtimeResets  '' stands for a box stored whole.
  * @property {RepoHeldSnapshot | 'complete' | null} pendingHeld
  * @property {string} [lastMetaMediaRefs]  Set by repository.js after the first load or save.
  */
@@ -125,8 +124,6 @@
       // Hash of each held session (charId + NUL + sid) and box (charId) as last read or written.
       sessionHashes: new Map(),
       boxHashes: new Map(),
-      // Unheld sessions whose stored worldBookRuntime the next save strips: charId -> Set of sids.
-      runtimeResets: new Map(),
       // A recovery snapshot's held state waiting for the stored index (see repository-chats adoptHeldState).
       pendingHeld: null,
     });
@@ -139,7 +136,6 @@
     state.chatLoad.clear();
     state.sessionHashes.clear();
     state.boxHashes.clear();
-    state.runtimeResets.clear();
     state.pendingHeld = null;
   }
   /** @type {RepoDbModule['request']} */

@@ -39,9 +39,8 @@ let server;
       return resolveWorldBook(messages, 'decorators-char', session || {id: 'decorators-session', msgs: messages}, options || {});
     }
     function hasContent(resolved, marker) {
-      return [resolved.beforeChar, resolved.stableBeforeChar, resolved.afterChar, resolved.stableAfterChar, resolved.beforeUser]
-        .concat(Array.from(resolved.inChat.values()).flat().map(row => row.content))
-        .concat((resolved.beforeCharItems || []).map(row => row.content))
+      return [resolved.beforeCharItems, resolved.afterCharItems, resolved.beforeUserItems, ...resolved.inChat.values()]
+        .flat().map(row => row.content)
         .join('\n').includes(marker);
     }
 
@@ -65,12 +64,12 @@ let server;
     check(resolveSingle(every, [{role: 'user', text: 'needle'}], {id: 'every-1', msgs: [{role: 'user'}, {role: 'assistant'}, {role: 'user'}]}).count === 0, 'activate_only_every 错把用户消息数当角色回复数');
     check(resolveSingle(every, [{role: 'user', text: 'needle'}], {id: 'every-2', msgs: [{role: 'user'}, {role: 'assistant'}, {role: 'assistant'}]}).count === 1, 'activate_only_every 在角色回复整除轮次未激活');
 
-    const keep = entry('keep', '@@keep_activate_after_match\nKEEP', ['needle']);
+    // Once matched it needs neither its keyword nor its roll.
+    const keep = entry('keep', '@@keep_activate_after_match\nKEEP', ['needle'], {probability: 50});
     const keepSession = {id: 'keep-session', msgs: [{role: 'user', content: 'needle'}]};
-    check(resolveSingle(keep, [{role: 'user', text: 'needle'}], keepSession, {commitRuntime: true}).count === 1, 'keep 首次匹配失败');
+    check(resolveSingle(keep, [{role: 'user', text: 'needle'}], keepSession, {commitRuntime: true, randomSource: () => 0}).count === 1, 'keep 首次匹配失败');
     keepSession.msgs.push({role: 'assistant', content: 'reply'}, {role: 'user', content: 'none'});
-    keep.probability = 0;
-    check(resolveSingle(keep, [{role: 'user', text: 'none'}], keepSession, {commitRuntime: true}).count === 1, 'keep 首次匹配后未持续');
+    check(resolveSingle(keep, [{role: 'user', text: 'none'}], keepSession, {commitRuntime: true, randomSource: () => 0.99}).count === 1, 'keep 首次匹配后未持续');
 
     const once = entry('once', '@@dont_activate_after_match\nONCE', ['needle']);
     const onceSession = {id: 'once-session', msgs: [{role: 'user', content: 'needle'}]};
@@ -165,6 +164,24 @@ let server;
     const commentRecursiveResolved = resolveWorldBook([{role: 'user', text: 'trigger'}], 'decorators-char', {id: 'comment-recursive-session', msgs: [{role: 'user'}]});
     check(commentRecursiveResolved.count === 1 && !hasContent(commentRecursiveResolved, 'SLASH_TARGET') && !hasContent(commentRecursiveResolved, 'NAMED_TARGET'), '注释 CBS 错误参与递归扫描');
     const macroState = createCharacterMacroState(() => 0.5);
+    // Results of the pinned SillyTavern macro engine: [text, local variables before, output].
+    [
+      ['{{ user }}/<GROUP>/{{charIfNotGroup}}/{{notChar}}', {}, 'U/C/C/U'],
+      ['{{roll::1d1}}{{roll::1}}{{roll 2d1+3}}[{{roll::abc}}]', {}, '115[]'],
+      ['{{reverse abc}}{{getvar:hp}}{{ newline }}{{ trim }}\n', {hp: '7'}, 'cba7'],
+      ['{{setvar::a}}\n  one\n    {{user}}\n{{/setvar}}[{{getvar::a}}]', {}, '[one\n  U]'],
+      ['{{#setvar::a}} x {{/setvar}}[{{.a}}]', {}, '[ x ]'],
+      ['{{if 1}}\n  a\n    b\n{{else}}c{{/if}}', {}, 'a\n  b'],
+      ['{{.hp += 3}}{{.hp++}}|{{.hp--}}|{{.hp -= 4}}{{.hp}}', {hp: '7'}, '11|10|6'],
+      ['{{.a ??= {{user}}}}{{.a ||= z}}{{.b || q}}{{.b ?? q}}', {b: '0'}, 'UUq0'],
+      ['{{.hp > 3}}{{.hp <= 3}}{{.hp == 7}}{{.hp != 7}}', {hp: '7'}, 'truefalsetruefalse'],
+      ['{{if {{.hp == 1}}}}Y{{else}}N{{/if}}{{if .hp}}Y{{/if}}', {hp: '2'}, 'NY'],
+      ['{{$g = 5}}{{$g}}{{getglobalvar::g}}', {}, '55'],
+      ['{{banned::x}}{{/setvar}}{{.hp 3}}', {hp: '1'}, '{{banned::x}}{{/setvar}}{{.hp 3}}'],
+    ].forEach(([text, vars, expected]) => {
+      const output = replaceCharacterMacros(text, {name: 'C'}, 'U', Object.assign(createCharacterMacroState(Math.random, vars), {globalVars: {}, commit: false}));
+      check(output === expected, `宏结果与 SillyTavern 不同：${text} => ${output}`);
+    });
     const macroText = replaceCharacterMacros('A{{comment: secret-key}}B{{reverse:Hello}}C{{// note}}D{{comment: note}}E', {name: 'Card'}, 'User', macroState);
     check(macroText === 'ABolleHCDE', 'hidden_key/reverse/comment CBS 替换错误：' + macroText);
 
@@ -417,11 +434,6 @@ let server;
     const runtimeSession = {id: 'runtime-reset', msgs: [{role: 'user', content: 'needle'}], worldBookRuntime: {sticky: {matched: true}}};
     resetClearedSession(runtimeSession);
     check(runtimeSession.worldBookRuntime === undefined, '清空对话后残留世界书运行态');
-    const invalidationSession = {id: 'runtime-invalidation', msgs: [], worldBookRuntime: {sticky: {matched: true}}};
-    const isolatedSession = {id: 'runtime-isolated', msgs: [], worldBookRuntime: {sticky: {matched: true}}};
-    D.chats['runtime-char'] = {sessions: [invalidationSession, isolatedSession], activeSid: invalidationSession.id};
-    invalidateCacheContexts('runtime-char', 0, true, invalidationSession.id);
-    check(invalidationSession.worldBookRuntime === undefined && isolatedSession.worldBookRuntime !== undefined, '历史内容变更的运行态重置破坏会话隔离');
 
     return {
       decorators: 15,

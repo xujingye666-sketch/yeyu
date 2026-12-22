@@ -110,10 +110,9 @@ declare function stscriptDryRunCall(
   args: StscriptArgs,
   value: unknown
 ): { value: string } | null;
-declare function stscriptResolveHostMacro(
-  name: string,
-  args: string[],
-  scope: StscriptScope,
+declare function stscriptExpandHostMacros(
+  text: string,
+  values: string[],
   controller: StscriptAbortController | null
 ): string;
 declare function stscriptJoin(value: unknown): string;

@@ -18,8 +18,8 @@ MainActivity
 | 路径 | 归属 |
 | --- | --- |
 | `app/src/main/assets/index.html` | 页面骨架、脚本加载顺序与入口事件 |
-| `app/src/main/assets/css/`、`audio/` | 视觉与音效，规则见 [DESIGN.md](../DESIGN.md)，外来资产见[本地发行依赖](FRONTEND_MODULES.md#本地发行依赖) |
-| `app/src/main/assets/js/core/`、`js/app/`、`js/workers/` | 无页面 DOM 的底层引擎/仓储、业务及界面模块、Worker 入口；`js/vendor/` 见[本地发行依赖](FRONTEND_MODULES.md#本地发行依赖) |
+| `app/src/main/assets/css/`、`audio/` | 视觉与音效，规则见 [DESIGN.md](../DESIGN.md)，外来资产见[本地发行依赖](THIRD_PARTY.md) |
+| `app/src/main/assets/js/core/`、`js/app/`、`js/workers/` | 无页面 DOM 的底层引擎/仓储、业务及界面模块、Worker 入口；`js/vendor/` 见[本地发行依赖](THIRD_PARTY.md) |
 | `app/src/main/java/com/yeyu/app/MainActivity.java` | WebView、系统栏、文件选择、返回与桥 |
 | `app/src/main/AndroidManifest.xml`、`res/` | 组件、权限、窗口及应用资源 |
 | `.github/` | Issue 表单、PR 模板与 CI（静态检查与 Debug 构建，命令同[贡献指南](../CONTRIBUTING.md)） |
@@ -76,13 +76,13 @@ APK 装载的不是源码目录本身，而是 [build_web_assets.js](../tools/pa
 
 - 用户明确关闭思考被拒绝时保留供应商错误，不能静默回退自动；内部辅助任务才可用不可关闭模型的最低档。原生结构化输出沿用所选思考档，不套用 OpenAI 兼容线路的强制关闭处理。
 - helper 显式 JSON Schema 经同一生成链路翻译；Anthropic 的 `output_config.format` 与思考 effort 合并，保留 schema 原约束，不在客户端弱化供应商不支持的特性。结构化请求的拒绝和截断先于格式成功判断，不进入格式修复。
-- 参数协商仅在 4xx 原文明示单个可协商参数时删该项重试，不凭猜测吞错误；非 2xx、200 顶层 error、流式 error 与安全拦截均须保留原始原因，已有正文不因结束原因丢失；默认不自动续写，仅在用户主动开启「截断后自动补写一次」时，于过滤、长度上限或流中断截断后每轮至多自动续写一次。
+- 参数协商仅在 4xx 原文明示单个可协商参数时删该项重试；原文同时点名 `max_tokens` 与 `max_completion_tokens` 时改用后者、值不变；不凭猜测吞错误；非 2xx、200 顶层 error、流式 error 与安全拦截均须保留原始原因，已有正文不因结束原因丢失；默认不自动续写，仅在用户主动开启「截断后自动补写一次」时，于过滤、长度上限或流中断截断后每轮至多自动续写一次。
 - Gemini 原生及兼容请求只有在 400 明示拒绝末尾 model 轮次时，才保留全部原消息并追加 user 续写提示重试；接受原请求的旧模型不改写末尾预填。规则作用请求副本并带着原请求的思考意图，不改用户预设或历史。
 - `custom_api.apiurl` 与 `xbgenraw.apiurl` 覆盖地址时，只在协议、主机和有效端口同源时保留当前路由凭据及 headers；跨源清空继承的 Key/headers，再应用调用者自己的凭据。单次覆盖不修改供应商设置。
-- 主聊天与辅助读取器对一帧内容（正文、思考、拒答、结束原因、用量、流内错误）的解释相同，终止规则、清洗与结果组装各自保留。主聊天的 Anthropic、Gemini 及 OpenAI 兼容 SSE 流须有协议结束事件或结束原因才算完成。读到 EOF 时仍无终止信号，按中断保留已收到的正文。跳过非 JSON 数据帧。已有正文或推理内容时不自动重试；helper 收到终止标记后不再消费后续事件。
+- 主聊天与辅助读取器对一帧内容（正文、思考、拒答、结束原因、用量、流内错误）的解释相同，终止规则、清洗与结果组装各自保留。主聊天的 Anthropic、Gemini 及 OpenAI 兼容 SSE 流须有协议结束事件或结束原因才算完成。读到 EOF 时仍无终止信号，按中断保留已收到的正文；已有结束原因后连接断开，与正常关闭同样算完成。跳过非 JSON 数据帧。已有正文或推理内容时不自动重试；helper 收到终止标记后不再消费后续事件。
 - 连通性测试使用当前未保存的表单路由，经真实传输/消费者发送最短非流式请求，可取消但不写对话和设置；其显式检测期限与正常生成的无默认期限分开。
 
-Grok 订阅由 `07-grok-subscription.js` 所有：授权及续期只访问固定 `auth.x.ai`，授权链接只接受 `https://accounts.x.ai/oauth2/device` 并交系统浏览器；凭据只发往 `api.x.ai/v1` 的聊天、模型及图片白名单端点，不接受自定义地址/鉴权头。网络失败不清账号，明确失效凭据才清除并要求重登；并发刷新共用一次，401 只刷新重试一次。
+Grok 订阅由 `07-grok-subscription.js` 所有：授权及续期只访问固定 `auth.x.ai`，授权链接只接受 `https://accounts.x.ai/oauth2/device` 并交系统浏览器；凭据只发往 `api.x.ai/v1` 的聊天、模型及图片白名单端点，不接受自定义地址/鉴权头。网络失败不清账号，登录轮询也继续等到代码过期，明确失效凭据才清除并要求重登；并发刷新共用一次，401 只刷新重试一次。
 
 以下外部依据解释不能仅从协议代码推导的取舍：
 

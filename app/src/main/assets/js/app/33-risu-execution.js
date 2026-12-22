@@ -1,6 +1,7 @@
 // Risu execution owns its transactions; ST script hosts are not involved.
 var _risuExecutions = new Set(),
   _risuDisplayCache = new WeakMap(),
+  _risuDisplayErrors = new WeakMap(),
   _risuDisplayRandomChoices = new WeakMap(),
   _risuCBSDisplayCache = new WeakMap(),
   _risuDisplaySources = new WeakMap(),
@@ -111,6 +112,23 @@ function risuScriptError(error) {
   if (error && ['WRITE_DISABLED', 'CBS_WRITE_DISABLED'].includes(error.code)) return;
   toast('Risu 脚本：' + String(error.message || error), 'err');
 }
+// Reports each error once: a script that fails on every message, or an effect tried more than once, says the
+// same thing each time. `told` collects what was said.
+function risuScriptErrors(errors, told) {
+  errors.forEach(function (error) {
+    var text = String((error && error.message) || error);
+    if (told.has(text)) return;
+    told.add(text);
+    risuScriptError(error);
+  });
+}
+// A display runs again on every change of the chat, so what it reported stays reported until its cached
+// displays are dropped.
+function risuDisplayErrorsTold(session) {
+  var told = _risuDisplayErrors.get(session);
+  if (!told) _risuDisplayErrors.set(session, (told = new Set()));
+  return told;
+}
 function risuOfficialMessages(session) {
   return (session.msgs || []).filter(function (message) {
     return !message.opening;
@@ -133,7 +151,8 @@ function risuSnapshotCBS(char, session, state, options) {
   });
   // Functions cannot cross the Worker boundary. Each snapshot starts an independent deterministic
   // stream from the owning round, shared by CBS, regex replacement and lorebook probability.
-  snapshot.randomSeed = Math.floor((typeof state.random === 'function' ? state.random() : Math.random()) * 4294967296) >>> 0;
+  snapshot.randomSeed =
+    Math.floor((typeof state.random === 'function' ? state.random() : Math.random()) * 4294967296) >>> 0;
   snapshot.chatVariables = Object.assign({}, risuDefaultVariables(char));
   Object.keys(state.vars).forEach(function (key) {
     snapshot.chatVariables[key.slice(1)] = state.vars[key];
@@ -143,7 +162,7 @@ function risuSnapshotCBS(char, session, state, options) {
 }
 function risuRefreshMacroMessages(context) {
   context.state.messages = context.messages.map(function (message) {
-    return { role: message.role === 'char' ? 'assistant' : message.role, content: message.data };
+    return { role: message.role === 'char' ? 'assistant' : message.role, content: message.data, time: message.time };
   });
 }
 async function risuComputeInWorker(kind, input, char, session, options) {
@@ -286,6 +305,10 @@ async function risuWithExecution(char, session, options, action) {
 // transaction that ends normally lays what they changed onto the live data, under one journal and one save. The
 // record `tx` holds the copies and everything the scripts stage until then.
 var risuExecuteTransaction = (function () {
+  // What a transaction works on. Everything else on the session belongs to others, who may change it meanwhile.
+  function ownedRevision(session) {
+    return JSON.stringify([session.msgs, session.risu || null]);
+  }
   function openTransaction(char, session, options, controller) {
     var previewState = options.previewState,
       sourceSession = previewState ? previewState.session : session,
@@ -308,9 +331,9 @@ var risuExecuteTransaction = (function () {
             _seq: message.seq,
           };
         }),
-        // Only a writing transaction replaces messages, so only it compares the whole conversation. A
+        // Only a writing transaction replaces messages, so only it compares them. A
         // display that may write its own variables compares just the variables it would overwrite.
-        sourceRevision: options.readOnly ? null : JSON.stringify(session),
+        sourceRevision: options.readOnly ? null : ownedRevision(session),
         variableRevision:
           options.readOnly && options.displayVars && !options.preview ? JSON.stringify(session.risu || null) : null,
         dirtyCharacter: new Set(),
@@ -331,6 +354,69 @@ var risuExecuteTransaction = (function () {
     tx.ownership = options.target || bindGenerationTargetOwnership({ charId: char.id, sessionId: session.id }, session);
     tx.state.personaOverride = tx.personaCopy;
     return tx;
+  }
+  function replaceFields(target, source) {
+    Object.keys(target).forEach(function (key) {
+      if (!Object.prototype.hasOwnProperty.call(source, key)) delete target[key];
+    });
+    Object.assign(target, source);
+  }
+  function copyFields(source) {
+    return Object.assign(Object.create(null), source);
+  }
+  // Everything scripts have staged so far; the function returned puts it back. Scripts replace the card's values
+  // rather than edit them, so shallow copies hold them. They do edit messages in place, but only a writing
+  // transaction keeps those.
+  function checkpoint(tx, context) {
+    var state = tx.state,
+      records = [state.vars, state.globalVars, tx.characterCopy, tx.personaCopy, tx.stagedInlays].map(
+        function (record) {
+          return [record, copyFields(record)];
+        }
+      ),
+      sets = [state.changedVars, state.changedGlobals, tx.dirtyCharacter].map(function (set) {
+        return [set, Array.from(set)];
+      }),
+      fields = {
+        dirtyPersona: tx.dirtyPersona,
+        authorNote: tx.authorNote,
+        dirtyAuthorNote: tx.dirtyAuthorNote,
+        refreshRequest: tx.refreshRequest,
+        pendingInput: tx.pendingInput,
+        stagedViewScreenImage: tx.stagedViewScreenImage,
+      },
+      messages = context.messages,
+      rows = tx.options.readOnly
+        ? null
+        : messages.map(function (row) {
+            return [row, Object.assign(copyFields(row), row._history && { _history: Object.assign({}, row._history) })];
+          }),
+      diagnostics = state.diagnostics.length,
+      emotions = (context.emotionEffects || []).length,
+      restoreLore = context.lore.checkpoint();
+    return function () {
+      records.forEach(function (entry) {
+        replaceFields(entry[0], entry[1]);
+      });
+      sets.forEach(function (entry) {
+        entry[0].clear();
+        entry[1].forEach(function (key) {
+          entry[0].add(key);
+        });
+      });
+      Object.assign(tx, fields);
+      context.messages = messages;
+      if (rows) {
+        messages.length = 0;
+        rows.forEach(function (entry) {
+          replaceFields(entry[0], entry[1]);
+          messages.push(entry[0]);
+        });
+      }
+      state.diagnostics.length = diagnostics;
+      if (context.emotionEffects) context.emotionEffects.length = emotions;
+      restoreLore();
+    };
   }
   // The host the scripts call. Its capability families follow, in the order they join it.
   function transactionContext(tx) {
@@ -396,6 +482,16 @@ var risuExecuteTransaction = (function () {
         return Object.prototype.hasOwnProperty.call(state.globalVars, key) ? String(state.globalVars[key]) : 'null';
       },
       setVar: setVar,
+      checkpoint: function () {
+        return checkpoint(tx, context);
+      },
+      // An error of a script's own is noted, and what called the script goes on without it. A stop, a displaced
+      // conversation and a run ended for taking too long still end the transaction.
+      scriptFailed: function (error) {
+        assertLive();
+        if (error && (error.name === 'AbortError' || /^RISU_(?:LUA|REGEX)_TIMEOUT$/.test(error.code))) throw error;
+        context.diagnostic(error);
+      },
       regexTest: function (input, pattern, flags) {
         return YeyuRisuRegexRuntime.test(input, pattern, flags, { signal: controller.signal });
       },
@@ -426,6 +522,12 @@ var risuExecuteTransaction = (function () {
       },
       firstMessage: char.first_mes || '',
       alternateGreetings: char.alternate_greetings || [],
+      // The greeting this conversation opened with, which upstream takes for the message before the first.
+      openingText: function () {
+        return String(
+          (context.greetingIndex < 0 ? context.firstMessage : context.alternateGreetings[context.greetingIndex]) || ''
+        );
+      },
       greetingIndex: openingAlternateGreetingIndex(
         char,
         (session.msgs || []).find(function (message) {
@@ -498,13 +600,14 @@ var risuExecuteTransaction = (function () {
         window.alert(String(value));
         assertLive();
       },
-      alertInput: async function (value) {
+      alertInput: async function (value, defaultValue) {
         assertLive();
         if (options.preview) return context.previewSkipped('脚本输入弹窗');
-        var answer = window.prompt(String(value));
+        var answer = window.prompt(String(value), String(defaultValue ?? ''));
         assertLive();
         return answer == null ? '' : answer;
       },
+      // Resolves to the option's index as text, as every upstream caller receives it; '' when dismissed.
       alertSelect: async function (values, title) {
         assertLive();
         if (options.preview) return context.previewSkipped('脚本选择弹窗');
@@ -519,8 +622,8 @@ var risuExecuteTransaction = (function () {
         );
         assertLive();
         if (answer == null || answer === '') return '';
-        if (/^\d+$/.test(answer) && Number(answer) < values.length) return String(values[Number(answer)]);
-        if (values.includes(answer)) return String(answer);
+        if (/^\d+$/.test(answer) && Number(answer) < values.length) return String(Number(answer));
+        if (values.includes(answer)) return String(values.indexOf(answer));
         throw new Error('请选择列表中的选项');
       },
       updateGUI: function () {
@@ -682,7 +785,7 @@ var risuExecuteTransaction = (function () {
     var char = tx.char,
       session = tx.session,
       sourceMessages = tx.sourceMessages;
-    if (JSON.stringify(session) !== tx.sourceRevision) throw new Error('Risu 执行期间对话已改变，请重试');
+    if (ownedRevision(session) !== tx.sourceRevision) throw new Error('Risu 执行期间对话已改变，请重试');
     var changedIndex = sourceMessages.findIndex(function (message, index) {
       var row = context.messages[index];
       return (
@@ -693,8 +796,6 @@ var risuExecuteTransaction = (function () {
       );
     });
     var mutation = changedIndex < 0 ? createMutationJournal() : beginMessageMutation(char, session, null, ['risu']);
-    if (changedIndex >= 0)
-      invalidateCacheContexts(char.id, session.msgs.indexOf(sourceMessages[changedIndex]), true, session.id);
     mutation.capture(session, ['risu'], true);
     if (session.risu) captureSessionRisu(session, mutation);
     mutation.capture(char, Array.from(tx.dirtyCharacter), true);
@@ -754,7 +855,8 @@ var risuExecuteTransaction = (function () {
     var session = tx.session,
       state = tx.state,
       options = tx.options;
-    if (JSON.stringify(session.risu || null) !== tx.variableRevision) throw new Error('Risu 显示期间对话已改变，请重试');
+    if (JSON.stringify(session.risu || null) !== tx.variableRevision)
+      throw new Error('Risu 显示期间对话已改变，请重试');
     var displayMutation = createMutationJournal();
     displayMutation.capture(session, ['risu'], true);
     session.risu = session.risu || {};
@@ -774,7 +876,7 @@ var risuExecuteTransaction = (function () {
     var char = tx.char,
       session = tx.session,
       refreshRequest = tx.refreshRequest;
-    tx.state.diagnostics.forEach(risuScriptError);
+    risuScriptErrors(tx.state.diagnostics, tx.options.readOnly ? risuDisplayErrorsTold(session) : new Set());
     if (tx.pendingInput !== null && risuChatShown(char, session)) {
       $('user-input').value = tx.pendingInput;
       $('user-input').dispatchEvent(new Event('input'));
@@ -811,9 +913,12 @@ var risuExecuteTransaction = (function () {
       var mutation = applyWrites(tx, context);
       try {
         if (options.save !== false)
-          await saveData(tx.dirtyCharacter.size || tx.dirtyPersona ? ['sessions', 'characters', 'personas'] : 'sessions', {
-            urgent: true,
-          });
+          await saveData(
+            tx.dirtyCharacter.size || tx.dirtyPersona ? ['sessions', 'characters', 'personas'] : 'sessions',
+            {
+              urgent: true,
+            }
+          );
       } catch (error) {
         mutation.rollback();
         throw error;
@@ -959,10 +1064,27 @@ async function risuRunTriggerContext(context, mode, extra) {
     triggers = sources.triggers.map(function (trigger) {
       return Object.assign({}, trigger, { lowLevelAccess: permission });
     }),
-    result = await YeyuRisuTrigger.run(triggers, mode, Object.assign({}, context, extra || {}));
+    // A trigger run by hand is the whole transaction, so its error fails that; the others run beside a send, a
+    // reply or a display that must go on without them.
+    result = await YeyuRisuTrigger.run(
+      triggers,
+      mode,
+      Object.assign({}, context, mode === 'manual' ? { scriptFailed: null } : {}, extra || {})
+    );
   context.assertLive();
   if (result.messages) context.messages = result.messages;
   return result;
+}
+// Runs one card script on its own terms: an error of its own takes back what it wrote and yields undefined.
+async function risuRunCardScript(context, run) {
+  var undo = context.checkpoint();
+  try {
+    return await run();
+  } catch (error) {
+    undo();
+    context.scriptFailed(error);
+    return undefined;
+  }
 }
 async function risuProcessScriptContext(context, text, mode, options) {
   options = options || {};
@@ -1004,42 +1126,19 @@ var risuProcessScriptRows = (function () {
     var texts = [];
     for (var index = 0; index < rows.length; index++) {
       var row = rows[index],
-        saved = onRowError ? risuSaveRowState(context) : null;
+        undo = onRowError ? context.checkpoint() : null;
       try {
         texts.push(await risuProcessScriptContext(context, row.text, mode, row.options));
       } catch (error) {
-        if (!saved) throw error;
+        if (!undo) throw error;
         // A cancelled or displaced transaction ends the whole pass; anything else belongs to this row.
         context.assertLive();
-        risuRestoreRowState(context, saved);
+        undo();
         texts.push(undefined);
         onRowError(index, error);
       }
     }
     return texts;
-  }
-  function risuSaveRowState(context) {
-    return {
-      vars: Object.assign({}, context.state.vars),
-      changedVars: Array.from(context.state.changedVars),
-      diagnostics: context.state.diagnostics.length,
-      emotions: (context.emotionEffects || []).length,
-      messages: context.messages,
-    };
-  }
-  function risuRestoreRowState(context, saved) {
-    var state = context.state;
-    Object.keys(state.vars).forEach(function (key) {
-      delete state.vars[key];
-    });
-    Object.assign(state.vars, saved.vars);
-    state.changedVars.clear();
-    saved.changedVars.forEach(function (key) {
-      state.changedVars.add(key);
-    });
-    state.diagnostics.length = saved.diagnostics;
-    if (context.emotionEffects) context.emotionEffects.length = saved.emotions;
-    context.messages = saved.messages;
   }
   return risuProcessScriptRows;
 })();
@@ -1099,7 +1198,6 @@ async function risuPrepareRequest(char, session, messages, target, signal, optio
   options = Object.assign(options || {}, { target: target, signal: signal, promptPreview: true });
   return risuWithExecution(char, session, options, async function (context) {
     var edited = await risuRunLuaHooks(context, 'editRequest', messages, {});
-    if (!Array.isArray(edited)) throw new Error('Risu editRequest 必须返回消息数组');
     var result = await risuRunTriggerContext(context, 'request', { requestState: edited });
     if (result.stopSending) throw risuAbortError();
     return result.requestState || messages;
@@ -1107,6 +1205,7 @@ async function risuPrepareRequest(char, session, messages, target, signal, optio
 }
 function risuDropDisplayCache() {
   _risuDisplayCache = new WeakMap();
+  _risuDisplayErrors = new WeakMap();
 }
 // The output transaction is saved with the reply by the generation commit, which also applies a display
 // reload the output asked for (target.risuDisplayReloadPending) once that save succeeds.
@@ -1187,7 +1286,9 @@ function risuDisplayRandomKey(raw, char, session, message) {
 async function risuEvaluateDisplayMessages(char, session, messages, isCurrent, signal, texts) {
   var controller = new AbortController(),
     revision = _risuDisplayCache,
-    displayEntries = messages.map(function (message) { return _risuCBSDisplayCache.get(message); });
+    displayEntries = messages.map(function (message) {
+      return _risuCBSDisplayCache.get(message);
+    });
   controller.risuSession = session;
   _risuExecutions.add(controller);
   var unfollow = risuFollowSignals(controller, [signal]);
@@ -1229,8 +1330,13 @@ async function risuEvaluateDisplayMessages(char, session, messages, isCurrent, s
       throw risuAbortError();
     results.forEach(function (result, index) {
       var displayEntry = displayEntries[index];
-      if (!result.error && displayEntry && _risuCBSDisplayCache.get(messages[index]) === displayEntry &&
-          displayEntry.raw === rows[index].text && displayEntry.revision === revision) {
+      if (
+        !result.error &&
+        displayEntry &&
+        _risuCBSDisplayCache.get(messages[index]) === displayEntry &&
+        displayEntry.raw === rows[index].text &&
+        displayEntry.revision === revision
+      ) {
         displayEntry.inputHistory = result.inputHistory;
         risuCaptureDisplayHistory(messages[index], result.text, result.inputHistory, displayEntry);
       }
@@ -1378,18 +1484,36 @@ var risuDisplayCBS = (function () {
 })();
 function risuRememberDisplaySource(message, text, history, owner) {
   if (message) {
-    var existing = _risuDisplaySources.get(message), template = risuMessageTemplate(message);
-    if (existing && existing.owner === owner && existing.text === text && existing.content === message.content && existing.template === template) {
+    var existing = _risuDisplaySources.get(message),
+      template = risuMessageTemplate(message);
+    if (
+      existing &&
+      existing.owner === owner &&
+      existing.text === text &&
+      existing.content === message.content &&
+      existing.template === template
+    ) {
       if (history) existing.input = history;
-    } else _risuDisplaySources.set(message, {
-      text: text, input: history, content: message.content, template: template, owner: owner,
-    });
+    } else
+      _risuDisplaySources.set(message, {
+        text: text,
+        input: history,
+        content: message.content,
+        template: template,
+        owner: owner,
+      });
   }
   return text;
 }
 function risuCaptureDisplayHistory(message, text, history, owner) {
   var record = _risuDisplaySources.get(message);
-  if (record && record.owner === owner && record.text === text && record.content === message.content && record.template === risuMessageTemplate(message))
+  if (
+    record &&
+    record.owner === owner &&
+    record.text === text &&
+    record.content === message.content &&
+    record.template === risuMessageTemplate(message)
+  )
     record.input = history;
 }
 async function prepareRisuDisplayTexts(char, session, messages) {
@@ -1503,7 +1627,11 @@ var risuDisplayText = (function () {
         source: source,
         message: message,
         raw: raw,
-        options: Object.assign({}, options, { message: message, chatIndex: risuChatIndex(session, message), history: {} }),
+        options: Object.assign({}, options, {
+          message: message,
+          chatIndex: risuChatIndex(session, message),
+          history: {},
+        }),
         pending: true,
         placeholder: 'cbs',
       };
@@ -1587,9 +1715,8 @@ function risuRunDisplayBatch(batch) {
         entry.state = written;
         entry.pending = false;
       });
-      failures.forEach(risuScriptError);
-      if (changed.length && risuChatShown(char, session))
-        risuRepaintDisplays(char, session, changed);
+      risuScriptErrors(failures, risuDisplayErrorsTold(session));
+      if (changed.length && risuChatShown(char, session)) risuRepaintDisplays(char, session, changed);
     })
     .catch(function (error) {
       // The write that overtook this pass evaluates its messages again when it ends, or drops them if a
@@ -1832,13 +1959,16 @@ function runRisuInteractionTrigger(mode, value, meta) {
         mode === 'onFormSubmit'
           ? (sources.card.triggerscript || []).concat((sources.module && sources.module.trigger) || [])
           : sources.triggers;
-    for (var entry of risuLuaEntries(context.char, triggers)) {
-      result = await risuExecuteLua(context, entry.code, mode, {
-        scriptId: entry.id,
-        data: value,
-        meta: meta,
-        lowLevelAccess: context.lowLevelAccess,
-      });
+    for (let entry of risuLuaEntries(context.char, triggers)) {
+      result =
+        (await risuRunCardScript(context, function () {
+          return risuExecuteLua(context, entry.code, mode, {
+            scriptId: entry.id,
+            data: value,
+            meta: meta,
+            lowLevelAccess: context.lowLevelAccess,
+          });
+        })) || result;
     }
     return result;
   });
@@ -1936,7 +2066,6 @@ async function risuSendWithinExecution(context) {
     signal: context.controller.signal,
   });
   var request = await risuRunLuaHooks(context, 'editRequest', built.messages, {});
-  if (!Array.isArray(request)) throw new Error('Risu editRequest 必须返回消息数组');
   var prepared = await risuRunTriggerContext(context, 'request', { requestState: request });
   if (prepared.stopSending) throw risuAbortError();
   var response = await callDeepSeek(prepared.requestState || request, null, {
@@ -2242,9 +2371,7 @@ async function risuCreateViewScreenImage(char, session, message, generation, con
     }
   );
   if (controller.signal.aborted) throw risuAbortError();
-  var slot = String((result && result.content) || '')
-    .replace(/<Thoughts>[\s\S]*?<\/Thoughts>/g, '')
-    .trim();
+  var slot = risuStripThoughts(String((result && result.content) || '')).trim();
   if (!slot) throw new Error('卡片未生成有效的出图提示词');
   var entry = await generateRisuInlayImage(
     char,
@@ -2294,9 +2421,11 @@ async function risuAfterGeneration(target, options, value) {
     if (isGenerationCancelled()) throw risuAbortError();
     target.risuSendAIprompt = false;
     target.mode = 'new';
-    ['messageIndex', 'messageSeq', 'risuStarted', 'risuStartResult', 'risuOutputEmotionHandled'].forEach(function (key) {
-      delete target[key];
-    });
+    ['messageIndex', 'messageSeq', 'risuStarted', 'risuStartResult', 'risuOutputEmotionHandled'].forEach(
+      function (key) {
+        delete target[key];
+      }
+    );
     setGenerationState('preparing');
     return doAPICall({ target: target, controller: controller });
   }
@@ -2315,6 +2444,33 @@ async function risuAfterGeneration(target, options, value) {
   return value;
 }
 
+// Drops each <Thoughts> block up to the closing tag that balances it, or up to the first one when none does; a block
+// that never closes stays.
+function risuStripThoughts(text) {
+  var OPEN = '<Thoughts>',
+    CLOSE = '</Thoughts>',
+    out = '',
+    cursor = 0;
+  function blockEnd(start) {
+    var depth = 1,
+      at = start,
+      tags = /<\/?Thoughts>/g;
+    for (var tag; (tags.lastIndex = at), (tag = tags.exec(text)); ) {
+      at = tags.lastIndex;
+      depth += tag[0] === OPEN ? 1 : -1;
+      if (!depth) return at;
+    }
+    var first = text.indexOf(CLOSE, start);
+    return first < 0 ? -1 : first + CLOSE.length;
+  }
+  for (var open; (open = text.indexOf(OPEN, cursor)) >= 0; ) {
+    var end = blockEnd(open + OPEN.length);
+    if (end < 0) break;
+    out += text.slice(cursor, open);
+    cursor = end;
+  }
+  return out + text.slice(cursor);
+}
 async function risuParseChatML(value, render) {
   var text = String(value || '').trim();
   if (!text.startsWith('<|im_start|>')) return [{ role: 'user', content: text }];
@@ -2324,7 +2480,7 @@ async function risuParseChatML(value, render) {
       role = match ? match[1] : 'user',
       body = (match ? part.slice(match[0].length) : part).trim();
     if (body.endsWith('<|im_end|>')) body = body.slice(0, -10);
-    rows.push({ role: role, content: await render(body.replace(/<Thoughts>(.+)<\/Thoughts>/gms, '')) });
+    rows.push({ role: role, content: await render(risuStripThoughts(body)) });
   }
   return rows;
 }
@@ -2351,7 +2507,7 @@ var { risuLuaRpc, risuExecuteLua } = (function () {
     return context.alert(args[0]);
   }
   function alertInput(context, args) {
-    return context.alertInput(args[0]);
+    return context.alertInput(args[0], args[1]);
   }
   function alertSelect(context, args) {
     return context.alertSelect(args[0]);
@@ -2412,7 +2568,7 @@ var { risuLuaRpc, risuExecuteLua } = (function () {
       loreState.vars['$' + key] = String(pending.vars[key]);
     });
     loreState.messages = ((pending.chat && pending.chat.message) || context.messages).map(function (row) {
-      return { role: row.role === 'char' ? 'assistant' : row.role, content: row.data };
+      return { role: row.role === 'char' ? 'assistant' : row.role, content: row.data, time: row.time };
     });
     return JSON.stringify(
       await risuLorebookCreateTransaction(context.characterSnapshot, view).loadActive(
@@ -2539,7 +2695,8 @@ var { risuLuaRpc, risuExecuteLua } = (function () {
     // Lua globals live inside the session's running engine and cannot be copied, so a preview starts from a new
     // engine. That only differs from the send once earlier real runs have left globals behind.
     if (context.preview && !owner && _risuLuaSessions.has(context.session) && previewOptions.previewNotes) {
-      var luaNote = '卡片 Lua 脚本在预览中从全新环境运行，不带此前运行留下的 Lua 全局变量；依赖它们的内容发送时可能不同。';
+      var luaNote =
+        '卡片 Lua 脚本在预览中从全新环境运行，不带此前运行留下的 Lua 全局变量；依赖它们的内容发送时可能不同。';
       if (!previewOptions.previewNotes.includes(luaNote)) previewOptions.previewNotes.push(luaNote);
     }
     if (context.preview && typeof generationPromptNoteScriptRan === 'function')
@@ -2573,6 +2730,8 @@ var { risuLuaRpc, risuExecuteLua } = (function () {
         name: context.characterSnapshot.name,
         desc: context.getCharacterDescription(),
         firstMessage: context.characterSnapshot.first_mes || '',
+        alternateGreetings: context.alternateGreetings,
+        greetingIndex: context.greetingIndex,
         backgroundHTML: input.source.card.backgroundHTML || '',
       },
       persona: { name: input.persona.name || '用户', prompt: context.getPersonaDescription() },
@@ -2628,7 +2787,11 @@ var { risuLuaRpc, risuExecuteLua } = (function () {
     try {
       risuRefreshMacroMessages(context);
       result = await owner.runtime.run({
-        scope: { roleId: context.char.id, sessionId: context.session.id, scriptId: String(extra.scriptId || 'trigger') },
+        scope: {
+          roleId: context.char.id,
+          sessionId: context.session.id,
+          scriptId: String(extra.scriptId || 'trigger'),
+        },
         mode: mode,
         code: code,
         data: extra.data,
@@ -2664,13 +2827,20 @@ function risuReleasePromptPreview(options) {
 }
 async function risuRunLuaHooks(context, mode, text, options) {
   if (mode === 'editprocess') return text;
-  for (var entry of risuLuaEntries(context.char)) {
-    var result = await risuExecuteLua(context, entry.code, mode, {
-      scriptId: entry.id,
-      lowLevelAccess: entry.lowLevelAccess,
-      data: text,
-      meta: { index: options.chatIndex },
+  for (let entry of risuLuaEntries(context.char)) {
+    let input = text;
+    var result = await risuRunCardScript(context, async function () {
+      var run = await risuExecuteLua(context, entry.code, mode, {
+        scriptId: entry.id,
+        lowLevelAccess: entry.lowLevelAccess,
+        data: input,
+        meta: { index: options.chatIndex },
+      });
+      if (mode === 'editRequest' && run.result != null && !Array.isArray(run.result))
+        throw new Error('Risu editRequest 必须返回消息数组');
+      return run;
     });
+    if (!result) continue;
     if (result.result != null) text = mode === 'editRequest' ? result.result : String(result.result);
     if (result.stopSending) throw risuAbortError();
   }
@@ -2713,7 +2883,7 @@ var { risuRunRegex, risuRunRegexRows, risuRecordRegexResult } = (function () {
     risuRefreshMacroMessages(context);
     var index = options.chatIndex == null ? -1 : options.chatIndex,
       role = options.role === 'assistant' ? 'char' : options.role,
-      previous = context.char.first_mes || '';
+      previous = context.openingText();
     for (var i = Math.min(index - 1, context.messages.length - 1); i >= 0; i--) {
       if (context.messages[i].role === role) {
         previous = context.messages[i].data;
@@ -2784,12 +2954,14 @@ var { risuRunRegex, risuRunRegexRows, risuRecordRegexResult } = (function () {
           }),
           scripts: scripts,
           mode: mode,
-          firstMessage: context.char.first_mes || '',
+          firstMessage: context.openingText(),
           emotions: (context.state.assetContext && context.state.assetContext.emotions) || [],
           cbsContext: risuSnapshotCBS(context.characterSnapshot, view, context.state, {
             mode: mode,
             rmVar: mode === 'editdisplay' || mode === 'editprocess',
-            trackHistory: rows.some(function (row) { return !!(row.options && row.options.history); }),
+            trackHistory: rows.some(function (row) {
+              return !!(row.options && row.options.history);
+            }),
           }),
           // Without row isolation the first failure fails the pass, so rows after a timeout are not worth
           // running.

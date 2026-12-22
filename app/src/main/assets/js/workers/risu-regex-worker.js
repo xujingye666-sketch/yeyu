@@ -244,7 +244,9 @@ function yeyuRisuRegexWorkerMain() {
     result.diagnostics = diagnostics;
     result.effects = effects;
     if(inputHistory) {
-      result.template=scope.YeyuRisuHistory.retainTemplate(inputHistory.text,result.data,inputHistory.trace);
+      // Only the text a send stores needs its macros put back; a display is computed again from its source.
+      if (request.mode === 'editinput')
+        result.template=scope.YeyuRisuHistory.retainTemplate(inputHistory.text,result.data,inputHistory.trace);
       result.inputHistory=inputHistory;
     }
     return result;

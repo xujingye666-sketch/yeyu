@@ -23,7 +23,7 @@ python tools/qa/check_assets.py
 ./gradlew :app:assembleDebug
 ```
 
-Windows 下最后一步为 `.\gradlew.bat :app:assembleDebug`。完整的测试门禁需在 Windows 下运行，说明见[发布检查清单](docs/RELEASE_CHECKLIST.md)。
+Windows 下最后一步为 `.\gradlew.bat :app:assembleDebug`。完整的测试门禁需在 Windows 下运行，说明见[验证与测试](docs/TESTING.md)。
 
 ## 改动边界
 

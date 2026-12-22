@@ -74,41 +74,61 @@ async function runQuickReplyButton(setName, id) {
     if (typeof toast === 'function') toast(stscriptFormatError(error), 'err');
   }
 }
-function stscriptPromptButtons(labels, controller) {
+// Shows /buttons: the question over its choices. Resolves to the chosen label, '' when dismissed; with
+// options.multiple, to the JSON list of the ticked labels, empty when dismissed.
+function stscriptPromptButtons(labels, options) {
   return new Promise(function (resolve) {
-    var modal = $('stscript-choice-modal'),
+    var id = 'stscript-choice-modal',
       list = $('stscript-choice-list'),
-      title = $('stscript-choice-title');
-    if (!modal || !list) {
-      resolve(labels[0] || '');
-      return;
+      confirm = $('stscript-choice-cancel'),
+      question = document.createElement('div'),
+      controller = options.controller,
+      result = options.multiple ? '[]' : '';
+    function close() {
+      closeModal(id);
     }
-    if (title) title.textContent = '请选择';
+    function finish(value) {
+      result = value;
+      close();
+    }
+    question.className = 'app-prompt-message app-prompt-rich';
+    question.style.marginBottom = 'var(--space-3)';
+    question.innerHTML = DOMPurify.sanitize(options.text || '');
+    if (options.text) list.before(question);
     list.innerHTML = labels
       .map(function (label, index) {
-        return '<button type="button" class="prompt-choice" data-choice="' + index + '">' + esc(label) + '</button>';
+        return options.multiple
+          ? '<label class="prompt-choice"><input type="checkbox" data-choice="' +
+              index +
+              '"><span>' +
+              esc(label) +
+              '</span></label>'
+          : '<button type="button" class="prompt-choice" data-choice="' + index + '">' + esc(label) + '</button>';
       })
       .join('');
-    function finish(value) {
-      if (controller && controller.offAbort) controller.offAbort(onAbort);
-      closeModal('stscript-choice-modal');
-      resolve(value);
-    }
-    function onAbort() {
-      finish('');
-    }
-    if (controller && controller.onAbort) controller.onAbort(onAbort);
     list.onclick = function (event) {
-      var btn = event.target && event.target.closest('[data-choice]');
-      if (!btn) return;
-      finish(labels[Number(btn.getAttribute('data-choice'))] || '');
+      var button = event.target.closest('button[data-choice]');
+      if (button) finish(labels[Number(button.dataset.choice)] || '');
     };
-    var cancel = $('stscript-choice-cancel');
-    if (cancel)
-      cancel.onclick = function () {
-        finish('');
-      };
-    openModal('stscript-choice-modal');
+    confirm.textContent = options.multiple ? '确定' : '取消';
+    confirm.className = 'btn ' + (options.multiple ? 'primary' : 'text');
+    confirm.onclick = function () {
+      if (!options.multiple) return close();
+      var ticked = Array.from(list.querySelectorAll('input:checked')).map(function (input) {
+        return labels[Number(input.dataset.choice)];
+      });
+      finish(JSON.stringify(ticked));
+    };
+    registerModalClose(id, {
+      onClose: function () {
+        unregisterModalClose(id);
+        if (controller) controller.offAbort(close);
+        question.remove();
+        resolve(result);
+      },
+    });
+    if (controller) controller.onAbort(close);
+    openModal(id);
   });
 }
 function qrManagerSelectedName() {
@@ -244,6 +264,7 @@ function renderQuickReplyManager() {
       '</strong></span></label>'
     );
   };
+  var draft = qrEditorDraft(selected, editing);
   root.innerHTML =
     '<section class="ui-section"><h3 class="ui-group-title">运行</h3>' +
     '<div class="fg switch-field"><label class="switch-row" for="qr-enabled"><span class="switch-copy"><strong>启用自动事件</strong><small>关闭后仍可手动点按，或在输入框用 / 命令运行。</small></span><input type="checkbox" id="qr-enabled" ' +
@@ -284,7 +305,26 @@ function renderQuickReplyManager() {
         (editing ? '' : ' hidden') +
         '></div></section>'
       : '');
-  if (set && editing) qrManagerEdit(set.name, editing);
+  if (set && editing) {
+    qrManagerEdit(set.name, editing);
+    draft.forEach(function (field) {
+      var input = $(field.id);
+      if (input) input[field.property] = field.value;
+    });
+  }
+}
+// What the open entry editor holds that is not saved. Any change to a set redraws the manager around it.
+function qrEditorDraft(setName, id) {
+  var editor = $('qr-entry-editor');
+  if (!editor || editor.dataset.set !== setName || editor.dataset.entry !== id) return [];
+  return Array.from(editor.querySelectorAll('input, textarea'))
+    .filter(function (input) {
+      return input.type === 'checkbox' ? input.checked !== input.defaultChecked : input.value !== input.defaultValue;
+    })
+    .map(function (input) {
+      var property = input.type === 'checkbox' ? 'checked' : 'value';
+      return { id: input.id, property: property, value: input[property] };
+    });
 }
 function qrManagerSelect(name) {
   var root = $('qr-manager');
@@ -314,12 +354,21 @@ async function qrManagerBind(scope, on) {
     renderQuickReplyManager();
   }
 }
+function qrConfirmReplace(set) {
+  return appConfirm(
+    '已有名为「' + set.name + '」的集合，覆盖后它原来的 ' + qrFindSet(set.name).qrList.length + ' 个条目会被删除。',
+    '覆盖集合',
+    '覆盖'
+  );
+}
 async function qrManagerCreate() {
   var name = await appInput('集合名称', '', '新建快捷栏集合', '名称', { okText: '新建集合' });
   if (name == null || !String(name).trim()) return;
   try {
-    await qrUpsertSet(qrNormalizeSet({ name: String(name).trim(), yeyuSource: qrCreatedSource() }), false);
-    qrManagerSelect(String(name).trim());
+    var set = qrNormalizeSet({ name: String(name).trim(), yeyuSource: qrCreatedSource() });
+    if (qrFindSet(set.name) && !(await qrConfirmReplace(set))) return;
+    await qrUpsertSet(set, false);
+    qrManagerSelect(set.name);
   } catch (error) {
     toast('新建集合失败：' + error.message, 'err');
   }
@@ -386,9 +435,14 @@ async function qrManagerImport() {
     var file = input.files && input.files[0];
     if (!file) return;
     try {
-      var set = await qrImportJson(await file.text(), false, file.name);
+      var replaced = false;
+      var set = await qrImportJson(await file.text(), false, file.name, async function (incoming) {
+        replaced = await qrConfirmReplace(incoming);
+        return replaced;
+      });
+      if (!set) return;
       qrManagerSelect(set.name);
-      toast('已导入 ' + set.name + '，默认不绑定自动执行', 'ok');
+      toast('已导入 ' + set.name + (replaced ? '，原来的生效范围不变' : '，默认不绑定自动执行'), 'ok');
     } catch (error) {
       toast('导入失败：' + error.message, 'err');
     }
@@ -456,6 +510,8 @@ function qrManagerEdit(setName, id) {
   if (!item || !editor) return;
   if (root) root.setAttribute('data-edit', String(item.id));
   editor.hidden = false;
+  editor.dataset.set = setName;
+  editor.dataset.entry = String(item.id);
   if (root)
     root.querySelectorAll('.qr-entry-row').forEach(function (row) {
       row.classList.toggle('is-editing', row.dataset.qrEntry === String(item.id));
@@ -512,10 +568,11 @@ async function qrManagerSaveEdit(setName, id) {
   try {
     await qrCommit(['meta'], function () {
       item.label = String($('qr-edit-label').value || '').trim() || item.label;
+      $('qr-edit-label').value = item.label;
       item.message = $('qr-edit-message').value;
       item.title = String($('qr-edit-title').value || '');
       var iconOnly = $('qr-edit-icon-only').checked;
-      item.icon = iconOnly ? item.icon || 'generic' : '';
+      if (iconOnly && !item.icon) item.icon = 'generic';
       item.automationId = String($('qr-edit-automation').value || '').trim();
       item.showLabel = !iconOnly;
       item.isHidden = $('qr-edit-hidden').checked;

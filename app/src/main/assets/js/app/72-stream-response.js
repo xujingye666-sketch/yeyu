@@ -639,8 +639,6 @@ var streamResponse = (function () {
   function bindStreamTarget(run, target) {
     var char = generationTargetCharacter(target);
     if (!char) throw new Error('生成目标角色已不存在');
-    if (target.viewportContextId == null)
-      target.viewportContextId = chatViewportTargetVisible(target) ? _chatViewportOwner.contextId : -1;
     var sess = generationSessionForTarget(target);
     if (!sess) throw new Error('生成目标对话已不存在');
     var isContinuation = target.mode === 'continue',
@@ -683,7 +681,7 @@ var streamResponse = (function () {
   function wholeBodyResult(run, direct) {
     var directRaw = assistantResponseWithPrefix(run.options.responsePrefix, direct.content),
       directVisible = cleanDisplayText(directRaw, 'assistant'),
-      directReasoning = joinReasoningText(direct.reasoning, splitAssistantResponseText(direct.content).reasoning);
+      directReasoning = joinReasoningText(direct.reasoning, splitAssistantResponseText(directRaw).reasoning);
     if (isGenerationCancelled()) throw new Error('已取消');
     if (!directRaw.trim()) throw emptyReplyError(direct.finishReason, direct.sawAntiFilterToolCall);
     return {
@@ -764,13 +762,7 @@ var streamResponse = (function () {
       acceptStreamDisplay(run, result);
     };
     publishActiveStream(run);
-    run.visible =
-      D.currentCharId === target.charId &&
-      getActiveSession(target.charId) &&
-      getActiveSession(target.charId).id === target.sessionId;
-    run.ct = run.visible ? $('chat-messages') : null;
-    run.viewportState = ensureViewportState(target, run.ct);
-    run.bubble = createStreamBubble(run.char);
+    run.viewportState = ensureViewportState(target, chatViewportTargetVisible(target) ? $('chat-messages') : null);
     // 气泡等到第一次真的有东西可画时才进列表，等待期由底部的「生成中」指示占位。
     run.bubbleArrived = false;
     run.toolCallStreams = Object.create(null);
@@ -789,17 +781,16 @@ var streamResponse = (function () {
     _activeStreamTarget = {
       charId: run.target.charId,
       sessionId: run.target.sessionId,
-      viewportContextId: run.target.viewportContextId,
     };
-    _activeStreamRepaint = function () {
-      if (
-        run.paintEpoch !== _streamPaintEpoch ||
-        run.streamPaintDone ||
-        !chatViewportTargetVisible(_activeStreamTarget)
-      )
+    // A redraw of the list drops the live reply with the old rows, so it asks for the paint at once.
+    _activeStreamRepaint = function (immediate) {
+      if (run.paintEpoch !== _streamPaintEpoch || run.streamPaintDone || !chatViewportTargetVisible(run.target))
         return false;
       run.lastLiveText = '';
-      paintStream(run, false);
+      if (immediate) {
+        cancelPendingPaint(run);
+        paintStreamNow(run, false);
+      } else paintStream(run, false);
       return true;
     };
   }
@@ -934,13 +925,15 @@ var streamResponse = (function () {
   // ---- reasoning timer, draft checkpoints and the received result
   // 模型把思考写在正文里、靠思考标签模板拆出来的回复没有推理增量可计时：开始标记一到就算开始思考，
   // 结束标记之后正文首次出现就定格，和推理流路径用同一把尺子。
+  // 预填可能已经替模型写下开始标记，所以按带预填的文本判断。
   function inlineReasoningPhase(run) {
     var markers = reasoningDisplayMarkers(),
-      start = markers ? run.full.indexOf(markers.prefix) : -1;
+      text = receivedText(run).toLowerCase(),
+      start = markers ? text.indexOf(markers.prefix.toLowerCase()) : -1;
     if (start < 0) return 'none';
-    var end = run.full.indexOf(markers.suffix, start + markers.prefix.length);
+    var end = text.indexOf(markers.suffix.toLowerCase(), start + markers.prefix.length);
     if (end < 0) return 'thinking';
-    return (run.full.slice(0, start) + run.full.slice(end + markers.suffix.length)).trim() ? 'answered' : 'thinking';
+    return (text.slice(0, start) + text.slice(end + markers.suffix.length)).trim() ? 'answered' : 'thinking';
   }
   function noteContentDelta(run) {
     if (run.reasoningTimer.frozen() || run.isImpersonate) return;
@@ -952,8 +945,11 @@ var streamResponse = (function () {
     if (run.inlineReasoning && inlineReasoningPhase(run) !== 'answered') return;
     run.reasoningTimer.freeze();
   }
+  function receivedText(run) {
+    return assistantResponseWithPrefix(run.options.responsePrefix, run.full);
+  }
   function roundDraftText(run) {
-    var received = assistantResponseWithPrefix(run.options.responsePrefix, run.full);
+    var received = receivedText(run);
     if (!run.autoContinueBase) return received;
     return run.streamRefused
       ? run.autoContinueBase
@@ -972,8 +968,8 @@ var streamResponse = (function () {
   // The result of what has been received so far, for the finished reply and for the partial reply an
   // interruption carries alike.
   function streamedResult(run) {
-    var content = assistantResponseWithPrefix(run.options.responsePrefix, run.full),
-      reasoning = joinReasoningText(run.reasoningFull, splitAssistantResponseText(run.full).reasoning);
+    var content = receivedText(run),
+      reasoning = joinReasoningText(run.reasoningFull, splitAssistantResponseText(content).reasoning);
     return {
       content: content,
       providerContent: run.full,
@@ -1060,7 +1056,7 @@ var streamResponse = (function () {
     if (run.paintEpoch !== _streamPaintEpoch || (run.streamPaintDone && !finalPaint)) return;
     run.lastPaint = performance.now();
     var paintStartedAt = run.lastPaint,
-      streamed = splitAssistantResponseText(run.full);
+      streamed = splitAssistantResponseText(receivedText(run));
     if (run.full.length) run.firstContentHandled = true;
     if (!finalPaint && document.visibilityState === 'hidden') return;
     if (!finalPaint && !run.isContinuation && !run.isRegeneration && !streamHasVisibleOutput(run)) return;
@@ -1185,8 +1181,11 @@ var streamResponse = (function () {
       : 'snapshot';
   }
   function ensureStreamingBubble(run) {
-    if (!chatViewportTargetVisible(run.target) || run.ct !== $('chat-messages')) return null;
-    var row = run.isContinuation || run.isRegeneration ? targetStreamRow(run) : newStreamRow(run);
+    var ct = chatViewportTargetVisible(run.target) ? $('chat-messages') : null;
+    if (!ct) return null;
+    // Leaving the conversation released the viewport state, and a reply started out of sight never had one.
+    if (!run.viewportState.ct || run.viewportState.released) run.viewportState = ensureViewportState(run.target, ct);
+    var row = run.isContinuation || run.isRegeneration ? targetStreamRow(run) : newStreamRow(run, ct);
     var activeBubble = row && row.querySelector('.msg-bubble');
     if (activeBubble) activeBubble.classList.add('stream-active-bubble');
     return activeBubble;
@@ -1194,21 +1193,22 @@ var streamResponse = (function () {
   function targetStreamRow(run) {
     var targetRow = '[data-msg-seq="' + Number(run.targetMessage.seq) + '"]',
       row = document.querySelector(targetRow);
-    if (!row && run.visible && !run.streamRecoveryAttempted) {
+    if (!row && !run.streamRecoveryAttempted) {
       run.streamRecoveryAttempted = true;
       renderChat();
       row = document.querySelector(targetRow);
     }
     return row;
   }
-  function newStreamRow(run) {
+  function newStreamRow(run, ct) {
     var row = document.getElementById('stream-msg');
-    if (!row && run.ct && run.visible) {
+    if (!row) {
       var end = $('chat-end-sentinel');
-      if (end && end.parentNode === run.ct) run.ct.insertBefore(run.bubble, end);
-      else run.ct.appendChild(run.bubble);
-      row = run.bubble;
-      if (!run.bubbleArrived) playChatArrival(run.bubble);
+      row = createStreamBubble(run.char);
+      if (end && end.parentNode === ct) ct.insertBefore(row, end);
+      else ct.appendChild(row);
+      run.lastLiveText = '';
+      if (!run.bubbleArrived) playChatArrival(row);
       run.bubbleArrived = true;
     }
     return row;
@@ -1330,6 +1330,11 @@ var streamResponse = (function () {
       true
     );
   }
+  // A relay that breaks the connection after the finish reason has still delivered the whole reply, so the
+  // break ends the read the way a clean close does.
+  function brokeAfterFinish(run, error) {
+    return !!run.finishReason && !isGenerationCancelled(error);
+  }
   // A read whose bytes are already buffered resolves on the microtask queue, so a provider that keeps
   // the socket full lets this loop run for the whole reply without the event loop ever coming back —
   // no timer, no animation frame, so nothing paintStream scheduled ever runs. The thread goes back
@@ -1435,7 +1440,7 @@ var streamResponse = (function () {
     if (run.risuStream) dropRisuStreamPreviews(run.streamDisplayState);
     releaseReader(run);
     clearStreamCursors();
-    if ((run.isContinuation || run.isRegeneration) && run.visible) restoreTargetBubble(run.target);
+    if (run.isContinuation || run.isRegeneration) restoreTargetBubble(run.target);
     var userCancelled = isGenerationCancelled(e),
       interruption = userCancelled ? null : generationInterruption(e, 'error'),
       failure = {
@@ -1446,16 +1451,27 @@ var streamResponse = (function () {
     checkpointReceivedText(run, true);
     return failure;
   }
+  // What a read that ended early still has to hand over, or null. A first reply needs text; the one automatic
+  // continuation adds to text already received, so its thinking or usage alone is worth keeping.
+  function partialStreamResult(run) {
+    var arrived = run.full.trim() || (run.autoContinueBase && (run.reasoningFull.trim() || run.finalUsage));
+    return arrived ? streamedResult(run) : null;
+  }
   // The error a failed read rejects with, carrying the partial reply when there is one.
   function streamFailureError(run, e, failure) {
-    if (failure.userCancelled) return new Error('已取消');
-    var partialResult = run.full.trim() ? streamedResult(run) : null;
+    var partialResult = partialStreamResult(run);
+    if (failure.userCancelled) return streamCancelledResult(partialResult);
     if (e && e.interruptionReason === 'provider_error') {
       e.noRetry = !!(run.full || run.reasoningFull);
       if (partialResult) e.partialResult = partialResult;
       return e;
     }
     return streamTransportError(run, e, failure.interruption, partialResult);
+  }
+  function streamCancelledResult(partialResult) {
+    var error = new Error('已取消');
+    if (partialResult) error.partialResult = partialResult;
+    return error;
   }
   // A read the transport broke off; a reply that had started is not retried, so it is not sent twice.
   function streamTransportError(run, e, interruption, partialResult) {
@@ -1478,7 +1494,7 @@ var streamResponse = (function () {
   function completeStreamRead(run) {
     if (isGenerationCancelled()) {
       if (!run.options.tokenRelay) run.tokenRelay.close();
-      throw new Error('已取消');
+      throw streamCancelledResult(partialStreamResult(run));
     }
     var streamTokensDelivered = run.options.tokenRelay ? null : run.tokenRelay.finish();
     checkpointReceivedText(run, true);
@@ -1488,7 +1504,9 @@ var streamResponse = (function () {
     dropStreamRegexPreviews();
     if (run.risuStream) dropRisuStreamPreviews(run.streamDisplayState);
     if (!run.full.trim() && !String(run.options.responsePrefix || '').trim())
-      throw emptyReplyError(run.finishReason, run.sawAntiFilterToolCall);
+      throw Object.assign(emptyReplyError(run.finishReason, run.sawAntiFilterToolCall), {
+        partialResult: partialStreamResult(run),
+      });
     return streamTokensDelivered;
   }
 
@@ -1509,7 +1527,14 @@ var streamResponse = (function () {
     beginStreamRead(run, resp);
     try {
       while (true) {
-        const { done, value } = await readStreamChunk(run);
+        let read;
+        try {
+          read = await readStreamChunk(run);
+        } catch (error) {
+          if (!brokeAfterFinish(run, error)) throw error;
+          break;
+        }
+        const { done, value } = read;
         noteStreamData(run);
         if (done) break;
         consumeStreamChunk(run, value);

@@ -366,7 +366,7 @@ function createRisuCBSContext(char, session, options) {
         risutype: 'web',
       },
       maxContext: Number(runtimeSettings.maxContextTokens) || 0,
-      risuCompatibilityVersion: '2026.10.211',
+      risuCompatibilityVersion: '2026.10.295',
       screenWidth: typeof window === 'object' ? window.innerWidth : undefined,
       screenHeight: typeof window === 'object' ? window.innerHeight : undefined,
       language: 'zh-CN',

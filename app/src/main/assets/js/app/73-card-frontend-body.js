@@ -1,7 +1,7 @@
 // Serialized into every same-origin card frontend iframe by 73-card-frontend.js and executed before
 // the card's own scripts. Runtime calls bind directly to the real parent window; cards can also use
-// window.parent and parent.document exactly as they do under TavernHelper 4.11.3.
-// Behaviour reference for the injected API names and shapes: 酒馆助手 4.11.3 (tag 4.11.3 / 1292dbfa)
+// window.parent and parent.document exactly as they do under TavernHelper.
+// Behaviour reference for the injected API names and shapes: 酒馆助手
 // predefine.js + src/function/index.ts. Only the contracted batches are injected; anything absent stays
 // absent so a card's own `typeof xxx === 'function'` feature detection keeps working.
 function cardFrontendFrameBody(token) {
@@ -750,8 +750,12 @@ function cardFrontendFrameBody(token) {
   document.addEventListener('touchend', hostFullscreenTouchFinish, { capture: true, passive: true });
   document.addEventListener('touchcancel', hostFullscreenTouchFinish, { capture: true, passive: true });
   // ---- remote images ----
-  var failedImages = typeof WeakMap === 'function' ? new WeakMap() : null,
-    watchedImages = typeof WeakSet === 'function' ? new WeakSet() : null;
+  // The card's own error handling comes first: it may switch to a fallback address, hide the image or keep a
+  // reference to it. Only an image that is still broken afterwards gets a notice, placed beside it.
+  var IMAGE_FAILURE_SETTLE_MS = 100,
+    // image -> { src: original address, attribute: the src value the notice belongs to, box }
+    failedImages = new Map(),
+    failedImageBoxes = new WeakMap();
   function remoteImageSource(image) {
     var raw = String((image && image.getAttribute && image.getAttribute('src')) || '').trim();
     if (!raw) return '';
@@ -762,107 +766,107 @@ function cardFrontendFrameBody(token) {
       return '';
     }
   }
-  function imageDescriptor(image, src) {
-    var template = image.cloneNode(false);
-    template.removeAttribute('src');
-    template.removeAttribute('srcset');
-    return { src: src, alt: String(image.getAttribute('alt') || ''), template: template };
-  }
-  function failedImageNode(descriptor) {
+  function failedImageNode(src, alt) {
     var box = document.createElement('span'),
       message = document.createElement('span'),
       address = document.createElement('span'),
       button = document.createElement('button');
     box.className = 'yeyu-frontend-image-failed';
-    box.setAttribute('data-yeyu-image-src', descriptor.src);
-    message.textContent = (descriptor.alt ? '“' + descriptor.alt + '”' : '') + '图片加载失败，请检查网络或原链接';
+    message.textContent = (alt ? '“' + alt + '”' : '') + '图片加载失败，请检查网络或原链接';
     address.className = 'yeyu-frontend-image-failed-address';
-    address.textContent = descriptor.src;
+    address.textContent = src;
     button.type = 'button';
     button.className = 'yeyu-frontend-image-retry';
     button.textContent = '重新加载';
     box.appendChild(message);
     box.appendChild(address);
     box.appendChild(button);
-    if (failedImages) failedImages.set(box, descriptor);
     return box;
   }
-  function failRemoteImage(image) {
-    if (!image || !image.parentNode) return;
-    var src = remoteImageSource(image);
-    if (!src) return;
-    image.replaceWith(failedImageNode(imageDescriptor(image, src)));
+  function clearImageNotice(image) {
+    var state = failedImages.get(image);
+    if (!state) return;
+    failedImages.delete(image);
+    state.box.remove();
+    image.removeAttribute('data-yeyu-image-failed');
     scheduleMeasure();
   }
+  function showImageNotice(image, state, box) {
+    state.box.remove();
+    state.box = box;
+    failedImageBoxes.set(box, image);
+    image.after(box);
+    scheduleMeasure();
+  }
+  function imageHiddenByCard(image) {
+    var style = getComputedStyle(image);
+    return style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0;
+  }
+  function reportFailedImage(image) {
+    if (!image.isConnected || !image.complete || image.naturalWidth > 0) return;
+    var src = remoteImageSource(image),
+      alt = String(image.getAttribute('alt') || ''),
+      state = failedImages.get(image);
+    if (state) {
+      showImageNotice(image, state, failedImageNode(state.src, alt));
+      return;
+    }
+    if (!src || imageHiddenByCard(image)) return;
+    state = { src: src, attribute: image.getAttribute('src'), box: failedImageNode(src, alt) };
+    failedImages.set(image, state);
+    image.setAttribute('data-yeyu-image-failed', '');
+    showImageNotice(image, state, state.box);
+  }
+  function failRemoteImage(image) {
+    if (remoteImageSource(image)) setTimeout(reportFailedImage, IMAGE_FAILURE_SETTLE_MS, image);
+  }
+  // An image inserted after it already failed never fires its error inside this document.
   function watchRemoteImages(root) {
     var rows = [];
     if (root && root.nodeType === 1 && root.tagName === 'IMG') rows.push(root);
     if (root && root.querySelectorAll) rows = rows.concat(Array.from(root.querySelectorAll('img')));
     rows.forEach(function (image) {
-      if (!remoteImageSource(image)) return;
-      if (image.complete) {
-        if (image.naturalWidth <= 0) failRemoteImage(image);
-        return;
-      }
-      if (watchedImages && watchedImages.has(image)) return;
-      if (watchedImages) watchedImages.add(image);
-      image.addEventListener(
-        'error',
-        function () {
-          failRemoteImage(image);
-        },
-        { once: true }
-      );
+      if (!failedImages.has(image) && image.complete && image.naturalWidth <= 0) failRemoteImage(image);
+    });
+  }
+  // A notice lasts only while its image stays in the document with the address that failed.
+  function syncImageNotices() {
+    failedImages.forEach(function (state, image) {
+      if (!image.isConnected || image.getAttribute('src') !== state.attribute) clearImageNotice(image);
     });
   }
   function retryRemoteImage(box) {
-    if (!box || !box.isConnected) return;
-    var descriptor = failedImages && failedImages.get(box),
-      src = String((descriptor && descriptor.src) || box.getAttribute('data-yeyu-image-src') || ''),
-      requestSrc = src;
-    if (!descriptor || !src) return;
+    var image = failedImageBoxes.get(box),
+      state = image && failedImages.get(image),
+      loading = document.createElement('span');
+    if (!state || state.box !== box) return;
     try {
-      var retryUrl = new URL(src);
+      var retryUrl = new URL(state.src);
       retryUrl.searchParams.set('_yeyu_retry', Date.now().toString(36));
-      requestSrc = retryUrl.href;
+      state.attribute = retryUrl.href;
     } catch {
       // Not an absolute URL: retry with the original source.
+      state.attribute = state.src;
     }
-    var loading = document.createElement('span'),
-      image = descriptor.template.cloneNode(false),
-      settled = false;
     loading.className = 'yeyu-frontend-image-loading';
     loading.textContent = '图片加载中';
-    box.replaceWith(loading);
-    function live() {
-      return !settled && loading.isConnected;
-    }
-    function loaded() {
-      if (!live() || !image.complete || image.naturalWidth <= 0) return;
-      settled = true;
-      loading.replaceWith(image);
-      scheduleMeasure();
-    }
-    function failed() {
-      if (!live()) return;
-      settled = true;
-      loading.replaceWith(failedImageNode(descriptor));
-      scheduleMeasure();
-    }
-    image.addEventListener('load', loaded, { once: true, capture: true });
-    image.addEventListener('error', failed, { once: true, capture: true });
-    image.setAttribute('data-yeyu-src', src);
-    image.setAttribute('src', requestSrc);
-    if (image.complete) {
-      if (image.naturalWidth > 0) loaded();
-      else failed();
-    }
+    showImageNotice(image, state, loading);
+    image.removeAttribute('srcset');
+    image.setAttribute('data-yeyu-src', state.src);
+    image.setAttribute('src', state.attribute);
   }
   document.addEventListener(
     'error',
     function (event) {
       var image = event.target;
       if (image && image.tagName === 'IMG') failRemoteImage(image);
+    },
+    true
+  );
+  document.addEventListener(
+    'load',
+    function (event) {
+      if (event.target && event.target.tagName === 'IMG') clearImageNotice(event.target);
     },
     true
   );
@@ -910,6 +914,7 @@ function cardFrontendFrameBody(token) {
             watchRemoteImages(node);
           });
         });
+        syncImageNotices();
         scheduleMeasure();
       });
       layoutObserver.observe(document.documentElement, {
@@ -1159,7 +1164,7 @@ function cardFrontendFrameBody(token) {
       throw new Error('schema 作用域无效：' + type);
     requestSync('registerVariableSchema', { schema: schema, type: type });
   }
-  // ---- events: constants match JS-Slash-Runner 4.11.3; delivery remains source-driven ----
+  // ---- events: constants match JS-Slash-Runner; delivery remains source-driven ----
   // The async trampoline stays in this realm: V8 retains its address through both await and returned
   // promise continuations. An unrelated DOM callback has no such ancestor, even in the same frame.
   window.__yeyuInvokeEventListener = function (handler, args, source, track, signal) {
@@ -1262,7 +1267,8 @@ function cardFrontendFrameBody(token) {
   function eventOnButton(eventType, handler) {
     return eventOn(getButtonEvent(eventType), handler);
   }
-  function eventDispatch(name, args, transfer) {
+  // Arguments travel by reference, as in SillyTavern's event source: MVU applies what its listeners changed.
+  function eventDispatch(name, args) {
     var key = eventName(name),
       initialized = key.match(/^global_(.+)_initialized$/);
     if (initialized && vendor._.has(hostWindow, initialized[1])) {
@@ -1271,17 +1277,17 @@ function cardFrontendFrameBody(token) {
     }
     return request('eventEmit', {
       name: key,
-      args: transfer ? args : clone(args),
+      args: args,
       eventSource: currentEventSource(),
     });
   }
   function eventEmit(name) {
-    return eventDispatch(name, Array.prototype.slice.call(arguments, 1), false);
+    return eventDispatch(name, Array.prototype.slice.call(arguments, 1));
   }
   function eventEmitAndWait(name) {
     var key = eventName(name),
       args = Array.prototype.slice.call(arguments, 1);
-    requestSync('eventEmitAndWait', { name: key, args: clone(args), eventSource: currentEventSource() });
+    requestSync('eventEmitAndWait', { name: key, args: args, eventSource: currentEventSource() });
   }
   function sillyTavernEventOn(name, handler) {
     var key = String(name == null ? '' : name);
@@ -1676,7 +1682,7 @@ function cardFrontendFrameBody(token) {
       if (!sillyTavernEnabled) return;
       var eventArgs = Array.isArray(payload.args) ? payload.args : [],
         eventId = String(payload.eventId || '');
-      Promise.resolve(eventDispatch(String(payload.name || ''), eventArgs, true)).then(
+      Promise.resolve(eventDispatch(String(payload.name || ''), eventArgs)).then(
         function () {
           if (eventId) post('sillyTavernEventResult', { eventId: eventId, chat: clone(sillyTavernChat) });
         },
@@ -1930,6 +1936,7 @@ function cardFrontendFrameBody(token) {
     return new Promise(function (resolve, reject) {
       var row = {
         name: name,
+        owner: currentScriptOwner(),
         done: false,
         noticeTimer: null,
         timeoutTimer: null,
@@ -1976,23 +1983,24 @@ function cardFrontendFrameBody(token) {
         }, timeoutMs);
       row.poll = setInterval(flushGlobalInitializationWaiters, 50);
       globalInitializationWaiters.push(row);
+      if (libraryRowRun) libraryRowNoteWait(libraryRowRun);
       flushGlobalInitializationWaiters();
     });
   }
   function getTavernVersion() {
-    return '1.19.0';
+    return '1.20.1';
   }
   function getTavernHelperVersion() {
-    return '4.11.3';
+    return '4.13.1';
   }
   function getFrontendVersion() {
-    return '4.11.3';
+    return '4.13.1';
   }
   function updateFrontendVersion() {
-    throw new Error('夜欲绑定 JS-Slash-Runner 4.11.3，不提供在线更新接口');
+    throw new Error('酒馆助手由夜欲内置，不提供在线更新接口');
   }
   function updateTavernHelper() {
-    throw new Error('夜欲绑定 JS-Slash-Runner 4.11.3，不提供在线更新接口');
+    throw new Error('酒馆助手由夜欲内置，不提供在线更新接口');
   }
   function playAudio(type, audio) {
     requestSync('playAudio', { values: [type, clone(audio)] });
@@ -2831,6 +2839,9 @@ function cardFrontendFrameBody(token) {
   function getScriptInfo() {
     return String(requestSync('getScriptInfo', currentScriptHostArgs()) || '');
   }
+  function getScriptWorldbookName() {
+    return scriptContext().worldbook || null;
+  }
   function replaceScriptInfo(value) {
     var args = currentScriptHostArgs();
     args.value = String(value || '');
@@ -2893,6 +2904,7 @@ function cardFrontendFrameBody(token) {
   window.getScriptName = getScriptName;
   window.getScriptInfo = getScriptInfo;
   window.replaceScriptInfo = replaceScriptInfo;
+  window.getScriptWorldbookName = getScriptWorldbookName;
   window.getButtonEvent = getButtonEvent;
   window.getScriptButtons = getScriptButtons;
   window.replaceScriptButtons = replaceScriptButtons;
@@ -2913,10 +2925,91 @@ function cardFrontendFrameBody(token) {
   ['registerMvuSchema'].forEach(function (name) {
     if (typeof window[name] !== 'function') window[name] = explicitUnsupported(name);
   });
+  // Every script runs in this one frame, while TavernHelper gives each its own: a script held at a top level
+  // await must not keep the others, which may provide what it waits for, from starting. A row yields its turn
+  // when its module has settled, when it waits for a global, or once its body has run and stays pending for this
+  // long. Downloading its static imports is not yielding, however slow.
+  var LIBRARY_ROW_SETTLE_MS = 1500,
+    libraryRowRun = null;
+  function libraryRowAwaitsGlobal(row) {
+    return globalInitializationWaiters.some(function (waiter) {
+      return waiter.owner === row;
+    });
+  }
+  function libraryRowTurn(run) {
+    return new Promise(function (resolve) {
+      run.yieldTurn = resolve;
+      run.finished.then(resolve);
+      libraryRowNoteWait(run);
+    });
+  }
+  // Checked a task later, so a wait that is answered at once does not count.
+  function libraryRowNoteWait(run) {
+    if (libraryRowAwaitsGlobal(run.row))
+      setTimeout(function () {
+        if (libraryRowAwaitsGlobal(run.row)) run.yieldTurn();
+      }, 0);
+  }
+  // A script's body starts once its static imports have run, which a leading call on its first line reports without
+  // moving its line numbers. The call goes through an import under a name the script does not contain, because a
+  // module may declare any global name, `window` included, for itself.
+  var libraryRowBodyStarts = [],
+    libraryRowBodyModule = '';
+  function libraryRowSource(content, onBodyStart) {
+    var name = '__yeyuRowBody';
+    while (content.includes(name)) name += '_';
+    if (!libraryRowBodyModule) {
+      window.__yeyuLibraryRowBody = function (index) {
+        libraryRowBodyStarts[index]();
+      };
+      libraryRowBodyModule = URL.createObjectURL(
+        new Blob(['export default window.__yeyuLibraryRowBody;'], { type: 'text/javascript' })
+      );
+    }
+    var index = libraryRowBodyStarts.push(onBodyStart) - 1;
+    return 'import ' + name + ' from ' + JSON.stringify(libraryRowBodyModule) + ';' + name + '(' + index + ');' + content;
+  }
+  function startLibraryRow(row, onFailure) {
+    var run = { row: row, settled: false, timedOut: false, yieldTurn: null, finished: null },
+      source = libraryRowSource(String(row.content || ''), function () {
+        setTimeout(function () {
+          run.timedOut = !run.settled;
+          run.yieldTurn();
+        }, LIBRARY_ROW_SETTLE_MS);
+      }),
+      address = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    registerScriptUrl(row, address);
+    (Array.isArray(row.modules) ? row.modules : []).forEach(function (url) {
+      registerScriptUrl(row, url);
+    });
+    libraryRowRun = run;
+    activeScript = row;
+    run.finished = import(address)
+      .then(
+        function () {
+          return new Promise(function (resolve) {
+            setTimeout(resolve, 0);
+          });
+        },
+        function (error) {
+          onFailure({ id: row.id, name: row.name, message: String((error && error.message) || error) });
+        }
+      )
+      .then(function () {
+        run.settled = true;
+      });
+    return run;
+  }
   async function loadLibraryRows(rows) {
     rows = Array.isArray(rows) ? rows : [];
     var list = document.getElementById('tavern_helper'),
-      failures = [];
+      failures = [],
+      held = [],
+      reported = false,
+      onFailure = function (failure) {
+        if (!reported) failures.push(failure);
+        else post('error', { message: failure.message, scriptId: failure.id, scriptName: failure.name });
+      };
     for (var i = 0; i < rows.length; i++) {
       var row = clone(rows[i] || {});
       row.id = String(row.id || 'script-' + i);
@@ -2925,25 +3018,19 @@ function cardFrontendFrameBody(token) {
       marker.hidden = true;
       marker.setAttribute('data-script-id', row.id);
       list.appendChild(marker);
-      var source = String(row.content || ''),
-        address = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
-      registerScriptUrl(row, address);
-      (Array.isArray(row.modules) ? row.modules : []).forEach(function (url) {
-        registerScriptUrl(row, url);
-      });
-      activeScript = row;
-      try {
-        await import(address);
-        await Promise.resolve();
-        await new Promise(function (resolve) {
-          setTimeout(resolve, 0);
-        });
-      } catch (error) {
-        failures.push({ id: row.id, name: row.name, message: String((error && error.message) || error) });
-      } finally {
-        activeScript = null;
-      }
+      var run = startLibraryRow(row, onFailure);
+      await libraryRowTurn(run);
+      if (!run.settled) held.push(run);
     }
+    // A later row may have answered an earlier wait; that row finishes its own turn before the report.
+    for (var pending of held) {
+      if (pending.timedOut) continue;
+      libraryRowRun = pending;
+      await libraryRowTurn(pending);
+    }
+    libraryRowRun = null;
+    activeScript = null;
+    reported = true;
     return failures;
   }
   var SillyTavern = {

@@ -239,7 +239,6 @@ async function hostEntityWriteCharacter(live, name, value, mode, option) {
     throw error;
   }
   invalidateCardScriptStack(char);
-  invalidateCacheContexts(char.id, 0, true);
   // Runtime ownership changes immediately even when the optional list repaint is deferred.
   if (D.currentCharId === char.id) syncCardScriptLibrary(char);
   await hostEntityRender('character:' + char.id, render, function () {
@@ -380,7 +379,6 @@ async function hostEntityWritePersona(live, name, value, mode, option) {
     journal.rollback();
     throw error;
   }
-  invalidateCacheContexts();
   refreshCardScriptLibraryContext(context.char, context.session);
   await hostEntityRender('personas', render, function () {
     renderPersonaList();
@@ -416,7 +414,6 @@ async function hostEntityDeletePersona(live, name) {
     journal.rollback();
     throw error;
   }
-  invalidateCacheContexts();
   renderPersonaList();
   renderChat();
   updateChatUI();
@@ -504,7 +501,7 @@ function hostEntityStscriptCharacterData(char) {
       ? Number(ext.talkativeness ?? char.talkativeness)
       : 0.5,
     fav: char.fav === true || ext.fav === true,
-    world: String(ext.world || ''),
+    world: characterPrimaryBookName(char),
     depth_prompt: cloneData(depth),
     chat: String((D.chats[char.id] || {}).activeSid || YeyuRepository.storedActiveSessionId(char.id) || ''),
     create_date: Number(char.creation_date || 0),

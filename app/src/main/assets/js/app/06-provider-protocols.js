@@ -120,7 +120,13 @@ const PROVIDER_PROTOCOLS = [
  * @property {string} [reasoning_signature]
  * @property {NativeToolCall[]} [tool_calls]
  */
-/** @typedef {{ prompt_tokens: number, completion_tokens: number, total_tokens: number }} NativeUsage */
+/**
+ * @typedef {object} NativeUsage
+ * @property {number} prompt_tokens
+ * @property {number} completion_tokens
+ * @property {number} total_tokens
+ * @property {{ cached_tokens: number }} [prompt_tokens_details] Present when the provider reports cache reads.
+ */
 /**
  * A native reply or stream frame as an OpenAI chat completion.
  * @typedef {object} NativeCompletion
@@ -233,7 +239,7 @@ const GEMINI_SAFETY_CATEGORIES = [
 const GEMINI_SAFETY_THRESHOLD = 'OFF';
 // https://ai.google.dev/api/generate-content#v1beta.GenerationConfig (checked 2026-09-25).
 const GEMINI_MAX_STOP_SEQUENCES = 5;
-// SillyTavern 1.19.0 src/prompt-converters.js default promptPlaceholder.
+// SillyTavern src/prompt-converters.js default promptPlaceholder.
 const NATIVE_PROMPT_PLACEHOLDER = '[Start a new chat]';
 
 /**
@@ -466,12 +472,12 @@ function nativeProviderMessages(messages, protocol, names) {
     if (previous && previous.role === role) {
       if (protocol === 'gemini')
         parts.forEach(function (part) {
-          var text = /** @type {GeminiTurn} */ (previous).parts.find(function (value) {
-            return typeof value.text === 'string';
-          });
-          if (typeof part.text !== 'string') /** @type {GeminiTurn} */ (previous).parts.push(part);
-          else if (part.text && text) text.text += '\n\n' + part.text;
-          else if (part.text) /** @type {GeminiTurn} */ (previous).parts.push(part);
+          // Text joins the text right before it, never one an image already follows.
+          var earlier = /** @type {GeminiTurn} */ (previous).parts,
+            last = earlier[earlier.length - 1];
+          if (typeof part.text !== 'string') earlier.push(part);
+          else if (part.text && last && typeof last.text === 'string') last.text += '\n\n' + part.text;
+          else if (part.text) earlier.push(part);
         });
       else
         /** @type {AnthropicTurn} */ (previous).content.push.apply(
@@ -681,12 +687,16 @@ function nativeProviderUsage(protocol, usage) {
     completion =
       protocol === 'anthropic'
         ? Number(usage.output_tokens || 0)
-        : Number(usage.candidatesTokenCount || 0) + Number(usage.thoughtsTokenCount || 0);
-  return {
-    prompt_tokens: prompt,
-    completion_tokens: completion,
-    total_tokens: protocol === 'gemini' && usage.totalTokenCount != null ? usage.totalTokenCount : prompt + completion,
-  };
+        : Number(usage.candidatesTokenCount || 0) + Number(usage.thoughtsTokenCount || 0),
+    cached = protocol === 'anthropic' ? usage.cache_read_input_tokens : usage.cachedContentTokenCount,
+    /** @type {NativeUsage} */ mapped = {
+      prompt_tokens: prompt,
+      completion_tokens: completion,
+      total_tokens:
+        protocol === 'gemini' && usage.totalTokenCount != null ? usage.totalTokenCount : prompt + completion,
+    };
+  if (cached != null) mapped.prompt_tokens_details = { cached_tokens: Number(cached) || 0 };
+  return mapped;
 }
 // Readers serialize the error object into error.responseText, so the raw feedback stays there for diagnosis.
 /** @param {OpenRecord} feedback Gemini's promptFeedback. */

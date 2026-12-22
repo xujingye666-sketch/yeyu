@@ -36,6 +36,21 @@ const root=path.resolve(__dirname,'../..'),assets=path.join(root,'app/src/main/a
     const ejsState=await page.evaluate(async()=>{const frame=_cardFrontendLive.get(__sameOriginKey).frame.contentWindow,methods=['evalTemplate','prepareContext','getSyntaxErrorInfo','setFeatures','allVariables','saveVariables','resetFeatures','refreshWorldInfo','parseJSON','jsonPatch','getFeatures','compileTemplate'],result=await frame.EjsTemplate.evalTemplate('value=<%= value %>',{value:1});return{methods:methods.filter(name=>typeof frame.EjsTemplate[name]==='function'),defines:'defines' in frame.EjsTemplate,initialVariables:'initialVariables' in frame.EjsTemplate,finalization:'finalization' in frame.EjsTemplate,result,shared:frame.EjsTemplate===window.EjsTemplate};});
     assert.deepStrictEqual(ejsState.methods,['evalTemplate','prepareContext','getSyntaxErrorInfo','setFeatures','allVariables','saveVariables','resetFeatures','refreshWorldInfo','parseJSON','jsonPatch','getFeatures','compileTemplate']);assert.deepStrictEqual({defines:ejsState.defines,initialVariables:ejsState.initialVariables,finalization:ejsState.finalization},{defines:true,initialVariables:true,finalization:true});assert.strictEqual(ejsState.result,'value=1');assert.strictEqual(ejsState.shared,true);
 
+    // A later message replaces a whole top-level variable; merging deeper would revive removed entries.
+    const aggregate=await page.evaluate(()=>{const candidate=state=>({version:1,activeIndex:0,candidates:[{sourceHash:'',state}]}),rows=__session.msgs;rows[0].yeyuMvu=candidate({bag:{potion:1,key:1}});rows.push({role:'assistant',content:'第二楼',seq:2,yeyuMvu:candidate({bag:{key:1}})});try{return hostWriteGetAllVariables(_cardFrontendLive.get(__sameOriginKey),{message_id:1}).stat_data;}finally{rows.pop();delete rows[0].yeyuMvu;}});
+    assert.deepStrictEqual(aggregate,{bag:{key:1}});
+    // The card's own onerror runs first; only an image it leaves broken gets a notice, and the element stays.
+    const images=await page.evaluate(async()=>{
+      const doc=_cardFrontendLive.get(__sameOriginKey).frame.contentDocument,ok='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>'),host=doc.createElement('div');
+      const wait=async(test,label)=>{const until=Date.now()+8000;while(!test()){if(Date.now()>until)throw new Error(label);await new Promise(resolve=>setTimeout(resolve,20));}};
+      host.innerHTML='<img id="fallback" src="/missing-a.png" onerror="this.onerror=null;this.src=\''+ok+'\'"><img id="hidden" src="/missing-b.png" onerror="this.style.display=\'none\'"><img id="plain" src="/missing-c.png">';doc.body.append(host);
+      const boxes=()=>host.querySelectorAll('.yeyu-frontend-image-failed').length,plain=host.querySelector('#plain');
+      await wait(()=>boxes()===1,'图片失败提示没有出现');const first={fallback:host.querySelector('#fallback').naturalWidth,hidden:!!host.querySelector('#hidden'),beside:plain.nextElementSibling.className};
+      host.querySelector('.yeyu-frontend-image-retry').click();const loading=host.querySelectorAll('.yeyu-frontend-image-loading').length;await wait(()=>boxes()===1,'重试失败后提示没有恢复');
+      plain.src=ok;await wait(()=>boxes()===0&&plain.getBoundingClientRect().width>0,'换成可用图片后提示没有消失');host.remove();return{...first,loading};
+    });
+    assert.deepStrictEqual(images,{fallback:9,hidden:true,beside:'yeyu-frontend-image-failed',loading:1});
+
     await page.evaluate(()=>cardFrontendDispose(__sameOriginKey));
 
     await page.evaluate(()=>{
@@ -157,6 +172,15 @@ const root=path.resolve(__dirname,'../..'),assets=path.join(root,'app/src/main/a
     await page.waitForFunction(()=>document.querySelector('[data-msg-idx="0"] iframe.yeyu-card-frontend-frame')?.contentDocument?.getElementById('fenced-html-normal'));
     const fenceRouting=await page.evaluate(()=>{const first=document.querySelector('[data-msg-idx="0"]'),second=document.querySelector('[data-msg-idx="1"]'),frame=first.querySelector('iframe.yeyu-card-frontend-frame');return{frontendFrames:first.querySelectorAll('iframe.yeyu-card-frontend-frame').length,frontendCode:first.querySelectorAll('pre code').length,html:frame.contentDocument.getElementById('fenced-html-normal').textContent,contract:frame.contentDocument.body.dataset.contract,ordinaryFrames:second.querySelectorAll('iframe.yeyu-card-frontend-frame').length,ordinaryCode:second.querySelectorAll('pre code').length,text:second.textContent};});
     assert.deepStrictEqual({frontendFrames:fenceRouting.frontendFrames,frontendCode:fenceRouting.frontendCode,html:fenceRouting.html,contract:fenceRouting.contract,ordinaryFrames:fenceRouting.ordinaryFrames,ordinaryCode:fenceRouting.ordinaryCode},{frontendFrames:1,frontendCode:0,html:'正常 HTML 片段',contract:'same-origin',ordinaryFrames:0,ordinaryCode:2});assert.match(fenceRouting.text,/ordinary code fence/);
+    // Each TavernHelper script has its own frame, so one held at a top level await never keeps the others from
+    // running: here the first waits for what a later one provides, another never finishes.
+    const held=await page.evaluate(async()=>{
+      cardScriptLibraryDispose();
+      const row=(id,content)=>({id,name:id,info:'',button:{},content}),scan={active:[row('waits',"await waitGlobalInitialized('SameOriginLate');window.heldOrder.push('waits');"),row('stuck','window.heldOrder=[];await new Promise(()=>{});'),row('provides',"window.heldOrder.push('provides');initializeGlobal('SameOriginLate',1);"),row('last',"const window=globalThis;window.heldOrder.push('last');")]};
+      const live=cardScriptLibraryMount(__char,scan,'same-origin-held');await cardScriptLibraryAwaitReady(live,{timeoutMs:10000});
+      return{state:live.state,failures:live.scriptFailures.length,order:Array.from(live.frame.contentWindow.heldOrder)};
+    });
+    assert.deepStrictEqual(held,{state:'ready',failures:0,order:['provides','waits','last']});
     assert.deepStrictEqual(errors,[],errors.join('\n'));
     console.log(JSON.stringify({stage:'card-frontend-same-origin-runtime',iframeAttributesRemoved:true,realParentDom:true,sharedLocalStorage:true,predefinedGlobals:9,libraryPredefineBeforeScripts:true,ejsHostSingleton:true,directHostCalls:true,postMessageRpc:0,srcdocHostData:false,lifecycleCleanup:true,fencedRouting:true}));
   }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

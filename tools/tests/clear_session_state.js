@@ -93,7 +93,7 @@ let browser, server;
       const session = createBlankSession('source', 'clear-session');
       session.msgs = [{role: 'user', content: 'ORIGINAL', seq: 8}];
       session.scriptState = {$gold: '99', $started: '77', $oldFlag: 'old'};
-      session.macroVars = {local: 'old'}; session.stscriptVars = {local: 'old'};
+      session.stscriptVars = {local: 'old'};
       session.quickReply = {setNames: ['old']}; session.startTriggerDone = true;
       session.storyDirection = {longTerm: 'OLD_GOAL', queue: []}; session.authorsNote = 'OLD_NOTE'; session.tavernHelperMetadata = {oldPlot: true};
       session.tavernHelperChatLorebook = 'old-book'; session.tavernHelperAudio = {bgm: [{title: 'old', url: 'old.mp3'}]};
@@ -122,7 +122,7 @@ let browser, server;
     const tailRun = generationPostCommitRun(tailTarget, session);
     try { await clearChat(); } finally { saveData = originalSave; }
     session = getActiveSession(char.id);
-    const cleared = {tailCancelled: tailRun.controller.signal.aborted, scriptState: session.scriptState, messages: session.msgs.map(m => m.content), localCleared: ['macroVars', 'stscriptVars', 'quickReply', 'storyDirection', 'authorsNote', 'tavernHelperMetadata', 'tavernHelperChatLorebook', 'tavernHelperAudio'].every(key => !session[key]), children: D.chats[char.id].sessions.length, startDone: session.startTriggerDone, saveCalls, previewVars};
+    const cleared = {tailCancelled: tailRun.controller.signal.aborted, scriptState: session.scriptState, messages: session.msgs.map(m => m.content), localCleared: ['stscriptVars', 'quickReply', 'storyDirection', 'authorsNote', 'tavernHelperMetadata', 'tavernHelperChatLorebook', 'tavernHelperAudio'].every(key => !session[key]), children: D.chats[char.id].sessions.length, startDone: session.startTriggerDone, saveCalls, previewVars};
     const persisted = (await YeyuRepository.readAll()).data.chats[char.id];
     const audioCleared = ['bgm', 'ambient'].every(type => !tavernAudioRuntime(type).src && !tavernAudioRuntime(type).playing);
     const privateDefaultsNotExecuted = !session.scriptState && !session.startTriggerDone;

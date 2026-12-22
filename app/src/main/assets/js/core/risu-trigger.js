@@ -115,6 +115,9 @@
  * @property {() => unknown} [updateGUI]
  * @property {(index: unknown) => unknown} [updateChatAt]
  * @property {(text: string) => unknown} [tokenize]
+ * @property {() => () => void} [checkpoint]  Returns what takes back every host write made since. With scriptFailed,
+ *   a failing trigger is undone and the others still run; without them its error ends the run.
+ * @property {(error: unknown) => void} [scriptFailed]  Receives the error of an undone trigger; throws to end the run.
  * @property {unknown} [greetingIndex]
  * @property {unknown} [firstMessage]
  * @property {unknown[]} [alternateGreetings]
@@ -154,6 +157,7 @@
  * @property {Record<string, unknown>} transientVars
  * @property {OpenRecord} defaults
  * @property {RisuTriggerState} state
+ * @property {boolean} isolating  While a trigger of the outermost pass runs.
  */
 /**
  * @typedef {Object} RisuTriggerLocals
@@ -162,6 +166,7 @@
  * @property {(key: string, value: unknown, indent: unknown) => void} set  Ignores an indent that is not a level.
  * @property {() => Record<string, string>} snapshot
  * @property {(indent: number) => void} clear
+ * @property {() => () => void} checkpoint  Holds every level and the indent; the function returned puts them back.
  */
 /**
  * One pass over the triggers.
@@ -631,124 +636,6 @@
       .replace(/\$\$/g, '$');
   }
 
-  // Precedence and associativity; a plain object, as upstream's, so the tokenizer sees inherited names too.
-  /** @type {Record<string, [number, string]>} */
-  var CALC_OPERATORS = {
-    '+': [2, 'L'],
-    '-': [2, 'L'],
-    '*': [3, 'L'],
-    '/': [3, 'L'],
-    '^': [4, 'L'],
-    '%': [3, 'L'],
-    '<': [1, 'L'],
-    '>': [1, 'L'],
-    '|': [1, 'L'],
-    '&': [1, 'L'],
-    '≤': [1, 'L'],
-    '≥': [1, 'L'],
-    '=': [1, 'L'],
-    '≠': [1, 'L'],
-    '!': [5, 'R'],
-  };
-  // `!` pops both operands like the others and negates the right one.
-  /** @type {Record<string, (a: number, b: number) => number>} */
-  var CALC_APPLY = table({
-    '+': (a, b) => a + b,
-    '-': (a, b) => a - b,
-    '*': (a, b) => a * b,
-    '/': (a, b) => a / b,
-    '^': (a, b) => Math.pow(a, b),
-    '%': (a, b) => a % b,
-    '<': (a, b) => (a < b ? 1 : 0),
-    '>': (a, b) => (a > b ? 1 : 0),
-    '|': (a, b) => a || b,
-    '&': (a, b) => a && b,
-    '≤': (a, b) => (a <= b ? 1 : 0),
-    '≥': (a, b) => (a >= b ? 1 : 0),
-    '=': (a, b) => (a === b ? 1 : 0),
-    '≠': (a, b) => (a !== b ? 1 : 0),
-    '!': (a, b) => (b ? 0 : 1),
-  });
-
-  /** @param {unknown} expression */
-  function calculate(expression) {
-    /** @param {string} token */
-    function isNumber(token) {
-      return !Number.isNaN(parseFloat(token)) || token === '0';
-    }
-
-    /**
-     * @param {string} text
-     * @returns {number | undefined}
-     */
-    function flat(text) {
-      text = String(text)
-        .replace(/\s+/g, '')
-        .replace(/&&/g, '&')
-        .replace(/\|\|/g, '|')
-        .replace(/<=/g, '≤')
-        .replace(/>=/g, '≥')
-        .replace(/==/g, '=')
-        .replace(/!=/g, '≠')
-        .replace(/null/gi, '0');
-      /** @type {string[]} */
-      var tokens = [];
-      var current = '';
-      var keys = Object.keys(CALC_OPERATORS);
-      for (var i = 0; i < text.length; i++) {
-        var ch = text[i];
-        if (ch === '-' && (i === 0 || keys.indexOf(text[i - 1]) >= 0 || text[i - 1] === '(')) current += ch;
-        else if (keys.indexOf(ch) >= 0) {
-          tokens.push(current || '0', ch);
-          current = '';
-        } else current += ch;
-      }
-      tokens.push(current || '0');
-      /** @type {string[]} */
-      var output = [];
-      /** @type {string[]} */
-      var stack = [];
-      tokens.forEach(function (token) {
-        var operator = CALC_OPERATORS[token];
-        if (isNumber(token)) output.push(token);
-        else if (operator) {
-          while (
-            stack.length &&
-            ((operator[1] === 'L' && operator[0] <= CALC_OPERATORS[stack[stack.length - 1]][0]) ||
-              (operator[1] === 'R' && operator[0] < CALC_OPERATORS[stack[stack.length - 1]][0]))
-          )
-            output.push(/** @type {string} */ (stack.pop()));
-          stack.push(token);
-        }
-      });
-      while (stack.length) output.push(/** @type {string} */ (stack.pop()));
-      /** @type {Array<number | undefined>} */
-      var values = [];
-      output.forEach(function (token) {
-        if (isNumber(token)) {
-          values.push(parseFloat(token));
-          return;
-        }
-        var b = values.pop();
-        var a = values.pop();
-        // A missing operand reads as undefined, as upstream's: arithmetic yields NaN, while | and & can yield it.
-        if (CALC_APPLY[token]) values.push(CALC_APPLY[token](/** @type {number} */ (a), /** @type {number} */ (b)));
-      });
-      return values.length ? values.pop() : 0;
-    }
-
-    var levels = [''];
-    String(expression)
-      .split('')
-      .forEach(function (ch) {
-        if (ch === '(') levels.push('');
-        else if (ch === ')' && levels.length > 1)
-          levels[levels.length - 2] += flat(/** @type {string} */ (levels.pop()));
-        else levels[levels.length - 1] += ch;
-      });
-    return flat(levels.join(''));
-  }
-
   /**
    * @param {unknown} triggers
    * @param {string} mode
@@ -805,6 +692,7 @@
       transient: mode === 'display' || mode === 'request' || context.transientVariables === true,
       transientVars: Object.assign({}, context.tempVars || {}),
       defaults: context.defaultVariables || {},
+      isolating: false,
     });
     var originalMessages = await readMessages(context);
     s.state = {
@@ -1087,6 +975,19 @@
           if (Number(key) >= indent) delete scope[key];
         });
       },
+      checkpoint: function () {
+        var indent = locals.indent,
+          levels = Object.keys(scope).map(function (key) {
+            return { key: key, values: Object.assign(Object.create(null), scope[key]) };
+          });
+        return function () {
+          locals.indent = indent;
+          scope = Object.create(null);
+          levels.forEach(function (level) {
+            scope[level.key] = level.values;
+          });
+        };
+      },
     };
     return locals;
   }
@@ -1110,14 +1011,86 @@
     };
     for (var triggerIndex = 0; triggerIndex < s.triggers.length; triggerIndex++) {
       var trigger = s.triggers[triggerIndex];
-      if (!trigger || !Array.isArray(trigger.effect))
-        await fail(s, 'RISU_TRIGGER_INVALID_TRIGGER', 'Invalid Risu trigger at index ' + triggerIndex, {
-          triggerIndex: triggerIndex,
-        });
-      if (!triggerSelected(trigger, runMode, manualName) || !(await conditionsPass(f, trigger))) continue;
-      s.state.executedTriggers++;
-      if (await runEffects(f, trigger, triggerIndex)) return;
+      if (await (s.isolating ? runTrigger : runIsolated)(f, trigger, triggerIndex)) return;
     }
+  }
+
+  /**
+   * Runs one trigger if it is up for this run; true when an effect stopped the whole run.
+   * @param {RisuTriggerFrame} f
+   * @param {RisuTriggerData} trigger
+   * @param {number} triggerIndex
+   * @param {() => void} [selected]  Called before the first effect.
+   */
+  async function runTrigger(f, trigger, triggerIndex, selected) {
+    var s = f.s;
+    if (!trigger || !Array.isArray(trigger.effect))
+      await fail(s, 'RISU_TRIGGER_INVALID_TRIGGER', 'Invalid Risu trigger at index ' + triggerIndex, {
+        triggerIndex: triggerIndex,
+      });
+    if (!triggerSelected(trigger, f.runMode, f.manualName) || !(await conditionsPass(f, trigger))) return false;
+    if (selected) selected();
+    s.state.executedTriggers++;
+    return runEffects(f, trigger, triggerIndex);
+  }
+
+  /**
+   * Runs a trigger of the outermost pass. Where the host can take writes back, its failure, or that of a trigger
+   * it runs, undoes what it wrote and leaves the others to run; the host decides which errors still end the run.
+   * @param {RisuTriggerFrame} f
+   * @param {RisuTriggerData} trigger
+   * @param {number} triggerIndex
+   */
+  async function runIsolated(f, trigger, triggerIndex) {
+    var s = f.s,
+      scriptFailed = s.context.scriptFailed,
+      /** @type {(() => void) | null} */ undo = null;
+    if (typeof s.context.checkpoint !== 'function' || typeof scriptFailed !== 'function')
+      return runTrigger(f, trigger, triggerIndex);
+    s.isolating = true;
+    try {
+      return await runTrigger(f, trigger, triggerIndex, function () {
+        undo = checkpoint(f);
+      });
+    } catch (error) {
+      if (undo) /** @type {() => void} */ (undo)();
+      scriptFailed(error);
+      return false;
+    } finally {
+      s.isolating = false;
+    }
+  }
+
+  /**
+   * Holds everything a trigger can change, here and in the host; the function returned puts it back. The locals and
+   * the recursion count belong to the pass, so the triggers after a failed one would otherwise meet its leftovers.
+   * @param {RisuTriggerFrame} f
+   * @returns {() => void}
+   */
+  function checkpoint(f) {
+    var s = f.s,
+      state = s.state,
+      recursionCount = f.recursion.count,
+      restoreLocals = f.locals.checkpoint(),
+      transientVars = Object.assign({}, s.transientVars),
+      saved = Object.assign({}, state, {
+        additionalSystemPrompt: Object.assign({}, state.additionalSystemPrompt),
+        requestState: clone(state.requestState),
+      }),
+      // runIsolated checked it.
+      undoHost = /** @type {NonNullable<RisuTriggerHost['checkpoint']>} */ (s.context.checkpoint)();
+    // Display and request runs allow no effect that reaches these.
+    if (!MODE_ALLOW[s.mode]) {
+      saved.messages = clone(state.messages);
+      saved.lorebooks = clone(state.lorebooks);
+    }
+    return function () {
+      undoHost();
+      restoreLocals();
+      f.recursion.count = recursionCount;
+      Object.assign(state, saved);
+      s.transientVars = transientVars;
+    };
   }
 
   /**
@@ -1903,22 +1876,23 @@
     }
   }
 
-  // Replaces `$name` with the local or chat variable and `@name` with the global variable, as numbers.
+  // `$name` reads the local or chat variable and `@name` the global variable.
   /** @type {RisuTriggerHandler} */
   async function calculateEffect(x) {
     try {
       var expression = await value(x, 'expression', 'expressionType');
-      var matches = expression.match(/\$[a-zA-Z0-9_]+/g) || [];
-      for (var mi = 0; mi < matches.length; mi++) {
-        var key = matches[mi].slice(1);
-        expression = substituteNumber(expression, '\\$' + key, await getVar(x.f, key));
-      }
-      var globalMatches = expression.match(/\@[a-zA-Z0-9_]+/g) || [];
-      for (var gi = 0; gi < globalMatches.length; gi++) {
-        var globalKey = globalMatches[gi].slice(1);
-        expression = substituteNumber(expression, '\\@' + globalKey, await globalVar(x, globalKey));
-      }
-      await output(x, String(calculate(expression)));
+      var locals = await referenced(expression, /\$([a-zA-Z0-9_]+)/g, (key) => getVar(x.f, key));
+      var globals = await referenced(expression, /@([a-zA-Z0-9_]+)/g, (key) => globalVar(x, key));
+      await output(
+        x,
+        String(
+          YeyuRisuCBS.calculate(
+            expression,
+            (key) => locals[key],
+            (key) => globals[key]
+          )
+        )
+      );
     } catch (error) {
       if (error && /** @type {OpenRecord} */ (error).name === 'RisuTriggerError') throw error;
       await output(x, '0');
@@ -1926,13 +1900,16 @@
   }
 
   /**
+   * The variables `expression` names, read ahead because the calculation cannot wait.
    * @param {string} expression
-   * @param {string} reference
-   * @param {string} raw
+   * @param {RegExp} pattern  Global; its group is the name.
+   * @param {(key: string) => unknown} read
    */
-  function substituteNumber(expression, reference, raw) {
-    var number = parseFloat(raw);
-    return expression.replace(new RegExp(reference + '\\b', 'g'), Number.isNaN(number) ? '0' : String(number));
+  async function referenced(expression, pattern, read) {
+    /** @type {Record<string, string>} */
+    var values = Object.create(null);
+    for (var match of expression.matchAll(pattern)) values[match[1]] = asString(await read(match[1]));
+    return values;
   }
 
   /**
@@ -2050,7 +2027,7 @@
       return fail(
         x.s,
         'RISU_TRIGGER_UPSTREAM_UNIMPLEMENTED',
-        'Effect is declared but not executed by RisuAI v2026.10.211: ' + type,
+        'Effect is declared but not executed by RisuAI: ' + type,
         {
           effectType: type,
         }
@@ -2612,7 +2589,7 @@
       upstreamDeclaredWithoutExecution: UPSTREAM_DECLARED_WITHOUT_EXECUTION,
       recursionLimit: 10,
       lua: 'delegated-to-context.runLua',
-      source: 'RisuAI v2026.10.211 src/ts/process/triggers.ts',
+      source: 'RisuAI src/ts/process/triggers.ts',
     }),
   });
 });

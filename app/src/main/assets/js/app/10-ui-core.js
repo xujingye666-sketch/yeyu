@@ -481,6 +481,7 @@ function sanitizeLoadedSession(sess) {
   ensureMessageSequences(sess);
   sanitizeLoadedAssistantMessages(sess);
   ensureSessionMemoryStore(sess);
+  mergeStoredMacroVariables(sess);
   (sess && Array.isArray(sess.msgs) ? sess.msgs : []).forEach(function (m) {
     if (m && m.role === 'user') {
       delete m.cacheContext;
@@ -493,6 +494,14 @@ function sanitizeLoadedSession(sess) {
       delete m.authorNoteContext;
     }
   });
+}
+// Text macros once kept a chat's variables apart from its scripts. Where both hold a name the script's value stays:
+// a preset writes its macro variables again on every build.
+function mergeStoredMacroVariables(sess) {
+  if (!sess || !Object.prototype.hasOwnProperty.call(sess, 'macroVars')) return;
+  var macroVars = objectRecord(sess.macroVars);
+  if (macroVars && Object.keys(macroVars).length) sess.stscriptVars = Object.assign({}, macroVars, sess.stscriptVars);
+  delete sess.macroVars;
 }
 function sanitizeLoadedData(data) {
   if (!Array.isArray(data.wheelSchemes)) data.wheelSchemes = [];
@@ -1154,7 +1163,7 @@ function prefetchGreetingDisplayTexts(char, all) {
 }
 function greetingMacroPreviewState(char) {
   var session = greetingPreviewSessionFor(char),
-    vars = greetingPreviewVars || objectRecord(session && session.macroVars) || {};
+    vars = greetingPreviewVars || objectRecord(session && session.stscriptVars) || {};
   return createCharacterMacroState(undefined, Object.assign({}, vars));
 }
 // Null while the candidate still waits for its evaluated text. Cached rows have already expanded

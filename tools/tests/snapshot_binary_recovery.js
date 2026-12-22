@@ -166,11 +166,20 @@ async function openCleanPage() {
     await page.evaluate(async () => {
       localStorage.clear();
       D = defaults();
-      D.characters = [{id: 'boot-char', name: '快照重载角色'}];
+      D.characters = [{id: 'boot-char', name: '快照前的角色', avatar_image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='}];
       D.currentCharId = 'boot-char';
+      await saveData(['meta', 'characters'], {urgent: true});
+      await new Promise(resolve => setTimeout(resolve, 5));
+      D.characters[0].name = '快照重载角色';
+      displayImageSrc(D.characters[0], 'avatar_image');
       window.YeyuRepository.save = async () => { throw new Error('synthetic primary failure'); };
       await saveData(['meta', 'characters'], {urgent: true});
     });
+    const carried = await page.evaluate(() => {
+      const box = JSON.parse(localStorage.getItem(FALLBACK_KEY));
+      return {binary: box.binary.length, inline: box.snapshot.includes('data:image/')};
+    });
+    assert.deepStrictEqual(carried, {binary: 0, inline: false}, '已入库的头像不占恢复快照的空间');
     await page.reload({waitUntil: 'load'});
     await waitForAppReady(page, {timeout: 15000});
     await page.waitForFunction(() => _pendingPrimarySections.size === 0, null, {timeout: 15000});
@@ -180,6 +189,7 @@ async function openCleanPage() {
         recoveredSource: _storageHealth.source,
         recoveredNames: D.characters.map(row => row.name),
         storedNames: (stored && stored.data && stored.data.characters || []).map(row => row.name),
+        avatarShown: D.characters[0]._mediaBlobs.avatar_image instanceof Blob,
         bannerHidden: document.getElementById('storage-health-banner').hidden,
         fallbackCleared: localStorage.getItem(FALLBACK_KEY) === null,
       };
@@ -188,6 +198,7 @@ async function openCleanPage() {
       recoveredSource: '本地恢复快照',
       recoveredNames: ['快照重载角色'],
       storedNames: ['快照重载角色'],
+      avatarShown: true,
       bannerHidden: true,
       fallbackCleared: true,
     }, '从恢复快照读到的数据必须在启动后自动写回 IndexedDB，并在成功后收起提示');

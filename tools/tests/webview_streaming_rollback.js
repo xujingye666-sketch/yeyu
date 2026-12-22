@@ -152,6 +152,172 @@ runStreamPage(async scenario => {
     assert.strictEqual(providerError && providerError.noRetry, true, '思考后供应商报错也不能自动重试');
   `);
 
+  await scenario('中断时当场保存已显示的思考与已写的代拟', `
+    const thought = text => sse({choices: [{delta: {reasoning_content: text}}]});
+    const stopAfterText = async (work, ...steps) => {
+      let arrived;
+      const ready = new Promise(resolve => { arrived = resolve; });
+      const bodies = steps.map((list, index) => () => body(index === steps.length - 1 ? [...list, arrived, {delay: 20000}] : list));
+      window.fetch = async () => bodies.shift()();
+      const running = work();
+      await ready;
+      await wait(20);
+      stopGeneration();
+      await running;
+    };
+    let {session} = await reset({visible: true});
+    setGenerationState('idle');
+    await stopAfterText(regenerateLast, [thought('停止前的思考'), chunk('停止前的正文')]);
+    assert.strictEqual(session.msgs.at(-1).content, '停止前的正文');
+    assert.strictEqual(session.msgs.at(-1).reasoning, '停止前的思考', '停止后已显示的思考必须随正文保存');
+
+    ({session} = await reset({visible: true}));
+    setGenerationState('idle');
+    D.settings.autoContinueOnTruncation = true;
+    await stopAfterText(regenerateLast,
+      [thought('第一段思考'), chunk('第一段，'), sse({choices: [{delta: {}, finish_reason: 'length'}]}), done],
+      [chunk('第二段')]);
+    assert.strictEqual(session.msgs.at(-1).content, '第一段，第二段');
+    assert.strictEqual(session.msgs.at(-1).reasoning, '第一段思考', '自动补写途中停止不得丢第一段的思考');
+
+    ({session} = await reset({visible: true}));
+    setGenerationState('idle');
+    D.settings.autoContinueOnTruncation = true;
+    const usage = count => ({prompt_tokens: 10, completion_tokens: count, total_tokens: 10 + count});
+    await stopAfterText(regenerateLast,
+      [thought('第一段思考'), chunk('第一段，'), sse({choices: [{delta: {}, finish_reason: 'length'}], usage: usage(1)}), done],
+      [thought('第二段思考'), sse({choices: [], usage: usage(2)})]);
+    assert.strictEqual(session.msgs.at(-1).content, '第一段，');
+    assert.strictEqual(session.msgs.at(-1).reasoning, '第一段思考\\n\\n第二段思考', '第二段只有思考时停止也要保留');
+    assert.strictEqual(D.settings.lastRequestUsage.completion, 3, '两段用量都要记上');
+
+    await reset({visible: true});
+    setGenerationState('idle');
+    const input = document.getElementById('user-input');
+    input.value = '';
+    await stopAfterText(() => impersonateUser(''), [chunk('我抬起头。')]);
+    assert.strictEqual(input.value, '我抬起头。', '代拟中途停止须保留已写文字');
+  `);
+
+  await scenario('生成中切换对话不串到别的对话', `
+    const open = async () => {
+      const {char, session} = await reset({visible: true});
+      setGenerationState('idle');
+      const other = createBlankSession('另一段', 's2');
+      for (const [target, text] of [[session, 'A 的回复'], [other, 'B 的回复']]) {
+        target.msgs = [{role: 'user', seq: 1, content: '问', time: 1}, {role: 'assistant', seq: 2, content: text, swipes: [text], swipeId: 0, time: 1}];
+        target.nextMessageSeq = 3;
+      }
+      D.chats[char.id].sessions.push(other);
+      await saveData(['characters', 'sessions', 'meta'], {urgent: true});
+      renderChat();
+      return session;
+    };
+    const row = () => document.querySelector('#chat-messages [data-msg-seq="2"] .msg-bubble').textContent;
+    const input = document.getElementById('user-input');
+    const settle = async (check, message) => {
+      for (let i = 0; i < 200 && !check(); i++) await wait(10);
+      assert.ok(check(), message);
+    };
+    const session = await open();
+    let push;
+    const feed = () => new Response(new ReadableStream({start(controller) { push = bytes => bytes ? controller.enqueue(bytes) : controller.close(); }}), {headers: {'content-type': 'text/event-stream'}});
+    window.fetch = async () => feed();
+    const continued = continueGeneration();
+    await settle(() => push, '请求必须发出');
+    push(chunk('续写甲'));
+    await settle(() => row().includes('续写甲'), '续写须显示');
+    await switchSession('s2');
+    assert.ok(row().includes('B 的回复'));
+    // Going back: s1 is selected while its page is not drawn yet, and saving fails.
+    const save = saveData;
+    let failSave;
+    saveData = (sections, options) => sections === 'sessions' ? new Promise((_, reject) => { failSave = reject; }) : save(sections, options);
+    const returning = switchSession('s1');
+    await settle(() => failSave, '切换须等待保存');
+    push(chunk('续写乙'));
+    await wait(400);
+    assert.ok(row().includes('B 的回复') && !row().includes('续写'), 'A 的续写不得画到 B 的消息上：' + row());
+    failSave(new Error('磁盘已满'));
+    await returning;
+    saveData = save;
+    assert.strictEqual(getActiveSession('c1').id, 's2');
+    assert.ok(row().includes('B 的回复') && !row().includes('续写'), row());
+    await switchSession('s1');
+    await settle(() => row().includes('续写甲续写乙'), '切回后接着显示同一条回复');
+    push(done);
+    push();
+    await continued;
+    assert.strictEqual(session.msgs.at(-1).content, 'A 的回复续写甲续写乙');
+
+    for (const ending of ['stop', 'finish']) {
+      await open();
+      push = null;
+      input.value = '';
+      const impersonated = impersonateUser('');
+      await settle(() => push, '代拟请求必须发出');
+      push(chunk('A 的代拟'));
+      await wait(50);
+      await switchSession('s2');
+      input.value = 'B 里写到一半';
+      document.getElementById('toasts').replaceChildren();
+      if (ending === 'stop') stopGeneration();
+      else { push(done); push(); }
+      await impersonated;
+      assert.strictEqual(input.value, 'B 里写到一半', ending + '：代拟不得写进别的对话');
+      assert.ok(document.getElementById('toasts').textContent.includes('代拟的文字没有填入'), ending);
+    }
+    input.value = '';
+  `);
+
+  await scenario('已有结束原因后连接断开按完整回复处理', `
+    const finished = () => body([chunk('完整回复'), sse({choices: [{delta: {}, finish_reason: 'stop'}]}), new TypeError('ERR_INCOMPLETE_CHUNKED_ENCODING')]);
+    const {session} = await reset({visible: true});
+    setGenerationState('idle');
+    D.settings.autoContinueOnTruncation = true;
+    let calls = 0;
+    window.fetch = async () => { calls += 1; return finished(); };
+    assert.strictEqual(await regenerateLast(), true);
+    assert.strictEqual(calls, 1, '完整回复不得触发自动补写');
+    assert.strictEqual(session.msgs.at(-1).content, '完整回复');
+    assert.ok(!messageIsIncomplete(session.msgs.at(-1)), '完整回复不得标为未完成');
+    assert.strictEqual((await readTransientCompletionResponse(finished())).content, '完整回复', 'helper 的终止判断一致');
+  `);
+
+  await scenario('续写已被摘要覆盖的回复', `
+    for (const [end, kept] of [[2, false], [1, true]]) {
+      const {session} = await reset({visible: true});
+      setGenerationState('idle');
+      session.msgs.push({role: 'assistant', seq: 2, content: '她推开门。', swipes: ['她推开门。'], swipeId: 0, time: 1});
+      session.nextMessageSeq = 3;
+      ensureSessionMemoryStore(session).historySummary = memoryV5NormalizeHistorySummary({sourceStartSeq: 1, sourceEndSeq: end, sourceHash: 'h', text: '摘要'}, 's1');
+      window.fetch = async () => body([chunk('她交出了钥匙。'), done]);
+      await continueGeneration();
+      await _generationPostCommitTasks.get(session);
+      assert.strictEqual(session.msgs.at(-1).content, '她推开门。她交出了钥匙。');
+      assert.strictEqual(!!session.memoryStore.historySummary, kept, '只有覆盖到被续写回复的摘要才失效：' + end);
+    }
+  `);
+
+  await scenario('Grok 登录轮询遇网络失败继续等待', `
+    await reset();
+    grokWait = async () => {};
+    const json = (value, status = 200) => new Response(JSON.stringify(value), {status});
+    const login = async answers => {
+      delete D.settings.grokSubscriptionAuth;
+      window.fetch = async url => /device\\/code$/.test(url)
+        ? json({device_code: 'd', user_code: 'ABCD', verification_uri: 'https://accounts.x.ai/oauth2/device', expires_in: 1800})
+        : answers.shift()();
+      await loginGrokSubscription();
+      return !!grokSubscriptionAuth();
+    };
+    const granted = () => json({access_token: 'a.b.c', refresh_token: 'r', expires_in: 3600});
+    assert.strictEqual(await login([() => { throw new TypeError('Failed to fetch'); }, () => new Response('<html>', {status: 503}), granted]), true);
+    const unused = [() => json({error: 'access_denied'}, 400), granted];
+    assert.strictEqual(await login(unused), false, '明确拒绝须立即结束登录');
+    assert.strictEqual(unused.length, 1);
+  `);
+
   await scenario('helper 遇结束事件后停止消费', `
     await reset();
     let laterRead = 0;

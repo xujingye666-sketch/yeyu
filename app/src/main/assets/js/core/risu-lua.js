@@ -37,7 +37,7 @@
  * @property {Record<string, string>} vars
  * @property {boolean} chat
  * @property {boolean} note
- * @property {{name?: string, desc?: string, firstMessage?: string, backgroundHTML?: string}} character
+ * @property {{name?: string, desc?: string, firstMessage?: string, alternateGreetings?: string[], greetingIndex?: number, backgroundHTML?: string}} character
  * @property {boolean} lore
  */
 /** @typedef {{kind: 'reloadDisplay'} | {kind: 'reloadChat', index: number}} RisuLuaSignal */
@@ -52,7 +52,7 @@
  */
 /** @typedef {{name: string, message: string, phase: 'init' | 'compile' | 'run'}} RisuLuaErrorDetails */
 /** @typedef {Error & {code: string, details: RisuLuaErrorDetails | null}} RisuLuaError */
-/** @typedef {{type: 'init', id: string, glueBase64: string}} RisuLuaInitMessage */
+/** @typedef {{type: 'init', id: string, glueBase64: string, jsonSource: string}} RisuLuaInitMessage */
 /**
  * @typedef {Object} RisuLuaRunMessage
  * @property {'run'} type
@@ -207,6 +207,11 @@
       .then(function () {
         return loadScript(base + 'vendor/wasmoon-1.16.0-glue.js', function () {
           return typeof root.__yeyuWasmoonGlueBase64 === 'string';
+        });
+      })
+      .then(function () {
+        return loadScript(base + 'vendor/rxi-json-0.1.2.js', function () {
+          return typeof root.__yeyuLuaJsonSource === 'string';
         });
       })
       .catch(function (error) {
@@ -386,8 +391,9 @@
               /** @satisfies {RisuLuaInitMessage} */ ({
                 type: 'init',
                 id: initId,
-                // ensureAssets has loaded the glue script.
+                // ensureAssets has loaded both scripts.
                 glueBase64: /** @type {string} */ (root.__yeyuWasmoonGlueBase64),
+                jsonSource: /** @type {string} */ (root.__yeyuLuaJsonSource),
               })
             );
           } catch (error) {

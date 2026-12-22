@@ -30,6 +30,19 @@ function stscriptEntityMessageIndex(value) {
   var rows = typeof stscriptMsgs === 'function' ? stscriptMsgs() : [];
   return hostEntityStscriptMessageIndex(value, rows.length) ?? -1;
 }
+// Runs a command that opens another conversation: what follows it in the script belongs there, and so do the
+// quick replies that run when a conversation opens. createBranchAtMessage announces its own switch.
+async function stscriptNavigate(args, open, announced) {
+  var before = stscriptCurrentOwner(),
+    result = await open();
+  stscriptFollowNavigation(args._abortController);
+  var after = stscriptCurrentOwner();
+  if (announced || !after.charId || (before.charId === after.charId && before.sessionId === after.sessionId))
+    return result;
+  if (typeof qrPerformAuto === 'function')
+    await qrPerformAuto('executeOnChatChange', { postCommitRun: stscriptPostCommitRun(args) });
+  return result;
+}
 
 stscriptAddCommand({
   name: 'chat-manager',
@@ -42,26 +55,32 @@ stscriptAddCommand({
 stscriptAddCommand({
   name: 'go',
   aliases: ['char'],
-  callback: async function (_, value) {
+  callback: async function (args, value) {
     var id = hostEntityStscriptFindCharacter({ preferCurrent: 'true' }, stscriptJoin(value));
     if (!id) return '';
     var char = hostEntityCharacter(id, null);
-    if (!(await stscriptSelectCharacter(id))) return '';
-    return String(char.name || '');
+    var opened = await stscriptNavigate(args, function () {
+      return stscriptSelectCharacter(id);
+    });
+    return opened ? String(char.name || '') : '';
   },
 });
 stscriptAddCommand({
   name: 'newchat',
   namedArgumentList: [{ name: 'delete' }],
   callback: async function (args) {
-    await stscriptCreateSession({ deleteCurrent: stscriptIsTrue(args.delete) });
+    var created = await stscriptNavigate(args, function () {
+      return stscriptCreateSession({ deleteCurrent: stscriptIsTrue(args.delete) });
+    });
+    if (created && typeof qrPerformAuto === 'function')
+      await qrPerformAuto('executeOnNewChat', { postCommitRun: stscriptPostCommitRun(args) });
     return '';
   },
 });
 stscriptAddCommand({
   name: 'delchat',
-  callback: async function () {
-    await stscriptDeleteCurrentSession();
+  callback: async function (args) {
+    await stscriptNavigate(args, stscriptDeleteCurrentSession);
     return '';
   },
 });
@@ -74,8 +93,8 @@ stscriptAddCommand({
 });
 stscriptAddCommand({
   name: 'closechat',
-  callback: async function () {
-    await stscriptCloseCurrentChat();
+  callback: async function (args) {
+    await stscriptNavigate(args, stscriptCloseCurrentChat);
     return '';
   },
 });
@@ -94,7 +113,12 @@ stscriptAddCommand({
     var silent = args.silent == null || !stscriptIsFalse(args.silent);
     if (!name && !silent && typeof appInput === 'function')
       name = String(
-        (await appInput('新的角色名称：', '', '重命名角色', '角色名称', { okText: '保存名称' })) || ''
+        (await stscriptOwnedInput(args, {
+          message: '新的角色名称：',
+          title: '重命名角色',
+          label: '角色名称',
+          okText: '保存名称',
+        })) || ''
       ).trim();
     if (!name) return 'false';
     var char = typeof getChar === 'function' ? getChar() : null;
@@ -144,7 +168,9 @@ stscriptAddCommand({
     'name,description,firstMessage,personality,scenario,messageExamples,creatorNotes,systemPrompt,postHistoryInstructions,creator,characterVersion,tags,favorite,avatar,talkativeness,world,depthPrompt,depthPromptDepth,depthPromptRole,select'
   ),
   callback: function (args) {
-    return hostEntityStscriptCreateCharacter(args);
+    return stscriptNavigate(args, function () {
+      return hostEntityStscriptCreateCharacter(args);
+    });
   },
 });
 stscriptAddCommand({
@@ -153,6 +179,7 @@ stscriptAddCommand({
     'char,name,description,firstMessage,personality,scenario,messageExamples,creatorNotes,systemPrompt,postHistoryInstructions,creator,characterVersion,tags,favorite,avatar,talkativeness,world,depthPrompt,depthPromptDepth,depthPromptRole'
   ),
   callback: function (args) {
+    if (stscriptBlankTarget(args, '', 'char')) return '';
     return hostEntityStscriptUpdateCharacter(args);
   },
 });
@@ -161,7 +188,9 @@ stscriptAddCommand({
   aliases: ['dupe'],
   namedArgumentList: [{ name: 'char' }, { name: 'select' }],
   callback: function (args) {
-    return hostEntityStscriptDuplicateCharacter(args);
+    return stscriptNavigate(args, function () {
+      return hostEntityStscriptDuplicateCharacter(args);
+    });
   },
 });
 stscriptAddCommand({
@@ -185,7 +214,12 @@ stscriptAddCommand({
   name: 'char-delete',
   namedArgumentList: [{ name: 'char' }, { name: 'silent' }],
   callback: async function (args) {
-    return String(await hostEntityStscriptDeleteCharacter(args));
+    if (stscriptBlankTarget(args, '', 'char')) return 'false';
+    return String(
+      await stscriptNavigate(args, function () {
+        return hostEntityStscriptDeleteCharacter(args);
+      })
+    );
   },
 });
 
@@ -194,6 +228,7 @@ stscriptAddCommand({
     name: command,
     namedArgumentList: [{ name: 'name' }],
     callback: async function (args, value) {
+      if (stscriptBlankTarget(args, '', 'name')) return 'false';
       var char = stscriptEntityCurrentCharacter(args.name);
       return String(await hostEntityStscriptSetTag(char, stscriptJoin(value), command === 'tag-add'));
     },
@@ -241,7 +276,14 @@ stscriptAddCommand({
   namedArgumentList: [{ name: 'mesId' }],
   callback: async function (args, value) {
     var index = stscriptEntityMessageIndex(args.mesId == null ? stscriptJoin(value) : args.mesId);
-    return index < 0 ? '' : await createBranchAtMessage(index, { postCommitRun: stscriptPostCommitRun(args) });
+    if (index < 0) return '';
+    return stscriptNavigate(
+      args,
+      function () {
+        return createBranchAtMessage(index, { postCommitRun: stscriptPostCommitRun(args) });
+      },
+      true
+    );
   },
 });
 stscriptAddCommand({
@@ -270,6 +312,11 @@ stscriptAddCommand({
     return message ? String(message.checkpointName || '') : '';
   },
 });
+function stscriptOpenSession(args, id) {
+  return stscriptNavigate(args, function () {
+    return stscriptSwitchSession(id);
+  });
+}
 stscriptAddCommand({
   name: 'checkpoint-go',
   namedArgumentList: [{ name: 'mesId' }],
@@ -279,7 +326,7 @@ stscriptAddCommand({
       char = typeof getChar === 'function' ? getChar() : null;
     if (!message || !message.checkpointSessionId || !char) return '';
     var target = findSession(char.id, message.checkpointSessionId);
-    if (!target || !(await stscriptSwitchSession(target.id))) return '';
+    if (!target || !(await stscriptOpenSession(args, target.id))) return '';
     return String(target.name || message.checkpointName || '');
   },
 });
@@ -308,11 +355,11 @@ stscriptAddCommand({
 });
 stscriptAddCommand({
   name: 'checkpoint-exit',
-  callback: async function () {
+  callback: async function (args) {
     var char = typeof getChar === 'function' ? getChar() : null,
       session = char && getActiveSession(char.id),
       parent = session && session.checkpoint && findSession(char.id, session.parentSessionId);
-    if (!parent || !(await stscriptSwitchSession(parent.id))) return '';
+    if (!parent || !(await stscriptOpenSession(args, parent.id))) return '';
     return String(parent.name || '');
   },
 });
@@ -332,6 +379,7 @@ stscriptAddCommand({
     'persona,name,description,title,descriptionPosition,descriptionDepth,descriptionRole,lorebook,avatar'
   ),
   callback: function (args) {
+    if (stscriptBlankTarget(args, '', 'persona')) return '';
     return hostEntityStscriptUpdatePersona(args);
   },
 });
@@ -358,6 +406,7 @@ stscriptAddCommand({
   name: 'persona-delete',
   namedArgumentList: [{ name: 'persona' }, { name: 'silent' }],
   callback: async function (args) {
+    if (stscriptBlankTarget(args, '', 'persona')) return 'false';
     return String(await hostEntityStscriptDeletePersona(args));
   },
 });
@@ -397,6 +446,7 @@ stscriptAddCommand({
   },
   namedArgumentList: [{ name: 'at' }],
   callback: function (args, value) {
+    if (stscriptJoin(value).trim() && stscriptBlankTarget(args, '', 'at')) return '';
     return hostEntityStscriptMessageField('role', args.at, stscriptJoin(value));
   },
 });
@@ -405,6 +455,7 @@ stscriptAddCommand({
   dryRun: stscriptDryRunReadIfBlank,
   namedArgumentList: [{ name: 'at' }],
   callback: function (args, value) {
+    if (stscriptJoin(value).trim() && stscriptBlankTarget(args, '', 'at')) return '';
     return hostEntityStscriptMessageField('name', args.at, stscriptJoin(value));
   },
 });

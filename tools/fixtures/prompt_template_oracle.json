@@ -1,17 +1,6 @@
 {
   "schemaVersion": 1,
   "contract": "upstream-st-prompt-template",
-  "referenceReviewedAt": "2026-10-22",
-  "referenceReview": "docs/SILLYTAVERN_REFERENCE.md",
-  "sillyTavern": {
-    "version": "1.19.0",
-    "localCommit": "7e8663cd9c184a550b37238218bdd32c6efc68e9"
-  },
-  "plugin": {
-    "name": "ST-Prompt-Template",
-    "version": "1.17.9",
-    "commit": "d6f520d149aba146305b0b781ddd691d449c28d2"
-  },
   "ejs": {
     "version": "3.1.9",
     "referenceSha256": "ebb50aa8482ffac50de0213c6d1bfd5d2a5a75a62b876ddc4b48d2f8e0ddcad8",

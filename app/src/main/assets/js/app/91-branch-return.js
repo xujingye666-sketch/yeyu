@@ -103,6 +103,13 @@ function branchReturnSourceUnavailableReason(parent, message, source) {
     return '来源支线已被清空并解除父子关系，无法撤销这次回归；父对话中的历史记录会保留。';
   return '';
 }
+// Whether the parent's ordinary messages are still those the branch forked from or last merged into.
+function branchReturnParentUnchanged(branch, parent) {
+  var expected = branchReturnExpectedParentHash(branch);
+  return (
+    branchReturnOrdinaryStateHash(parent) === expected || branchReturnOrdinaryStateHash(parent, branch) === expected
+  );
+}
 function branchReturnValidateAnchors(branch, parent) {
   if (
     !branch ||
@@ -115,16 +122,13 @@ function branchReturnValidateAnchors(branch, parent) {
   var blocked = branchReturnReturnBlockedReason(branch, parent);
   if (blocked) throw new Error(blocked);
   var point = branchReturnFindOrdinary(parent, branch.branchPointSeq),
-    forkTail = branchReturnFindOrdinary(parent, branch.parentTailOrdinarySeqAtFork),
-    stateHash = branchReturnOrdinaryStateHash(parent),
-    compatibleStateHash = branchReturnOrdinaryStateHash(parent, branch),
-    expected = branchReturnExpectedParentHash(branch);
+    forkTail = branchReturnFindOrdinary(parent, branch.parentTailOrdinarySeqAtFork);
   if (
     !point ||
     branchReturnMessageHash(point) !== branch.branchPointHash ||
     (Number(branch.parentTailOrdinarySeqAtFork) > 0 &&
       (!forkTail || branchReturnMessageHash(forkTail) !== branch.parentTailOrdinaryHashAtFork)) ||
-    (stateHash !== expected && compatibleStateHash !== expected)
+    !branchReturnParentUnchanged(branch, parent)
   )
     throw new Error(BRANCH_RETURN_DIVERGED_MESSAGE);
   return true;
@@ -902,12 +906,6 @@ var commitBranchReturn = (function () {
     if (from && from !== parent && typeof releaseRisuExecutionSession === 'function') releaseRisuExecutionSession(from);
     tx.box.activeSid = parent.id;
     if (D.currentCharId === charId) adoptChatViewportReading('branch-return');
-    invalidateCacheContexts(
-      charId,
-      tx.expectsCopy ? Math.max(0, parent.msgs.length - 2) : tx.insertAt,
-      true,
-      parent.id
-    );
     return from;
   }
   // Takes this commit's rows and merge fields out again; a field someone changed since is left as it is.
@@ -924,7 +922,6 @@ var commitBranchReturn = (function () {
       else delete branch[key];
     });
     if (tx.box.activeSid === parent.id) tx.box.activeSid = tx.activeBefore;
-    invalidateCacheContexts(tx.charId, 0, true, parent.id);
   }
   return async function commitBranchReturn(pending) {
     var tx = commitTarget(pending);
@@ -1179,9 +1176,9 @@ var undoBranchReturn = (function () {
   // user why it cannot be undone.
   function undoTarget(box, parent, mergeId) {
     var card = branchReturnFindCard(parent, mergeId),
-      copy = branchReturnFindCopy(parent, mergeId),
-      expectsCopy = card && branchReturnMode(card.returnMode) === 'continue_story';
-    if (!card || (expectsCopy && !copy)) {
+      copy = branchReturnFindCopy(parent, mergeId);
+    // The copied last message is an ordinary message the reader may have deleted; the card alone is then undone.
+    if (!card) {
       toast('本次回归记录不完整，未修改数据', 'err');
       return null;
     }
@@ -1251,14 +1248,28 @@ var undoBranchReturn = (function () {
       parent.msgs.splice(index, 1);
     });
   }
-  function restorePreviousMerge(target) {
+  // Puts the branch back to its state before the undone merge, skipping earlier merges already undone; a later
+  // merge that still stands keeps its own state. Whichever merge is left as the latest, the parent hash stored
+  // with it may cover returns undone since, so a parent that matched before this undo is hashed again.
+  function restorePreviousMerge(target, parent, expectedMatched) {
     var branch = target.branch,
-      previous = target.card.previousMerge || {};
-    branch.lastMergedSeq = Math.max(Number(branch.branchPointSeq) || 0, Number(previous.lastMergedSeq) || 0);
-    ['lastMergeAt', 'lastMergeId', 'lastMergeParentStateHash'].forEach(function (key) {
-      if (previous[key]) branch[key] = previous[key];
-      else delete branch[key];
-    });
+      latestId = String(branch.lastMergeId || ''),
+      latest = latestId && latestId !== String(target.card.mergeId || '') && branchReturnFindCard(parent, latestId);
+    if (!latest || latest.reverted) {
+      var previous = target.card.previousMerge || {};
+      for (var earlier; previous.lastMergeId; previous = earlier.previousMerge || {}) {
+        earlier = branchReturnFindCard(parent, previous.lastMergeId);
+        if (!earlier || !earlier.reverted) break;
+      }
+      branch.lastMergedSeq = Math.max(Number(branch.branchPointSeq) || 0, Number(previous.lastMergedSeq) || 0);
+      ['lastMergeAt', 'lastMergeId', 'lastMergeParentStateHash'].forEach(function (key) {
+        if (previous[key]) branch[key] = previous[key];
+        else delete branch[key];
+      });
+    }
+    // Hashed the way later returns are compared, leaving out side stories other branches returned since.
+    if (expectedMatched && branch.lastMergeId)
+      branch.lastMergeParentStateHash = branchReturnOrdinaryStateHash(parent, branch);
   }
   // Undoes the row changes the journal does not track: the revert marker and the removed rows.
   function restoreRows(undo, parent) {
@@ -1294,7 +1305,8 @@ var undoBranchReturn = (function () {
     var card = target.card,
       undo = { mutation: createMutationJournal(), removedRows: [], revertMessage: null },
       later = continuedAfter(parent, card, target.copy),
-      rollbackSeq = Math.max(1, Number(card.branchPointSeq) || Number(card.seq) || 1);
+      rollbackSeq = Math.max(1, Number(card.branchPointSeq) || Number(card.seq) || 1),
+      expectedMatched = branchReturnParentUnchanged(target.branch, parent);
     undo.mutation.capture(parent, ['memoryStore']);
     undo.mutation.capture(card, ['reverted', 'revertReason']);
     undo.mutation.capture(target.copy, ['reverted', 'excludeFromMemory']);
@@ -1305,8 +1317,7 @@ var undoBranchReturn = (function () {
       rollbackMemoryAfterSeq(parent, rollbackSeq);
       if (later) markReverted(undo, parent, target, mergeId);
       else removeReturn(undo, parent, target);
-      restorePreviousMerge(target);
-      invalidateCacheContexts(char.id, 0, true);
+      restorePreviousMerge(target, parent, expectedMatched);
       undo.mutation.seal();
       await saveData('sessions', { urgent: true });
     } catch (error) {

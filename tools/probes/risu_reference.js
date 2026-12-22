@@ -173,8 +173,7 @@ function embeddedPath(uri) {
     JSON.stringify(
       {
         reference: {
-          tag: 'v2026.10.211',
-          commit: '02a83695d81eb4e083453c4524b8c7d463df95aa',
+          ...require('../fixtures/upstream_references.json').risuAI,
           rpackMapSha256: sha256(officialMap),
           modulesSource: 'src/ts/process/modules.ts',
         },

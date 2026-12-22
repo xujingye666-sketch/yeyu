@@ -278,7 +278,7 @@ function mvuWorkerBody() {
   function applyOne(root, operation) {
     operation = /** @type {MvuMap} */ (operation && typeof operation === 'object' ? operation : {});
     var op = String(operation.op || '').toLowerCase(),
-      parts = pointer(operation.path);
+      parts = pointer(operation.path ?? operation.to);
     if (op === 'replace') return replaceAt(root, parts, operation.value);
     if (op === 'delta') {
       var current = read(root, parts),
@@ -287,7 +287,7 @@ function mvuWorkerBody() {
         throw new Error('delta 只能用于有限数值');
       return replaceAt(root, parts, current + amount);
     }
-    if (op === 'insert') {
+    if (op === 'insert' || op === 'add') {
       insertAt(root, parts, operation.value);
       return root;
     }

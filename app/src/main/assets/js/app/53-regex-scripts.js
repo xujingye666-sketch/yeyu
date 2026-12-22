@@ -92,7 +92,8 @@ function regexScriptTargetState(source) {
     return { user: placements.includes(1), assistant: placements.includes(2), worldBook: placements.includes(5) };
   return { user: false, assistant: true, worldBook: false };
 }
-// SillyTavern@7e8663cd unmarked scripts map onto both display and send; only saveEditMessage uses the edit phase.
+// SillyTavern unmarked scripts map onto both display and send (see regexScriptRunsAtSource); only
+// saveEditMessage uses the edit phase.
 function regexScriptPhaseState(source) {
   source = source || {};
   if (regexScriptOwn(source, 'applyDisplay') || regexScriptOwn(source, 'applySend'))
@@ -101,6 +102,12 @@ function regexScriptPhaseState(source) {
     prompt = regexScriptBool(source.promptOnly, false);
   if (markdown || prompt) return { display: markdown, send: prompt };
   return { display: true, send: true };
+}
+// A script with neither official flag rewrites the message in ST before it is stored, so there it always runs
+// ahead of the markdownOnly and promptOnly scripts and never sees a depth. Stored text stays original here, so
+// the display and send copies apply these scripts first instead.
+function regexScriptRunsAtSource(script) {
+  return script.applyDisplay && script.applySend && !script.markdownOnly && !script.promptOnly;
 }
 // world-info.js runs WORLD_INFO scripts only with isPrompt, so an entry is rewritten only by a
 // promptOnly script; an unmarked script rewrites chat text at its source in ST, a path entries do not
@@ -152,11 +159,7 @@ function normalizeRegexScriptRecord(source, options) {
     phases = regexScriptPhaseState(source),
     markdownOnly = regexScriptOfficialPhaseFlag(source, 'markdownOnly'),
     promptOnly = regexScriptOfficialPhaseFlag(source, 'promptOnly'),
-    enabled = regexScriptOwn(source, 'enabled')
-      ? source.enabled !== false
-      : regexScriptOwn(source, 'disabled')
-        ? !regexScriptBool(source.disabled, false)
-        : options.imported !== true,
+    enabled = regexScriptOwn(source, 'enabled') ? source.enabled !== false : !regexScriptBool(source.disabled, false),
     evidence = regexScriptRawEvidence(source),
     raw = evidence ? regexScriptCopy(evidence) : options.imported === true ? regexScriptCopy(source) : {},
     id = regexScriptIdOf(source) || regexScriptNewId();
@@ -309,33 +312,47 @@ function regexScriptDropMacroCount(counts, name) {
 function regexScriptUnrecognizedReplacementMacros(value) {
   return regexScriptDropMacroCount(characterMacroUnsupportedCounts(value), 'match');
 }
+// Compared field by field: every message asks for every plan, and a card's replacement text is often tens of
+// kilobytes, which one joined signature would copy each time.
+var REGEX_SCRIPT_PLAN_FIELDS = [
+  'id',
+  'name',
+  'findRegex',
+  'find',
+  'replaceString',
+  'replacement',
+  'targetUser',
+  'targetAssistant',
+  'targetWorldBook',
+  'applyDisplay',
+  'applySend',
+  'enabled',
+  'disabled',
+  'minDepth',
+  'maxDepth',
+  'substituteRegex',
+  'runOnEdit',
+  'markdownOnly',
+  'promptOnly',
+];
+function regexScriptPlanInputs(source) {
+  var inputs = REGEX_SCRIPT_PLAN_FIELDS.map(function (field) {
+    return source[field];
+  });
+  inputs.push(JSON.stringify(source.trimStrings || []), JSON.stringify(source.placement ?? null));
+  return inputs;
+}
 function regexScriptPlan(source) {
   source = source && typeof source === 'object' ? source : {};
-  var signature = [
-      source.id,
-      source.name,
-      source.findRegex,
-      source.find,
-      source.replaceString,
-      source.replacement,
-      source.targetUser,
-      source.targetAssistant,
-      source.targetWorldBook,
-      source.applyDisplay,
-      source.applySend,
-      source.enabled,
-      source.disabled,
-      JSON.stringify(source.trimStrings || []),
-      source.minDepth,
-      source.maxDepth,
-      source.substituteRegex,
-      source.runOnEdit,
-      JSON.stringify(source.placement == null ? null : source.placement),
-      source.markdownOnly,
-      source.promptOnly,
-    ].join('\u0000'),
+  var inputs = regexScriptPlanInputs(source),
     cached = _regexScriptPlanCache && _regexScriptPlanCache.get(source);
-  if (cached && cached.signature === signature) return cached;
+  if (
+    cached &&
+    inputs.every(function (value, index) {
+      return Object.is(value, cached.inputs[index]);
+    })
+  )
+    return cached;
   var script = normalizeRegexScriptRecord(source),
     safety = regexScriptSafety(script.findRegex),
     replacementMacros = regexScriptUnrecognizedReplacementMacros(script.replaceString);
@@ -355,7 +372,7 @@ function regexScriptPlan(source) {
               ? safety.reason
               : '',
     plan = {
-      signature: signature,
+      inputs: inputs,
       script: script,
       safety: safety,
       replacementMacros: replacementMacros,
@@ -534,7 +551,8 @@ function regexScriptFingerprint(script) {
   return print;
 }
 function regexTransformOps(char, role, phase, depth) {
-  var ops = [];
+  var sourceOps = [],
+    phaseOps = [];
   function runsInPhase(script) {
     if (phase === 'edit') return script.runOnEdit && !script.markdownOnly && !script.promptOnly;
     return phase === 'display' ? script.applyDisplay : script.applySend;
@@ -550,12 +568,13 @@ function regexTransformOps(char, role, phase, depth) {
       var plan = regexScriptPlan(row.script),
         script = plan.script;
       if (!script.enabled || plan.reason || !runsInPhase(script) || !targetsRole(script)) return;
-      // The fixed ST edit call omits depth, so minDepth/maxDepth never filter edit saves.
-      if (phase !== 'edit' && !regexScriptDepthAllows(script, depth)) return;
+      // Edit saves only run source scripts, so minDepth/maxDepth never filter them either.
+      var atSource = regexScriptRunsAtSource(script);
+      if (!atSource && !regexScriptDepthAllows(script, depth)) return;
       var safety = script.substituteRegex ? regexScriptSafety(regexScriptFindSource(script, char)) : plan.safety;
       if (!safety.valid) return;
       var runtimeKey = regexScriptRuntimeKey(row.scope, row.ownerId, script.id);
-      ops.push({
+      (atSource ? sourceOps : phaseOps).push({
         pattern: safety.pattern,
         flags: safety.flags,
         replaceString: script.replaceString,
@@ -564,7 +583,7 @@ function regexTransformOps(char, role, phase, depth) {
         fingerprint: regexScriptFingerprint(script),
       });
     });
-  return ops;
+  return sourceOps.concat(phaseOps);
 }
 function regexScriptEditCount(char, role) {
   return regexTransformOps(char, role, 'edit').length;
@@ -646,6 +665,7 @@ async function runRegexTransform(char, role, phase, value, depth, options) {
         options
       );
       text = regexScriptAssembleParts(parts, char, state, op.trimStrings);
+      delete _regexScriptRuntimeReasons[op.runtimeKey];
     }
     return text;
   } catch (error) {
@@ -841,14 +861,10 @@ var _cardScriptRerenderDeferred = false,
 function rrKey(s) {
   if (!s) return null;
   var z = s.id && typeof getActiveSession === 'function' ? getActiveSession(s.id) : null,
-    t =
-      s.charId && s.sessionId
-        ? s
-        : { charId: String(s.id || ''), sessionId: String((z && z.id) || ''), viewportContextId: null },
+    t = s.charId && s.sessionId ? s : { charId: String(s.id || ''), sessionId: String((z && z.id) || '') },
     i = typeof currentChatViewportIdentity === 'function' ? currentChatViewportIdentity() : null,
-    c = t.viewportContextId;
+    c = null;
   if (
-    c == null &&
     typeof _chatViewportOwner !== 'undefined' &&
     _chatViewportOwner &&
     i &&
@@ -1021,7 +1037,7 @@ function regexScriptScopeId(char, phase) {
     return _regexScriptDisplayReadScope.id;
   var session = char && typeof getActiveSession === 'function' ? getActiveSession(char.id) : null,
     signature = JSON.stringify([
-      (session && session.macroVars) || {},
+      (session && session.stscriptVars) || {},
       (typeof D !== 'undefined' && D.settings && D.settings.stscript && D.settings.stscript.globalVars) || {},
     ]),
     previous = _cardScriptVariableSignatures.get(char);
@@ -1198,7 +1214,6 @@ function regexScriptMessageEligible(message) {
     (message.role === 'user' || message.role === 'assistant') &&
     !['branch-return', 'branch-return-revert', 'stream-draft'].includes(String(message.kind || '')) &&
     message.branchReturnSummary !== true &&
-    message.branchReturnCopy !== true &&
     message.streamDraft !== true &&
     message.isStreamDraft !== true &&
     message.reverted !== true
@@ -1329,10 +1344,40 @@ function regexScriptSameTargets(left, right) {
 function regexScriptSamePhases(left, right) {
   return !!left && !!right && left.display === right.display && left.send === right.send;
 }
+// Both phases come from both official flags or from neither, and only the former rewrites world book entries.
+function regexScriptKeepsRawPhases(script, raw) {
+  return (
+    regexScriptSamePhases(regexScriptPhaseState(raw), { display: script.applyDisplay, send: script.applySend }) &&
+    (!script.applyDisplay || !script.applySend || regexScriptBool(raw.promptOnly, false) === script.promptOnly)
+  );
+}
 function regexScriptExportPhases(script) {
-  return script.applyDisplay && script.applySend
+  return script.applyDisplay && script.applySend && !(script.markdownOnly && script.promptOnly)
     ? { markdownOnly: false, promptOnly: false }
     : { markdownOnly: script.applyDisplay, promptOnly: script.applySend };
+}
+// The official flags and world book target an edit is stored with. Choosing both phases normally makes a source
+// script, which has no depth; a depth-bounded script keeps its bounds by carrying both official flags instead.
+// ST lets such a script rewrite world book entries, which choosing both phases here never asks for, so it is
+// stored without that target unless it was imported with it.
+function regexScriptEditedOfficial(form, previous) {
+  var both = form.applyDisplay && form.applySend,
+    same = !!previous && previous.applyDisplay === form.applyDisplay && previous.applySend === form.applySend,
+    marked =
+      both &&
+      (same
+        ? previous.markdownOnly && previous.promptOnly
+        : !!previous && (previous.minDepth != null || previous.maxDepth != null)),
+    kept = !marked || !form.targetWorldBook || (same && previous.targetWorldBook);
+  // Without a chat target there is no depth to keep either: such a script stays a source script and never runs.
+  if (!kept && !form.targetUser && !form.targetAssistant)
+    return { markdownOnly: false, promptOnly: false, targetWorldBook: true };
+  var flags = same ? previous : marked ? { markdownOnly: true, promptOnly: true } : regexScriptExportPhases(form);
+  return {
+    markdownOnly: flags.markdownOnly,
+    promptOnly: flags.promptOnly,
+    targetWorldBook: kept && form.targetWorldBook,
+  };
 }
 // Each edited field is written back under its primary name, and under the alias the row already used.
 var REGEX_SCRIPT_EXPORT_ALIASES = [
@@ -1373,11 +1418,8 @@ function exportRegexScriptRecord(source) {
       assistant: script.targetAssistant,
       worldBook: script.targetWorldBook,
     }),
-    samePhases = regexScriptSamePhases(regexScriptPhaseState(raw), {
-      display: script.applyDisplay,
-      send: script.applySend,
-    }),
-    rawEnabled = regexScriptOwn(raw, 'disabled') ? !regexScriptBool(raw.disabled, false) : !script.imported,
+    samePhases = regexScriptKeepsRawPhases(script, raw),
+    rawEnabled = !regexScriptBool(raw.disabled, false),
     exportedPhases = regexScriptExportPhases(script),
     extras = regexScriptPlacementList(raw.placement).filter(function (item) {
       var number = Number(item);
@@ -1586,8 +1628,6 @@ async function regexPresetApply(value, char) {
       if (typeof completionPresetSyncHostWrite === 'function') completionPresetSyncHostWrite('in_use');
     }
     regexPresetSetSelected(preset.id);
-    var sessionsChanged = typeof invalidateCacheContexts === 'function' && invalidateCacheContexts();
-    if (sessionsChanged) sections.push('sessions');
     mutation.seal();
     await saveData(Array.from(new Set(sections)), { urgent: true });
   } catch (error) {
@@ -2077,11 +2117,7 @@ async function commitRegexScriptEditor() {
   // phase flags while the phases stay as they were. The owner select is read after the previous record.
   function editedPlacement(form, existing, state) {
     var previous = existing ? normalizeRegexScriptRecord(existing) : null,
-      unchangedPhases =
-        !!previous && previous.applyDisplay === form.applyDisplay && previous.applySend === form.applySend,
-      officialPhases = unchangedPhases
-        ? { markdownOnly: previous.markdownOnly, promptOnly: previous.promptOnly }
-        : regexScriptExportPhases({ applyDisplay: form.applyDisplay, applySend: form.applySend }),
+      official = regexScriptEditedOfficial(form, previous),
       target = storageTarget($('regex-script-owner').value);
     target.record = normalizeRegexScriptRecord({
       id: regexScriptIdOf(existing) || state.draftId,
@@ -2090,11 +2126,11 @@ async function commitRegexScriptEditor() {
       replaceString: $('regex-script-replace').value,
       targetUser: form.targetUser,
       targetAssistant: form.targetAssistant,
-      targetWorldBook: form.targetWorldBook,
+      targetWorldBook: official.targetWorldBook,
       applyDisplay: form.applyDisplay,
       applySend: form.applySend,
-      markdownOnly: officialPhases.markdownOnly,
-      promptOnly: officialPhases.promptOnly,
+      markdownOnly: official.markdownOnly,
+      promptOnly: official.promptOnly,
       trimStrings: (previous && previous.trimStrings) || [],
       minDepth: previous && previous.minDepth,
       maxDepth: previous && previous.maxDepth,
@@ -2158,7 +2194,10 @@ async function commitRegexScriptEditor() {
   invalidateRegexScriptRuntimeCache();
   regexScriptRefreshAfterChange();
   var reason = regexScriptStaticReason(record);
-  toast(reason ? '脚本已保存，但当前不会执行：' + reason : '正则脚本已保存并立即生效', reason ? 'info' : 'ok');
+  if (reason) toast('脚本已保存，但当前不会执行：' + reason, 'info');
+  else if (form.targetWorldBook && !record.targetWorldBook)
+    toast('正则脚本已保存；世界书只由仅勾选“发送给 AI”的脚本改写，已取消勾选世界书', 'info');
+  else toast('正则脚本已保存并立即生效', 'ok');
 }
 async function toggleRegexScript(scope, ownerId, id, enabled) {
   if (typeof blockDuringGeneration === 'function' && blockDuringGeneration('切换正则脚本')) {
@@ -2214,7 +2253,7 @@ function regexScriptPromptSourceText(message) {
   }
   return String(content == null ? '' : content);
 }
-// ST leaves is_system rows (/hide, /comment, /imagine's picture) out of coreChat and usableMessages, so they take no depth.
+// ST leaves is_system rows (/hide, /comment, /imagine's picture) out of coreChat and usableMessages, so they are not counted.
 function regexScriptMessageTakesDepth(message) {
   return (
     !!message && message.hidden !== true && message.kind !== 'stscript-comment' && message.kind !== 'generated-image'
@@ -2223,13 +2262,13 @@ function regexScriptMessageTakesDepth(message) {
 // The one depth derivation shared by display, the send pre-warm and prompt assembly, so their cache
 // keys agree: the distance back from the newest counted row, what engine.js compares minDepth and
 // maxDepth against. While continuing, the continued reply is -1, as script.js subtracts
-// `isContinue ? 2 : 1`. Rows that take no depth are left undefined and are not depth-filtered.
+// `isContinue ? 2 : 1`. A row that takes no depth is not counted, but still has its own distance.
 function regexScriptMessageDepths(messages, generationTarget) {
   var rows = Array.isArray(messages) ? messages : [],
     depths = new Array(rows.length),
     next = generationTarget && generationTarget.mode === 'continue' ? -1 : 0;
   for (var index = rows.length - 1; index >= 0; index--)
-    if (regexScriptMessageTakesDepth(rows[index])) depths[index] = next++;
+    depths[index] = regexScriptMessageTakesDepth(rows[index]) ? next++ : next;
   return depths;
 }
 function regexScriptPromptEntries(char, messages, generationTarget) {
@@ -2237,7 +2276,7 @@ function regexScriptPromptEntries(char, messages, generationTarget) {
     depths = regexScriptMessageDepths(rows, generationTarget),
     entries = [];
   rows.forEach(function (message, index) {
-    if (!regexScriptMessageEligible(message) || depths[index] === undefined) return;
+    if (!regexScriptMessageEligible(message) || !regexScriptMessageTakesDepth(message)) return;
     entries.push({
       role: message.role,
       phase: 'send',

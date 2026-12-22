@@ -325,7 +325,7 @@ function risuLookupDisplayAsset(context, name, emotion) {
     rows = emotion ? context && context.emotionEntries : context && context.assets;
   for (var key of risuAssetNameKeys(name)) if (map[key]) return map[key];
   if (emotion) return null;
-  // Fixed RisuAI v2026.10.211 falls back to a Levenshtein match after removing
+  // RisuAI falls back to a Levenshtein match after removing
   // common media extensions. Its default assetMaxDifference is four.
   var trim = function (value) {
       return String(value || '')
@@ -1545,7 +1545,7 @@ async function deleteRisuInlayImage(target) {
     }
     if (!risuInlayDeleteTargetCurrent(target)) return false;
     if (blockDuringGenerationOrPostCommit('删除图片', session)) return false;
-    var mutation = beginMessageMutation(char, session, message, ['risu']), index = session.msgs.indexOf(message);
+    var mutation = beginMessageMutation(char, session, message, ['risu']);
     try {
       message.content = edited[0];
       if (sources.length > 1) message.original_content = edited[1];
@@ -1558,7 +1558,6 @@ async function deleteRisuInlayImage(target) {
       message.edited = true;
       syncMvuMessageActiveSwipe(message);
       rollbackMemoryDependencies(char.id, session, message);
-      invalidateCacheContexts(char.id, index, true, session.id);
       await refreshMessageMutation(char, session, mutation);
       await saveData('sessions', { urgent: true });
     } catch (error) {

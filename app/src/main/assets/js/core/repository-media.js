@@ -101,6 +101,7 @@
  * @property {(kind: RepoImageKind, id: unknown, blob: Blob) => {mediaKey: string, mediaHash: string}} storedImageFields
  * @property {(session: RepoStoredSession | null | undefined) => RepoMediaRefs} sessionMediaRefs
  * @property {(parts: RepoParts, dirty: RepoSection[] | undefined, sessionWrites: RepoDetachWrite[]) => RepoDetached} detachMedia
+ * @property {(data: Partial<RepoLibrary>) => RepoLibrary} recoveryCopy
  * @property {(updates: RepoMediaUpdate[]) => void} applyMediaUpdates
  * @property {(characters: RepoCharacter[], personas: RepoPersona[], keys: IDBValidKey[], parts?: RepoMediaOwners) => void} collectPersistedMediaHashes
  * @property {(detached: RepoMediaOwners) => Set<unknown>} referencedMedia
@@ -337,6 +338,59 @@
       ((box && box.sessions) || []).forEach(visit);
     });
   }
+  // A copy without the portraits read back from the media store for display.
+  /**
+   * @param {RepoMediaHolder} item  A character or persona.
+   * @returns {RepoMediaHolder}
+   */
+  function withoutPortraitCaches(item) {
+    var x = Object.assign({}, item);
+    delete x._mediaBlobs;
+    delete x._mediaDisplay;
+    return x;
+  }
+  /** @param {RepoMediaHolder} copy  A copy of a media asset. */
+  function dropAssetObjectUrl(copy) {
+    delete copy.objectUrl;
+    delete copy.objectUrlSource;
+    delete copy.objectUrlOwnerId;
+  }
+  /**
+   * @param {unknown} key
+   * @param {unknown} hash
+   */
+  function mediaStored(key, hash) {
+    return !!key && !!hash && state.persistedMediaHashes.get(String(key)) === String(hash);
+  }
+  // The library as a recovery snapshot carries it: media already stored stays a reference, so the snapshot
+  // only spends its small quota on bytes that exist nowhere else.
+  /** @type {RepoMediaModule['recoveryCopy']} */
+  function recoveryCopy(data) {
+    /**
+     * @param {RepoMediaHolder} item
+     * @returns {RepoMediaHolder}
+     */
+    function lean(item) {
+      if (!item || typeof item !== 'object') return item;
+      var x = withoutPortraitCaches(item);
+      ['avatar_image', 'background_image'].forEach(function (f) {
+        var hash = x._mediaHash && x._mediaHash[f];
+        if (isDataImage(x[f]) && mediaStored(x._media && x._media[f], hash) && hashValue(x[f]) === hash) x[f] = '';
+      });
+      if (Array.isArray(x.media_assets))
+        x.media_assets = x.media_assets.map(function (asset) {
+          var a = Object.assign({}, asset || {});
+          dropAssetObjectUrl(a);
+          if (a.blob instanceof Blob && mediaStored(a.mediaKey, a.mediaHash)) delete a.blob;
+          return a;
+        });
+      return x;
+    }
+    var parts = db.split(data);
+    parts.characters = parts.characters.map(lean);
+    parts.personas = parts.personas.map(lean);
+    return db.compose(parts);
+  }
   // Detaches the Data URLs and in-memory Blobs of the dirty sections into media records. Only the
   // conversations in `sessionWrites` ([{charId, session}]) are detached: they are the ones being written.
   /** @type {RepoMediaModule['detachMedia']} */
@@ -350,9 +404,7 @@
       touchCharacters = !dirty || dirty.includes('characters'),
       touchPersonas = !dirty || dirty.includes('personas');
     var chars = (parts.characters || []).map(function (src) {
-      var x = Object.assign({}, src);
-      delete x._mediaBlobs;
-      delete x._mediaDisplay;
+      var x = withoutPortraitCaches(src);
       if (touchCharacters)
         ['avatar_image', 'background_image'].forEach(function (f) {
           var data = x[f];
@@ -386,11 +438,7 @@
             data = a.data_url || a.dataUrl,
             bytes = a.bytes instanceof Uint8Array ? a.bytes : null,
             blob = a.blob instanceof Blob ? a.blob : null,
-            storedBlob =
-              blob &&
-              a.mediaKey &&
-              a.mediaHash &&
-              state.persistedMediaHashes.get(String(a.mediaKey)) === String(a.mediaHash);
+            storedBlob = blob && mediaStored(a.mediaKey, a.mediaHash);
           if (touchCharacters && !storedBlob && (bytes || blob || isDataMedia(data))) {
             var sig =
                 bytes || blob
@@ -422,18 +470,14 @@
           delete a.dataUrl;
           delete a.bytes;
           delete a.blob;
-          delete a.objectUrl;
-          delete a.objectUrlSource;
-          delete a.objectUrlOwnerId;
+          dropAssetObjectUrl(a);
           return a;
         });
       }
       return x;
     });
     var personas = (parts.personas || []).map(function (src) {
-      var x = Object.assign({}, src);
-      delete x._mediaBlobs;
-      delete x._mediaDisplay;
+      var x = withoutPortraitCaches(src);
       if (touchPersonas && isDataImage(x.avatar_image)) {
         var data = x.avatar_image,
           sig = hashValue(data),
@@ -673,6 +717,7 @@
     storedImageFields: storedImageFields,
     sessionMediaRefs: sessionMediaRefs,
     detachMedia: detachMedia,
+    recoveryCopy: recoveryCopy,
     applyMediaUpdates: applyMediaUpdates,
     collectPersistedMediaHashes: collectPersistedMediaHashes,
     referencedMedia: referencedMedia,

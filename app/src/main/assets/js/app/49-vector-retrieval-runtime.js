@@ -98,6 +98,12 @@ function vectorRetrievalStateForSession(sess, query, worldBookQuery) {
     ? state
     : vectorRetrievalEmpty(query, worldBookQuery, 'unprepared', '本轮尚未准备向量命中', 'vector_unprepared');
 }
+// The status line tells why in the provider's own words, so a wrong key, model or limit can be put right.
+function vectorRetrievalFailureStatus(error) {
+  error = error || {};
+  var said = error.responseText ? providerErrorText(error.responseText) : error.status ? '' : error.message;
+  return '最近一次向量请求失败：' + providerFailureText(error.status, said) + '。对话已使用普通检索继续';
+}
 function vectorRetrievalAbortError() {
   var error = new Error('已取消');
   error.name = 'AbortError';
@@ -238,7 +244,7 @@ async function prepareVectorRetrievalForPrompt(char, sess, messages, options) {
     } catch (error) {
       if (!runFresh() || (parentSignal && parentSignal.aborted)) throw vectorRetrievalAbortError();
       console.warn('向量检索已降级：', error);
-      if (!options.preview) setVectorRetrievalStatus('error', '最近一次向量请求失败；对话已使用普通检索继续');
+      if (!options.preview) setVectorRetrievalStatus('error', vectorRetrievalFailureStatus(error));
       else if (options.previewNotes)
         options.previewNotes.push('语义检索请求失败，预览按普通检索显示；发送时会重新检索。');
       return rememberVectorRetrieval(

@@ -678,6 +678,10 @@ function applyProviderCapabilities(body, route) {
   Object.keys(OPTIONAL_SAMPLING_PARAMETER_RANGES).forEach(function (key) {
     if (caps['sampling.' + key] === false) delete body[key];
   });
+  if (caps.max_tokens === false && Object.prototype.hasOwnProperty.call(body, 'max_tokens')) {
+    body.max_completion_tokens = body.max_tokens;
+    delete body.max_tokens;
+  }
   if (caps.thinking === false) {
     delete body.thinking;
     delete body.reasoning_effort;
@@ -738,6 +742,13 @@ function rejectedProviderCapability(status, text, body) {
       });
   if (body && body.stream_options && /stream[_ ]?options|include[_ ]?usage/i.test(message))
     blamed.push('streamOptions');
+  // Naming max_tokens alone may only mean its value is out of range; the refusal also names its successor.
+  if (
+    named('max_tokens') &&
+    /max_completion_tokens/.test(message) &&
+    !Object.prototype.hasOwnProperty.call(body, 'max_completion_tokens')
+  )
+    blamed.push('max_tokens');
   blamed = blamed.concat([responseFormatBlame(), thinkingBlame(disableDialect)].filter(Boolean));
   // A text naming several of them (a validation error echoing the request, a list of everything the
   // model refuses) cannot say which one to drop, so it reaches the user as written.
@@ -1355,13 +1366,43 @@ function renderModelPresetForm() {
 }
 function selectProviderForEditing() {
   if (typeof cancelGrokSubscriptionLogin === 'function') cancelGrokSubscriptionLogin();
-  if (typeof cancelProviderProbes === 'function') cancelProviderProbes();
   var settings = providerFormSettings(),
     previous = settings && settings.activeProviderId;
   captureProviderForm(previous);
   settings.activeProviderId = $('s-provider-select').value;
   renderProviderEditor();
   renderModelPresetForm();
+}
+// The pick list under the model field shows what one detection found for the provider being edited.
+function showDetectedModels(ids) {
+  var box = $('api-model-results');
+  if (!box) return;
+  box.innerHTML = ids
+    .map(function (id) {
+      return (
+        '<button type="button" class="api-model-option" onclick="chooseDetectedModel(this)" data-model="' +
+        escAttr(id) +
+        '">' +
+        esc(id) +
+        '</button>'
+      );
+    })
+    .join('');
+  box.style.display = 'grid';
+}
+// Whichever way the form comes to edit another provider or another type, running probes, the pick list and
+// the status line all belong to the one it left: none of them may report into, or be picked for, the new one.
+let _editedProviderKey = '';
+function noteEditedProvider(provider) {
+  var key = JSON.stringify([provider.id, provider.protocol]);
+  if (key === _editedProviderKey) return;
+  _editedProviderKey = key;
+  if (typeof cancelProviderProbes === 'function') cancelProviderProbes();
+  var box = $('api-model-results');
+  if (!box) return;
+  box.innerHTML = '';
+  box.style.display = 'none';
+  setApiTestStatus('', '');
 }
 function renderProviderEditor() {
   if (!D || !D.settings || !$('s-provider-select')) return;
@@ -1386,6 +1427,7 @@ function renderProviderEditor() {
       );
     })
     .join('');
+  noteEditedProvider(provider);
   if ($('s-provider-name')) $('s-provider-name').value = provider.name;
   var protocolSelect = $('s-provider-protocol');
   if (protocolSelect) {
@@ -1437,11 +1479,11 @@ function changeProviderProtocol() {
     select = $('s-provider-protocol'),
     input = $('s-api-url');
   if (!provider || !select) return;
-  if (typeof cancelProviderProbes === 'function') cancelProviderProbes();
   var current = normalizeApiBase(input ? input.value : provider.apiUrl);
   if (input && (!current || current === providerProtocolDefaultApiUrl(provider.protocol)))
     input.value = providerProtocolDefaultApiUrl(select.value);
   provider = captureProviderForm(provider.id);
+  noteEditedProvider(provider);
   renderProviderApiUrlHint(provider.protocol);
   renderProviderAntiFilterFields(provider);
   if (select.value === 'grok-subscription') {
@@ -1480,6 +1522,19 @@ async function addApiProvider() {
   renderProviderEditor();
   renderModelPresetForm();
 }
+// A route's model belongs to the provider it names, so both go together; left behind, the model would be
+// asked of whichever provider the route falls back to.
+function dropProviderRoutes(settings, providerId) {
+  (settings.modelPresets || []).forEach(function (preset) {
+    var routes = (preset && preset.routes) || {};
+    Object.keys(routes).forEach(function (key) {
+      if (!routes[key] || routes[key].providerId !== providerId) return;
+      delete routes[key].providerId;
+      delete routes[key].model;
+      if (!Object.keys(routes[key]).length) delete routes[key];
+    });
+  });
+}
 async function deleteApiProvider() {
   if (blockDuringGeneration('删除供应商')) return;
   captureProviderForm();
@@ -1502,6 +1557,7 @@ async function deleteApiProvider() {
   settings.providers = settings.providers.filter(function (p) {
     return p.id !== provider.id;
   });
+  dropProviderRoutes(settings, provider.id);
   settings.activeProviderId = settings.providers[0].id;
   renderProviderEditor();
   renderModelPresetForm();
@@ -1649,15 +1705,11 @@ function styleAuditVisibleReplies(session, char) {
     .filter(Boolean)
     .slice(-3);
 }
-function styleAuditPromptText() {
-  var text = typeof assistantPromptText === 'function' ? assistantPromptText('styleAudit', 'review') : '';
-  return String(text || DEFAULT_STYLE_AUDIT_PROMPT);
-}
 function buildStyleAuditMessages(session, char) {
   var replies = styleAuditVisibleReplies(session, char);
   if (!replies.length) return null;
   return [
-    { role: 'system', content: styleAuditPromptText() },
+    { role: 'system', content: assistantPromptText('styleAudit', 'review') },
     {
       role: 'user',
       content:
@@ -1866,6 +1918,12 @@ async function retryPendingPrimarySave() {
     await flushPendingSave();
     if (_pendingPrimarySections.size) throw new Error('内容继续临时保留在本机');
     toast('保存已恢复正常，之前的内容已写入', 'ok');
+    if (releasedReadOnly)
+      attachStoredAvatars(D).then(function () {
+        renderCharList();
+        renderPersonaList();
+        updateChatUI();
+      });
     // 只读期间草稿只读进了内存，恢复写入后再按当前数据核对并自动保存。
     if (releasedReadOnly && typeof settleLoadedStreamDrafts === 'function')
       settleLoadedStreamDrafts().then(
@@ -1886,7 +1944,25 @@ async function retryPendingPrimarySave() {
 
 function mergeLoadedData(source) {
   source = source && typeof source === 'object' && !Array.isArray(source) ? source : {};
-  return deepMerge(defaults(), source);
+  var data = deepMerge(defaults(), source);
+  restoreScriptWorldBookSettings(data.worldBook);
+  return data;
+}
+// `worldBook.scriptSettings` holds what running card scripts changed: per stored setting, its value before and after and
+// the script library that changed it. A library drops its records when it ends, so one that is still there at the start
+// was left by an app that was closed first. A setting the user changed since stays. `token` undoes one library only.
+function restoreScriptWorldBookSettings(worldBook, token) {
+  var changes = objectRecord(worldBook && worldBook.scriptSettings);
+  if (!changes) return;
+  Object.keys(changes).forEach(function (key) {
+    var change = changes[key];
+    if (token !== undefined && change.token !== token) return;
+    delete changes[key];
+    if (worldBook[key] !== change.after) return;
+    if (change.before === undefined) delete worldBook[key];
+    else worldBook[key] = change.before;
+  });
+  if (!Object.keys(changes).length) delete worldBook.scriptSettings;
 }
 const SNAPSHOT_BINARY_ENCODING = 'yeyu-binary-sidecar-v1';
 function snapshotBytesToBase64(value) {
@@ -2008,6 +2084,22 @@ function removeFallbackSnapshot() {
     // Storage is unavailable or full; this state is optional.
   }
 }
+// A recovery snapshot names stored portraits without their bytes; once the database can be read, the ones
+// the page shows everywhere are attached again as a normal load does. A failed read leaves them blank.
+function attachStoredAvatars(data) {
+  return Promise.all(
+    (data.characters || []).concat(data.personas || []).map(async function (item) {
+      var key = item && item._media && item._media.avatar_image;
+      if (!key || item.avatar_image || (item._mediaBlobs && item._mediaBlobs.avatar_image)) return;
+      try {
+        var blob = await window.YeyuRepository.loadMediaBlob(key);
+        if (blob) item._mediaBlobs = Object.assign({}, item._mediaBlobs, { avatar_image: blob });
+      } catch (error) {
+        console.warn('恢复快照的头像读取失败', error);
+      }
+    })
+  );
+}
 async function loadDataAsync() {
   // The save-failure snapshot in localStorage: its raw text, and the data it holds once parsed. A snapshot
   // that cannot be read is reported in `error` rather than thrown.
@@ -2073,7 +2165,11 @@ async function loadDataAsync() {
     repositoryError = e;
     console.warn('结构化仓库读取失败，尝试本地回退', e);
   }
-  if (fallbackCandidate) return adoptFallbackSnapshot(fallbackCandidate, repositoryError);
+  if (fallbackCandidate) {
+    var recovered = adoptFallbackSnapshot(fallbackCandidate, repositoryError);
+    if (!repositoryError) await attachStoredAvatars(recovered);
+    return recovered;
+  }
   if (repositoryError || fallback.error) {
     var readError = new Error('本地数据读取失败，为避免覆盖原数据已停止写入');
     readError.cause = repositoryError || fallback.error;
@@ -2120,12 +2216,7 @@ async function writeSnapshot(sections, options) {
         snapshotRevision = _saveMutationRevision;
         // Taken with the copy below: a box read while the snapshot encodes is not in it.
         snapshotHeld = window.YeyuRepository ? window.YeyuRepository.heldChatState() : undefined;
-        var persistentData =
-          window.YeyuRepository &&
-          typeof window.YeyuRepository.split === 'function' &&
-          typeof window.YeyuRepository.compose === 'function'
-            ? Object.assign({}, D, window.YeyuRepository.compose(window.YeyuRepository.split(D)))
-            : D;
+        var persistentData = window.YeyuRepository ? Object.assign({}, D, window.YeyuRepository.recoveryCopy(D)) : D;
         fallbackSnapshot = await stringifyRecoverySnapshot(persistentData);
       } while (snapshotRevision !== _saveMutationRevision);
       localStorage.setItem(
@@ -2159,26 +2250,6 @@ async function writeSnapshot(sections, options) {
   }
 }
 var _worldBookRevision = 0;
-function invalidateCacheContexts(charId, fromIndex, resetWorldBookRuntime, sessionId) {
-  var box = charId && D.chats && D.chats[charId],
-    boxes = box ? [[charId, box]] : charId ? [] : Object.entries(D.chats || {}),
-    changed = false,
-    targetSessionId = String(sessionId || '');
-  // Conversations not read yet lose their stored runtime with the next save: for one character only its
-  // active conversation, as for a character in memory.
-  if (!targetSessionId && !box && window.YeyuRepository)
-    changed = window.YeyuRepository.markWorldBookRuntimeResets(charId || null);
-  boxes.forEach(function (pair) {
-    var scopedSessionId = targetSessionId || (charId ? String((pair[1] && pair[1].activeSid) || '') : '');
-    (pair[1].sessions || []).forEach(function (sess) {
-      if ((!scopedSessionId || String((sess && sess.id) || '') === scopedSessionId) && sess && sess.worldBookRuntime) {
-        delete sess.worldBookRuntime;
-        changed = true;
-      }
-    });
-  });
-  return changed;
-}
 function normalizeSaveSections(sections) {
   if (typeof sections === 'string') sections = [sections];
   if (!Array.isArray(sections) || !sections.length)

@@ -52,6 +52,7 @@
     /** @type {Record<string, RisuLuaWorkerRpc>} */
     var rpcPending = Object.create(null);
     var rpcSequence = 0;
+    var addedMessages = 0;
     /** @type {RisuLuaWorkerRun | null} */
     var activeRun = null;
 
@@ -250,9 +251,32 @@
     function lastMessage(role) {
       var messages = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message;
       for (var i = messages.length - 1; i >= 0; i--) if (messages[i].role === role) return messages[i].data;
-      return role === 'char'
-        ? String(/** @type {RisuLuaWorkerRun} */ (activeRun).state.character.firstMessage || '')
-        : '';
+      return role === 'char' ? greeting(/** @type {RisuLuaWorkerRun} */ (activeRun).state.character.greetingIndex) : '';
+    }
+
+    /**
+     * The first message for no index or -1, an alternate greeting from 0 on.
+     * @param {unknown} index
+     */
+    function greeting(index) {
+      var character = /** @type {RisuLuaWorkerRun} */ (activeRun).state.character;
+      if (index == null || Number(index) === -1) return String(character.firstMessage || '');
+      return String((character.alternateGreetings || [])[Number(index)] || '');
+    }
+
+    /**
+     * What scripts see of a message. `chatId` is what setFullChat finds the original by; a message added in this
+     * transaction has no sequence number yet and gets an id of its own.
+     * @param {OpenRecord} message
+     */
+    function publicMessage(message) {
+      if (message._seq == null && !message._chatId) message._chatId = 'new-' + ++addedMessages;
+      return {
+        role: message.role,
+        data: message.data,
+        time: message.time || 0,
+        chatId: message._seq == null ? message._chatId : String(message._seq),
+      };
     }
 
     /** @param {unknown} value */
@@ -304,12 +328,6 @@
         });
       }
 
-      set('__jsonDecode', function (value) {
-        return JSON.parse(String(value));
-      });
-      set('__jsonEncode', function (value) {
-        return JSON.stringify(value);
-      });
       set('getChatVar', function (_id, key) {
         return getVar(/** @type {RisuLuaWorkerRun} */ (activeRun).state, String(key));
       });
@@ -331,15 +349,19 @@
       set('stopChat', function (id) {
         if (assertAccess(id, 'safe')) /** @type {RisuLuaWorkerRun} */ (activeRun).stopSending = true;
       });
-      ['alertError', 'alertNormal', 'alertInput', 'alertSelect', 'alertConfirm'].forEach(function (name) {
+      ['alertError', 'alertNormal', 'alertSelect', 'alertConfirm'].forEach(function (name) {
         set(name, function (id, value) {
           if (!assertAccess(id, 'safe')) return;
           return rpc(name, [value]);
         });
       });
+      set('alertInput', function (id, value, defaultValue) {
+        if (!assertAccess(id, 'safe')) return;
+        return rpc('alertInput', [value, defaultValue]);
+      });
       set('getChatMain', function (_id, index) {
         var message = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.at(Number(index));
-        return JSON.stringify(message ? { role: message.role, data: message.data, time: message.time || 0 } : null);
+        return JSON.stringify(message ? publicMessage(message) : null);
       });
       set('getChatData', function (_id, index) {
         var message = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.at(Number(index));
@@ -352,7 +374,7 @@
       set('getRecentChatsMain', function (_id, count) {
         var messages = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message;
         var take = Math.max(0, Math.floor(Number(count) || 0));
-        return JSON.stringify(messages.slice(Math.max(0, messages.length - take)));
+        return JSON.stringify(messages.slice(Math.max(0, messages.length - take)).map(publicMessage));
       });
       set('setChat', function (id, index, value) {
         if (!assertAccess(id, 'safe')) return;
@@ -374,7 +396,7 @@
         if (!assertAccess(id, 'safe')) return;
         /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message = /** @type {RisuLuaWorkerRun} */ (
           activeRun
-        ).state.chat.message.slice(Number(start), Number(end));
+        ).state.chat.message.slice(Number(start), end == null ? undefined : Number(end));
         /** @type {RisuLuaWorkerRun} */ (activeRun).changed.chat = true;
       });
       set('removeChat', function (id, index) {
@@ -410,7 +432,7 @@
         return /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.length;
       });
       set('getFullChatMain', function () {
-        return JSON.stringify(/** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message);
+        return JSON.stringify(/** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message.map(publicMessage));
       });
       set('sleep', function (id, time) {
         if (!assertAccess(id, 'safe')) return;
@@ -430,11 +452,18 @@
         if (!assertAccess(id, 'safe')) return;
         var rows = JSON.parse(String(value));
         if (!Array.isArray(rows)) throw new TypeError('聊天内容必须是数组');
-        /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat.message = rows.map(function (row) {
-          var message = row && typeof row === 'object' ? Object.assign({}, row) : {};
+        var chat = /** @type {RisuLuaWorkerRun} */ (activeRun).state.chat,
+          byChatId = new Map();
+        chat.message.forEach(function (message) {
+          byChatId.set(publicMessage(message).chatId, message);
+        });
+        // A row keeps the message its chatId names, once: a second row with the same id is a new message.
+        chat.message = rows.map(function (row) {
+          var chatId = String((row && row.chatId) ?? ''),
+            message = byChatId.get(chatId) || { time: 0 };
+          byChatId.delete(chatId);
           message.role = row && row.role === 'user' ? 'user' : 'char';
           message.data = String(row && row.data != null ? row.data : '');
-          message.time = Number(row && row.time) || 0;
           return message;
         });
         /** @type {RisuLuaWorkerRun} */ (activeRun).changed.chat = true;
@@ -496,8 +525,8 @@
         /** @type {RisuLuaWorkerRun} */ (activeRun).state.character.desc = String(value);
         /** @type {RisuLuaWorkerRun} */ (activeRun).changed.character.desc = String(value);
       });
-      set('getCharacterFirstMessage', function () {
-        return String(/** @type {RisuLuaWorkerRun} */ (activeRun).state.character.firstMessage || '');
+      set('getCharacterFirstMessage', function (_id, index) {
+        return greeting(index);
       });
       set('setCharacterFirstMessage', function (id, value) {
         if (!assertAccess(id, 'safe') || typeof value !== 'string') return false;
@@ -577,8 +606,7 @@
     /** @param {string} code */
     function luaWrapper(code) {
       return [
-        'json = { decode = __jsonDecode, encode = __jsonEncode }',
-        "package.loaded['json'] = json",
+        "json = require 'json'",
         'function getChat(id, index) return json.decode(getChatMain(id, index)) end',
         'function getFullChat(id) return json.decode(getFullChatMain(id)) end',
         'function getRecentChats(id, count) return json.decode(getRecentChatsMain(id, count)) end',
@@ -596,19 +624,24 @@
         'function setState(id, name, value) setChatVar(id, "__"..name, json.encode(value)) end',
         'function setStateChanged(id, name, value) return setChatVarChanged(id, "__"..name, json.encode(value)) end',
         'function async(callback) return function(...) local co=coroutine.create(callback) local safe,result=coroutine.resume(co,...) return Promise.create(function(resolve,reject) local checkresult local step=function() if coroutine.status(co)=="dead" then local send=safe and resolve or reject return send(result) end safe,result=coroutine.resume(co) checkresult() end checkresult=function() if safe and result==Promise.resolve(result) then result:finally(step) else step() end end checkresult() end) end end',
-        'callListenMain = async(function(type,id,value,meta) local realValue=json.decode(value) local realMeta=json.decode(meta) local funcs=nil if type=="editRequest" then funcs=editRequestFuncs elseif type=="editDisplay" then funcs=editDisplayFuncs elseif type=="editInput" then funcs=editInputFuncs elseif type=="editOutput" then funcs=editOutputFuncs else error("Invalid type") end for _,func in ipairs(funcs) do realValue=func(id,realValue,realMeta) end return json.encode(realValue) end)',
+        'callListenMain = async(function(eventType,id,value,meta) local realMeta=json.decode(meta) if eventType=="editDisplay" then local shown=value for _,func in ipairs(editDisplayFuncs) do local output=func(id,shown,realMeta) if type(output)=="string" then shown=output end end return shown end local realValue=json.decode(value) local funcs=nil if eventType=="editRequest" then funcs=editRequestFuncs elseif eventType=="editInput" then funcs=editInputFuncs elseif eventType=="editOutput" then funcs=editOutputFuncs else error("Invalid type") end for _,func in ipairs(funcs) do realValue=func(id,realValue,realMeta) end return json.encode(realValue) end)',
         String(code || ''),
       ].join('\n');
     }
 
-    /** @param {string} glueBase64 */
-    async function ensureFactory(glueBase64) {
+    /**
+     * @param {string} glueBase64
+     * @param {string} jsonSource
+     */
+    async function ensureFactory(glueBase64, jsonSource) {
       if (factory) return;
       var binary = atob(String(glueBase64 || ''));
       var bytes = new Uint8Array(binary.length);
       for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       var url = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }));
-      factory = new self.wasmoon.LuaFactory(url);
+      var created = new self.wasmoon.LuaFactory(url);
+      await created.mountFile('json.lua', jsonSource);
+      factory = created;
     }
 
     /**
@@ -628,7 +661,10 @@
         delete engines[key];
       }
       // The host sends runs only after init made the factory.
-      var engine = await /** @type {WasmoonLuaFactory} */ (factory).createEngine({ injectObjects: true });
+      var engine = await /** @type {WasmoonLuaFactory} */ (factory).createEngine({
+        injectObjects: true,
+        enableProxy: false,
+      });
       declareHostApis(engine);
       activeRun = makeRun(message);
       try {
@@ -688,14 +724,15 @@
               JSON.stringify(message.meta || {})
             );
           else if (mode === 'editRequest' || mode === 'editDisplay' || mode === 'editInput' || mode === 'editOutput') {
+            // A display passes through as the text itself, everything else as JSON.
+            var direct = mode === 'editDisplay';
             result = await /** @type {RisuLuaWorkerLuaFunction} */ (fn)(
               mode,
               activeRun.accessKey,
-              JSON.stringify(message.data),
+              direct ? String(message.data) : JSON.stringify(message.data),
               JSON.stringify(message.meta || {})
             );
-            // callListenMain returns the json.encode result.
-            result = JSON.parse(/** @type {string} */ (result));
+            if (!direct) result = JSON.parse(/** @type {string} */ (result));
           } else result = await /** @type {RisuLuaWorkerLuaFunction} */ (fn)(activeRun.accessKey);
         }
         if (result === false) activeRun.stopSending = true;
@@ -722,7 +759,7 @@
       /** @type {RisuLuaHostMessage} */
       var message = event.data || {};
       if (message.type === 'init') {
-        ensureFactory(message.glueBase64).then(
+        ensureFactory(message.glueBase64, message.jsonSource).then(
           function () {
             post({ type: 'ready', id: message.id });
           },

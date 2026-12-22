@@ -1,4 +1,4 @@
-// ===== JS-Slash-Runner 4.11.3 host write contract =====
+// ===== JS-Slash-Runner host write contract =====
 // This module owns the shared persistence and lifecycle boundary for stage-3 helper APIs.
 function hostWriteOwn(value, key) {
   return !!value && Object.prototype.hasOwnProperty.call(value, key);
@@ -18,15 +18,6 @@ function hostWriteStringHash(value) {
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return 4294967296 * (2097151 & h2) + (h1 >>> 0);
-}
-function hostWriteMerge(base, patch, arrayMode) {
-  if (Array.isArray(patch)) return arrayMode === 'preserve' && Array.isArray(base) ? cloneData(base) : cloneData(patch);
-  if (!objectRecord(patch)) return cloneData(patch);
-  var out = objectRecord(base) ? cloneData(base) : {};
-  Object.keys(patch).forEach(function (key) {
-    if (hostWriteSafeKey(key)) out[key] = hostWriteMerge(out[key], patch[key], arrayMode);
-  });
-  return out;
 }
 // The record at path below root, or null; `create` first replaces every missing or non-record step with {}.
 function hostWriteRecordAt(root, path, create) {
@@ -135,17 +126,21 @@ var HOST_WRITE_MESSAGE_DATA_FIELDS = [
   ['delta_data', 'delta'],
 ];
 function cardFrontendHostMessageData(message, swipeIndex, char) {
+  return cloneData(hostWriteMessageDataView(message, swipeIndex, char));
+}
+// The same data without the copy: a fresh object whose values are still the stored ones.
+function hostWriteMessageDataView(message, swipeIndex, char) {
   var candidates = hostWriteMessageCandidates(message, char, false),
     index =
       swipeIndex == null ? messageActiveSwipeIndex(message || {}) : Math.max(0, Math.floor(Number(swipeIndex) || 0)),
     candidate = objectRecord(candidates[index]);
   if (!candidate) return {};
-  var data = objectRecord(candidate.variables) ? cloneData(candidate.variables) : {};
+  var data = Object.assign({}, objectRecord(candidate.variables));
   HOST_WRITE_MESSAGE_DATA_FIELDS.forEach(function ([key]) {
     delete data[key];
   });
   HOST_WRITE_MESSAGE_DATA_FIELDS.forEach(function ([key, field]) {
-    if (objectRecord(candidate[field])) data[key] = cloneData(candidate[field]);
+    if (objectRecord(candidate[field])) data[key] = candidate[field];
   });
   return data;
 }
@@ -154,6 +149,7 @@ function hostWriteSetMessageData(message, swipeIndex, value, char) {
     index = Math.max(0, Math.floor(Number(swipeIndex) || 0));
   while (candidates.length <= index) candidates.push({ sourceHash: '', state: {}, error: '', updates: 0 });
   var candidate = objectRecord(candidates[index]) || {},
+    previousState = candidate.state,
     data = cloneData(objectRecord(value) || {});
   candidates[index] = candidate;
   HOST_WRITE_MESSAGE_DATA_FIELDS.forEach(function ([key]) {
@@ -164,6 +160,7 @@ function hostWriteSetMessageData(message, swipeIndex, value, char) {
     if (objectRecord(value && value[key])) candidate[field] = cloneData(value[key]);
     else delete candidate[field];
   });
+  mvuSignGivenState(candidate, previousState, mvuCandidateTexts(message).texts[index]);
   return candidate;
 }
 // 夜欲图片（message.images / swipeImages）在脚本视图里只读投影进该候选的 extra.media，投影项带 yeyu_image_id；
@@ -377,7 +374,6 @@ async function hostWriteMessageTransaction(live, start, refresh, mutate, lifecyc
     rollbackMemoryAroundRewrite(char.id, session, oldRows, function () {
       mutate(char, session, mutation);
     });
-    invalidateCacheContexts(char.id, affected, true, session.id);
     await refreshMessageMutation(char, session, mutation);
     await saveData('sessions', refresh === 'all' ? { urgent: true } : undefined);
   } catch (error) {
@@ -449,7 +445,7 @@ function hostWriteSyncOpeningSelection(session, message, selectionChanged, trans
   delete message.original_content;
   delete message.translated;
   delete message.restored;
-  delete message.continueBase;
+  messageForgetContinueBase(message);
 }
 function hostWriteSetChatMessages(live, args) {
   var context = cardFrontendRequireCurrent(live),
@@ -656,14 +652,13 @@ function hostWriteLatestVisibleMessageIndex(rows) {
   for (var index = rows.length - 1; index >= 0; index--) if (rows[index] && rows[index].hidden !== true) return index;
   return -1;
 }
-// Each scope's `target` finds the record it reads (creating it when asked), the data section that persists
-// it and whether it is shared beyond the current chat; `replace` installs a whole new value there.
+// Each scope's `target` finds the record it reads (creating it when asked) and the data section that persists
+// it; `replace` installs a whole new value there.
 var HOST_WRITE_VARIABLE_SCOPES = {
   global: {
     target: (option, context, create) => ({
       value: hostWriteRecordAt(D.settings, ['stscript', 'globalVars'], create),
       section: 'meta',
-      shared: true,
     }),
     replace: (target, value) => (D.settings.stscript.globalVars = value),
   },
@@ -692,7 +687,6 @@ var HOST_WRITE_VARIABLE_SCOPES = {
       return {
         value: hostWriteContainerVariables(container, create),
         section: 'meta',
-        shared: true,
         presetName: presetName,
         container: container,
       };
@@ -706,7 +700,6 @@ var HOST_WRITE_VARIABLE_SCOPES = {
       return {
         value: hostWriteRecordAt(D.settings, ['tavernHelperExtensionSettings', id], create),
         section: 'meta',
-        shared: true,
         extensionId: id,
       };
     },
@@ -741,7 +734,6 @@ var HOST_WRITE_VARIABLE_SCOPES = {
       return {
         value: objectRecord(script.node.data),
         section: script.section,
-        shared: script.scope !== 'character',
         script: script,
       };
     },
@@ -790,20 +782,12 @@ function hostWriteReplaceVariables(live, value, option) {
       runtime.state = cloneData(objectRecord(candidate && candidate.state) || {});
     renderMvuRuntimeStatus(context.char, context.session);
   }
-  var cacheChanged = target.shared
-      ? invalidateCacheContexts()
-      : invalidateCacheContexts(
-          context.char.id,
-          target.type === 'message' ? target.index : 0,
-          true,
-          context.session.id
-        ),
-    sections = target.section ? [target.section] : [];
-  if (cacheChanged && !sections.includes('sessions')) sections.push('sessions');
+  // Variables are not world book sources, so a write leaves the chats' timed world book effects running.
+  var sections = target.section ? [target.section] : [];
   if (target.type === 'preset') {
-    // The preset itself saves through its debounced preset writer; only the cache reset saves here.
+    // The preset saves through its own debounced writer.
     completionPresetSaveHostWriteDebounced(target.presetName);
-    sections = cacheChanged ? ['sessions'] : [];
+    sections = [];
   }
   if (sections.length)
     Promise.resolve(saveData(sections.length === 1 ? sections[0] : sections)).catch(function (error) {
@@ -811,6 +795,8 @@ function hostWriteReplaceVariables(live, value, option) {
     });
   refreshCardScriptLibraryContext(context.char, context.session, target.type !== 'message');
 }
+// Like TavernHelper, a later scope or message replaces a whole top-level key: merging deeper would bring back
+// entries a later message removed.
 function hostWriteGetAllVariables(live, option) {
   var context = cardFrontendRequireCurrent(live),
     char = context.char,
@@ -830,15 +816,14 @@ function hostWriteGetAllVariables(live, option) {
     }),
     hostWriteGetVariables(live, { type: 'chat' }),
   ].forEach(function (value) {
-    out = hostWriteMerge(out, value);
+    Object.assign(out, value);
   });
   if (!(option && option.script_id))
     for (var index = 0; index <= current && index < session.msgs.length; index++) {
       var message = session.msgs[index];
-      if (!message) continue;
-      out = hostWriteMerge(out, cardFrontendHostMessageData(message, Math.max(0, Number(message.swipeId) || 0), char));
+      if (message) Object.assign(out, hostWriteMessageDataView(message, null, char));
     }
-  return out;
+  return cloneData(out);
 }
 
 function hostWriteWorldbookCategories() {
@@ -903,12 +888,54 @@ function hostWriteLorebookSettings() {
   });
   return out;
 }
+// Records what the script library `token` changed, for restoreScriptWorldBookSettings. `previous` holds the written fields
+// before this write. A setting that is back to where it was is no change.
+function hostWriteRecordScriptSettings(wb, previous, token) {
+  var changes = Object.assign({}, objectRecord(wb.scriptSettings));
+  Object.keys(previous).forEach(function (field) {
+    var known = changes[field],
+      before = known && known.after === previous[field] ? known.before : previous[field];
+    if (before === wb[field]) delete changes[field];
+    else changes[field] = { before: before, after: wb[field], token: token };
+  });
+  if (Object.keys(changes).length) wb.scriptSettings = changes;
+  else delete wb.scriptSettings;
+}
+// An instance on its way out puts back only what it changed itself: a setting the user or the next library changed since
+// is no longer its own.
+function hostWriteMayPutBackSetting(live, field) {
+  var known = (objectRecord(D.worldBook.scriptSettings) || {})[field];
+  if (!known) return live.kind !== 'library';
+  return known.token === live.token && known.after === D.worldBook[field];
+}
+// The script library `token` ended by itself: what it did not put back, it meant to keep. One that never answered had no
+// chance to, so its changes are undone for it.
+function hostWriteReleaseScriptSettings(token, unanswered) {
+  var wb = D.worldBook,
+    changes = objectRecord(wb && wb.scriptSettings) || {},
+    own = Object.keys(changes).filter(function (field) {
+      return changes[field].token === token;
+    });
+  if (!own.length) return;
+  if (unanswered) restoreScriptWorldBookSettings(wb, token);
+  else {
+    own.forEach(function (field) {
+      delete changes[field];
+    });
+    if (!Object.keys(changes).length) delete wb.scriptSettings;
+  }
+  Promise.resolve(saveData('worldbook')).catch(cardFrontendSettingsSaveFailed);
+}
 function hostWriteSetLorebookSettings(live, value) {
   var patch = objectRecord(value) || {},
     wb = D.worldBook || {},
     journal = createMutationJournal(),
+    retiring = !!live && _cardFrontendRetiring.has(live.token),
     written = Object.keys(HOST_WRITE_LOREBOOK_SETTINGS).filter(function (key) {
-      return hostWriteOwn(patch, key);
+      return (
+        hostWriteOwn(patch, key) &&
+        (!retiring || hostWriteMayPutBackSetting(live, HOST_WRITE_LOREBOOK_SETTINGS[key][1]))
+      );
     }),
     selectedIds = null;
   if (hostWriteOwn(patch, 'selected_global_lorebooks')) {
@@ -921,8 +948,12 @@ function hostWriteSetLorebookSettings(live, value) {
   var fields = written.map(function (key) {
     return HOST_WRITE_LOREBOOK_SETTINGS[key][1];
   });
+  var previous = {};
+  fields.forEach(function (field) {
+    previous[field] = wb[field];
+  });
   if (selectedIds) fields.push('globalCategoryIds');
-  journal.capture(wb, fields, true);
+  journal.capture(wb, fields.concat('scriptSettings'), true);
   if (selectedIds) {
     if (!Array.isArray(wb.globalCategoryIds)) wb.globalCategoryIds = [];
     journal.splice(wb.globalCategoryIds, 0, wb.globalCategoryIds.length, selectedIds);
@@ -930,18 +961,18 @@ function hostWriteSetLorebookSettings(live, value) {
   written.forEach(function (key) {
     wb[HOST_WRITE_LOREBOOK_SETTINGS[key][1]] = cloneData(patch[key]);
   });
+  if (live && live.kind === 'library') hostWriteRecordScriptSettings(wb, previous, live.token);
   journal.seal();
-  var sessionsChanged = invalidateCacheContexts(),
-    saveFailed = function (error) {
-      journal.rollback();
-      invalidateCacheContexts();
-      cardFrontendSettingsSaveFailed(error);
-    };
+  var saveFailed = function (error) {
+    journal.rollback();
+    cardFrontendSettingsSaveFailed(error);
+  };
   try {
-    Promise.resolve(saveData(sessionsChanged ? ['worldbook', 'sessions'] : 'worldbook')).catch(saveFailed);
+    Promise.resolve(saveData('worldbook')).catch(saveFailed);
   } catch (error) {
     saveFailed(error);
   }
+  if (selectedIds) scheduleCardScriptLibrarySync();
 }
 async function hostWriteRebindGlobalWorldbooks(names) {
   var journal = createMutationJournal(),
@@ -963,18 +994,17 @@ async function hostWriteRebindGlobalWorldbooks(names) {
     })
   );
   journal.seal();
-  var sessionsChanged = invalidateCacheContexts();
   try {
-    await saveData(sessionsChanged ? ['worldbook', 'sessions'] : 'worldbook');
+    await saveData('worldbook');
   } catch (error) {
     journal.rollback();
     throw error;
   }
+  scheduleCardScriptLibrarySync();
 }
 function hostWriteCharLorebooks(char) {
   if (!char) return { primary: null, additional: [] };
-  var extensions = objectRecord(char.extensions) || {},
-    primary = String(extensions.world || '') || null,
+  var primary = characterPrimaryBookName(char) || null,
     id = String(char.id || ''),
     additional = hostWriteWorldbookCategories()
       .filter(function (cat) {
@@ -1028,12 +1058,12 @@ async function hostWriteSetCharLorebooks(live, value, targetChar) {
       });
     }
     journal.seal();
-    var sessionsChanged = invalidateCacheContexts(char.id, 0, true);
-    await saveData(sessionsChanged ? ['characters', 'worldbook', 'sessions'] : ['characters', 'worldbook']);
+    await saveData(['characters', 'worldbook']);
   } catch (error) {
     journal.rollback();
     throw error;
   }
+  scheduleCardScriptLibrarySync();
 }
 function hostWriteChatLorebook(session) {
   var name = String((session && session.tavernHelperChatLorebook) || '');
@@ -1050,13 +1080,13 @@ async function hostWriteSetChatLorebook(live, name) {
     session.tavernHelperChatLorebook = String(name);
   }
   journal.seal();
-  invalidateCacheContexts(context.char.id, 0, true, session.id);
   try {
     await saveData('sessions');
   } catch (error) {
     journal.rollback();
     throw error;
   }
+  scheduleCardScriptLibrarySync();
 }
 function hostWriteReplaceRows(rows, entries, journal, key, update) {
   key =
@@ -1092,6 +1122,33 @@ function hostWriteReplaceWorldbookEntries(category, entries, journal) {
   }
   hostWriteReplaceRows(category.entries, entries, journal);
 }
+// The uid each written entry takes, as in TavernHelper: the first entry naming a uid keeps it, a repeated or
+// missing one moves to a free uid. `owns` tells whether the entry is still the stored one with that uid;
+// a copy is a new entry and must not be written over its source or over a later entry.
+function hostWriteEntryUids(entries, fallback) {
+  var used = new Set(),
+    rows = entries.map(function (entry) {
+      var uid = entry && entry.uid != null ? Number(entry.uid) : NaN,
+        owns = Number.isSafeInteger(uid) && uid >= 0 && !used.has(uid);
+      if (owns) used.add(uid);
+      return { uid: uid, owns: owns };
+    });
+  rows.forEach(function (row) {
+    if (row.owns) return;
+    if (!(Number.isSafeInteger(row.uid) && row.uid >= 0)) row.uid = fallback();
+    for (var step = 1; used.has(row.uid); step++) row.uid = (row.uid + step * step) % 1000000;
+    used.add(row.uid);
+  });
+  return rows;
+}
+function hostWriteOwnedEntry(rows, wanted) {
+  return (
+    wanted.owns &&
+    rows.find(function (row) {
+      return row.uid === wanted.uid;
+    })
+  );
+}
 async function hostWriteCreateWorldbook(name, entries, replace, option) {
   var wanted = String(name || '').trim();
   if (!wanted) throw new Error('世界书名称不能为空');
@@ -1106,46 +1163,39 @@ async function hostWriteCreateWorldbook(name, entries, replace, option) {
       boundCharIds: [],
     },
     oldRows = cardFrontendWorldbookRows(category),
-    used = new Set();
+    written = Array.isArray(entries) ? entries : [],
+    uids = hostWriteEntryUids(written, function () {
+      return Math.floor(Math.random() * 1000000);
+    });
   try {
     if (!existing) journal.splice(D.worldBook.categories, D.worldBook.categories.length, 0, [category]);
-    if (replace || (Array.isArray(entries) && entries.length))
+    if (replace || written.length)
       hostWriteReplaceWorldbookEntries(
         category,
-        (Array.isArray(entries) ? entries : []).map(function (entry, index) {
-          var official = cloneData(objectRecord(entry) || {}),
-            original = Number(official.uid),
-            wantedUid =
-              Number.isSafeInteger(original) && original >= 0 && original < 1000000
-                ? original
-                : Math.floor(Math.random() * 1000000),
-            step = 1;
-          while (used.has(wantedUid)) {
-            wantedUid = (wantedUid + step * step) % 1000000;
-            step++;
-          }
-          used.add(wantedUid);
-          official.uid = wantedUid;
-          var old = oldRows.find(function (row) {
-            return row.uid === original;
-          });
+        written.map(function (entry, index) {
+          var official = Object.assign(cloneData(objectRecord(entry) || {}), { uid: uids[index].uid }),
+            old = hostWriteOwnedEntry(oldRows, uids[index]);
           return hostWriteWorldbookStoredEntry(official, old && old.stored, index);
         }),
         journal
       );
     journal.seal();
-    var sessionsChanged = invalidateCacheContexts();
-    await saveData(sessionsChanged ? ['worldbook', 'sessions'] : 'worldbook');
+    await saveData('worldbook');
   } catch (error) {
     journal.rollback();
     throw error;
   }
+  scheduleCardScriptLibrarySync();
   hostWriteRenderWorldbook(option);
   return !existing;
 }
+// Follows a book's rename (`next`) or deletion (undefined) and runs while the book still has its old name, which
+// tells the characters that use it from those whose card merely names a book alike.
 function hostWriteWorldbookBindings(previous, next, journal) {
   function replace(owner, field) {
-    if (!owner || String(owner[field] || '') !== previous) return;
+    if (owner && String(owner[field] || '') === previous) write(owner, field);
+  }
+  function write(owner, field) {
     journal.capture(owner, [field], true);
     if (next === undefined) delete owner[field];
     else owner[field] = next;
@@ -1154,7 +1204,7 @@ function hostWriteWorldbookBindings(previous, next, journal) {
     replace(persona, 'lorebook');
   });
   (D.characters || []).forEach(function (char) {
-    replace(char && objectRecord(char.extensions), 'world');
+    if (previous && characterPrimaryBookName(char) === previous) write(char.extensions, 'world');
   });
   Object.keys(D.chats || {}).forEach(function (id) {
     ((D.chats[id] && D.chats[id].sessions) || []).forEach(function (session) {
@@ -1174,16 +1224,16 @@ async function hostWriteRenameWorldbook(oldName, newName) {
   var journal = createMutationJournal(),
     previous = String(category.name || '');
   try {
+    hostWriteWorldbookBindings(previous, wanted, journal);
     journal.capture(category, ['name'], true);
     category.name = wanted;
-    hostWriteWorldbookBindings(previous, wanted, journal);
     journal.seal();
-    invalidateCacheContexts();
     await saveData(['worldbook', 'characters', 'sessions', 'personas']);
   } catch (error) {
     journal.rollback();
     throw error;
   }
+  scheduleCardScriptLibrarySync();
   hostWriteRenderWorldbook({ render: 'immediate' });
   return true;
 }
@@ -1191,23 +1241,19 @@ async function hostWriteReplaceLorebook(name, entries) {
   var category = hostWriteWorldbookCategory(name, true),
     journal = createMutationJournal(),
     oldRows = cardFrontendWorldbookRows(category),
-    used = new Set();
+    written = Array.isArray(entries) ? entries : [],
+    uids = hostWriteEntryUids(written, function () {
+      return 0;
+    });
   try {
     hostWriteReplaceWorldbookEntries(
       category,
-      (Array.isArray(entries) ? entries : []).map(function (value, index) {
-        var official = cloneData(objectRecord(value) || {}),
-          wanted = Number(official.uid);
-        if (!Number.isSafeInteger(wanted) || wanted < 0) wanted = 0;
-        while (used.has(wanted)) wanted = (wanted + 1) % 1000000;
-        used.add(wanted);
-        official.uid = wanted;
+      written.map(function (value, index) {
+        var official = Object.assign(cloneData(objectRecord(value) || {}), { uid: uids[index].uid }),
+          old = hostWriteOwnedEntry(oldRows, uids[index]);
         official.display_index = hostWriteOwn(official, 'display_index') ? Number(official.display_index) : index;
-        var old = oldRows.find(function (row) {
-          return row.uid === wanted;
-        });
         return cardFrontendLorebookStoredEntry(
-          cardFrontendLorebookMerge(cardFrontendLorebookDefaults(wanted, index), official),
+          cardFrontendLorebookMerge(cardFrontendLorebookDefaults(official.uid, index), official),
           old && old.stored
         );
       }),
@@ -1296,9 +1342,7 @@ function hostWriteWorldbookStoredEntry(value, existing, index) {
   row.outletName = hostWriteOwn(official, 'outletName') ? String(official.outletName || '') : '';
   row.triggers =
     hostWriteOwn(official, 'triggers') && Array.isArray(official.triggers) ? cloneData(official.triggers) : [];
-  row.characterFilter = hostWriteOwn(official, 'characterFilter')
-    ? cloneData(objectRecord(official.characterFilter) || { isExclude: false, names: [], tags: [] })
-    : { isExclude: false, names: [], tags: [] };
+  row.characterFilter = wbCharacterFilter(official.characterFilter) || [];
   return row;
 }
 function hostWriteRenderWorldbook(option) {
@@ -1330,13 +1374,13 @@ async function hostWriteDeleteWorldbook(name) {
     if (String(D.worldBook.activeCategoryId || '') === String(category.id))
       D.worldBook.activeCategoryId = (D.worldBook.categories[0] && D.worldBook.categories[0].id) || '';
     journal.seal();
-    invalidateCacheContexts();
     await saveData(['worldbook', 'characters', 'sessions', 'personas']);
   } catch (error) {
     journal.rollback();
     throw error;
   }
   hostWriteRenderWorldbook({ render: 'immediate' });
+  scheduleCardScriptLibrarySync();
   return true;
 }
 async function hostWriteGetOrCreateChatLorebook(live, name) {
@@ -1349,6 +1393,22 @@ async function hostWriteGetOrCreateChatLorebook(live, name) {
   return wanted;
 }
 
+function hostWriteFilterNamesField(type) {
+  return {
+    type: 'filter',
+    get: (filter) => wbCharacterFilterNames(filter, type),
+    set: (filter, text) =>
+      filter
+        .filter(function (item) {
+          return item.type !== type;
+        })
+        .concat(
+          hostWriteStscriptParseArray(text).map(function (name) {
+            return { type: type, name: name, state: 'oneOf' };
+          })
+        ),
+  };
+}
 var HOST_WRITE_STSCRIPT_WORLD_FIELDS = {
   key: { type: 'array', stored: 'keys', default: [] },
   keysecondary: { type: 'array', stored: 'secondary_keys', default: [] },
@@ -1388,9 +1448,32 @@ var HOST_WRITE_STSCRIPT_WORLD_FIELDS = {
   sticky: { type: 'nullable-number', stored: 'sticky', default: null },
   cooldown: { type: 'nullable-number', stored: 'cooldown', default: null },
   delay: { type: 'nullable-number', stored: 'delay', default: null },
-  characterFilterNames: { type: 'filter-array', stored: 'names', default: [] },
-  characterFilterTags: { type: 'filter-array', stored: 'tags', default: [] },
-  characterFilterExclude: { type: 'filter-boolean', stored: 'isExclude', default: false },
+  characterFilter: {
+    type: 'filter',
+    get: (filter) => JSON.stringify(filter),
+    // Undefined, so nothing is written, when the text is no JSON array.
+    set: (filter, text) => {
+      try {
+        var items = JSON.parse(text);
+        if (Array.isArray(items)) return items;
+      } catch {
+        // Reported below, like any other text that is not a list.
+      }
+      if (typeof toast === 'function') toast('characterFilter 必须是 JSON 数组', 'err');
+      return undefined;
+    },
+  },
+  // The three fields SillyTavern kept its filter in before 1.20, still answered over the new one.
+  characterFilterNames: hostWriteFilterNamesField('character'),
+  characterFilterTags: hostWriteFilterNamesField('tag'),
+  characterFilterExclude: {
+    type: 'filter',
+    get: (filter) => wbCharacterFilterExcludes(filter),
+    set: (filter, text) =>
+      filter.map(function (item) {
+        return Object.assign({}, item, { state: stscriptIsTrue(text) ? 'excluded' : 'oneOf' });
+      }),
+  },
   triggers: { type: 'array', stored: 'triggers', default: [] },
 };
 function hostWriteStscriptWorldbookEntry(file, uid) {
@@ -1421,9 +1504,7 @@ function hostWriteStscriptParseArray(value) {
 // How /setentryfield reads its text for each field type; a number field that does not parse stores 0.
 var HOST_WRITE_STSCRIPT_FIELD_PARSERS = {
   array: (text) => hostWriteStscriptParseArray(text),
-  'filter-array': (text) => hostWriteStscriptParseArray(text),
   boolean: (text) => stscriptIsTrue(text),
-  'filter-boolean': (text) => stscriptIsTrue(text),
   disabled: (text) => !stscriptIsTrue(text),
   number: (text) => {
     var number = Number(text);
@@ -1441,15 +1522,8 @@ function hostWriteGetStscriptWorldbookField(file, uid, field) {
   if (!target || !definition) return undefined;
   var official = target.official || {},
     value;
-  if (definition.type.indexOf('filter-') === 0) {
-    var filter = objectRecord(official.characterFilter) ||
-      objectRecord(target.row.entry && target.row.entry.characterFilter) || {
-        names: [],
-        tags: [],
-        isExclude: false,
-      };
-    value = filter[definition.stored];
-  } else if (hostWriteOwn(official, field)) value = official[field];
+  if (definition.type === 'filter') value = definition.get(official.characterFilter || []);
+  else if (hostWriteOwn(official, field)) value = official[field];
   else if (hostWriteOwn(target.row.entry, definition.stored)) value = target.row.entry[definition.stored];
   else value = definition.default;
   return cloneData(value);
@@ -1460,16 +1534,21 @@ async function hostWriteSetStscriptWorldbookField(file, uid, field, value) {
   if (!target || !definition) return false;
   var entry = target.row.stored,
     journal = createMutationJournal(),
-    text = String(value == null ? '' : value);
+    text = String(value == null ? '' : value),
+    filter = definition.type === 'filter' ? definition.set(target.official.characterFilter || [], text) : null;
+  if (filter === undefined) return false;
   journal.capture(entry);
+  if (!objectRecord(entry._raw)) entry._raw = {};
+  if (filter) {
+    entry.characterFilter = wbCharacterFilter(filter);
+    entry._raw.characterFilter = cloneData(entry.characterFilter || []);
+    await cardFrontendPersistLorebook(target.category, journal);
+    return true;
+  }
   var next = (HOST_WRITE_STSCRIPT_FIELD_PARSERS[definition.type] || HOST_WRITE_STSCRIPT_FIELD_PARSERS.string)(text);
-  if (definition.type.indexOf('filter-') === 0) {
-    if (!objectRecord(entry.characterFilter)) entry.characterFilter = { names: [], tags: [], isExclude: false };
-    entry.characterFilter[definition.stored] = next;
-  } else if (definition.type === 'role') entry.role = next === 1 ? 'user' : next === 2 ? 'assistant' : 'system';
+  if (definition.type === 'role') entry.role = next === 1 ? 'user' : next === 2 ? 'assistant' : 'system';
   else entry[definition.stored] = next;
   if (definition.type === 'position') entry.position = WB_POSITION_BY_INDEX[next] || 'before_char';
-  if (!objectRecord(entry._raw)) entry._raw = {};
   entry._raw[String(field || 'content')] = cloneData(definition.type === 'disabled' ? !entry.enabled : next);
   await cardFrontendPersistLorebook(target.category, journal);
   return true;
@@ -1638,8 +1717,6 @@ async function hostWriteSetStscriptVectorValue(name, value) {
     sections.push('worldbook');
   }
   journal.seal();
-  var sessionsChanged = invalidateCacheContexts();
-  if (sessionsChanged) sections.push('sessions');
   try {
     await saveData(sections.length === 1 ? sections[0] : sections, { urgent: true });
   } catch (error) {
@@ -1684,9 +1761,7 @@ async function hostWriteToggleStscriptRegex(name, state, char) {
   journal.seal();
   try {
     syncPreset();
-    var sessionsChanged =
-      row.scope === 'character' ? invalidateCacheContexts(char && char.id, 0, true) : invalidateCacheContexts();
-    await saveData(sessionsChanged ? [section, 'sessions'] : section, { urgent: true });
+    await saveData(section, { urgent: true });
   } catch (error) {
     journal.rollback();
     syncPreset();
@@ -1718,15 +1793,46 @@ function hostWriteScriptTree(scope, char, create) {
   );
   return { rows: (container && container.rows) || [], section: scope === 'preset' ? 'meta' : 'characters' };
 }
-// Visit scripts in global, preset, character order, with the index within each flattened tree.
+// Visit scripts in global, preset, character, world book order, with the index within each flattened tree. Only the
+// books whose scripts the user allowed count. A book's script is left out when one with its id runs already, and a
+// disabled one when any other has its id.
 function hostWriteForEachScriptRecord(char, scope, visit) {
+  var ids = new Set(),
+    isOn = function (record) {
+      return record.node.enabled === true && !record.folderOff;
+    };
   ['global', 'preset', 'character'].forEach(function (type) {
     if (scope && scope !== type) return;
     var tree = hostWriteScriptTree(type, char, false);
     hostWriteFlattenScripts(tree.rows, type, tree.section, []).forEach(function (record, index) {
+      if (isOn(record)) ids.add(String(record.node.id || ''));
       visit(record, index, type);
     });
   });
+  if ((scope && scope !== 'worldbook') || !char || !(D.worldBook.categories || []).some(worldBookScriptsAllowed))
+    return;
+  var records = getEffectiveWBCategories(char.id)
+    .filter(worldBookScriptsAllowed)
+    .flatMap(function (category) {
+      return hostWriteFlattenScripts(worldBookScriptTrees(category), 'worldbook', 'worldbook', []).map(
+        function (record, index) {
+          return Object.assign(record, { index: index, worldbook: String(category.name || '') });
+        }
+      );
+    });
+  records
+    .filter(isOn)
+    .concat(
+      records.filter(function (record) {
+        return !isOn(record);
+      })
+    )
+    .forEach(function (record) {
+      var id = String(record.node.id || '');
+      if (!id || ids.has(id)) return;
+      ids.add(id);
+      visit(record, record.index, 'worldbook');
+    });
 }
 function hostWriteScriptButtonRows(buttons) {
   return (Array.isArray(buttons) ? buttons : []).map(function (item) {
@@ -1766,6 +1872,13 @@ function hostWriteFindScript(char, id, scope) {
   hostWriteForEachScriptRecord(char, scope, function (row) {
     if (String((row.node && row.node.id) || '') === String(id || '')) matches.push(row);
   });
+  if (matches.length > 1) {
+    // The one that runs is the one that asks.
+    var running = matches.filter(function (row) {
+      return row.node.enabled === true && !row.folderOff;
+    });
+    if (running.length) matches = running;
+  }
   if (matches.length > 1) throw new Error("脚本 id '" + String(id || '') + "' 不唯一");
   return matches[0] || null;
 }
@@ -1779,13 +1892,14 @@ function cardFrontendAllScriptRows(char) {
       id: node.id,
       name: node.name,
       type: 'script',
-      enabled: node.enabled === true,
+      enabled: node.enabled === true && !record.folderOff,
       content: node.content,
       data: cloneData(node.data),
       button: cloneData(node.button),
       info: node.info,
       scope: scope,
-      source: scope + '.tavern_helper.scripts',
+      worldbook: record.worldbook || null,
+      source: record.worldbook ? '世界书「' + record.worldbook + '」' : scope + '.tavern_helper.scripts',
       index: index,
       raw: cloneData(record.stored),
     });
@@ -1874,7 +1988,7 @@ function hostWriteAllEnabledButtons(char) {
   hostWriteForEachScriptRecord(char, '', function (record) {
     var node = record.node,
       buttons = objectRecord(node.button);
-    if (node.enabled !== true || !buttons || buttons.enabled === false) return;
+    if (node.enabled !== true || record.folderOff || !buttons || buttons.enabled === false) return;
     var rows = (buttons.buttons || [])
       .filter(function (button) {
         return button && button.visible !== false;
@@ -2202,12 +2316,6 @@ async function hostWritePersistRegexes(char, pending) {
   pending.stores.forEach(function (entry) {
     var store = entry.store;
     sections.add(store.section);
-    if (
-      store.type === 'character'
-        ? invalidateCacheContexts(store.owner && store.owner.id, 0, true)
-        : invalidateCacheContexts()
-    )
-      sections.add('sessions');
   });
   try {
     await saveData(sections.size === 1 ? Array.from(sections)[0] : Array.from(sections));

@@ -50,10 +50,10 @@ function speechRequest(config, text) {
   var resolved = speechResolvedVoice(config),
     protocol = resolved.protocol,
     voice = resolved.voice,
-    url = new URL(String(voice.apiUrl).trim()),
     body;
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
-    throw new Error('语音地址需为 HTTP(S) 地址，凭据请填在 API Key 中');
+  if (!isValidApiBase(voice.apiUrl)) throw new Error('语音接口地址需以 http:// 或 https:// 开头');
+  var url = new URL(normalizeApiBase(voice.apiUrl));
+  if (url.username || url.password) throw new Error('语音接口地址不能带账号密码，凭据请填在 API Key 中');
   var suffix = protocol === 'openai' ? '/audio/speech' : '/t2a_v2';
   url.pathname = url.pathname.replace(/\/+$/, '');
   if (!url.pathname.endsWith(suffix)) {

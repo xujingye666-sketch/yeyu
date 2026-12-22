@@ -119,6 +119,15 @@ function hostImportReportSyncedBooks(name, card) {
     'info'
   );
 }
+// The card is stored by now: a page that fails to redraw must not report the import as failed.
+async function hostImportRefreshCharacter(name, card) {
+  try {
+    await refreshCharacterData(card, { keepGreeting: true });
+  } catch (error) {
+    console.error(error);
+    toast('角色「' + name + '」已导入，但界面没有刷新成功，重新打开应用后即可看到', 'info');
+  }
+}
 async function hostImportCharacter(live, name, content) {
   if (!hostEntityBlob(content)) throw new Error('importRawCharacter 需要 PNG、JSON 或 CHARX Blob');
   var charxName = /\.charx$/i.test(String(name || ''));
@@ -149,7 +158,7 @@ async function hostImportCharacter(live, name, content) {
     }
     await commitPreparedCharacterCards([card], { replaceId: original && original.id });
     hostImportReportSyncedBooks(name, card);
-    await refreshCharacterData(card);
+    await hostImportRefreshCharacter(name, card);
     return hostImportResponse({ file_name: card.id });
   } finally {
     releasePendingImportUrls([parsed]);
@@ -236,13 +245,13 @@ async function hostImportWorldbook(live, name, content) {
       existing.sourceMeta = category.sourceMeta;
     } else journal.splice(D.worldBook.categories, D.worldBook.categories.length, 0, [category]);
     journal.seal();
-    invalidateCacheContexts();
-    await saveData(['worldbook', 'sessions']);
+    await saveData('worldbook');
   } catch (error) {
     journal.rollback();
     return hostImportFailed('世界书', name, error);
   }
   hostWriteRenderWorldbook({ render: 'immediate' });
+  scheduleCardScriptLibrarySync();
   return true;
 }
 function hostImportRegex(live, name, content) {
@@ -257,7 +266,6 @@ function hostImportRegex(live, name, content) {
   row.ownerCharacterId = String(writer.id || '');
   D.settings.regexScripts = before.concat([row]);
   invalidateRegexScriptRuntimeCache();
-  invalidateCacheContexts();
   Promise.resolve(saveData('meta')).catch(function (error) {
     D.settings.regexScripts = D.settings.regexScripts.filter(function (item) {
       return item !== row;

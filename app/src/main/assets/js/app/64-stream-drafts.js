@@ -161,13 +161,23 @@ function makeStreamDraftCheckpoint(target, session, options) {
     staleReason: '',
   };
 }
-function shouldCheckpointStreamDraft(draft, nextText, now, force) {
+// Counts the draft's text and remembers the length it was counted at (see shouldCheckpointStreamDraft).
+function countStreamDraftText(draft) {
+  draft.receivedChars = streamDraftVisibleCount(draft.text);
+  draft._countedLength = draft.text.length;
+  return draft.receivedChars;
+}
+// Counting reads the whole text, and this runs for every stream fragment. Text cannot gain more visible
+// characters than its length grew by, so a draft is only counted once that bound reaches the threshold.
+function shouldCheckpointStreamDraft(draft, now, force) {
   if (force) return true;
-  var next = streamDraftVisibleCount(nextText),
-    last = Math.max(0, Number(draft && draft.lastSavedChars) || 0),
-    lastAt = Math.max(0, Number(draft && draft.lastSavedAt) || 0),
-    at = Number(now) || Date.now();
-  return next - last >= 128 || at - lastAt >= 1000;
+  var last = Math.max(0, Number(draft.lastSavedChars) || 0),
+    lastAt = Math.max(0, Number(draft.lastSavedAt) || 0),
+    at = Number(now) || Date.now(),
+    grown = draft.text.length - draft._countedLength;
+  if (at - lastAt >= 1000) return true;
+  if (grown >= 0 && draft.receivedChars + grown - last < 128) return false;
+  return countStreamDraftText(draft) - last >= 128;
 }
 function streamDraftPersistenceRecord(draft) {
   if (!draft || typeof draft !== 'object') return null;
@@ -429,7 +439,6 @@ function checkpointStreamDraft(target, session, text, options) {
   }
   _activeStreamDraft = draft;
   draft.text = next;
-  draft.receivedChars = streamDraftVisibleCount(next);
   draft.state = streamDraftState(options.state || 'streaming');
   draft.stopReason = String(options.stopReason || '');
   draft.updatedAt = Number(options.now) || Date.now();
@@ -437,8 +446,8 @@ function checkpointStreamDraft(target, session, text, options) {
   draft._session = session;
   draft._identity = identity;
   draft._generationEpoch = Number(target && target.epoch) || draft._generationEpoch || 0;
-  if (shouldCheckpointStreamDraft(draft, next, draft.updatedAt, options.force === true)) {
-    draft.lastSavedChars = draft.receivedChars;
+  if (shouldCheckpointStreamDraft(draft, draft.updatedAt, options.force === true)) {
+    draft.lastSavedChars = countStreamDraftText(draft);
     draft.lastSavedAt = draft.updatedAt;
     queueStreamDraftWrite(draft);
   }
@@ -622,7 +631,7 @@ async function saveStreamDraftHandoff(draftId, reply, partitions) {
       draft.committedTargetSeq = Math.max(0, Number(reply.seq) || 0);
       draft.updatedAt = Date.now();
       draft.lastSavedAt = draft.updatedAt;
-      draft.lastSavedChars = streamDraftVisibleCount(draft.text);
+      draft.lastSavedChars = countStreamDraftText(draft);
       try {
         await queueStreamDraftWrite(draft);
       } catch (error) {
@@ -665,7 +674,7 @@ async function markStreamDraftsStaleForSession(charId, sessionId, reason, except
       draft.stopReason = 'stale';
       draft.updatedAt = Date.now();
       draft.lastSavedAt = draft.updatedAt;
-      draft.lastSavedChars = streamDraftVisibleCount(draft.text);
+      draft.lastSavedChars = countStreamDraftText(draft);
       await queueStreamDraftWrite(draft);
     })
   );
@@ -693,7 +702,7 @@ async function reconcileStreamDrafts() {
       draft.stopReason = 'stale';
       draft.updatedAt = Date.now();
       draft.lastSavedAt = draft.updatedAt;
-      draft.lastSavedChars = streamDraftVisibleCount(draft.text);
+      draft.lastSavedChars = countStreamDraftText(draft);
       writes.push(queueStreamDraftWrite(draft));
     }
   });
@@ -1019,7 +1028,8 @@ async function commitStreamDraftAsIncomplete(draftId, options) {
     (options.ownerTarget && streamDraftOwnTarget(draft, session)) || streamDraftTargetForCommit(draft, session, true);
   if (!target) return { saved: false, target: null, error: new Error('草稿无法写入当前对话') };
   if (options.ownerTarget) inheritGenerationTargetOwnership(target, options.ownerTarget);
-  var text = streamDraftCommitText(draft, target, session);
+  var text = streamDraftCommitText(draft, target, session),
+    reply = options.reply || {};
   try {
     await commitGeneratedResponse(target, text, {
       generationMeta: streamDraftIncompleteMeta(draft, options.interruption),
@@ -1027,6 +1037,10 @@ async function commitStreamDraftAsIncomplete(draftId, options) {
       streamTokensDelivered: options.streamTokensDelivered,
       deferMemorySummary: true,
       allowCancelledCommit: options.allowCancelled === true,
+      reasoning: reply.reasoning,
+      reasoningMs: reply.reasoningMs,
+      reasoningCollapsed: reply.reasoningCollapsed,
+      usage: reply.usage,
     });
     delete _streamDraftAutoSaveFailures[draft.draftId];
     return { saved: true, target: target, content: text };
@@ -1035,13 +1049,20 @@ async function commitStreamDraftAsIncomplete(draftId, options) {
     return { saved: false, target: target, error: error };
   }
 }
-async function autoSaveInterruptedStreamDraft(target, error, streamTokensDelivered) {
+// `reply` is the partial result the generation still holds. The draft keeps only the text, so the thinking,
+// its duration and the usage reach the saved message from there; a draft recovered after a restart has none.
+async function autoSaveInterruptedStreamDraft(target, error, reply, streamTokensDelivered) {
   var draft = _activeStreamDraft,
     session = draft && findSession(draft.charId, draft.sessionId);
   if (!draft || !draft.text || !session || !streamDraftOwnedByGeneration(draft, target))
     return { saved: false, skipped: true, target: null };
   var interruption = generationInterruption(error, 'error') || generationInterruption(draft, 'draft'),
-    commitOptions = { allowCancelled: true, ownerTarget: target, streamTokensDelivered: streamTokensDelivered };
+    commitOptions = {
+      allowCancelled: true,
+      ownerTarget: target,
+      reply: reply,
+      streamTokensDelivered: streamTokensDelivered,
+    };
   if (interruption) commitOptions.interruption = interruption;
   var result = await commitStreamDraftAsIncomplete(draft.draftId, commitOptions);
   if (result.saved) toast('未完成回复已自动保存，可点击“继续生成”接着写。', 'info');

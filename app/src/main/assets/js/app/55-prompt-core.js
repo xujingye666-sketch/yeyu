@@ -34,10 +34,11 @@ function bindCharacterMacroSession(state, session, options) {
   characterMacroEnsureStores(state);
   if (!state.dirtySections || typeof state.dirtySections.add !== 'function') state.dirtySections = new Set();
   var commit = options.commit !== false,
-    local = (session && characterMacroRecord(session.macroVars)) || state.vars,
+    local = (session && characterMacroRecord(session.stscriptVars)) || state.vars,
     global = characterMacroRecord(options.globalVars) || settingsGlobals(commit) || state.globalVars;
-  state.vars = commit ? local : cloneData(local);
-  state.globalVars = commit ? global : cloneData(global);
+  // Macros replace whole variables and never edit a value in place, so a shallow copy isolates a dry evaluation.
+  state.vars = commit ? local : Object.assign({}, local);
+  state.globalVars = commit ? global : Object.assign({}, global);
   state.commit = commit;
   if (session && typeof session === 'object') {
     state.runtimeSession = session;
@@ -102,7 +103,7 @@ function stripCharacterComments(value) {
 }
 var CHARACTER_OFFICIAL_SUPPORTED_MACROS = (function () {
   var names =
-      'hasextension char user bot random pick roll reverse comment setvar getvar getvarindex getvarkey setvarindex setvarkey getglobalvarindex getglobalvarkey setglobalvarindex setglobalvarkey lastexpression defaultexpression availableexpressions addvar incvar decvar hasvar varexists deletevar flushvar setglobalvar getglobalvar addglobalvar incglobalvar decglobalvar hasglobalvar globalvarexists deleteglobalvar flushglobalvar if else outlet space newline trim noop input useravatarpath charavatarpath charprompt charinstruction charjailbreak chardescription description charpersonality personality charscenario scenario persona mesexamples mesexamplesraw chardepthprompt charcreatornotes creatornotes charfirstmessage greeting charversion version char_version model original ismobile maxprompt maxprompttokens maxcontext maxcontexttokens maxresponse maxresponsetokens lastgenerationtype lastmessage lastmessageid lastusermessage lastcharmessage firstincludedmessageid firstdisplayedmessageid lastswipeid currentswipeid allchatrange time date weekday isotime isodate datetimeformat idleduration idle_duration time_utc timediff format_message_variable format_message_variable_quoted format_chat_variable format_chat_variable_quoted format_character_variable format_character_variable_quoted format_preset_variable format_preset_variable_quoted format_global_variable format_global_variable_quoted get_message_variable'.split(
+      'hasextension char user bot group charifnotgroup groupnotmuted notchar random pick roll reverse comment setvar getvar getvarindex getvarkey setvarindex setvarkey getglobalvarindex getglobalvarkey setglobalvarindex setglobalvarkey lastexpression defaultexpression availableexpressions addvar incvar decvar hasvar varexists deletevar flushvar setglobalvar getglobalvar addglobalvar incglobalvar decglobalvar hasglobalvar globalvarexists deleteglobalvar flushglobalvar if else outlet space newline trim noop input useravatarpath charavatarpath charprompt charinstruction charjailbreak chardescription description charpersonality personality charscenario scenario persona mesexamples mesexamplesraw chardepthprompt charcreatornotes creatornotes charfirstmessage greeting charversion version char_version model original ismobile maxprompt maxprompttokens maxcontext maxcontexttokens maxresponse maxresponsetokens lastgenerationtype lastmessage lastmessageid lastusermessage lastcharmessage firstincludedmessageid firstdisplayedmessageid lastswipeid currentswipeid allchatrange time date weekday isotime isodate datetimeformat idleduration idle_duration time_utc timediff format_message_variable format_message_variable_quoted format_chat_variable format_chat_variable_quoted format_character_variable format_character_variable_quoted format_preset_variable format_preset_variable_quoted format_global_variable format_global_variable_quoted get_message_variable'.split(
         ' '
       ),
     out = {};
@@ -170,44 +171,39 @@ function characterMacroClassifiedCounts(value) {
 // One variable macro call. The body arrives with its nested macros already resolved, so a value
 // such as {{setvar::a::{{getvar::b}}}} stores b's value instead of a fragment cut at the inner "}}".
 var characterMacroVariable = (function () {
-  function markDirty(call) {
+  // Runs before every write of a committing evaluation. The value a variable had first is kept, so finalize saves
+  // only what ended up different: presets commonly reset and rebuild the same variables on every send.
+  function beginWrite(call) {
     var state = call.state;
-    if (state && state.commit !== false && state.dirtySections && typeof state.dirtySections.add === 'function')
-      state.dirtySections.add(call.section);
+    if (state.commit === false) return;
+    if (!call.isGlobal && state.session) state.session.stscriptVars = call.store;
+    var writes = state.variableWrites || (state.variableWrites = new Map()),
+      key = call.section + '|' + call.name;
+    if (!writes.has(key))
+      writes.set(key, {
+        section: call.section,
+        store: call.store,
+        name: call.name,
+        had: call.has,
+        value: call.store[call.name],
+      });
   }
-  // Only a set reaches the session's own store directly; the other writes wait for finalize.
   function setStored(call, value) {
+    beginWrite(call);
     call.store[call.name] = value;
-    markDirty(call);
-    if (!call.isGlobal && call.state.commit !== false && call.state.session) call.state.session.macroVars = call.store;
+  }
+  // A variable as text, after SillyTavern's getLocalVariable and MacroEngine.normalizeMacroResult.
+  function text(value) {
+    value = stscriptVariableValue(value);
+    return typeof value === 'object' ? JSON.stringify(value) : String(value);
   }
   function read(call) {
-    return call.name && call.has ? String(call.store[call.name]) : '';
+    return call.name && call.has ? text(call.store[call.name]) : '';
   }
   function add(call, value) {
-    var store = call.store,
-      name = call.name;
-    if (!name) return '';
-    var current = call.has ? store[name] : 0,
-      parsed;
-    try {
-      parsed = typeof current === 'string' ? JSON.parse(current) : current;
-      if (Array.isArray(parsed)) {
-        parsed.push(value);
-        store[name] = JSON.stringify(parsed);
-        markDirty(call);
-        return parsed;
-      }
-    } catch {
-      // Not a JSON array: fall through to the plain-text append.
-    }
-    var increment = Number(value),
-      base = Number(current),
-      next =
-        Number.isFinite(increment) && Number.isFinite(base) ? base + increment : String(current || '') + String(value);
-    store[name] = next;
-    markDirty(call);
-    return next;
+    if (!call.name) return '';
+    beginWrite(call);
+    return text(stscriptAddStore(call.store, call.name, value));
   }
   function itemKey(index) {
     var numeric = Number(index);
@@ -222,7 +218,7 @@ var characterMacroVariable = (function () {
     } catch {
       // Not indexable JSON: return the raw stored value.
     }
-    return String(stscriptNumericVar(result));
+    return text(result);
   }
   function writeItem(call) {
     if (!call.name) throw new Error('变量名不能为空');
@@ -230,7 +226,7 @@ var characterMacroVariable = (function () {
       var parsed = JSON.parse(call.store[call.name] ?? 'null'),
         key = itemKey(call.args[0] ?? '');
       if (parsed === null) parsed = typeof key === 'number' ? [] : {};
-      parsed[key] = stscriptConvertType(call.args.slice(1).join('::').trim());
+      parsed[key] = stscriptConvertType(call.scoped ?? call.args.slice(1).join('::').trim());
       setStored(call, JSON.stringify(parsed));
     } catch {
       // Not indexable JSON: leave the variable unchanged.
@@ -242,8 +238,8 @@ var characterMacroVariable = (function () {
   }
   function remove(call) {
     if (call.name && call.has) {
+      beginWrite(call);
       delete call.store[call.name];
-      markDirty(call);
     }
     return '';
   }
@@ -259,10 +255,10 @@ var characterMacroVariable = (function () {
       return '';
     },
     incvar: function (call) {
-      return String(add(call, 1));
+      return add(call, 1);
     },
     decvar: function (call) {
-      return String(add(call, -1));
+      return add(call, -1);
     },
     hasvar: exists,
     varexists: exists,
@@ -275,7 +271,8 @@ var characterMacroVariable = (function () {
   };
   // Under state.suppressWrites these change nothing; inc and dec still show the current value.
   var writes = { setvar: 1, addvar: 1, incvar: 1, decvar: 1, deletevar: 1, flushvar: 1, setvarindex: 1, setvarkey: 1 };
-  return function characterMacroVariable(kind, body, state) {
+  // `scoped` is the last argument written between {{setvar::x}} and {{/setvar}}, already trimmed as it should be.
+  return function characterMacroVariable(kind, body, state, scoped) {
     var lower = String(kind).toLowerCase(),
       verb = lower.replace('global', ''),
       isGlobal = verb !== lower,
@@ -289,13 +286,70 @@ var characterMacroVariable = (function () {
         section: isGlobal ? 'meta' : 'sessions',
         name: name,
         args: args,
-        value: args.join('::').trim(),
+        scoped: scoped,
+        value: scoped ?? args.join('::').trim(),
         has: Object.prototype.hasOwnProperty.call(store, name),
       };
     if (state.suppressWrites && writes[verb]) return verb === 'incvar' || verb === 'decvar' ? read(call) : '';
     return (verbs[verb] || read)(call);
   };
 })();
+// {{.name}} / {{$name}} and their operators, after SillyTavern MacroCstWalker executeVariableOperation. The value is
+// evaluated only by the operators that need it.
+var characterMacroShorthand = (function () {
+  var pattern =
+    /^\{\{\s*([.$])\s*([a-z](?:[\w-]*\w)?)\s*(?:(\+\+|--|\?\?=|\?\?|\|\|=|\|\||-=|==|!=|>=|>|<=|<|\+=|=)([\s\S]*)|)\}\}$/i;
+  var comparisons = {
+    '==': function (left, right) {
+      return left === right;
+    },
+    '!=': function (left, right) {
+      return left !== right;
+    },
+    '>': function (left, right) {
+      return Number(left) > Number(right);
+    },
+    '>=': function (left, right) {
+      return Number(left) >= Number(right);
+    },
+    '<': function (left, right) {
+      return Number(left) < Number(right);
+    },
+    '<=': function (left, right) {
+      return Number(left) <= Number(right);
+    },
+  };
+  // Returns the macro's text, or null when the token is not a shorthand.
+  return function characterMacroShorthand(token, ctx, depth, offset) {
+    var match = pattern.exec(token);
+    if (!match) return null;
+    var name = match[2],
+      operator = match[3] || '',
+      suffix = match[1] === '$' ? 'globalvar' : 'var';
+    function run(verb, value) {
+      return characterMacroVariable(verb + suffix, name, ctx.state, value);
+    }
+    if (operator === '++' || operator === '--') return match[4].trim() ? null : run(operator === '++' ? 'inc' : 'dec');
+    if (!operator) return run('get');
+    function value() {
+      return evaluateCharacterMacroText(match[4], ctx, depth + 1, offset + token.length - 2 - match[4].length).trim();
+    }
+    if (comparisons[operator]) return String(comparisons[operator](run('get'), value()));
+    if (operator === '=' || operator === '+=') return run(operator === '=' ? 'set' : 'add', value());
+    if (operator === '-=') {
+      var amount = Number(value());
+      return Number.isNaN(amount) ? '' : run('add', -amount);
+    }
+    var current = run('get'),
+      keep = operator.charAt(0) === '?' ? run('has') === 'true' : !characterMacroFalsy(current);
+    if (keep) return current;
+    var fallback = value();
+    if (operator.endsWith('=')) run('set', fallback);
+    return fallback;
+  };
+})();
+var CHARACTER_MACRO_WRITE =
+  /\{\{\s*(?:#?\s*(?:set|add|inc|dec|delete|flush)(?:global)?var(?:index|key)?(?:\s|:|\}\})|[.$]\s*[a-z][\w-]*\s*(?:\+\+|--|[+-]?=(?!=)|\?\?=|\|\|=))/i;
 function markMessageMacroEffects(char, message, from) {
   if (!message) return;
   if (typeof isRisuCharacter === 'function' && isRisuCharacter(char)) {
@@ -318,7 +372,7 @@ function markMessageMacroEffects(char, message, from) {
     prefix = text.slice(0, start),
     opening = prefix.lastIndexOf('{{');
   if (opening > prefix.lastIndexOf('}}')) start = opening;
-  if (!/\{\{\s*(?:set|add|inc|dec|delete|flush)(?:global)?var(?:\s|::)/i.test(text.slice(start))) return;
+  if (!CHARACTER_MACRO_WRITE.test(text.slice(start))) return;
   if (message.pendingMacroEffects) start = Math.min(start, Number(message.pendingMacroEffects.from) || 0);
   message.pendingMacroEffects = { from: start };
 }
@@ -652,7 +706,7 @@ function characterMacroNextStart(source, from) {
   return start;
 }
 // Pairs every macro opening with its closing in one pass, keyed by the opening's offset; an opening
-// left out never closes. Scanning each opening separately made unclosed "{{" runs quadratic.
+// left out never closes. `closings` names the scopes closed somewhere in the text. Scanning each opening separately made unclosed "{{" runs quadratic.
 function characterMacroTokenEnds(source) {
   var ends = {},
     open = [];
@@ -667,6 +721,8 @@ function characterMacroTokenEnds(source) {
       i++;
     }
   }
+  ends.closings = new Set();
+  for (var match of source.matchAll(/\{\{\s*\/\s*([a-z][\w-]*)\s*\}\}/gi)) ends.closings.add(match[1].toLowerCase());
   return ends;
 }
 // Splits on "::" outside nested macros, so a condition like {{getvar::x}} stays one argument.
@@ -699,12 +755,73 @@ function characterMacroIfOpening(token) {
   if (!String(args[0]).trim()) return null;
   return { preserve: !!match[1], condition: args[0], inline: args.length > 1 ? args.slice(1).join('::') : null };
 }
+// The official macros whose last argument may be written as a scope, {{setvar::x}}…{{/setvar}}, with how many
+// arguments the opening tag holds; with more it is already complete.
+var CHARACTER_MACRO_SCOPES = {
+  trim: 0,
+  comment: 0,
+  reverse: 0,
+  roll: 0,
+  space: 0,
+  newline: 0,
+  time: 0,
+  datetimeformat: 0,
+  hasextension: 0,
+  timediff: 1,
+};
+['var', 'globalvar'].forEach(function (suffix) {
+  ['get', 'inc', 'dec', 'has', 'delete', 'flush'].forEach(function (verb) {
+    CHARACTER_MACRO_SCOPES[verb + suffix] = 0;
+  });
+  CHARACTER_MACRO_SCOPES[suffix + 'exists'] = 0;
+  CHARACTER_MACRO_SCOPES['set' + suffix] = CHARACTER_MACRO_SCOPES['add' + suffix] = 1;
+  ['index', 'key'].forEach(function (item) {
+    CHARACTER_MACRO_SCOPES['get' + suffix + item] = 1;
+    CHARACTER_MACRO_SCOPES['set' + suffix + item] = 2;
+  });
+});
+// The parts of a token that opens such a scope, or null.
+function characterMacroScopeOpening(token) {
+  var match = /^\{\{\s*(#?)\s*([a-z][\w-]*)(?:\s*::|\s*:|\s+(?=\S)|\s*(?=\}\}$))([\s\S]*)\}\}$/i.exec(token),
+    name = match && match[2].toLowerCase();
+  if (!match || !Object.prototype.hasOwnProperty.call(CHARACTER_MACRO_SCOPES, name)) return null;
+  var body = match[3],
+    count = body.trim() ? characterMacroTopLevelArgs(body).length : 0;
+  return count === CHARACTER_MACRO_SCOPES[name]
+    ? { name: name, preserve: !!match[1], body: body, bodyAt: token.length - 2 - body.length }
+    : null;
+}
+function characterMacroClosingName(token) {
+  var match = /^\{\{\s*\/\s*([a-z][\w-]*)\s*\}\}$/i.exec(token);
+  return match ? match[1].toLowerCase() : '';
+}
 function characterMacroScopeRole(token, kind) {
-  if (kind === 'trim') return /^\{\{trim\}\}$/i.test(token) ? 'open' : /^\{\{\/trim\}\}$/i.test(token) ? 'close' : '';
-  if (/^\{\{\s*\/if\s*\}\}$/i.test(token)) return 'close';
-  if (/^\{\{\s*else\s*\}\}$/i.test(token)) return 'else';
-  var opening = characterMacroIfOpening(token);
-  return opening && opening.inline == null ? 'open' : '';
+  if (characterMacroClosingName(token) === kind) return 'close';
+  if (kind === 'if') {
+    if (/^\{\{\s*else\s*\}\}$/i.test(token)) return 'else';
+    var condition = characterMacroIfOpening(token);
+    return condition && condition.inline == null ? 'open' : '';
+  }
+  var opening = characterMacroScopeOpening(token);
+  return opening && opening.name === kind ? 'open' : '';
+}
+// SillyTavern trimScopedContent: the first written line's indentation comes off every line, then the ends are trimmed.
+function characterMacroTrimScope(text) {
+  var lines = text.split('\n'),
+    first = lines.find(function (line) {
+      return line.trim() !== '';
+    }),
+    indent = first ? first.match(/^[ \t]*/)[0].length : 0;
+  if (!indent) return text.trim();
+  return lines
+    .map(function (line) {
+      return line.match(/^[ \t]*/)[0].length >= indent ? line.slice(indent) : line.trimStart();
+    })
+    .join('\n')
+    .trim();
+}
+function characterMacroFalsy(value) {
+  return value === '' || ['off', 'false', '0'].includes(value.trim().toLowerCase());
 }
 // Finds the closing tag of a scoped macro at this nesting level, plus the first top-level {{else}}.
 function characterMacroScopedBlock(source, ends, from, kind) {
@@ -735,18 +852,16 @@ function characterMacroCondition(raw, ctx, depth, offset) {
     invert = true;
     condition = condition.slice(1).trim();
   }
-  if (condition.charAt(0) === '.')
-    condition = Object.prototype.hasOwnProperty.call(state.vars, condition.slice(1))
-      ? String(state.vars[condition.slice(1)])
-      : '';
-  else if (condition.charAt(0) === '$')
-    condition = Object.prototype.hasOwnProperty.call(state.globalVars || {}, condition.slice(1))
-      ? String(state.globalVars[condition.slice(1)])
-      : '';
+  if (/^[.$][^\s=<>!|?+]+$/.test(condition))
+    condition = characterMacroVariable(
+      condition.charAt(0) === '.' ? 'getvar' : 'getglobalvar',
+      condition.slice(1),
+      state
+    );
   else if (/^[A-Za-z_][\w]*$/.test(condition) && characterMacroOfficialStatus(condition) === 'supported')
     condition = evaluateCharacterMacroText('{{' + condition + '}}', ctx, depth, offset - 2);
   else condition = evaluateCharacterMacroText(condition, ctx, depth, offset);
-  var pass = condition !== '' && !['off', 'false', '0'].includes(condition.trim().toLowerCase());
+  var pass = !characterMacroFalsy(condition);
   return invert ? !pass : pass;
 }
 // `branches` holds where the condition starts and each branch's text with its own offset.
@@ -754,21 +869,43 @@ function characterMacroIf(opening, branches, ctx, depth) {
   var pass = characterMacroCondition(opening.condition, ctx, depth + 1, branches.conditionAt),
     chosen = pass ? branches.then : branches.else,
     result = chosen.text == null ? '' : evaluateCharacterMacroText(chosen.text, ctx, depth + 1, chosen.at);
-  return opening.preserve ? result : result.trim();
+  return opening.preserve ? result : characterMacroTrimScope(result);
+}
+// Applies a macro whose last argument was written between its tags.
+function characterMacroApplyScope(opening, content, ctx, depth, offset) {
+  if (opening.name === 'comment') return '';
+  var head = evaluateCharacterMacroText(opening.body, ctx, depth + 1, offset + opening.bodyAt),
+    value = evaluateCharacterMacroText(content, ctx, depth + 1, opening.contentAt);
+  if (!opening.preserve) value = characterMacroTrimScope(value);
+  if (opening.name === 'trim') return value.trim();
+  if (!/var/.test(opening.name))
+    return characterMacroResolved(
+      '{{' + opening.name + '::' + (head ? head + '::' : '') + value + '}}',
+      ctx,
+      depth,
+      offset
+    );
+  var result = CHARACTER_MACRO_SCOPES[opening.name]
+    ? characterMacroVariable(opening.name, head, ctx.state, value)
+    : characterMacroVariable(opening.name, value, ctx.state);
+  return ctx.postProcess ? ctx.postProcess(result) : result;
 }
 // Evaluates one scoped macro whose opening token ends at `end`; returns null when it has no closing tag.
 function characterMacroScoped(source, ends, token, end, ctx, depth, offset) {
-  var kind = /^\{\{trim\}\}$/i.test(token) ? 'trim' : 'if',
-    opening = kind === 'if' ? characterMacroIfOpening(token) : null;
-  if (kind === 'if' && (!opening || opening.inline != null)) return null;
+  var condition = characterMacroIfOpening(token),
+    opening = condition ? (condition.inline == null ? condition : null) : characterMacroScopeOpening(token),
+    kind = condition ? 'if' : opening && opening.name;
+  if (!opening || !ends.closings.has(kind)) return null;
   if (ctx.budget.blocks++ >= CHARACTER_MACRO_MAX_BLOCKS || source.length > CHARACTER_MACRO_MAX_INPUT) return null;
   var block = characterMacroScopedBlock(source, ends, end, kind);
   if (!block) return null;
-  if (kind === 'trim')
+  if (kind !== 'if') {
+    opening.contentAt = offset + end;
     return {
       end: block.end,
-      text: evaluateCharacterMacroText(source.slice(end, block.close), ctx, depth + 1, offset + end).trim(),
+      text: characterMacroApplyScope(opening, source.slice(end, block.close), ctx, depth, offset + end - token.length),
     };
+  }
   var alternate = block.alternate;
   return {
     end: block.end,
@@ -841,9 +978,20 @@ function evaluateCharacterMacroToken(token, ctx, depth, offset) {
       depth
     );
   }
-  var resolved = '{{' + evaluateCharacterMacroText(token.slice(2, -2), ctx, depth + 1, offset + 2) + '}}';
+  var shorthand = characterMacroShorthand(token, ctx, depth, offset);
+  if (shorthand != null) return shorthand;
+  return characterMacroResolved(
+    '{{' + evaluateCharacterMacroText(token.slice(2, -2), ctx, depth + 1, offset + 2) + '}}',
+    ctx,
+    depth,
+    offset
+  );
+}
+// Runs a macro whose arguments are resolved; whitespace just inside its braces is not part of it.
+function characterMacroResolved(resolved, ctx, depth, offset) {
+  var written = '{{' + resolved.slice(2, -2).trim() + '}}';
   for (var i = 0; i < CHARACTER_MACRO_HANDLERS.length; i++) {
-    var match = CHARACTER_MACRO_HANDLERS[i][0].exec(resolved);
+    var match = CHARACTER_MACRO_HANDLERS[i][0].exec(written);
     if (match) {
       var value = CHARACTER_MACRO_HANDLERS[i][1](match, ctx, depth, offset);
       return value == null ? resolved : ctx.postProcess ? ctx.postProcess(String(value)) : String(value);
@@ -936,8 +1084,10 @@ var characterMacroHelperVariable = (function () {
     return hostWriteContainerVariables(hostWriteExtensionContainer(container, false), false) || {};
   }
   var scopes = {
+    // The evaluation's own store when it is bound to this chat, so a dry evaluation sees its earlier writes too.
     chat: function (ctx, session) {
-      return (session && session.stscriptVars) || {};
+      var bound = session && ctx.state.session === session && ctx.state.ecosystem !== 'risu';
+      return (bound ? ctx.state.vars : session && session.stscriptVars) || {};
     },
     global: function (ctx) {
       return ctx.state.globalVars;
@@ -984,13 +1134,13 @@ var characterMacroHelperVariable = (function () {
 // A handler returning null leaves the token as written.
 var CHARACTER_MACRO_HANDLERS = [
   [
-    /^\{\{\s*format_(message|chat|character|preset|global)_variable(_quoted)?\s*::([\s\S]*?)\}\}$/i,
+    /^\{\{format_(message|chat|character|preset|global)_variable(_quoted)?\s*::([\s\S]*?)\}\}$/i,
     function (m, ctx) {
       return formatTavernHelperVariable(characterMacroHelperVariable(m[1].toLowerCase(), m[3], ctx), !!m[2]);
     },
   ],
   [
-    /^\{\{\s*((?:get|set)(?:global)?var(?:index|key))\s*(?:::|\s)([\s\S]*)\}\}$/i,
+    /^\{\{((?:get|set)(?:global)?var(?:index|key))\s*(?:::?|\s)([\s\S]*)\}\}$/i,
     function (m, ctx) {
       return characterMacroVariable(m[1], m[2], ctx.state);
     },
@@ -1002,13 +1152,13 @@ var CHARACTER_MACRO_HANDLERS = [
     },
   ],
   [
-    /^\{\{\s*(setvar|getvar|addvar|incvar|decvar|hasvar|varexists|deletevar|flushvar|setglobalvar|getglobalvar|addglobalvar|incglobalvar|decglobalvar|hasglobalvar|globalvarexists|deleteglobalvar|flushglobalvar)\s*(?:::|\s)([\s\S]*)\}\}$/i,
+    /^\{\{(setvar|getvar|addvar|incvar|decvar|hasvar|varexists|deletevar|flushvar|setglobalvar|getglobalvar|addglobalvar|incglobalvar|decglobalvar|hasglobalvar|globalvarexists|deleteglobalvar|flushglobalvar)\s*(?:::?|\s)([\s\S]*)\}\}$/i,
     function (m, ctx) {
       return characterMacroVariable(m[1], m[2], ctx.state);
     },
   ],
   [
-    /^\{\{(space|newline)(?:\s*::\s*(\d+))?\}\}$/i,
+    /^\{\{(space|newline)(?:\s*(?:::?|\s)\s*(\d+))?\}\}$/i,
     function (m) {
       return (m[1].toLowerCase() === 'space' ? ' ' : '\n').repeat(Math.max(0, m[2] == null ? 1 : Number(m[2])));
     },
@@ -1087,13 +1237,13 @@ var CHARACTER_MACRO_HANDLERS = [
     },
   ],
   [
-    /^\{\{datetimeformat\s*(?:::|\s+)([^{}]+)\}\}$/i,
+    /^\{\{datetimeformat\s*(?:::?|\s)\s*([^{}]+)\}\}$/i,
     function (m, ctx) {
       return characterMacroMomentFormat(characterMacroContextDate(ctx), m[1], characterMacroContextLocale(ctx), false);
     },
   ],
   [
-    /^\{\{time\s*::\s*UTC([-+]\d+)\}\}$/i,
+    /^\{\{time\s*(?:::?|\s)\s*UTC([-+]\d+)\}\}$/i,
     function (m, ctx) {
       return characterMacroMomentFormat(
         characterMacroUtcOffsetDate(characterMacroContextDate(ctx), m[1]),
@@ -1120,13 +1270,13 @@ var CHARACTER_MACRO_HANDLERS = [
     },
   ],
   [
-    /^\{\{reverse\s*(?:::|:)([\s\S]*)\}\}$/i,
+    /^\{\{reverse\s*(?:::?|\s)\s*([\s\S]*)\}\}$/i,
     function (m) {
       return Array.from(m[1]).reverse().join('');
     },
   ],
   [
-    /^\{\{\s*hasextension(?:(?:::?|\s+)\s*([^{}]*?))?\s*\}\}$/i,
+    /^\{\{hasextension(?:(?:::?|\s+)\s*([^{}]*?))?\s*\}\}$/i,
     function (m) {
       return String(
         CHARACTER_HOST_EXTENSION_NAMES.indexOf(
@@ -1139,19 +1289,21 @@ var CHARACTER_MACRO_HANDLERS = [
     },
   ],
   [
-    /^\{\{roll\s*:?\s*(?:(\d*)\s*d)?(\d+)\s*(?:([+-])\s*(\d+))?\s*\}\}$/i,
+    /^\{\{roll\s*:{0,2}\s*(\d[\s\S]*|d\d[\s\S]*|(?<=[\s:])[\s\S]+)\}\}$/i,
     function (m, ctx) {
-      return characterMacroRoll(m[1], m[2], m[3], m[4], ctx.state);
+      var formula = /^(?:(\d*)\s*d)?(\d+)\s*(?:([+-])\s*(\d+))?$/i.exec(m[1].trim());
+      return formula ? characterMacroRoll(formula[1], formula[2], formula[3], formula[4], ctx.state) : '';
     },
   ],
   [
-    /^\{\{(char|user|bot)\}\}$/i,
+    // A chat has one character, so SillyTavern's group names are that character and notChar is the user.
+    /^\{\{(char|user|bot|group|charIfNotGroup|groupNotMuted|notChar)\}\}$/i,
     function (m, ctx) {
-      return m[1].toLowerCase() === 'user' ? ctx.userName : ctx.charName;
+      return ['user', 'notchar'].includes(m[1].toLowerCase()) ? ctx.userName : ctx.charName;
     },
   ],
   [
-    /^\{\{\s*get_message_variable\s*::/i,
+    /^\{\{get_message_variable\s*::/i,
     function (m, ctx) {
       return typeof replaceMvuVariableMacros === 'function'
         ? replaceMvuVariableMacros(m.input, ctx.char, ctx.state)
@@ -1167,8 +1319,13 @@ var CHARACTER_MACRO_HANDLERS = [
 ];
 function finalizeCharacterMacroState(state) {
   if (state && state.ecosystem === 'risu') return finalizeRisuMacroState(state);
-  if (!state || state.commit === false || !state.dirtySections || !state.dirtySections.size) return;
-  if (state.session) state.session.macroVars = state.vars;
+  if (!state || state.commit === false || !state.dirtySections) return;
+  (state.variableWrites || new Map()).forEach(function (write) {
+    var has = Object.prototype.hasOwnProperty.call(write.store, write.name);
+    if (has !== write.had || write.store[write.name] !== write.value) state.dirtySections.add(write.section);
+  });
+  state.variableWrites = null;
+  if (!state.dirtySections.size) return;
   if (typeof saveData === 'function') {
     var sections = Array.from(state.dirtySections);
     state.dirtySections.clear();
@@ -1219,10 +1376,10 @@ function replaceCharacterMacros(value, char, userName, state, options) {
   if (!state.picks || typeof state.picks.get !== 'function') state.picks = new Map();
   characterMacroEnsureStores(state);
   var ctx = characterMacroContext(char, userName, state, options),
-    // ST's pre-processors turn the legacy {{time_UTC±N}} and <USER>/<BOT>/<CHAR> forms into macros.
+    // ST's pre-processors turn the legacy {{time_UTC±N}} and <USER>/<BOT>/<CHAR>/<GROUP> forms into macros.
     text = String(value || '')
       .replace(/\{\{time_(UTC[-+]\d+)\}\}/gi, '{{time::$1}}')
-      .replace(/<(char|bot|user)>/gi, function (_, name) {
+      .replace(/<(char|bot|user|group|charIfNotGroup)>/gi, function (_, name) {
         return name.toLowerCase() === 'user' ? '{{user}}' : '{{char}}';
       });
   ctx.contentHash = characterMacroHash(text);
@@ -1230,7 +1387,7 @@ function replaceCharacterMacros(value, char, userName, state, options) {
   // {{trim}} removes the newlines around it.
   return evaluateCharacterMacroText(text, ctx, 0)
     .replace(/\\([{}])/g, '$1')
-    .replace(/(?:\r?\n)*\{\{trim\}\}(?:\r?\n)*/gi, '');
+    .replace(/(?:\r?\n)*\{\{\s*trim\s*\}\}(?:\r?\n)*/gi, '');
 }
 function buildCharacterCorePrompt(char, userName, macroState, worldBookItems, renderedSections) {
   if (!char) return '';

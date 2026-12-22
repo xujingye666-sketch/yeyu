@@ -54,15 +54,11 @@ $result = [ordered]@{
     promptTemplate = Get-ReferenceComponent -Root $templateRoot -ManifestPath 'manifest.json' -DistPath 'dist\index.js'
 }
 
-$expected = @{
-    sillyTavern = @{ version = '1.19.0'; head = '7e8663cd9c184a550b37238218bdd32c6efc68e9' }
-    jsSlashRunner = @{ version = '4.11.3'; head = '1292dbfa0f16943f70d55cfdf3bb5a0ce690ef8b'; distSha256 = 'E735F6EE5A0C2198DC980847F9B6284E3D36D6B394BBE38B0C4D801482FBA7F7' }
-    promptTemplate = @{ version = '1.17.9'; head = 'd6f520d149aba146305b0b781ddd691d449c28d2'; distSha256 = '07190ADDBAE12F348CB7944DE1D5A125E1C1F686DD82540721AE58C8868A63E3' }
-}
-foreach ($component in $expected.Keys) {
-    foreach ($field in $expected[$component].Keys) {
-        if ($result[$component][$field] -ne $expected[$component][$field]) { throw "固定参考身份不符：$component.$field" }
-    }
+$expected = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\fixtures\upstream_references.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+foreach ($component in 'sillyTavern', 'jsSlashRunner', 'promptTemplate') {
+    $reference = $expected.$component
+    if ($result[$component].version -ne $reference.version -or $result[$component].head -ne $reference.commit -or
+        ($reference.distSha256 -and $result[$component].distSha256 -ne $reference.distSha256)) { throw "固定参考身份不符：$component" }
     if (-not $result[$component].clean) { throw "固定参考有未提交源码改动：$component" }
 }
 if ($result.sillyTavern.listen -ne 'false' -or $result.sillyTavern.port -ne 8000 -or $result.sillyTavern.allowKeysExposure -ne 'false') {

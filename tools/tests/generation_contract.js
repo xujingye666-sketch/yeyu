@@ -25,6 +25,10 @@ runStreamPage(async scenario => {
     assert.strictEqual(cardFrontendGenerationConfig(fullConfig, false).generation_id, 'full');
     const publicSchema = {name: 'scene', description: '场景', value: {type: 'object'}, strict: false};
     assert.deepStrictEqual(cardFrontendGenerationConfig({json_schema: publicSchema}, false).json_schema, publicSchema);
+    assert.deepStrictEqual(cardFrontendGenerationConfig({tools: []}, true).tools, [], '空工具列表等同于不带工具');
+    let toolsError = '';
+    try { cardFrontendGenerationConfig({tools: [{}]}, true); } catch (error) { toolsError = error.message; }
+    assert.match(toolsError, /tools/);
     assert.deepStrictEqual(Array.from(CARD_FRONTEND_BUILTIN_PROMPT_DEFAULT_ORDER), oracle.runtimeExports.defaultOrder);
     const rawPlan = cardFrontendGenerationRawPreset({ordered_prompts: oracle.runtimeExports.defaultOrder}, '本轮输入');
     assert.strictEqual(rawPlan.hasUser, true);
@@ -47,9 +51,7 @@ runStreamPage(async scenario => {
       {position: 'in_chat', depth: 0, role: 'assistant', content: '过滤', filter: () => false},
     ]});
     assert.strictEqual(filterArgs, 0);
-    assert.deepStrictEqual(injects, {inChat: [{role: 'system', content: '注入', depth: 2, order: 0}], scan: ['注入', '只扫描']});
-    assert.deepStrictEqual(cardFrontendGenerationInsertInjects([{role: 'user', content: 'A'}, {role: 'assistant', content: 'B'}], injects.inChat),
-      [{role: 'system', content: '注入'}, {role: 'user', content: 'A'}, {role: 'assistant', content: 'B'}]);
+    assert.deepStrictEqual(injects, {inChat: [{id: 'generate', position: 'in_chat', role: 'system', content: '注入', depth: 2, should_scan: false}], scan: ['注入', '只扫描']});
 
     const file = new File([new Uint8Array([1, 2, 3])], 'a.png', {type: 'image/png'});
     const images = await cardFrontendGenerationImages(['data:image/png;base64,AA==', 'https://example.invalid/a.png', file]);
@@ -178,6 +180,19 @@ runStreamPage(async scenario => {
     await assert.rejects(() => call({jsonSchema: publicSchema}));
     assert.strictEqual(sent.length, 1, '显式 schema 请求不得进入能力降级重试');
   `);
+  await scenario('静默生成的长度', `
+    const {char, session} = await reset({visible: true});
+    D.settings.maxTokens = 4000;
+    const limits = [];
+    window.fetch = async (_url, options) => {
+      limits.push(JSON.parse(options.body).max_tokens);
+      return Response.json({choices: [{message: {content: '好'}, finish_reason: 'stop'}]});
+    };
+    await generateQuietForCharacter(char, session, '概括', {maxTokens: 77});
+    await generateQuietForCharacter(char, session, '概括', {});
+    assert.deepStrictEqual(limits, [77, 4000], '/gen length= 只对这次请求生效，不写时用设置里的上限');
+  `);
+
   await scenario('helper 原生 schema 与独立自定义路由', `
     const {session} = await reset();
     setGenerationState('idle');

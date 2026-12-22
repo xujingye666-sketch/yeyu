@@ -346,6 +346,86 @@ const TOTAL = 320,
     assert.strictEqual(reentered.start, DEFAULT_START, '在最新一条离开再回来，窗口回到默认的最近 30 条');
     assert.strictEqual(reentered.rendered, DEFAULT_WINDOW, '重新进入会话后页面上的消息数回到 30 条');
 
+    // ⑪ Sending from an expanded window gives it back and lands on the bottom; leaving while the reply is written
+    // and coming back shows the same reply once, still followed, and never moves a reader parked in the history.
+    const live = await page.evaluate(async () => {
+      const char = getChar(),
+        sess = getActiveSession(char.id),
+        ct = $('chat-messages'),
+        realFetch = window.fetch,
+        realRoute = resolveApiRoute,
+        encoder = new TextEncoder(),
+        pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        until = async (test) => {
+          for (let i = 0; i < 400 && !test(); i++) await pause(20);
+        },
+        frame = (choice) => 'data: ' + JSON.stringify({ choices: [choice] }) + '\n\n',
+        gap = () => Math.round(ct.scrollHeight - ct.clientHeight - ct.scrollTop),
+        look = (text) => ({
+          shown: ct.textContent.split(text).length - 1,
+          atBottom: gap() <= 4,
+          duplicated: ct.querySelectorAll('#stream-msg').length > 1,
+        }),
+        leaveAndReturn = async () => {
+          await switchSession('history-window-entry-session');
+          await switchSession('history-window-session');
+        };
+      let stream = null;
+      D.settings.useMemory = false;
+      resolveApiRoute = (name) =>
+        Object.assign({}, realRoute(name), {
+          apiKey: 'k',
+          apiUrl: 'https://stream.fixture.invalid/v1',
+          model: 'm',
+          protocol: 'openai-compatible',
+        });
+      window.fetch = async (url, options) => {
+        if (!String(url).startsWith('https://stream.fixture.invalid')) return realFetch(url, options);
+        const body = new ReadableStream({ start: (controller) => (stream = controller) });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      };
+      const push = (text) => stream.enqueue(encoder.encode(frame({ delta: { content: text }, finish_reason: null })));
+      try {
+        _historyLoadedBySession[sess.id] = 0;
+        renderChat();
+        const sending = doSendMessage('从展开的历史里发送');
+        await until(() => stream);
+        const sent = { start: getHistoryRenderStart(sess, sess.msgs), atBottom: gap() <= 4, total: sess.msgs.length };
+        push('【流式甲】');
+        await until(() => ct.textContent.includes('【流式甲】'));
+        await leaveAndReturn();
+        const back = look('【流式甲】');
+        push('【流式乙】' + '长'.repeat(600));
+        await until(() => ct.textContent.includes('【流式乙】'));
+        await pause(200);
+        const followed = look('【流式乙】');
+        ct.dispatchEvent(new WheelEvent('wheel', { deltaY: -900, bubbles: true }));
+        ct.scrollTop -= 1500;
+        await pause(200);
+        const reading = getVisibleMessageIndex();
+        await leaveAndReturn();
+        push('【流式丙】');
+        await until(() => ct.textContent.includes('【流式丙】'));
+        stream.enqueue(encoder.encode(frame({ delta: {}, finish_reason: 'stop' }) + 'data: [DONE]\n\n'));
+        stream.close();
+        await sending;
+        await pause(300);
+        return { sent, back, followed, done: look('【流式丙】'), readingKept: getVisibleMessageIndex() === reading };
+      } finally {
+        window.fetch = realFetch;
+        resolveApiRoute = realRoute;
+      }
+    });
+    assert.deepStrictEqual(
+      live.sent,
+      { start: live.sent.total - DEFAULT_WINDOW, atBottom: true, total: TOTAL + 1 },
+      '发送后收回展开的历史并停在底部'
+    );
+    assert.deepStrictEqual(live.back, { shown: 1, atBottom: true, duplicated: false }, '切回后立即显示正在写的回复');
+    assert.deepStrictEqual(live.followed, { shown: 1, atBottom: true, duplicated: false }, '切回后继续跟随新内容');
+    assert.deepStrictEqual(live.done, { shown: 1, atBottom: false, duplicated: false }, '写完的回复只显示一份');
+    assert.strictEqual(live.readingKept, true, '正在翻看历史的读者不被新内容带走');
+
     assert.deepStrictEqual(
       { pageErrors: diagnostics.pageErrors, consoleErrors: diagnostics.consoleErrors },
       { pageErrors: [], consoleErrors: [] },
@@ -359,6 +439,7 @@ const TOTAL = 320,
         jumpStart: 'full load then message #1',
         jumps: 'load-then-jump',
         backToEnd: 'default window restored',
+        liveReply: 'survives leaving and returning',
       })
     );
   } finally {

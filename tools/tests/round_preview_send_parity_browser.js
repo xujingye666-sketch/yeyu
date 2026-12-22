@@ -39,6 +39,7 @@ let browser, server;
     // assembles itself, so the macro pass before it does not see the braces.
     const char = parseCard({name: '一致性角色', description: 'RAND{{random::A::B::C::D::E::F::G::H}} ROLL{{roll:d1000000}} ' +
       '<% setvar("ejsCount", (getvar("ejsCount") || 0) + 1) %>EJS_VAR<%= getvar("ejsCount") %> ' +
+      '{{setvar::macroHp::7}}{{incvar::macroHp}}MACRO_HP<%= getvar("macroHp", {scope: "local"}) %> ' +
       'EJS_RAND<%= await evalTemplate("{" + "{random::P::Q::R::S::T::U::V::W}}") %> EJS_MATH<%= Math.floor(Math.random() * 1e9) %>'});
     char.id = 'parity-char';
     const letters = '{{random::' + 'abcdefghijklmnopqrstuvwx'.split('').join('::') + '}}';
@@ -161,7 +162,7 @@ let browser, server;
   const firstText = text(first.messages);
   assert.ok(/WB_REGEXKEY_RX 3/.test(firstText) && !/WB_REGEXKEY \d/.test(firstText), '正则关键词激活的条目也应经过世界书正则');
   assert.ok(/EJS_MATH\d+/.test(firstText) && /APPLE_RX[a-x]{2} follow-up/.test(firstText), '夹具应含模板 Math.random 与正则随机');
-  assert.ok(/EJS_VAR1 EJS_RAND[P-W]/.test(firstText), '预览应真实求值 EJS，读到本事务内写入的变量');
+  assert.ok(/EJS_VAR1 8MACRO_HP8 EJS_RAND[P-W]/.test(firstText), '预览应真实求值 EJS，读到本事务内写入的变量和同轮宏写入的变量');
   assert.ok(firstText.includes('INJECT_GATED') && !firstText.includes('INJECT_DENIED'), '预览应执行 /inject 过滤闭包并采用结果');
   assert.ok(firstText.includes('SCRIPT_READY') && firstText.includes('SCRIPT_DATA'), '预览应采用卡片发送事件的改写');
   assert.ok(first.stats.includes('卡片脚本在预览中发起的写入已丢弃') && first.stats.includes('[预览未执行：卡片脚本模型调用]'),
@@ -189,6 +190,22 @@ let browser, server;
   assert.strictEqual(requests.length, 1, '应恰好发出一次模型请求');
   assert.deepStrictEqual(requests[0].messages, first.messages, '实发请求消息须与预览逐字、逐角色一致');
   assert.strictEqual(await page.evaluate(() => getActiveSession(getChar().id).stscriptVars.scriptLeak), undefined, '预览中的脚本写入不得落地');
+
+  // A name a template wrote before the build keeps the template's value, and a build that commits nothing leaves the
+  // chat's variables alone.
+  const handedOver = await page.evaluate(async () => {
+    const char = getChar(), session = getActiveSession(char.id), stored = session.stscriptVars.macroHp;
+    const run = await promptTemplatePrepareGeneration(char, session, session.msgs.length, {generationType: 'normal'});
+    promptTemplateSetVariable(run.transaction, 'macroHp', 'TEMPLATE', {scope: 'local'});
+    buildMessages(char, session.msgs, session, {commit: false, promptTemplateRun: run, scriptInjects: [
+      {position: 'in_chat', depth: 0, role: 'system', content: '{{setvar::buildOnly::B}}'}]});
+    const [row] = await promptTemplateProcessGenerationMessages(run, [{role: 'user',
+      content: '<%= getvar("macroHp", {scope: "local"}) %>|<%= getvar("buildOnly", {scope: "local"}) %>'}]);
+    const result = [stored, row.content, session.stscriptVars.macroHp, 'buildOnly' in session.stscriptVars];
+    session.stscriptVars.macroHp = stored;
+    return result;
+  });
+  assert.deepStrictEqual(handedOver, [8, 'TEMPLATE|B', 'TEMPLATE', false], '模板写过的变量不被本轮宏覆盖，未提交的构建不落变量');
 
   // The next round draws anew, and a saved setting change rebuilds the preview with that same draw; the EJS
   // counter moves only with the send.

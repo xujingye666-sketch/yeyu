@@ -27,7 +27,7 @@ let browser, server;
   await page.waitForFunction(() => D.characters.length === 1);
 
   // Use the page's real transaction, variable callbacks, CBS and Trigger engine.
-  // Expected values follow v2026.10.211 triggers.ts getVar precedence, not a test host.
+  // Expected values follow RisuAI triggers.ts getVar precedence, not a test host.
   const matrix = await page.evaluate(async () => {
     const char = D.characters[0];
     D.currentCharId = char.id;

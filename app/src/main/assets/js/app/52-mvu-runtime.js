@@ -56,43 +56,57 @@ function mvuBundleAddress(address) {
     return false;
   }
 }
+// Every MVU macro asks who owns the state, and reading that off a source scans it several times over, so the
+// answer is kept per source text.
+var _mvuScriptTraits = new Map();
+function mvuScriptTraits(content) {
+  var traits = _mvuScriptTraits.get(content);
+  if (!traits) {
+    traits = {
+      bundle: mvuRemoteImportAddresses(content).some(mvuBundleAddress),
+      schema: mvuHasSchemaRegistration(content),
+    };
+    if (_mvuScriptTraits.size >= 64) _mvuScriptTraits.clear();
+    _mvuScriptTraits.set(content, traits);
+  }
+  return traits;
+}
+// Both script sets and the owner from one pass: mvuScriptRows() copies the card's whole script library.
+function mvuScriptSets(char) {
+  var rows = mvuScriptRows(char),
+    bundle = rows.filter(function (row) {
+      return mvuScriptTraits(row.content).bundle;
+    }),
+    declared = rows.filter(function (row) {
+      return mvuScriptTraits(row.content).schema;
+    });
+  return { bundle: bundle, declared: declared, owner: bundle.length ? 'bundle' : declared.length ? 'local' : '' };
+}
 function mvuBundleScripts(char) {
-  return mvuScriptRows(char).filter(function (row) {
-    return mvuRemoteImportAddresses(row.content).some(mvuBundleAddress);
-  });
+  return mvuScriptSets(char).bundle;
 }
 function mvuDeclaredSchemaScripts(char) {
-  return mvuScriptRows(char).filter(function (row) {
-    return mvuHasSchemaRegistration(row.content);
-  });
+  return mvuScriptSets(char).declared;
 }
 // A card-owned bundle is the real host API consumer. Only a schema card without any bundle falls
 // back to the local replay engine, so the two implementations can never write the same state.
 function mvuSchemaScripts(char) {
-  return mvuBundleScripts(char).length ? [] : mvuDeclaredSchemaScripts(char);
+  var sets = mvuScriptSets(char);
+  return sets.owner === 'local' ? sets.declared : [];
 }
 function mvuProtocolScripts(char) {
   return mvuSchemaScripts(char);
 }
 function mvuRuntimeOwner(char) {
-  return mvuBundleScripts(char).length ? 'bundle' : mvuSchemaScripts(char).length ? 'local' : '';
+  return mvuScriptSets(char).owner;
 }
-// Every mvuScriptRows() call re-reads and deep-clones the card's whole script library, so the owner
-// and both script sets are derived from a single pass here instead of six separate ones.
 function mvuSchemaScriptSignature(char) {
-  var all = mvuScriptRows(char),
-    bundle = all.filter(function (row) {
-      return mvuRemoteImportAddresses(row.content).some(mvuBundleAddress);
-    }),
-    declared = all.filter(function (row) {
-      return mvuHasSchemaRegistration(row.content);
-    }),
-    owner = bundle.length ? 'bundle' : declared.length ? 'local' : '',
-    rows = bundle.length ? bundle.concat(declared) : declared;
+  var sets = mvuScriptSets(char);
   return (
-    owner +
+    sets.owner +
     ':' +
-    rows
+    sets.bundle
+      .concat(sets.declared)
       .map(function (row) {
         return row.id + ':' + mvuHash(row.content);
       })
@@ -592,31 +606,73 @@ function mvuInitialSource(char) {
       .trim();
   return content || '{}';
 }
+// The variable updates of a reply: each JSONPatch outside the thinking, wrapped in UpdateVariable or not. Nothing
+// counts after thinking that never closes. An UpdateVariable without a patch is reported.
 function mvuUpdateBlocks(value) {
   var source = String(value || ''),
     blocks = [],
-    pattern = /<\s*UpdateVariable\b[^>]*>([\s\S]*?)<\s*\/\s*UpdateVariable\s*>/gi,
+    updates = [],
+    tag = /<\s*(\/?)\s*(think|thinking|analysis|analyze|reasoning|thought|json_?patch|UpdateVariable)\b[^>]*>/gi,
     match;
-  while ((match = pattern.exec(source))) {
-    var body = String(match[1] || ''),
-      json = /<\s*JSONPatch\b[^>]*>([\s\S]*?)<\s*\/\s*JSONPatch\s*>/i.exec(body);
-    if (!json) {
-      blocks.push({ error: 'UpdateVariable 中缺少 JSONPatch' });
-      continue;
-    }
-    var text = String(json[1] || '')
-      .trim()
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```$/, '');
-    try {
-      var operations = JSON.parse(text);
-      if (!Array.isArray(operations)) throw new Error('JSONPatch 必须是数组');
-      blocks.push({ operations: operations });
-    } catch (error) {
-      blocks.push({ error: 'JSONPatch 无法解析：' + String((error && error.message) || error) });
+  while ((match = tag.exec(source))) {
+    var name = match[2].toLowerCase(),
+      from = tag.lastIndex;
+    if (name === 'updatevariable') {
+      if (!match[1]) updates.push(blocks.length);
+      else if (updates.length && updates.pop() === blocks.length)
+        blocks.push({ error: 'UpdateVariable 中缺少 JSONPatch' });
+    } else if (match[1]) continue;
+    else if (/^json/.test(name)) {
+      var span = mvuPatchSpan(source, from);
+      if (!span) continue;
+      blocks.push(mvuPatchBlock(source.slice(span.start, span.close)));
+      tag.lastIndex = span.end;
+    } else {
+      var end = YeyuPure.reasoningBlockEnd(source, from, name);
+      if (end < 0) break;
+      tag.lastIndex = end;
     }
   }
   return blocks;
+}
+// Where the patch opened before `from` holds its operations and ends, or null when none closes. Tags inside a string or
+// comment do not count, unless an unbalanced quote then leaves no closing tag. A patch opened again before it closes was
+// started over: the last one counts.
+function mvuPatchSpan(source, from) {
+  function find(token) {
+    var start = from,
+      match;
+    token.lastIndex = from;
+    while ((match = token.exec(source))) {
+      if (match[1] === '') start = token.lastIndex;
+      else if (match[1]) return { start: start, close: match.index, end: token.lastIndex };
+    }
+    return null;
+  }
+  return (
+    find(
+      /"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|<\s*(\/?)\s*json_?patch\b[^>]*>/gi
+    ) || find(/<\s*(\/?)\s*json_?patch\b[^>]*>/gi)
+  );
+}
+// Models write JSON loosely: trailing commas, comments and single quotes are repaired.
+function mvuPatchBlock(body) {
+  var text = body
+    .trim()
+    .replace(/^```(?:json5?)?\s*/i, '')
+    .replace(/\s*```$/, '');
+  try {
+    var operations;
+    try {
+      operations = JSON.parse(text);
+    } catch {
+      operations = JSON.parse(JSONRepair.jsonrepair(text));
+    }
+    if (!Array.isArray(operations)) throw new Error('JSONPatch 必须是数组');
+    return { operations: operations };
+  } catch (error) {
+    return { error: 'JSONPatch 无法解析：' + String((error && error.message) || error) };
+  }
 }
 function mvuCandidateTexts(message) {
   var swipes =
@@ -630,6 +686,19 @@ function mvuCandidateTexts(message) {
   if (swipes[active] !== String((message && message.content) || ''))
     swipes[active] = String((message && message.content) || '');
   return { texts: swipes, active: active };
+}
+// `sourceHash` says where a candidate's state comes from. A replay signs the schema, previous state and text it
+// computed from. A state a card gave before any replay reached the candidate is signed as given for that text.
+// Saves up to 1.2.0 hold a bare hash of the text, which vouches for neither.
+var MVU_REPLAYED_PREFIX = 'replay:',
+  MVU_GIVEN_PREFIX = 'given:';
+function mvuSignGivenState(candidate, previousState, text) {
+  if (
+    String(candidate.sourceHash || '').startsWith(MVU_REPLAYED_PREFIX) ||
+    JSON.stringify(candidate.state) === JSON.stringify(previousState)
+  )
+    return;
+  candidate.sourceHash = MVU_GIVEN_PREFIX + mvuHash(text);
 }
 function mvuRebuiltCandidate(stored, computed) {
   var candidate = objectRecord(stored) ? cloneJsonValue(stored) : {};
@@ -729,8 +798,7 @@ function mvuMacroContainers(char, session) {
 }
 function mvuRuntimeStatus(char, session) {
   if (!char || !mvuHasSchema(char)) return { kind: 'none', label: '这张卡片没有 MVU 变量协议' };
-  if (char.scriptsEnabled === false)
-    return { kind: 'disabled', label: 'MVU 已关闭' };
+  if (char.scriptsEnabled === false) return { kind: 'disabled', label: 'MVU 已关闭' };
   if (mvuRuntimeOwner(char) === 'bundle')
     return { kind: 'external', label: 'MVU 由卡片 bundle 运行', state: mvuSelectedStoredState(session) || {} };
   var runtime = _mvuRuntime[mvuRuntimeKey(char, session)];
@@ -802,16 +870,55 @@ var rebuildMvuSession = (function () {
     replay.errorCount++;
     if (!replay.firstError) replay.firstError = error;
   }
+  // A stored state stands while its signature still matches. What a card wrote into it since then stands too, and
+  // is what the following messages build on.
+  function storedStateStands(stored, sourceHash, text) {
+    if (!objectRecord(stored) || !objectRecord(stored.state)) return false;
+    return (
+      stored.sourceHash === sourceHash ||
+      (!!Object.keys(stored.state).length && stored.sourceHash === MVU_GIVEN_PREFIX + mvuHash(text))
+    );
+  }
+  async function replayCandidate(char, message, text, base, options) {
+    var openingSource = message.opening === true ? mvuOpeningInitSource(text) : '';
+    if (openingSource)
+      try {
+        base = await mvuCall(char, { type: 'validate', value: mvuYamlValue(openingSource) }, options);
+      } catch (error) {
+        return { state: cloneJsonValue(base), error: '开场变量无效：' + openingFailure(error), updates: 0 };
+      }
+    return await mvuApplyCandidate(char, base, text, options);
+  }
+  async function replayMessage(char, replay, message, options) {
+    var choices = mvuCandidateTexts(message),
+      stored = storedCandidates(message),
+      prefix = replay.schemaSignature + '\u0000' + mvuHash(JSON.stringify(replay.carry)) + '\u0000',
+      candidates = [];
+    for (var c = 0; c < choices.texts.length; c++) {
+      var text = choices.texts[c],
+        sourceHash = MVU_REPLAYED_PREFIX + mvuHash(prefix + text),
+        result =
+          options.reason !== 'manual' && storedStateStands(stored[c], sourceHash, text)
+            ? { error: String(stored[c].error || '') }
+            : await replayCandidate(char, message, text, replay.carry, options);
+      if (result.error) noteError(replay, result.error);
+      candidates.push(mvuRebuiltCandidate(stored[c], Object.assign({ sourceHash: sourceHash }, result)));
+    }
+    stageMessage(replay, message, {
+      version: MVU_STATE_VERSION,
+      schemaSignature: replay.schemaSignature,
+      activeIndex: choices.active,
+      candidates: candidates,
+    });
+  }
   // The next message replays from the state of this message's active candidate.
-  function stageMessage(replay, message, record, base) {
-    var serialized = JSON.stringify(record);
+  function stageMessage(replay, message, record) {
     replay.staged.push({
       message: message,
       record: record,
-      changed: JSON.stringify(message.yeyuMvu || null) !== serialized,
+      changed: JSON.stringify(message.yeyuMvu || null) !== JSON.stringify(record),
     });
-    var active = record.candidates[record.activeIndex];
-    replay.carry = active ? cloneJsonValue(active.state) : base;
+    replay.carry = record.candidates[record.activeIndex].state;
     replay.processed++;
   }
   function commitStaged(staged, options) {
@@ -826,7 +933,7 @@ var rebuildMvuSession = (function () {
     if (options.mutation) options.mutation.seal();
     return changed;
   }
-  function readyStatus(replay, schemaSignature) {
+  function readyStatus(replay) {
     return {
       kind: replay.errorCount ? 'warning' : 'ready',
       label: replay.errorCount ? '变量已构建，部分更新未采用' : 'MVU 变量已就绪',
@@ -837,7 +944,7 @@ var rebuildMvuSession = (function () {
       errorCount: replay.errorCount,
       errorDetail: replay.firstError,
       processedMessages: replay.processed,
-      schemaSignature: schemaSignature,
+      schemaSignature: replay.schemaSignature,
       dialect: 'zod',
       updatedAt: Date.now(),
     };
@@ -882,64 +989,19 @@ var rebuildMvuSession = (function () {
       var schemaSignature = await mvuEnsureSchema(char, options),
         carry = await mvuCall(char, { type: 'validate', value: mvuYamlValue(mvuInitialSource(char)) }, options);
       var rows = replayRows(session, messages),
-        replay = { carry: carry, errorCount: 0, firstError: '', processed: 0, staged: [] };
-      for (var i = 0; i < rows.length; i++) {
-        var message = rows[i];
-        if (skipsReplay(message)) continue;
-        var choices = mvuCandidateTexts(message),
-          base = replay.carry,
-          candidates = [],
-          stored = storedCandidates(message);
-        for (var c = 0; c < choices.texts.length; c++) {
-          var text = choices.texts[c],
-            candidateBase = base,
-            openingFailed = '',
-            openingSource = message.opening === true ? mvuOpeningInitSource(text) : '';
-          try {
-            candidateBase = openingSource
-              ? await mvuCall(char, { type: 'validate', value: mvuYamlValue(openingSource) }, options)
-              : candidateBase;
-          } catch (error) {
-            openingFailed = openingFailure(error);
-          }
-          if (openingFailed) {
-            candidates.push(
-              mvuRebuiltCandidate(stored[c], {
-                sourceHash: mvuHash(text),
-                state: cloneJsonValue(base),
-                error: '开场变量无效：' + openingFailed,
-                updates: 0,
-              })
-            );
-            noteError(replay, '开场变量无效：' + openingFailed);
-            continue;
-          }
-          var result = await mvuApplyCandidate(char, candidateBase, text, options);
-          if (result.error) noteError(replay, result.error);
-          candidates.push(
-            mvuRebuiltCandidate(stored[c], {
-              sourceHash: mvuHash(text),
-              state: cloneJsonValue(result.state),
-              error: result.error,
-              updates: result.updates,
-            })
-          );
-        }
-        stageMessage(
-          replay,
-          message,
-          {
-            version: MVU_STATE_VERSION,
-            schemaSignature: schemaSignature,
-            activeIndex: choices.active,
-            candidates: candidates,
-          },
-          base
-        );
-      }
+        replay = {
+          schemaSignature: schemaSignature,
+          carry: carry,
+          errorCount: 0,
+          firstError: '',
+          processed: 0,
+          staged: [],
+        };
+      for (var i = 0; i < rows.length; i++)
+        if (!skipsReplay(rows[i])) await replayMessage(char, replay, rows[i], options);
       if (!runIsCurrent(run, char)) throw new Error('MVU 已被停止');
       var changed = commitStaged(replay.staged, options),
-        status = readyStatus(replay, schemaSignature);
+        status = readyStatus(replay);
       if (run.preview) _mvuPreviewRuntime.set(session, status);
       else publishLiveStatus(run, char, session, status);
       return { changed: changed, status: status };

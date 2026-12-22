@@ -1,5 +1,6 @@
 'use strict';
 
+/* global assert -- in-page assert installed by the page fixture */
 const {runStreamPage} = require('./helpers/stream-page');
 
 // The shipped app owns prompt preparation, transport and commits. Only the HTTP boundary supplies replies.
@@ -307,7 +308,7 @@ async function worldBookScenarios() {
       mid: `${prefix}_DYNAMIC_MID`,
       high: `${prefix}_STABLE_HIGH`,
     };
-    // Official tie-break. SillyTavern 1.19.0 world-info.js sorts the activated set
+    // Official tie-break. SillyTavern world-info.js sorts the activated set
     // with `const sortFn = (a, b) => b.order - a.order;` and then `unshift`s each entry into
     // its slot. Array.prototype.sort is stable, so two entries with the same order keep their
     // activation order through the sort and are reversed by the unshift. dynamic-equal is
@@ -394,11 +395,7 @@ async function worldBookScenarios() {
       );
     } else {
       const joined = flat.map(message => message.content).join('\n');
-      const injectedOrder =
-        position === 'before_char' || position === 'after_char'
-          ? [sentinel.stableEqual, sentinel.high, sentinel.low, sentinel.dynamicEqual, sentinel.mid]
-          : expected;
-      assertOrderedText(joined, injectedOrder, position);
+      assertOrderedText(joined, expected, position);
       const roleRows = expected.map(sentinel => flat.find(message => message.content.includes(sentinel)));
       assert.ok(
         roleRows.every(message => message && message.role === 'system'),
@@ -453,7 +450,7 @@ async function worldBookScenarios() {
   assert.strictEqual(budget.activatedCount, 2);
   assert.strictEqual(budget.count, 1);
   assert.strictEqual(budget.droppedCount, 1);
-  assert.ok(budget.afterChar.includes('LATIN123') && !budget.afterChar.includes('中文世界设定条目'));
+  assert.ok(budget.afterCharItems.map(item => item.content).join() === 'LATIN123');
   assert.ok(
     Math.ceil('中文世界设定条目'.length * 0.4) <= 4 && estTokens('中文世界设定条目') > 4,
     '世界书预算夹具必须覆盖旧口径会放行、当前口径会丢弃的中文条目'
@@ -476,12 +473,6 @@ async function worldBookScenarios() {
     'percentage alone does not impose a budget'
   );
   D.worldBook = originalBook;
-
-  // 历史编辑／删除失效必须清除世界书置顶/冷却运行时。
-  const invalidatedSession = {msgs: [{role: 'user', content: '正文'}], worldBookRuntime: {sticky: {key: 2}}};
-  D.chats = {char: {sessions: [invalidatedSession]}};
-  assert.strictEqual(invalidateCacheContexts('char', 0, true), true);
-  assert.strictEqual(invalidatedSession.worldBookRuntime, undefined);
 
   async function assertOutboundTransportIdentity() {
     const fixture = makeConversation('worldbook-transport');
@@ -625,4 +616,158 @@ async function worldBookScenarios() {
   await assertAssistantMessageMetricCommit();
 }
 
-runStreamPage(scenario => scenario('world book positions, transport and metrics', 'await (' + worldBookScenarios.toString() + ')()'));
+// One character, one book and a preset that sends nothing of its own, so each request shows only what is under test.
+function bareLibrary(entries, extensions, messages) {
+  D = defaults();
+  Object.assign(D.settings.providers[0], {apiUrl: 'https://api.example.test/v1', apiKey: 'key', model: 'test-model'});
+  const preset = presetRawDefault();
+  for (const prompt of preset.prompts) if (!prompt.marker) prompt.content = '';
+  preset.new_chat_prompt = '';
+  Object.assign(D.settings, {
+    chatCompletionPresetInUse: preset,
+    streamOutput: false,
+    useMemory: false,
+    styleAuditEnabled: false,
+    authorsNote: '',
+  });
+  Object.assign(D.worldBook, {
+    scan_depth: 1,
+    categories: [{id: 'b', name: 'b', settings: null, entries: entries.map(row => normalizeWBEntry({enabled: true, ...row}))}],
+    globalCategoryIds: ['b'],
+  });
+  const char = parseCard({spec: 'chara_card_v2', spec_version: '2.0', data: {name: '守夜人', description: '', first_mes: '', extensions}});
+  char.id = 'c1';
+  const session = createBlankSession('t', 's1');
+  session.msgs = messages.map((content, index) => ({role: index % 2 ? 'user' : 'assistant', seq: index + 1, content}));
+  session.nextMessageSeq = messages.length + 1;
+  D.characters = [char];
+  D.currentCharId = 'c1';
+  D.chats = {c1: {activeSid: 's1', sessions: [session]}};
+  return {char, session, preset};
+}
+
+// SillyTavern populationInjectionPrompts: depths count chat messages only, whatever source fills them.
+async function depthScenario() {
+  const {char, session, preset} = bareLibrary(
+    [
+      {id: 'far', constant: true, content: 'WI_FAR', position: 4, depth: 9999},
+      {id: 'd1', constant: true, content: 'WI_D1', position: 4, depth: 1},
+      {id: 'd0', constant: true, content: 'WI_D0', position: 4, depth: 0},
+    ],
+    {depth_prompt: {prompt: 'CARD'}},
+    Array.from({length: 120}, (_, index) => 'M' + (index + 1))
+  );
+  [['LATE', 200], ['SAME', 100], ['EARLY', 50]].forEach(([content, injection_order]) => {
+    preset.prompts.push({identifier: content, name: content, role: 'system', content, injection_position: 1, injection_depth: 1, injection_order});
+    preset.prompt_order[0].order.push({identifier: content, enabled: true});
+  });
+  const rows = buildMessages(char, session.msgs, session, {}).messages.map(message => message.content);
+  assert.deepStrictEqual(rows.slice(0, 2), ['WI_FAR', 'M1'], '超过聊天长度的深度必须排在整段聊天之前');
+  assert.deepStrictEqual(
+    rows.slice(-10),
+    // The card's depth prompt names no depth, so it sits at SillyTavern's default of 4.
+    ['M116', 'CARD', 'M117', 'M118', 'M119', 'EARLY', 'SAME\nWI_D1', 'LATE', 'M120', 'WI_D0'],
+    '各来源必须按同一套聊天深度、顺序和角色合并'
+  );
+}
+
+// Roles keep their order when the chat is shorter than the depth.
+async function shortChatDepthScenario() {
+  const {char, session} = bareLibrary(
+    ['system', 'user', 'assistant'].map(role => ({id: role, constant: true, content: role, position: 4, depth: 4, role})),
+    {},
+    ['M1']
+  );
+  const rows = buildMessages(char, session.msgs, session, {}).messages.map(message => message.content);
+  assert.deepStrictEqual(rows.slice(-4), ['assistant', 'user', 'system', 'M1']);
+}
+
+// Sticky, cooldown and delay over real sends, whose own variable writes must not reset them.
+async function timedEffectScenario() {
+  bareLibrary(
+    [
+      {id: 'cooldown', keys: ['龙'], content: 'COOLDOWN', cooldown: 9},
+      {id: 'sticky', keys: ['龙'], content: 'STICKY', sticky: 9},
+      {id: 'delay', constant: true, content: 'DELAY', delay: 3},
+      {id: 'again', keys: ['再次'], content: 'AGAIN', cooldown: 9},
+      // The third round sends six messages; the reply regenerated there would be the seventh.
+      {id: 'later', constant: true, content: 'LATER', delay: 7},
+      {id: 'blank', keys: ['{{getvar::没设过}}'], content: 'BLANK_KEY'},
+    ],
+    {},
+    ['开场']
+  );
+  await saveData(['meta', 'characters', 'sessions', 'worldbook'], {urgent: true});
+  setGenerationState('idle');
+  renderChat();
+  const originalFetch = window.fetch;
+  let request;
+  window.fetch = async (_url, options) => {
+    request = JSON.parse(options.body).messages.map(message => message.content).join('\n');
+    return Response.json({choices: [{message: {content: '回复'}, finish_reason: 'stop'}]});
+  };
+  const active = async work => {
+    request = '';
+    await work();
+    return ['COOLDOWN', 'STICKY', 'DELAY', 'AGAIN', 'LATER', 'BLANK_KEY'].filter(name => request.includes(name));
+  };
+  try {
+    assert.deepStrictEqual(await active(() => doSendMessage('龙出现')), ['COOLDOWN', 'STICKY']);
+    assert.deepStrictEqual(await active(() => doSendMessage('普通话')), ['STICKY', 'DELAY']);
+    const third = await active(() => doSendMessage('龙再次'));
+    assert.deepStrictEqual(third, ['STICKY', 'DELAY', 'AGAIN'], '持续、冷却和延迟必须跨轮生效');
+    assert.deepStrictEqual(await active(() => regenerateLast()), third, '重新生成必须与被替换的那轮触发同样的条目');
+    assert.deepStrictEqual(await active(() => doSendMessage('闲聊')), ['STICKY', 'DELAY', 'LATER'], '重新生成后的下一轮持续效果必须还在');
+    // Cut back to before the round that started the effects, the chat starts over.
+    const session = getActiveSession('c1');
+    await _generationPostCommitTasks.get(session);
+    // The regenerated reply asks first which of its two candidates goes.
+    for (let step = 0; session.msgs.length > 1 && step < 12; step++) {
+      const deleted = deleteMessage(session.msgs.length - 1);
+      $('app-prompt-ok').click();
+      await deleted;
+    }
+    assert.strictEqual(session.msgs.length, 1);
+    assert.deepStrictEqual(await active(() => doSendMessage('普通话')), [], '删除到触发之前，持续效果必须失效');
+    assert.deepStrictEqual(await active(() => doSendMessage('龙又来')), ['COOLDOWN', 'STICKY', 'DELAY'], '冷却也必须一起失效');
+  } finally {
+    window.fetch = originalFetch;
+  }
+}
+
+// Records belong to the entry as it was: an edited entry starts over, and /sys lines count like any sent message.
+async function changedEntryScenario() {
+  const {char, session} = bareLibrary(
+    [
+      {id: 'sticky', keys: ['龙'], content: 'STICKY_OLD', sticky: 9},
+      {id: 'once', keys: ['龙', '虎'], content: '@@dont_activate_after_match\nONCE_OLD'},
+      {id: 'delay', constant: true, content: 'DELAY', delay: 6},
+    ],
+    {},
+    ['开场']
+  );
+  const [sticky, once] = D.worldBook.categories[0].entries;
+  const send = (content, kind) => {
+    session.msgs.push({role: kind ? 'system' : 'user', kind, seq: session.nextMessageSeq++, content});
+    const text = buildMessages(char, session.msgs, session, {commit: true}).messages.map(message => message.content).join('\n');
+    session.msgs.push({role: 'assistant', seq: session.nextMessageSeq++, content: '回复'});
+    return ['STICKY_OLD', 'STICKY_NEW', 'ONCE_OLD', 'ONCE_NEW', 'DELAY'].filter(name => text.includes(name));
+  };
+  assert.deepStrictEqual(send('龙'), ['STICKY_OLD', 'ONCE_OLD']);
+  // A record made before it carried a fingerprint is still that entry's.
+  delete session.worldBookRuntime.matched[Object.keys(session.worldBookRuntime.matched).find(key => key.includes('once'))].hash;
+  assert.deepStrictEqual(send('虎'), ['STICKY_OLD']);
+  sticky.content = 'STICKY_NEW';
+  once.content = 'ONCE_NEW';
+  assert.deepStrictEqual(send('龙'), ['STICKY_NEW', 'ONCE_NEW', 'DELAY'], '改过的条目必须重新计时');
+  assert.deepStrictEqual(send('旁白', 'stscript-system'), ['STICKY_NEW', 'DELAY'], '改过的条目必须能建立新的持续效果');
+  assert.strictEqual(worldBookTimedEffectMessageCount(session), 9, '/sys 必须计入');
+}
+
+runStreamPage(async scenario => {
+  await scenario('world book positions, transport and metrics', 'await (' + worldBookScenarios.toString() + ')()');
+  await scenario('in-chat depth', bareLibrary.toString() + '\nawait (' + depthScenario.toString() + ')()');
+  await scenario('in-chat depth of a short chat', bareLibrary.toString() + '\nawait (' + shortChatDepthScenario.toString() + ')()');
+  await scenario('timed effects of an edited entry', bareLibrary.toString() + '\nawait (' + changedEntryScenario.toString() + ')()');
+  await scenario('timed effects across sends', bareLibrary.toString() + '\nawait (' + timedEffectScenario.toString() + ')()');
+});

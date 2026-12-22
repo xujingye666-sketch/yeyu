@@ -52,11 +52,12 @@ let server;
         dialogue_examples: '覆盖示例',
         chat_history: {with_depth_entries: false, author_note: '覆盖作者注记'},
       },
-      injects: [],
+      injects: [{position: 'in_chat', depth: 1, role: 'system', content: '脚本注入'}],
       max_chat_history: 'all',
     }, controller, false);
     const text = messages.map(row => typeof row.content === 'string' ? row.content : JSON.stringify(row.content)).join('\n');
     ['覆盖世界书前', '覆盖用户描述', '覆盖角色描述', '覆盖角色性格', '覆盖场景', '覆盖世界书后', '覆盖示例', '覆盖作者注记'].forEach(marker => check(text.includes(marker), `请求覆盖未进入实际 Prompt：${marker}`));
+    check(messages[messages.findIndex(row => row.content === '本轮历史') - 1].content.includes('脚本注入'), '脚本注入的深度必须按聊天消息计数，不受历史之后的提示影响');
     check(!text.includes('设置作者注记'), 'author_note 覆盖不得混入设置里的作者注记');
     check(char.description === '原描述' && char.personality === '原性格' && char.scenario === '原场景' && char.mes_example === '原示例', '请求覆盖污染角色主数据');
 

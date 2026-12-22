@@ -4,12 +4,50 @@ var _stscriptOwner = null,
   _stscriptVarUndo = null,
   _stscriptVarNest = 0;
 function stscriptSetOwner(owner) {
-  _stscriptOwner = owner && owner.charId ? { charId: owner.charId, sessionId: owner.sessionId || '' } : null;
+  _stscriptOwner = owner ? { charId: owner.charId || '', sessionId: owner.sessionId || '' } : null;
 }
 function stscriptCurrentOwner() {
   var char = typeof getChar === 'function' ? getChar() : null,
     sess = char && typeof getActiveSession === 'function' ? getActiveSession(char.id) : null;
   return { charId: (char && char.id) || '', sessionId: (sess && sess.id) || '' };
+}
+// The conversation a run writes to is the one it started in, until one of its own commands opens another: like
+// in ST, the commands after /newchat or /go then act on that one. Leaving by hand stops the run instead.
+// A Risu character runs no STScript, so a run that opens one ends there and never takes it as its conversation.
+function stscriptFollowNavigation(controller) {
+  if (controller && controller.signal.aborted) return;
+  var owner = stscriptCurrentOwner(),
+    opened = typeof getChar === 'function' ? getChar() : null;
+  if (opened && isRisuCharacter(opened)) {
+    [controller, typeof _qrTop !== 'undefined' && _qrTop && _qrTop.abort].forEach(function (part) {
+      while (part && part.parent) part = part.parent;
+      if (part && !part.signal.aborted) part.abort(STSCRIPT_RISU_END, true);
+    });
+    if (typeof toast === 'function') toast(STSCRIPT_RISU_END, 'info');
+    return;
+  }
+  if (_stscriptOwner) stscriptSetOwner(owner);
+  if (typeof _qrTop !== 'undefined' && _qrTop) Object.assign(_qrTop.owner, owner);
+}
+var STSCRIPT_RISU_END = 'Risu 角色不运行 STScript，脚本到此结束';
+function stscriptEndedAtRisu(result) {
+  return !!result && result.isAborted && result.abortReason === STSCRIPT_RISU_END;
+}
+// The top-level run a command belongs to: its own controller may be a part of that run (qrPartController).
+function stscriptRunOf(args) {
+  var top = typeof _qrTop !== 'undefined' ? _qrTop : null,
+    controller = top && args && args._abortController;
+  while (controller && controller.signal !== top.abort.signal) controller = controller.parent;
+  return controller ? top : null;
+}
+// Whether a script wrote the argument that names its target and it came out empty, as with an unset variable.
+// The command then changes nothing instead of falling back to the current target. `name` is the named argument;
+// without it, the unnamed one.
+function stscriptBlankTarget(args, value, name) {
+  var given = name ? Object.prototype.hasOwnProperty.call(args, name) : args._writtenArgument;
+  if (!given || stscriptJoin(name ? args[name] : value).trim()) return false;
+  if (typeof toast === 'function') toast('脚本指定的目标是空的，没有执行', 'info');
+  return true;
 }
 // The post-commit tail a command is running inside, if any. `qrPerformAuto` and the preset task
 // runtime hang it on the abort controller that reaches every command as `args._abortController`,
@@ -148,9 +186,11 @@ function stscriptWriteProperty(object, key, value, kind, remove) {
     else object[key] = value;
     return;
   }
-  var before = Object.getOwnPropertyDescriptor(object, key);
+  var before = kind && Object.getOwnPropertyDescriptor(object, key);
   if (remove) delete object[key];
   else Object.defineProperty(object, key, { value: value, writable: true, configurable: true, enumerable: true });
+  // Without a kind the writer saves for itself, outside any script run.
+  if (!kind) return;
   var present = Object.prototype.hasOwnProperty.call(object, key),
     written = object[key];
   stscriptRecordRollback(kind, function () {
@@ -159,38 +199,30 @@ function stscriptWriteProperty(object, key, value, kind, remove) {
     else delete object[key];
   });
 }
-async function stscriptSaveMsg(role, content, extra) {
+// Adds a message to the run's conversation, at the end or before the message at `index`.
+async function stscriptSaveMsg(role, content, extra, index) {
   var sess = stscriptSess(),
     char = stscriptChar();
   if (!sess || !char) throw new Error('当前没有可用对话');
-  var visible = typeof getChar === 'function' ? getChar() : null,
-    ownerVisible = visible && String(visible.id || '') === String(char.id || ''),
-    active = ownerVisible && typeof getActiveSession === 'function' ? getActiveSession(char.id) : null;
-  if (!_stscriptOwner || (ownerVisible && sess === active)) {
-    if (typeof saveMsg !== 'function') throw new Error('无法写入消息');
-    return saveMsg(role, content, extra);
-  }
-  var seq =
-    typeof allocateMessageSeq === 'function'
-      ? allocateMessageSeq(sess)
-      : ((sess.nextMessageSeq = Math.max(1, Number(sess.nextMessageSeq) || 1)), sess.nextMessageSeq++);
-  var msg = Object.assign({ role: role, content: content, time: Date.now(), seq: seq }, extra || {});
-  sess.msgs.push(msg);
-  if (typeof markMessageMacroEffects === 'function') markMessageMacroEffects(char, msg);
+  if (index == null || index >= sess.msgs.length) return saveMsg(role, content, extra, { char: char, session: sess });
+  var message = Object.assign(
+    { role: role, content: content, time: Date.now(), seq: allocateMessageSeq(sess) },
+    extra || {}
+  );
+  sess.msgs.splice(index, 0, message);
+  markMessageMacroEffects(char, message);
   try {
-    if (typeof saveData === 'function') await saveData('sessions', { urgent: true });
+    await saveData('sessions', { urgent: true });
   } catch (error) {
-    var index = sess.msgs.indexOf(msg);
-    if (index >= 0) sess.msgs.splice(index, 1);
+    var at = sess.msgs.indexOf(message);
+    if (at >= 0) sess.msgs.splice(at, 1);
     throw error;
   }
-  return msg;
+  return message;
 }
-function stscriptNumericVar(value) {
-  if (value == null) return '';
-  var text = typeof value === 'string' ? value : String(value);
-  if (text.trim() === '') return text;
-  return isNaN(Number(text)) ? text : Number(text);
+// What reading a stored variable yields, after SillyTavern's getLocalVariable: anything numeric is a number.
+function stscriptVariableValue(value) {
+  return (typeof value === 'string' && value.trim() === '') || isNaN(Number(value)) ? value || '' : Number(value);
 }
 function stscriptGetStore(store, name, args) {
   var value = store[args && args.key != null ? args.key : name];
@@ -204,7 +236,7 @@ function stscriptGetStore(store, name, args) {
       // Not indexable JSON: return the raw value.
     }
   }
-  return stscriptNumericVar(value);
+  return stscriptVariableValue(value);
 }
 function stscriptSetStore(store, name, value, args, kind) {
   if (!name) throw new Error('变量名不能为空');
@@ -227,46 +259,67 @@ function stscriptSetStore(store, name, value, args, kind) {
   if (kind && !_stscriptDryRunStores.has(store)) stscriptMarkVars(kind);
   return value;
 }
+// ST's addLocalVariable: a list gains an item, two numbers are summed, anything else is joined as text. A real array,
+// which card scripts can store, counts as a list too.
+function stscriptAddStore(store, name, value, kind) {
+  var current = stscriptGetStore(store, name, {}) || 0,
+    list = Array.isArray(store[name]) ? store[name] : stscriptParseJsonAs(current, Array.isArray, null);
+  if (list) {
+    list = list.concat([value]);
+    stscriptSetStore(store, name, JSON.stringify(list), {}, kind);
+    return list;
+  }
+  var increment = Number(value),
+    number = Number(current);
+  return stscriptSetStore(
+    store,
+    name,
+    isNaN(increment) || isNaN(number) ? String(current || '') + value : number + increment,
+    {},
+    kind
+  );
+}
 function stscriptDeleteStore(store, name, kind) {
   stscriptWriteProperty(store, name, undefined, kind, true);
-  if (!_stscriptDryRunStores.has(store)) stscriptMarkVars(kind);
+  if (kind && !_stscriptDryRunStores.has(store)) stscriptMarkVars(kind);
   return '';
 }
-function stscriptResolveHostMacro(name, args, scope, controller) {
-  var msgs = stscriptMsgs(),
-    last = msgs[msgs.length - 1],
-    char = stscriptChar(),
-    persona = typeof getActivePersona === 'function' ? getActivePersona(char && char.id) : null,
-    input = $('user-input');
-  if (name === 'input') return input ? String(input.value || '') : '';
-  if (name === 'lastMessage') return last ? String(last.content || '') : '';
-  if (name === 'lastMessageId') return msgs.length ? String(msgs.length - 1) : '-1';
-  if (name === 'lastUserMessage') {
-    for (var i = msgs.length - 1; i >= 0; i--)
-      if (msgs[i] && msgs[i].role === 'user') return String(msgs[i].content || '');
-    return '';
-  }
-  if (name === 'lastCharMessage') {
-    for (var j = msgs.length - 1; j >= 0; j--)
-      if (msgs[j] && msgs[j].role === 'assistant') return String(msgs[j].content || '');
-    return '';
-  }
-  if (name === 'char')
-    return char && typeof canonicalCharacterName === 'function'
-      ? canonicalCharacterName(char)
-      : (char && char.name) || '';
-  if (name === 'user') return (persona && persona.name) || '用户';
-  if (name === 'noop') return '';
-  if (name === 'newline') return '\n';
-  if (name === 'getvar')
-    return String(stscriptGetStore(stscriptSess() ? stscriptEnsureLocal(controller) : {}, args[0], { index: args[1] }));
-  if (name === 'getglobalvar')
-    return String(
-      stscriptGetStore(typeof D !== 'undefined' && D.settings ? stscriptEnsureGlobal(controller) : {}, args[0], {
-        index: args[1],
-      })
-    );
-  return '{{' + [name].concat(args).join('::') + '}}';
+// Runs the prompt's macro engine over one argument. `values` are the script's own macros, already read, which the
+// text names by number (stscriptMacroValueMark). The engine works on copies of the variables; what its macros
+// changed is written through the same path as /setvar, so a dry run, a rollback and the save see it alike.
+function stscriptExpandHostMacros(text, values, controller) {
+  if (!/\{\{|<(?:char|bot|user)>/i.test(text)) return text;
+  var char = stscriptChar(),
+    session = stscriptSess(),
+    local = session ? stscriptEnsureLocal(controller) : {},
+    global = stscriptEnsureGlobal(controller),
+    state = Object.assign(createCharacterMacroState(), {
+      session: session,
+      runtimeSession: session,
+      commit: false,
+      vars: Object.assign({}, local),
+      globalVars: Object.assign({}, global),
+      messages: stscriptMsgs(),
+    });
+  values.forEach(function (value, index) {
+    state.globalVars[stscriptMacroValueKey(index)] = value;
+  });
+  var output = replaceCharacterMacros(text, char, undefined, state);
+  values.forEach(function (value, index) {
+    delete state.globalVars[stscriptMacroValueKey(index)];
+  });
+  stscriptStoreMacroWrites(local, state.vars, 'sessions');
+  stscriptStoreMacroWrites(global, state.globalVars, 'meta');
+  return output;
+}
+function stscriptStoreMacroWrites(store, next, kind) {
+  Object.keys(next).forEach(function (key) {
+    if (!Object.prototype.hasOwnProperty.call(store, key) || store[key] !== next[key])
+      stscriptSetStore(store, key, next[key], {}, kind);
+  });
+  Object.keys(store).forEach(function (key) {
+    if (!Object.prototype.hasOwnProperty.call(next, key)) stscriptDeleteStore(store, key, kind);
+  });
 }
 function stscriptOperand(args, raw) {
   if (raw === undefined) return undefined;
@@ -324,7 +377,6 @@ function stscriptJoin(value) {
 }
 async function stscriptRunClosureOrText(command, args) {
   if (command instanceof StscriptClosure) {
-    if (!command.breakController) command.breakController = new StscriptBreakController();
     command.abortController = args._abortController || command.abortController;
     return command.execute();
   }
@@ -335,20 +387,33 @@ async function stscriptRunClosureOrText(command, args) {
     source: args._scope && args._scope.source,
   });
 }
+// The first and last message index of a number or range; a negative number counts back from the end. Null when a
+// message it names does not exist: like in ST, the command then does nothing and the script goes on.
 function stscriptParseRange(value, max) {
   var text = String(value == null ? '' : value).trim();
-  if (!text) return [Math.max(0, max - 1), Math.max(0, max - 1)];
+  if (!text) return max ? [max - 1, max - 1] : null;
   var match = /^(-?\d+)\s*(?:-\s*(-?\d+))?$/.exec(text);
-  if (!match) throw new Error('消息编号无效：' + text);
+  if (!match) return null;
   function idx(raw) {
     var n = Number(raw);
-    if (Object.is(n, -0) || n < 0) n = max + n;
-    if (!Number.isInteger(n) || n < 0 || n >= max) throw new Error('消息不存在：' + raw);
-    return n;
+    return Object.is(n, -0) || n < 0 ? max + n : n;
   }
   var start = idx(match[1]),
-    end = match[2] == null ? start : idx(match[2]);
-  return start <= end ? [start, end] : [end, start];
+    end = match[2] == null ? start : idx(match[2]),
+    range = start <= end ? [start, end] : [end, start];
+  return range[0] >= 0 && range[1] < max ? range : null;
+}
+// The names a message answers to in name=: the one it carries, or its character's or the user's own.
+function stscriptMessageNamed(message, name) {
+  if (message.speaker || message.name || message.role !== 'assistant') return stscriptMessageName(message) === name;
+  var char = stscriptChar();
+  return [characterPromptName(char)].concat(normalizedNameAliases(char)).includes(name);
+}
+function stscriptMessageName(message) {
+  var char = stscriptChar();
+  if (message.speaker || message.name) return String(message.speaker || message.name);
+  if (message.role === 'assistant') return characterPromptName(char);
+  return message.role === 'system' ? '系统' : hostEntityStscriptMessageName(message, char, stscriptSess());
 }
 function stscriptParseRegexLiteral(value) {
   var source = String(value == null ? '' : value).trim();
@@ -398,6 +463,29 @@ async function stscriptFlushVars() {
   if (typeof refreshCardScriptLibraryContext === 'function')
     refreshCardScriptLibraryContext(stscriptChar(), stscriptSess());
 }
+// Runs a script's work and saves the variables it set however it ends: an /abort, a stop or a failing command
+// does not take back what ran before it.
+async function stscriptRunAndFlush(work) {
+  var result;
+  try {
+    result = await work();
+  } catch (error) {
+    try {
+      await stscriptFlushVars();
+    } catch (saveError) {
+      console.warn('脚本变量保存失败', saveError);
+    }
+    throw error;
+  }
+  await stscriptFlushVars();
+  return result;
+}
+// Tells the user why a script stopped itself with /abort quiet=false; once, however many runs it stopped.
+function stscriptReportAbort(result, controller) {
+  if (!result || !result.isAborted || controller.signal.isQuiet) return;
+  for (var part = controller; part; part = part.parent) part.signal.isQuiet = true;
+  if (typeof toast === 'function') toast(result.abortReason || '脚本已停止', 'info');
+}
 function stscriptBeginRun(options) {
   options = options || {};
   if (options.nested) {
@@ -414,7 +502,7 @@ function stscriptEndRun() {
   if (!_stscriptVarNest) _stscriptOwner = null;
 }
 
-// JS-Slash-Runner 4.11.3 compatibility commands. Audio commands and iframe functions both call
+// JS-Slash-Runner compatibility commands. Audio commands and iframe functions both call
 // the canonical runtime in 83-card-bgm-player.js; /audioenable remains the reference no-op.
 stscriptAddCommand({
   name: 'audioenable',
@@ -549,43 +637,28 @@ stscriptAddCommand({
     );
   },
 });
-stscriptAddCommand({
-  name: 'addvar',
-  dryRun: 'run',
-  aliases: ['addchatvar'],
-  namedArgumentList: [{ name: 'key' }],
-  callback: function (args, value) {
-    var cur = Number(stscriptGetStore(stscriptEnsureLocal(args._abortController), args.key, {})) || 0,
-      next = cur + (Number(value) || 0);
-    stscriptSetStore(stscriptEnsureLocal(args._abortController), args.key, next, {}, 'sessions');
-    return String(next);
-  },
-});
-stscriptAddCommand({
-  name: 'incvar',
-  dryRun: 'run',
-  aliases: ['incchatvar'],
-  namedArgumentList: [{ name: 'key' }],
-  callback: function (args) {
-    var key = args.key || arguments[1],
-      cur = Number(stscriptGetStore(stscriptEnsureLocal(args._abortController), key, {})) || 0,
-      next = cur + 1;
-    stscriptSetStore(stscriptEnsureLocal(args._abortController), key, next, {}, 'sessions');
-    return String(next);
-  },
-});
-stscriptAddCommand({
-  name: 'decvar',
-  dryRun: 'run',
-  aliases: ['decchatvar'],
-  namedArgumentList: [{ name: 'key' }],
-  callback: function (args, value) {
-    var key = args.key || value,
-      cur = Number(stscriptGetStore(stscriptEnsureLocal(args._abortController), key, {})) || 0,
-      next = cur - 1;
-    stscriptSetStore(stscriptEnsureLocal(args._abortController), key, next, {}, 'sessions');
-    return String(next);
-  },
+[
+  { suffix: 'var', store: stscriptEnsureLocal, kind: 'sessions', alias: 'chatvar' },
+  { suffix: 'globalvar', store: stscriptEnsureGlobal, kind: 'meta' },
+].forEach(function (scope) {
+  [{ verb: 'add' }, { verb: 'inc', step: 1 }, { verb: 'dec', step: -1 }].forEach(function (row) {
+    stscriptAddCommand({
+      name: row.verb + scope.suffix,
+      dryRun: 'run',
+      aliases: scope.alias ? [row.verb + scope.alias] : [],
+      namedArgumentList: [{ name: 'key' }],
+      callback: function (args, value) {
+        var name = row.step ? args.key || stscriptJoin(value) : args.key || args.name,
+          result = stscriptAddStore(
+            scope.store(args._abortController),
+            name,
+            row.step || stscriptJoin(value),
+            scope.kind
+          );
+        return Array.isArray(result) ? JSON.stringify(result) : String(result);
+      },
+    });
+  });
 });
 stscriptAddCommand({
   name: 'flushvar',
@@ -624,41 +697,6 @@ stscriptAddCommand({
         index: args.index,
       })
     );
-  },
-});
-stscriptAddCommand({
-  name: 'addglobalvar',
-  dryRun: 'run',
-  namedArgumentList: [{ name: 'key' }],
-  callback: function (args, value) {
-    var cur = Number(stscriptGetStore(stscriptEnsureGlobal(args._abortController), args.key, {})) || 0,
-      next = cur + (Number(value) || 0);
-    stscriptSetStore(stscriptEnsureGlobal(args._abortController), args.key, next, {}, 'meta');
-    return String(next);
-  },
-});
-stscriptAddCommand({
-  name: 'incglobalvar',
-  dryRun: 'run',
-  namedArgumentList: [{ name: 'key' }],
-  callback: function (args, value) {
-    var key = args.key || value,
-      cur = Number(stscriptGetStore(stscriptEnsureGlobal(args._abortController), key, {})) || 0,
-      next = cur + 1;
-    stscriptSetStore(stscriptEnsureGlobal(args._abortController), key, next, {}, 'meta');
-    return String(next);
-  },
-});
-stscriptAddCommand({
-  name: 'decglobalvar',
-  dryRun: 'run',
-  namedArgumentList: [{ name: 'key' }],
-  callback: function (args, value) {
-    var key = args.key || value,
-      cur = Number(stscriptGetStore(stscriptEnsureGlobal(args._abortController), key, {})) || 0,
-      next = cur - 1;
-    stscriptSetStore(stscriptEnsureGlobal(args._abortController), key, next, {}, 'meta');
-    return String(next);
   },
 });
 stscriptAddCommand({
@@ -812,6 +850,8 @@ stscriptAddCommand({
       )
         break;
       if (!command) break;
+      // Each round breaks on its own, or /break would end the loop around this one as well.
+      if (command instanceof StscriptClosure) command.breakController = new StscriptBreakController();
       result = await stscriptRunClosureOrText(command, args);
       if (result.isAborted || result.isBreak) break;
     }
@@ -903,8 +943,22 @@ function stscriptMessageReturnType(args) {
     throw new Error('return 必须是 pipe、object、toast-html 或 none');
   return returnType;
 }
-function stscriptMessageReturn(returnType, message, text) {
-  return stscriptPromptReturn(returnType, message || { content: text }, { text: text });
+// The index at= puts a message before: negative counts back from the end, anything else that names no message
+// means the end.
+function stscriptInsertIndex(at, length) {
+  var index = at == null || String(at).trim() === '' ? NaN : Number(at);
+  if (index < 0 || Object.is(index, -0)) index += length;
+  return Number.isInteger(index) && index >= 0 && index <= length ? index : length;
+}
+// The body of /send, /sendas, /sys and /comment: add the message, announce and paint it, answer return=.
+async function stscriptSendCommandMessage(args, message) {
+  var returnType = stscriptMessageReturnType(args),
+    session = stscriptSess();
+  if (!session) throw new Error('当前没有可用对话');
+  var text = message.content.trim(),
+    saved = await stscriptSaveMsg(message.role, text, message.extra, stscriptInsertIndex(args.at, session.msgs.length));
+  await stscriptRenderSentMessage(session, saved, message.role === 'assistant', args);
+  return stscriptPromptReturn(returnType, saved, { text: text });
 }
 // ST message commands await the message event before painting, then announce the rendered row. A character
 // message carries its origin as the event type: 'command' for /sendas and the like, 'extension' for /imagine.
@@ -912,14 +966,9 @@ async function stscriptRenderSentMessage(session, message, character, commandArg
   var index = session.msgs.indexOf(message),
     args = character ? [index, type || 'command'] : [index],
     broadcast = index >= 0 && typeof cardFrontendAwaitBroadcastEvent === 'function',
-    controller = commandArgs && commandArgs._abortController,
-    run =
-      typeof _qrTop !== 'undefined' && _qrTop && controller && _qrTop.abort.signal === controller.signal
-        ? _qrTop
-        : null;
+    run = stscriptRunOf(commandArgs);
   return stscriptWithRequestController(commandArgs, async function (requestController) {
-    if (typeof refreshCardScriptLibraryContext === 'function')
-      refreshCardScriptLibraryContext(stscriptChar(), session);
+    if (typeof refreshCardScriptLibraryContext === 'function') refreshCardScriptLibraryContext(stscriptChar(), session);
     if (broadcast)
       await cardFrontendAwaitBroadcastEvent(
         CARD_FRONTEND_TAVERN_EVENT_VALUES[character ? 'MESSAGE_RECEIVED' : 'MESSAGE_SENT'],
@@ -937,18 +986,13 @@ async function stscriptRenderSentMessage(session, message, character, commandArg
 }
 stscriptAddCommand({
   name: 'comment',
-  namedArgumentList: [{ name: 'return' }],
-  callback: async function (args, value) {
-    var text = Array.isArray(value) ? value.join(' ') : String(value == null ? '' : value),
-      returnType = stscriptMessageReturnType(args),
-      session = stscriptSess();
-    var message = await stscriptSaveMsg('system', text, {
-      kind: 'stscript-comment',
-      excludeFromMemory: true,
-      excludeFromWorldBook: true,
+  namedArgumentList: [{ name: 'at' }, { name: 'return' }],
+  callback: function (args, value) {
+    return stscriptSendCommandMessage(args, {
+      role: 'system',
+      content: stscriptJoin(value),
+      extra: { kind: 'stscript-comment', excludeFromMemory: true, excludeFromWorldBook: true },
     });
-    await stscriptRenderSentMessage(session, message, false, args);
-    return stscriptMessageReturn(returnType, message, text);
   },
 });
 stscriptAddCommand({
@@ -956,46 +1000,17 @@ stscriptAddCommand({
   aliases: ['nar'],
   rawQuotes: true,
   namedArgumentList: [{ name: 'compact' }, { name: 'at' }, { name: 'name' }, { name: 'return' }],
-  callback: async function (args, value) {
-    var text = Array.isArray(value) ? value.join(' ') : String(value == null ? '' : value),
-      returnType = stscriptMessageReturnType(args),
-      sess = stscriptSess(),
-      char = stscriptChar();
-    if (!sess) throw new Error('当前没有可用对话');
-    if (!char) throw new Error('当前没有可用角色');
-    var at = args && args.at,
-      insertAt = sess.msgs.length;
-    if (at !== undefined && at !== null && String(at).trim() !== '') {
-      insertAt = Number(at);
-      var length = sess.msgs.length;
-      if (Number.isInteger(insertAt)) {
-        if (insertAt < 0 || Object.is(insertAt, -0)) insertAt = length + insertAt;
-        if (insertAt < 0 || insertAt > length) insertAt = length;
-      } else insertAt = length;
-    }
-    var seq =
-        typeof allocateMessageSeq === 'function'
-          ? allocateMessageSeq(sess)
-          : ((sess.nextMessageSeq = Math.max(1, Number(sess.nextMessageSeq) || 1)), sess.nextMessageSeq++),
-      message = {
-        role: 'system',
-        content: text.trim(),
-        time: Date.now(),
-        seq: seq,
+  callback: function (args, value) {
+    var session = stscriptSess();
+    return stscriptSendCommandMessage(args, {
+      role: 'system',
+      content: stscriptJoin(value),
+      extra: {
         kind: 'stscript-system',
-        speaker: String((args && args.name) || '系统'),
-        compact: stscriptIsTrue(args && args.compact),
-      };
-    sess.msgs.splice(insertAt, 0, message);
-    try {
-      if (typeof saveData === 'function') await saveData('sessions', { urgent: true });
-    } catch (error) {
-      sess.msgs.splice(insertAt, 1);
-      sess.nextMessageSeq = Math.max(1, Number(seq) || 1);
-      throw error;
-    }
-    await stscriptRenderSentMessage(sess, message, false, args);
-    return stscriptMessageReturn(returnType, message, message.content);
+        speaker: String(args.name || (session && session.narratorName) || '系统'),
+        compact: stscriptIsTrue(args.compact),
+      },
+    });
   },
 });
 stscriptAddCommand({
@@ -1034,14 +1049,14 @@ stscriptAddCommand({
   name: 'trimstart',
   dryRun: 'run',
   callback: function (args, value) {
-    return String(value == null ? '' : value).replace(/^\s+/, '');
+    return YeyuPure.trimToStartSentence(String(value == null ? '' : value));
   },
 });
 stscriptAddCommand({
   name: 'trimend',
   dryRun: 'run',
   callback: function (args, value) {
-    return String(value == null ? '' : value).replace(/\s+$/, '');
+    return YeyuPure.trimToEndSentence(value);
   },
 });
 stscriptAddCommand({
@@ -1071,70 +1086,103 @@ stscriptAddCommand({
     return text.replace(new RegExp(parts.pattern, parts.flags), replacement);
   },
 });
+function stscriptRandomItem(value) {
+  var text = stscriptJoin(value),
+    list = stscriptParseJsonAs(text, Array.isArray, null) || (text.includes(',') ? text.split(',') : []);
+  return list.length ? String(list[Math.floor(Math.random() * list.length)]).trim() : null;
+}
 stscriptAddCommand({
   name: 'rand',
   dryRun: 'run',
   aliases: ['random'],
-  namedArgumentList: [{ name: 'from' }, { name: 'to' }],
+  namedArgumentList: [{ name: 'from' }, { name: 'to' }, { name: 'round' }],
+  // Besides ST's ranges, a list picks one of its items.
   callback: function (args, value) {
-    if (value) {
-      try {
-        var list = JSON.parse(value);
-        if (Array.isArray(list) && list.length) return String(list[Math.floor(Math.random() * list.length)]);
-      } catch {
-        var parts = String(value).split(',');
-        if (parts.length > 1) return parts[Math.floor(Math.random() * parts.length)].trim();
-      }
-    }
-    var from = Number(args.from);
-    var to = Number(args.to);
-    if (!Number.isFinite(from) || !Number.isFinite(to)) throw new Error('/rand 需要范围或列表');
-    return String(Math.floor(Math.random() * (to - from + 1)) + from);
+    var item = stscriptRandomItem(value);
+    if (item != null) return item;
+    var from = Number(args.from ?? 0),
+      to = Number(args.to ?? (value || 1)),
+      result = from + Math.random() * (to - from);
+    if (Number.isNaN(result)) throw new Error('/rand 需要范围或列表');
+    return String(['round', 'ceil', 'floor'].includes(args.round) ? Math[args.round](result) : result);
   },
 });
-function stscriptMath(op) {
-  return function (args, value) {
-    var text = String(value == null ? '' : value).trim(),
-      parts = text.split(/\s+/).map(Number);
-    if (
-      parts.some(function (n) {
-        return !Number.isFinite(n);
-      })
-    )
-      throw new Error('/' + op + ' 需要数字');
-    var a = parts[0],
-      b = parts[1];
-    if (op === 'add')
-      return String(
-        parts.reduce(function (s, n) {
-          return s + n;
-        }, 0)
-      );
-    if (op === 'sub') return String(a - b);
-    if (op === 'mul')
-      return String(
-        parts.reduce(function (s, n) {
-          return s * n;
-        }, 1)
-      );
-    if (op === 'div') {
-      if (!b) throw new Error('除数不能为 0');
-      return String(a / b);
-    }
-    if (op === 'mod') return String(a % b);
-    if (op === 'pow') return String(Math.pow(a, b));
-    if (op === 'min') return String(Math.min.apply(null, parts));
-    if (op === 'max') return String(Math.max.apply(null, parts));
-    if (op === 'abs') return String(Math.abs(a));
-    if (op === 'round') return String(Math.round(a));
-    if (op === 'sqrt') return String(Math.sqrt(a));
-    if (op === 'sin') return String(Math.sin(a));
-    if (op === 'cos') return String(Math.cos(a));
-    return String(a);
-  };
+// ST's parseNumericSeries: numbers and variable names, separated by spaces or in a JSON list.
+function stscriptNumericSeries(value, args) {
+  var values = Array.isArray(value) ? value : [value];
+  if (values.length === 1 && typeof values[0] === 'string') {
+    var text = values[0].trim();
+    values = text.startsWith('[') ? stscriptConvertType(text, 'array') : text.split(' ');
+  }
+  return values
+    .map(function (item) {
+      return typeof item === 'string' ? item.trim() : item;
+    })
+    .filter(function (item) {
+      return item !== '';
+    })
+    .map(function (item) {
+      return isNaN(Number(item)) ? Number(stscriptResolveValue(item, args)) : Number(item);
+    })
+    .filter(function (number) {
+      return !isNaN(number);
+    });
 }
-['add', 'sub', 'mul', 'div', 'mod', 'pow', 'min', 'max', 'abs', 'round', 'sqrt', 'sin', 'cos'].forEach(function (name) {
-  stscriptAddCommand({ name: name, dryRun: 'run', callback: stscriptMath(name) });
+// Each operation takes the whole series; a result that is not a number reads as 0, like in ST.
+var STSCRIPT_MATH = (function () {
+  function first(operation) {
+    return function (list) {
+      return operation(list[0]);
+    };
+  }
+  function fold(operation) {
+    return function (list) {
+      return list.reduce(operation);
+    };
+  }
+  return {
+    add: fold(function (a, b) {
+      return a + b;
+    }),
+    sub: fold(function (a, b) {
+      return a - b;
+    }),
+    mul: fold(function (a, b) {
+      return a * b;
+    }),
+    div: function (list) {
+      return list[1] === 0 ? 0 : list[0] / list[1];
+    },
+    mod: function (list) {
+      return list[1] === 0 ? 0 : list[0] % list[1];
+    },
+    pow: function (list) {
+      return Math.pow(list[0], list[1]);
+    },
+    min: function (list) {
+      return Math.min.apply(null, list);
+    },
+    max: function (list) {
+      return Math.max.apply(null, list);
+    },
+    abs: first(Math.abs),
+    round: first(Math.round),
+    sqrt: first(Math.sqrt),
+    sin: first(Math.sin),
+    cos: first(Math.cos),
+    log: first(Math.log),
+  };
+})();
+Object.keys(STSCRIPT_MATH).forEach(function (name) {
+  stscriptAddCommand({
+    name: name,
+    dryRun: 'run',
+    callback: function (args, value) {
+      var list = stscriptNumericSeries(value, args),
+        result = list.length ? STSCRIPT_MATH[name](list) : 0;
+      return String(isNaN(result) ? 0 : result);
+    },
+  });
 });
 stscriptAddCommand({
   name: 'help',
@@ -1178,109 +1226,118 @@ stscriptAddCommand({
     return text;
   },
 });
+// An input dialog the command's own controller closes, whichever part of a run that is; the script then ends as
+// stopped rather than failed.
+async function stscriptOwnedInput(args, dialog) {
+  var controller = args._abortController,
+    owner = (controller && controller.signal) || {};
+  function close() {
+    cancelOwnedAppPrompt(owner);
+  }
+  if (controller) controller.onAbort(close);
+  try {
+    return await appInput(dialog.message, dialog.value || '', dialog.title, dialog.label, {
+      owner: owner,
+      okText: dialog.okText,
+    });
+  } finally {
+    if (controller) controller.offAbort(close);
+  }
+}
 stscriptAddCommand({
   name: 'input',
   aliases: ['prompt'],
   namedArgumentList: [{ name: 'default' }, { name: 'placeholder' }],
   callback: async function (args, value) {
     if (typeof appInput !== 'function') throw new Error('输入框不可用');
-    var owner = (args._abortController && args._abortController.signal) || {};
-    var result = await appInput(
-      String(value || '请输入'),
-      String(args.default || ''),
-      '脚本输入',
-      String(args.placeholder || '内容'),
-      { owner: owner }
-    );
-    if (args._abortController && args._abortController.signal.aborted)
-      throw new Error(args._abortController.signal.reason || '已停止');
+    var result = await stscriptOwnedInput(args, {
+      message: String(value || '请输入'),
+      value: String(args.default || ''),
+      title: '脚本输入',
+      label: String(args.placeholder || '内容'),
+    });
     return result == null ? '' : String(result);
   },
 });
 stscriptAddCommand({
   name: 'buttons',
-  namedArgumentList: [{ name: 'labels' }],
-  callback: async function (args) {
-    if (typeof stscriptPromptButtons !== 'function') throw new Error('按钮弹窗不可用');
-    var labels = args.labels;
-    try {
-      if (typeof labels === 'string') labels = JSON.parse(labels);
-    } catch {
-      // Not JSON: keep the fallback value.
-    }
-    if (!Array.isArray(labels) || !labels.length) throw new Error('/buttons 需要 labels 列表');
-    var picked = await stscriptPromptButtons(
+  namedArgumentList: [{ name: 'labels' }, { name: 'multiple' }],
+  callback: function (args, value) {
+    var labels = stscriptParseJsonAs(stscriptResolveValue(args.labels, args), Array.isArray, null);
+    if (!labels || !labels.length) throw new Error('/buttons 需要 labels 列表');
+    return stscriptPromptButtons(
       labels.map(function (item) {
         return item && typeof item === 'object' ? String(item.text || item.label || '') : String(item);
       }),
-      args._abortController
+      { text: stscriptJoin(value), multiple: stscriptIsTrue(args.multiple), controller: args._abortController }
     );
-    return picked == null ? '' : picked;
   },
 });
 stscriptAddCommand({
   name: 'send',
   rawQuotes: true,
-  namedArgumentList: [{ name: 'raw' }, { name: 'return' }],
-  callback: async function (args, value) {
-    var text = Array.isArray(value) ? value.join(' ') : String(value == null ? '' : value),
-      returnType = stscriptMessageReturnType(args),
-      session = stscriptSess();
+  namedArgumentList: [{ name: 'raw' }, { name: 'at' }, { name: 'name' }, { name: 'return' }],
+  callback: function (args, value) {
+    var text = stscriptJoin(value);
     if (!text) return '';
-    var message = await stscriptSaveMsg('user', text);
-    await stscriptRenderSentMessage(session, message, false, args);
-    return stscriptMessageReturn(returnType, message, text);
+    return stscriptSendCommandMessage(args, {
+      role: 'user',
+      content: text,
+      extra: args.name ? { name: String(args.name) } : {},
+    });
   },
 });
 stscriptAddCommand({
   name: 'sendas',
-  namedArgumentList: [{ name: 'name' }, { name: 'return' }],
-  callback: async function (args, value) {
-    var text = Array.isArray(value) ? value.join(' ') : String(value == null ? '' : value),
-      name = String(args.name || ''),
-      returnType = stscriptMessageReturnType(args),
-      session = stscriptSess();
-    var message = await stscriptSaveMsg('assistant', text, name ? { speaker: name } : {});
-    await stscriptRenderSentMessage(session, message, true, args);
-    return stscriptMessageReturn(returnType, message, text);
+  namedArgumentList: [{ name: 'name' }, { name: 'at' }, { name: 'return' }],
+  callback: function (args, value) {
+    return stscriptSendCommandMessage(args, {
+      role: 'assistant',
+      content: stscriptJoin(value),
+      extra: args.name ? { speaker: String(args.name) } : {},
+    });
   },
 });
-stscriptAddCommand({
-  name: 'hide',
-  callback: async function (args, value) {
-    var msgs = stscriptMsgs(),
-      range = stscriptParseRange(value, msgs.length);
-    for (var i = range[0]; i <= range[1]; i++) stscriptWriteProperty(msgs[i], 'hidden', true, 'sessions');
-    stscriptMarkVars('sessions');
-    await stscriptFlushVars();
-    if (typeof renderChat === 'function') renderChat();
-    return '';
-  },
-});
-stscriptAddCommand({
-  name: 'unhide',
-  callback: async function (args, value) {
-    var msgs = stscriptMsgs(),
-      range = stscriptParseRange(value, msgs.length);
-    for (var i = range[0]; i <= range[1]; i++) stscriptWriteProperty(msgs[i], 'hidden', undefined, 'sessions', true);
-    stscriptMarkVars('sessions');
-    await stscriptFlushVars();
-    if (typeof renderChat === 'function') renderChat();
-    return '';
-  },
+['hide', 'unhide'].forEach(function (name) {
+  stscriptAddCommand({
+    name: name,
+    namedArgumentList: [{ name: 'name' }],
+    callback: async function (args, value) {
+      var msgs = stscriptMsgs(),
+        range = stscriptParseRange(value, msgs.length),
+        only = String(args.name || '').trim();
+      if (!range) return '';
+      msgs.slice(range[0], range[1] + 1).forEach(function (message) {
+        if (only && !stscriptMessageNamed(message, only)) return;
+        stscriptWriteProperty(message, 'hidden', true, 'sessions', name === 'unhide');
+      });
+      stscriptMarkVars('sessions');
+      await stscriptFlushVars();
+      if (typeof renderChat === 'function') renderChat();
+      return '';
+    },
+  });
 });
 stscriptAddCommand({
   name: 'cut',
   callback: async function (args, value) {
     var sess = stscriptSess();
     if (!sess) throw new Error('当前没有可用对话');
+    if (!stscriptJoin(value).trim()) {
+      toast('/cut 需要消息编号或范围，没有剪切任何消息', 'info');
+      return '';
+    }
     if (
       typeof blockDuringGenerationOrPostCommit === 'function' &&
       blockDuringGenerationOrPostCommit('剪切消息', sess, { postCommitRun: stscriptPostCommitRun(args) })
     )
       return '';
-    var range = stscriptParseRange(value, sess.msgs.length),
-      previous = sess.msgs[range[0] - 1],
+    var range = stscriptParseRange(value, sess.msgs.length);
+    if (!range) {
+      toast('没有编号为 ' + stscriptJoin(value) + ' 的消息可剪切', 'info');
+      return '';
+    }
+    var previous = sess.msgs[range[0] - 1],
       next = sess.msgs[range[1] + 1],
       removed = sess.msgs.splice(range[0], range[1] - range[0] + 1);
     stscriptRecordRollback('sessions', function () {
@@ -1302,25 +1359,35 @@ stscriptAddCommand({
       .join('');
   },
 });
+// ST filters narrator lines as system; a comment is one of its hidden messages.
+function stscriptMessageHasRole(message, role) {
+  if (!['system', 'assistant', 'user'].includes(role)) throw new Error('role 必须是 system、assistant 或 user');
+  return message.role === role;
+}
 stscriptAddCommand({
   name: 'messages',
   dryRun: 'run',
   aliases: ['message'],
-  namedArgumentList: [{ name: 'hidden' }, { name: 'role' }],
+  namedArgumentList: [{ name: 'names' }, { name: 'hidden' }, { name: 'role' }],
   callback: function (args, value) {
     var msgs = stscriptMsgs(),
       range = stscriptParseRange(value, msgs.length),
-      includeHidden = !stscriptIsFalse(args.hidden == null ? 'on' : args.hidden),
-      role = args.role ? String(args.role) : '',
-      out = [];
-    for (var i = range[0]; i <= range[1]; i++) {
-      var msg = msgs[i];
-      if (!msg) continue;
-      if (msg.hidden && !includeHidden) continue;
-      if (role && msg.role !== role) continue;
-      out.push(String(msg.content || ''));
-    }
-    return out.join('\n\n');
+      names = !stscriptIsFalse(args.names),
+      hidden = stscriptIsTrue(args.hidden);
+    if (!range) return '';
+    return msgs
+      .slice(range[0], range[1] + 1)
+      .filter(function (message) {
+        return (
+          message &&
+          (!args.role || stscriptMessageHasRole(message, String(args.role))) &&
+          (hidden || !(message.hidden || message.kind === 'stscript-comment'))
+        );
+      })
+      .map(function (message) {
+        return (names ? stscriptMessageName(message) + ': ' : '') + String(message.content || '');
+      })
+      .join('\n\n');
   },
 });
 stscriptAddCommand({
@@ -1345,7 +1412,6 @@ stscriptAddCommand({
         await doAPICall({
           target: target,
           interactive: true,
-          submittedMessage: (args && args.__submittedMessage) || null,
           // Set when this script itself runs inside a post-commit tail; the drain then skips
           // waiting for the task it is running in instead of fencing itself.
           postCommitRun: stscriptPostCommitRun(args),
@@ -1353,18 +1419,6 @@ stscriptAddCommand({
         return '';
       },
       { bind: false }
-    );
-  },
-});
-stscriptAddCommand({
-  name: 'gen',
-  dryRun: 'model',
-  callback: async function (args, value) {
-    var submittedMessage = null;
-    if (String(value || '').trim()) submittedMessage = await stscriptSaveMsg('user', String(value));
-    return STSCRIPT_COMMANDS.trigger.callback(
-      Object.assign({}, args || {}, { __submittedMessage: submittedMessage }),
-      value
     );
   },
 });
@@ -1381,11 +1435,13 @@ stscriptAddCommand({
       };
     if (!name) return skip('/regex 需要脚本名称');
     var rows = typeof effectiveRegexScriptRows === 'function' ? effectiveRegexScriptRows(stscriptChar()) : [];
-    var script = rows.map(function (item) {
-      return item && item.script && normalizeRegexScriptRecord(item.script);
-    }).find(function (item) {
-      return item && String(item.name || '').toLowerCase() === name.toLowerCase();
-    });
+    var script = rows
+      .map(function (item) {
+        return item && item.script && normalizeRegexScriptRecord(item.script);
+      })
+      .find(function (item) {
+        return item && String(item.name || '').toLowerCase() === name.toLowerCase();
+      });
     if (!script) return skip('找不到名为 "' + name + '" 的正则脚本');
     if (script.enabled === false) return skip('正则脚本 "' + name + '" 已停用');
     var parts = stscriptParseRegexLiteral(script.findRegex);
@@ -1590,9 +1646,8 @@ stscriptAddCommand({
         msg.openingIndex = want;
         stscriptSess().openingIndex = want;
       }
-      if (typeof rollbackMemoryDependencies === 'function') rollbackMemoryDependencies(stscriptChar().id, stscriptSess(), msg);
-      if (typeof invalidateCacheContexts === 'function')
-        invalidateCacheContexts(stscriptChar().id, idx, true, stscriptSess().id);
+      if (typeof rollbackMemoryDependencies === 'function')
+        rollbackMemoryDependencies(stscriptChar().id, stscriptSess(), msg);
       await refreshMessageMutation(char, session, mutation);
     } catch (error) {
       mutation.rollback();
@@ -1664,6 +1719,7 @@ stscriptAddCommand({
   aliases: ['swipedel'],
   callback: async function (args, value) {
     if (typeof deleteMessageSwipeCandidate !== 'function') throw new Error('候选删除入口不可用');
+    if (stscriptBlankTarget(args, value)) return '';
     var text = stscriptJoin(value).trim(),
       swipeIndex = text === '' ? null : Number(text) - 1;
     if (text !== '' && (!Number.isInteger(swipeIndex) || swipeIndex < 0))

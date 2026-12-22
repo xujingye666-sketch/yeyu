@@ -61,15 +61,25 @@ function isChatViewportScrollIntent(event) {
       (event.type === 'keydown' && /^(Arrow|Page|Home|End| )/.test(event.key || '')))
   );
 }
-var chatViewportTargetVisible = function (target) {
+function chatTargetSelected(target) {
   var id = currentChatViewportIdentity();
+  return !!target && target.charId === id.charId && target.sessionId === id.sessionId;
+}
+// Asked anew at every use: a reader who leaves the conversation and comes back sees the same reply go on.
+// A switch selects its conversation before the list is redrawn, and until then the rows on the page, which
+// may carry the same seq, still belong to the other one.
+var chatViewportTargetVisible = function (target) {
+  var ct = document.getElementById('chat-messages');
   return (
-    !!target &&
-    target.charId === id.charId &&
-    target.sessionId === id.sessionId &&
-    (target.viewportContextId == null || target.viewportContextId === _chatViewportOwner.contextId)
+    chatTargetSelected(target) &&
+    !!ct &&
+    ct.getAttribute('data-chat-reconcile') === chatPageKey(target.charId, target.sessionId)
   );
 };
+// Whether a reply is being written for the selected conversation, drawn or about to be.
+function chatReplyBeingWritten() {
+  return (_generationState === 'preparing' || _generationState === 'streaming') && chatTargetSelected(generationTarget);
+}
 var syncChatViewportOwnerIdentity = function () {
   var id = currentChatViewportIdentity();
   if (_chatViewportOwner.charId !== id.charId || _chatViewportOwner.sessionId !== id.sessionId) {
@@ -683,6 +693,7 @@ function followChatBottomForSend() {
   var ct = document.getElementById('chat-messages');
   clearChatNewContentMark();
   adoptChatViewportFollow('send');
+  collapseExpandedHistory();
   if (ct) followChatBottomThroughMedia(ct, ct);
 }
 // ---- "New content" badge ----
@@ -1067,15 +1078,11 @@ async function commitGeneratedResponse(target, full, meta) {
     mutation = null,
     committed = false;
   try {
-    if (target.viewportContextId == null)
-      target.viewportContextId = chatViewportTargetVisible(target) ? _chatViewportOwner.contextId : -1;
     var responseParts = splitAssistantResponseText(full),
       incomingReasoning = joinReasoningText(meta.reasoning || '', responseParts.reasoning);
     full = String(full == null ? '' : full);
     assertGenerationTargetOwnership(target, sess);
-    const visible = chatViewportTargetVisible(target),
-      ct = visible ? $('chat-messages') : null,
-      directionBefore =
+    const directionBefore =
         target.mode === 'new' &&
         typeof StoryDirection === 'object' &&
         StoryDirection &&
@@ -1097,6 +1104,8 @@ async function commitGeneratedResponse(target, full, meta) {
       var old = targetMessage.content,
         continuedBase = String(meta.continuedBase || old || ''),
         continuedText = continuedBase + full;
+      // A summary covering this reply was made without the new text, which would then never reach the prompt.
+      if (continuedText !== old) rollbackMemoryDependencies(target.charId, sess, targetMessage);
       target.speechSourceOffset = continuedBase.length;
       if (continuedText !== old)
         invalidateMessageImageCandidate(targetMessage, Math.max(0, Number(targetMessage.swipeId) || 0));
@@ -1106,7 +1115,7 @@ async function commitGeneratedResponse(target, full, meta) {
       var activeSwipe = Math.max(0, Math.min(targetMessage.swipes.length - 1, Number(targetMessage.swipeId) || 0));
       targetMessage.swipes[activeSwipe] = continuedText;
       targetMessage.swipeId = activeSwipe;
-      if (targetMessage.content !== old) targetMessage.continueBase = old;
+      if (targetMessage.content !== old) messageRememberContinueBase(targetMessage, old);
       if (incomingReasoning)
         targetMessage.reasoning = joinReasoningText(targetMessage.reasoning || '', incomingReasoning);
       targetMessage.continued = true;
@@ -1148,8 +1157,7 @@ async function commitGeneratedResponse(target, full, meta) {
       else delete targetMessage.reasoning;
       targetMessage.time = Date.now();
       targetMessage.regenerated = true;
-      delete targetMessage.continueBase;
-      invalidateCacheContexts(target.charId, idx + 1, true, sess.id);
+      messageForgetContinueBase(targetMessage);
       reply = targetMessage;
     } else {
       reply = {
@@ -1326,10 +1334,10 @@ async function commitGeneratedResponse(target, full, meta) {
           (row.message !== reply && row.content !== row.message.content)
         );
       });
+    var ct = chatViewportTargetVisible(target) ? $('chat-messages') : null;
     // A display reload the reply's output asked for repaints the whole chat once the reply is saved.
-    if (visible && ct && chatViewportTargetVisible(target) && (outputMessageOrderChanged || risuDisplayReload))
-      renderChat();
-    else if (idx >= 0 && visible && ct && chatViewportTargetVisible(target)) {
+    if (ct && (outputMessageOrderChanged || risuDisplayReload)) renderChat();
+    else if (idx >= 0 && ct) {
       var follow = _chatViewportOwner.mode === 'follow',
         readingAnchor = follow ? null : captureChatReadingAnchor(true),
         el =

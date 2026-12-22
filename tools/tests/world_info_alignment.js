@@ -36,6 +36,8 @@ let server;
         D.characters = characters;
         D.currentCharId = String(spec.charId || characters[0].id);
         D.chats = {};
+        D.personas = spec.personas || [];
+        D.activePersonaId = spec.activePersonaId || '';
         D.worldBook = Object.assign({
           categories: [], globalCategoryIds: [], activeCategoryId: '',
           scan_depth: 20, token_budget: 0, recursive: false
@@ -217,7 +219,63 @@ let server;
     charId: 'char-c',
     characters: filterSpec.characters.concat([{id: 'char-c', name: '丙角色'}])
   })));
-  assert.deepStrictEqual(filterNone.sort(), ['内容-name-exclude', '内容-tag-include', '内容-tag-exclude'].sort(), '没有标签数据的角色跳过标签过滤，只按名字过滤');
+  assert.deepStrictEqual(filterNone.sort(), ['内容-name-exclude', '内容-tag-exclude'].sort(), '没有标签的角色不符合任何标签，只剩排除式条目');
+  // SillyTavern 1.20 stores the filter as {type, name, state} items, personas included.
+  const item = (type, name, state) => ({type, name, state});
+  const itemSpec = Object.assign({}, filterSpec, {categories: [book('filter-items', [
+    entry({id: 'excluded-other', keys: ['灯塔'], characterFilter: [item('character', '乙角色', 'excluded')]}),
+    entry({id: 'excluded-self', keys: ['灯塔'], characterFilter: [item('character', '甲角色', 'excluded')]}),
+    entry({id: 'one-of-any', keys: ['灯塔'], characterFilter: [item('character', '乙角色', 'oneOf'), item('tag', '海港', 'oneOf')]}),
+    entry({id: 'required-all', keys: ['灯塔'], characterFilter: [item('tag', '海港', 'required'), item('tag', '夜晚', 'required')]}),
+    entry({id: 'required-missing', keys: ['灯塔'], characterFilter: [item('character', '甲角色', 'oneOf'), item('tag', '沙漠', 'required')]}),
+    entry({id: 'persona', keys: ['灯塔'], characterFilter: [item('persona', '旅人', 'oneOf')]}),
+    entry({id: 'persona-other', keys: ['灯塔'], characterFilter: [item('persona', '船长', 'required')]}),
+    entry({id: 'empty', keys: ['灯塔'], characterFilter: []})
+  ])], personas: [{id: 'p-1', name: '旅人', charIds: []}], activePersonaId: 'p-1'});
+  assert.deepStrictEqual(
+    bodies(await run(itemSpec)).sort(),
+    ['excluded-other', 'one-of-any', 'required-all', 'persona', 'empty'].map((id) => '内容-' + id).sort(),
+    '1.20 的筛选项必须按任一、必须、排除三种状态判断'
+  );
+  // The editor shows every state and stores back exactly what it showed; the script fields read the same items.
+  const edited = await page.evaluate(async (filter) => {
+    const show = (value) => {
+      for (const [id, type] of WB_FILTER_FIELDS) $(id).value = wbCharacterFilterText(value, type);
+      $('wb-character-filter-exclude').checked = wbCharacterFilterExcludes(value);
+      return WB_FILTER_FIELDS.map(([id]) => $(id).value).concat($('wb-character-filter-exclude').checked);
+    };
+    const out = {shown: show(filter), kept: wbCharacterFilterFromEditor(filter)};
+    $('wb-character-filter-tags').value += '，！雨天';
+    out.added = wbCharacterFilterFromEditor(filter);
+    const awkward = [{type: 'character', name: '甲, 乙', state: 'oneOf'}, {type: 'character', name: '!丙', state: 'oneOf'}];
+    show(awkward);
+    $('wb-character-filter-tags').value = '夜晚';
+    out.untouched = wbCharacterFilterFromEditor(awkward);
+    out.conflict = wbCharacterFilter([{type: 'tag', name: '夜晚', state: 'oneOf'}, {type: 'tag', name: '夜晚', state: 'excluded'}]).length;
+    out.excludedShown = show({names: ['甲, 乙'], tags: [], isExclude: true});
+    out.excludedKept = wbCharacterFilterFromEditor({names: ['甲, 乙'], tags: [], isExclude: true});
+    D.worldBook.categories = [{id: 'cat-f', name: '筛选书', entries: [normalizeWBEntry({id: 'f', uid: 0, keys: ['k'], content: 'x', characterFilter: filter})]}];
+    const uid = cardFrontendWorldbookRows(D.worldBook.categories[0])[0].uid;
+    const get = (field) => hostWriteGetStscriptWorldbookField('筛选书', uid, field);
+    out.fields = [JSON.parse(get('characterFilter')).length, get('characterFilterNames'), get('characterFilterTags'), get('characterFilterExclude')];
+    await hostWriteSetStscriptWorldbookField('筛选书', uid, 'characterFilterNames', '["丙角色"]');
+    await hostWriteSetStscriptWorldbookField('筛选书', uid, 'characterFilterExclude', 'true');
+    out.scripted = JSON.parse(get('characterFilter'));
+    out.badJson = await hostWriteSetStscriptWorldbookField('筛选书', uid, 'characterFilter', 'nope');
+    return out;
+  }, [item('character', '甲角色', 'oneOf'), item('tag', '海港', 'required'), item('persona', '船长', 'excluded')]);
+  assert.deepStrictEqual(edited, {
+    shown: ['甲角色', '+海港', '!船长', false],
+    kept: [item('character', '甲角色', 'oneOf'), item('tag', '海港', 'required'), item('persona', '船长', 'excluded')],
+    added: [item('character', '甲角色', 'oneOf'), item('tag', '海港', 'required'), item('tag', '雨天', 'excluded'), item('persona', '船长', 'excluded')],
+    untouched: [item('character', '甲, 乙', 'oneOf'), item('character', '!丙', 'oneOf'), item('tag', '夜晚', 'oneOf')],
+    conflict: 2,
+    excludedShown: ['甲, 乙', '', '', true],
+    excludedKept: [item('character', '甲, 乙', 'excluded')],
+    fields: [3, ['甲角色'], ['海港'], false],
+    scripted: [item('tag', '海港', 'excluded'), item('persona', '船长', 'excluded'), item('character', '丙角色', 'excluded')],
+    badJson: false
+  });
   evidence.characterFilter = {names: true, tags: true, include: true, exclude: true, switchIsolated: true};
 
   // ---- 4.4 inclusion groups --------------------------------------------------------
@@ -410,7 +468,7 @@ let server;
   assert.deepStrictEqual(placed.anBottom, ['内容-pos-an_bottom']);
   assert.deepStrictEqual(placed.beforeUser, ['内容-pos-before_user']);
   assert.deepStrictEqual(placed.inChat, [{depth: 2, rows: [{content: '内容-pos-at_depth', role: 'user'}]}]);
-  assert.deepStrictEqual(placed.outlets.map((row) => row.content), ['内容-outlet-a', '内容-outlet-b'], '同名出口必须按官方顺序汇总');
+  assert.deepStrictEqual(placed.outlets.map((row) => row.content), ['内容-outlet-b', '内容-outlet-a'], '同名出口必须按官方顺序汇总：order 小的在前');
   assert.ok(placed.details.some((row) => row.name === 'outlet-unnamed' && row.status === 'outlet-unnamed'), '缺少出口名称时必须明确丢弃');
   evidence.positions = {
     covered: positions.concat(['outlet']),
@@ -513,6 +571,11 @@ let server;
   assert.strictEqual(sameIdBooks.secondCount, 1);
   assert.ok(sameIdBooks.secondStatuses.includes('A 条目:sticky') && sameIdBooks.secondStatuses.includes('B 条目:cooldown'), '两个分类必须各自推进时效：' + JSON.stringify(sameIdBooks.secondStatuses));
   assert.strictEqual(sameIdBooks.secondRuntimeKeys, 2);
+  assert.deepStrictEqual(
+    await page.evaluate(() => [{key: ['k'], content: 'x'}, {keys: ['k'], content: 'x'}, {key: ['k'], content: 'x', position: 1}].map((row) => normalizeWBEntry(row).position)),
+    ['before_char', 'after_char', 'after_char'],
+    '世界书文件的条目缺位置时在角色设定前，卡内条目仍在后'
+  );
   evidence.sameIdRuntimeKeys = {separateRuntime: true};
 
   // ---- 4.1 field source priority: top-level camelCase, then snake_case, then extensions
@@ -883,7 +946,7 @@ let server;
       protectedUnchanged: protectedBefore === JSON.stringify([DEFAULT_PRE_REPLY_PROMPT, DEFAULT_AUTHORS_NOTE, DEFAULT_MEMORY_INJECT_PROMPT])
     };
   });
-  assert.match(outletPrompt.hostContent, /参考资料：出口内容甲\n出口内容乙/, '同名出口必须按官方顺序汇总到引用位置：' + outletPrompt.hostContent);
+  assert.match(outletPrompt.hostContent, /参考资料：出口内容乙\n出口内容甲/, '同名出口必须按官方顺序汇总到引用位置：' + outletPrompt.hostContent);
   assert.strictEqual(outletPrompt.outletOccurrences, 1, '出口内容只能出现一次');
   assert.strictEqual(outletPrompt.unusedInPrompt, false, '没有被引用的出口不得被塞进其它位置');
   assert.strictEqual(outletPrompt.missingLeftEmpty, true, '名称不匹配的出口标记必须被清掉，不得原样发给模型');

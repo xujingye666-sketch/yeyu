@@ -82,7 +82,7 @@ let server;
 
       const observer = {};
       let outputRuns = 0;
-      cardFrontendRegisterEvent(observer, CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_ENDED, async () => { outputRuns++; session.macroVars = {helper_runs: String(outputRuns)}; await saveData('sessions', {urgent: true}); });
+      cardFrontendRegisterEvent(observer, CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_ENDED, async () => { outputRuns++; session.stscriptVars = {helper_runs: String(outputRuns)}; await saveData('sessions', {urgent: true}); });
       const originalTransport = callDeepSeek;
       let modelCalls = 0;
       callDeepSeek = async function() {
@@ -108,7 +108,7 @@ let server;
         outputRuns: String(outputRuns),
         messages: snapshot(live.msgs),
         persistedMessages: snapshot(stored.msgs),
-        persistedState: snapshot(stored.macroVars || {})
+        persistedState: snapshot(stored.stscriptVars || {})
       };
     }
 

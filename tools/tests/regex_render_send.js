@@ -582,7 +582,7 @@ let server;
       entryText,
       switched,
       switchPaints,
-      wroteVar: Object.prototype.hasOwnProperty.call(sess.macroVars || {}, 'open_mark'),
+      wroteVar: Object.prototype.hasOwnProperty.call(sess.stscriptVars || {}, 'open_mark'),
       pendingMacroEffects: sess.msgs[0].pendingMacroEffects,
     };
   });

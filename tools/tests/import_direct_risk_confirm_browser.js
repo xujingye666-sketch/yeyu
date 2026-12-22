@@ -57,6 +57,24 @@ let server;
     await confirmImport();
     out.cardAccepted = {asked: asked.splice(0).length, imported: D.characters.length - charactersBefore, kept: D.characters.some(row => row.name === 'Echo')};
     answer = false;
+
+    // Once the save has begun the import can no longer be cancelled, and loosely typed fields arrive as text.
+    const save = saveData;
+    let duringSave = null;
+    const cancelDuringSave = async function () {
+      const cancel = $('import-progress-cancel');
+      cancel.click();
+      duringSave = {disabled: cancel.disabled, cancelled: _importLocalizationCancelled};
+      return save.apply(this, arguments);
+    };
+    saveData = cancelDuringSave;
+    loadCharacterCardJsonIntoImportPreview(JSON.stringify({name: '宽松字段', description: 5, tags: ['奇幻', 2024, null]}), '粘贴 JSON');
+    setPendingImportMode(0, 'direct');
+    await confirmImport();
+    saveData = save;
+    const loose = D.characters.find(row => row.name === '宽松字段');
+    out.duringSave = duringSave;
+    out.looseFields = {description: loose.description, tags: loose.tags, listed: $('char-list').textContent.includes('宽松字段')};
     closeModal('import-modal');
 
     // World books: six risky categories set to direct, one risky set to AI, one Chinese set to direct.
@@ -78,7 +96,11 @@ let server;
     };
     stageStandaloneWorldBookImport({categories: [chineseBook]}, '粘贴 JSON');
     setAllPendingWorldBookImportModes('direct');
+    duringSave = null;
+    saveData = cancelDuringSave;
     await confirmWBImport();
+    saveData = save;
+    out.bookDuringSave = duringSave;
     out.bookSafe = {asked: asked.splice(0), imported: (D.worldBook.categories || []).length - booksBefore};
     answer = true;
     stageStandaloneWorldBookImport({categories: [englishBook('Book Go', 2)]}, '粘贴 JSON');
@@ -101,6 +123,9 @@ let server;
   }, '角色卡直接导入风险：只列选了直接导入且有风险的卡，取消后回到预览');
   assert.deepStrictEqual(result.cardSafe, {asked: [], imported: 1}, '没有风险的角色卡直接导入不应询问');
   assert.deepStrictEqual(result.cardAccepted, {asked: 1, imported: 2, kept: true}, '确认风险后角色卡应照原样直接导入');
+  assert.deepStrictEqual(result.duringSave, {disabled: true, cancelled: false}, '开始保存后取消按钮必须停用');
+  assert.deepStrictEqual(result.bookDuringSave, {disabled: true, cancelled: false}, '世界书开始保存后取消按钮必须停用');
+  assert.deepStrictEqual(result.looseFields, {description: '5', tags: ['奇幻', '2024'], listed: true}, '非文本字段转成文本，角色列表照常刷新');
   assert.deepStrictEqual(result.bookCancel, {
     asked: [{
       message: '以下分类仍有 21 个外语触发词缺少中文别名：\n• Book 1：1 个\n• Book 2：2 个\n• Book 3：3 个\n• Book 4：4 个\n• Book 5：5 个\n另有 1 个分类。\n\n继续会按原文直接导入，不调用 AI；选择「取消」可回到预览改为 AI 汉化。',

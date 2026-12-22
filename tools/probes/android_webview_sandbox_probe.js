@@ -187,7 +187,7 @@ const RISU_PROBE = async function () {
   const session = createBlankSession('Risu 平台验证', 'risu-platform-session');
   session.greetingChosen = true; session.creatorNotesSeen = true;
   session.msgs = [{role:'assistant',content:'PANEL',seq:1,time:Date.now()}]; session.nextMessageSeq = 2;
-  session.macroVars = {click:'ST_UNCHANGED'};
+  session.stscriptVars = {click:'ST_UNCHANGED'};
   D.characters = [char]; D.currentCharId = char.id;
   D.chats = {[char.id]: {sessions:[session],activeSid:session.id}};
   switchAppPage('chat'); updateChatUI(); renderChat();
@@ -219,7 +219,7 @@ const RISU_PROBE = async function () {
   await saveData(['characters','sessions','meta'], {urgent:true});
   const persisted = (await YeyuRepository.load()).data.chats[char.id].sessions.find(row => row.id === session.id);
   check(persisted.risu.scriptstate.$lua === 'ANDROID' && persisted.risu.scriptstate.$button === 'android-button', 'IndexedDB persistence');
-  check(session.macroVars.click === 'ST_UNCHANGED', 'ST variables isolated');
+  check(session.stscriptVars.click === 'ST_UNCHANGED', 'ST variables isolated');
   return {ok:true,steps,calls,pageUrl:location.href,userAgent:navigator.userAgent,luaWorkerWasm:true,luaCBS:true,getTokensEstimate:true,luaDomAbsent:true,scriptlessDisplay:true,storedAssetLoaded:true,background:true,expandCollapse:true,manualTrigger:true,luaButton:true,indexedDB:true,stVariablesIsolated:true,provider:'none; synthetic card'};
   } catch(error) {
     pending.forEach(entry => { entry.row.elapsedMs = Math.round((performance.now()-entry.started)*100)/100; });

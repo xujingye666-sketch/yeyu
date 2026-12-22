@@ -33,7 +33,7 @@
  * @property {(() => void) | null} [onScroll]
  * @property {((event: Event) => void) | null} [onIntent]
  */
-/** @typedef {{ charId: string, sessionId: string, viewportContextId?: number }} GenerationStreamTarget */
+/** @typedef {{ charId: string, sessionId: string }} GenerationStreamTarget */
 
 let /** @type {AbortController | null} */ abortController = null,
   /** @type {GenerationState} */ _generationState = 'idle',

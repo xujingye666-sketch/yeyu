@@ -124,7 +124,9 @@ function renderHostVariableEditor() {
       var row = document.createElement('option');
       row.value = JSON.stringify([String(script.scope || ''), String(script.id || '')]);
       row.textContent =
-        (scopeNames[script.scope] || script.scope) + ' · ' + String(script.name || script.id || '未命名脚本');
+        (script.worldbook || scopeNames[script.scope] || script.scope) +
+        ' · ' +
+        String(script.name || script.id || '未命名脚本');
       scriptSelect.appendChild(row);
     });
     if (!scripts.length) {

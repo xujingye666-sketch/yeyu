@@ -14,7 +14,9 @@ function loadGlobalSpeechEditor() {
 function globalSpeechSettingsDraft() {
   if (!_speechGlobalEditor) return D.settings.speech;
   captureSpeechEditor(_speechGlobalEditor);
-  speechRequest(_speechGlobalEditor.config, '语音测试');
+  // Like the page's other optional services, a blank address only leaves speech unconfigured.
+  if (String(speechResolvedVoice(_speechGlobalEditor.config).voice.apiUrl || '').trim())
+    speechRequest(_speechGlobalEditor.config, '语音测试');
   return Object.assign({}, speechSettings(), {
     voice: copyJsonData(_speechGlobalEditor.config),
     readFull: _speechGlobalEditor.readFull,

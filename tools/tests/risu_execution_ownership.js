@@ -139,7 +139,6 @@ let server;
         mode: 'regenerate',
         messageIndex: 1,
         messageSeq: 2,
-        viewportContextId: -1,
       },
       rollbackSession
     );
@@ -196,7 +195,6 @@ let server;
         charId: sequenceChar.id,
         sessionId: sequenceSession.id,
         mode: 'new',
-        viewportContextId: -1,
       },
       sequenceSession
     );
@@ -250,7 +248,6 @@ let server;
         sessionId: emotionSession.id,
         mode: 'new',
         messageIndex: 0,
-        viewportContextId: -1,
       },
       emotionSession
     );

@@ -121,7 +121,6 @@ function hostPromptCommit(context, live, updates) {
         else _hostFacadePrompts.delete(key);
       });
     });
-  invalidateCacheContexts(context.char.id, 0, true, session.id);
   return saveTask;
 }
 async function hostPromptCommandInject(char, session, value) {

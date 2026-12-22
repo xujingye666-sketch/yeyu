@@ -24,14 +24,10 @@ function generationPromptInvalidateNetwork() {
   }
   _generationPromptNetworkOwner = null;
 }
-function generationPromptNetworkRun(round, char, session, rows, target, options) {
-  // Auxiliary context builds have no pending chat round and cannot invalidate its network replay.
-  if (options.contextOnly) return { key: null, source: [], entries: [], cursor: 0, replay: true, active: true };
-  if (_generationPromptNetworkOwner !== session) generationPromptInvalidateNetwork();
-  _generationPromptNetworkOwner = session;
-  // Conservative input identity: public lookups can consume other cards, books, personas and variables.
-  // The generation target's mutable preparation flags are not template inputs.
-  var key;
+// Conservative input identity: public lookups can consume other cards, books, personas and variables.
+// The generation target's mutable preparation flags are not template inputs. Null when the inputs cannot be
+// signed. Serializing the whole library is slow, so only runs that replay or are kept for replay ask for it.
+function generationPromptNetworkKey(char, session, rows, target, options) {
   try {
     var settings = presetSettingsStore(cloneData(options.promptSettings || D.settings));
     stscriptPromptSettings(settings);
@@ -44,7 +40,7 @@ function generationPromptNetworkRun(round, char, session, rows, target, options)
     settings.authorNotePosition = settings.authorNotePosition || 'chat';
     settings.authorNoteRole = settings.authorNoteRole || 'system';
     var objects = new WeakMap();
-    key = JSON.stringify(
+    return JSON.stringify(
       [
         char,
         session,
@@ -87,19 +83,39 @@ function generationPromptNetworkRun(round, char, session, rows, target, options)
       }
     );
   } catch {
-    key = null;
+    return null;
   }
-  var previous = round.network;
+}
+// The EJS fetch log of one build. `key` is null when nothing may be captured or replayed: auxiliary context
+// builds, which have no pending chat round, and a send with no captured responses to replay. A preview that
+// only captures leaves it undefined; keepGenerationPromptNetwork signs it once a template has fetched.
+function generationPromptNetworkRun(round, char, session, rows, target, options) {
+  var run = { key: null, source: [], entries: [], cursor: 0, replay: true, active: true };
+  if (options.contextOnly) return run;
+  if (_generationPromptNetworkOwner !== session) generationPromptInvalidateNetwork();
+  _generationPromptNetworkOwner = session;
+  var previous = round.network,
+    sign = function () {
+      return generationPromptNetworkKey(char, session, rows, target, options);
+    };
   if (previous) previous.run.active = false;
   round.network = null;
-  return {
-    key: key,
-    source: key !== null && previous && previous.key === key ? previous.entries : [],
-    entries: [],
-    cursor: 0,
-    replay: true,
-    active: true,
-  };
+  if (previous && previous.entries.length) {
+    run.key = sign();
+    if (run.key !== null && previous.key === run.key) run.source = previous.entries;
+  } else if (options.preview === true) {
+    run.key = undefined;
+    run.sign = sign;
+    run.saveRevision = _saveMutationRevision;
+  }
+  return run;
+}
+// Keeps a finished preview's responses for the next build of the round. Data saved while the preview was
+// building may not be what its templates read, so such a run is dropped rather than signed.
+function keepGenerationPromptNetwork(round, run) {
+  if (run.key === undefined) run.key = run.cursor > 0 && run.saveRevision === _saveMutationRevision ? run.sign() : null;
+  if (run.key === null) run.active = false;
+  else round.network = { key: run.key, entries: run.entries, run: run };
 }
 function generationPromptRandom(round, name) {
   return wbSeededRandom(wbHash32(String(round.seed) + '|' + name));
@@ -256,8 +272,7 @@ async function assembleGenerationPrompt(char, session, rows, target, options) {
         return finalizeGenerationPrompt(char, session, target, result, options, risuOptions);
       });
     }
-    if (preview && networkRun.key !== null && !controller.signal.aborted)
-      round.network = { key: networkRun.key, entries: networkRun.entries, run: networkRun };
+    if (preview && !controller.signal.aborted) keepGenerationPromptNetwork(round, networkRun);
     else networkRun.active = false;
     return result;
   } catch (error) {

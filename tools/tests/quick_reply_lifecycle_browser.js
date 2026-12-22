@@ -137,6 +137,173 @@ let server;
   }), 'resumed', 'stopping a run must leave the queue ready for the next entry');
   assert.strictEqual(await page.evaluate(() => D.settings.stscript.globalVars.recovered), 'yes');
 
+  // An entry that ends itself with /abort keeps what it set and leaves the rest of the round alone.
+  assert.deepStrictEqual(await page.evaluate(async () => {
+    const set = qrFindSet('自动队列'), before = set.qrList;
+    qrState().globalSetNames = ['自动队列'];
+    set.qrList = [
+      {id: 1, label: '守卫', message: '/setglobalvar key=guard 1 | /abort', executeOnAi: true},
+      {id: 2, label: '计数', message: '/setglobalvar key=turn 1', executeOnAi: true},
+    ];
+    await qrPerformAuto('executeOnAi');
+    set.qrList = before;
+    qrState().globalSetNames = ['生命周期', '自动队列', '可停止'];
+    const stored = (await YeyuRepository.readAll()).data.settings.stscript.globalVars;
+    return [stored.guard, stored.turn];
+  }), ['1', '1']);
+
+  // Two buttons tapped in a row share one run: leaving the chat after the first ended still stops the second.
+  assert.deepStrictEqual(await page.evaluate(async () => {
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const char = getChar().id, set = {name: '连点'};
+    const first = qrExecuteEntry(set, {id: 1, label: '先', message: '/delay 200'}, {});
+    await pause(50);
+    const second = qrExecuteEntry(set, {id: 2, label: '后', message: '/delay 60000 | /sys 迟到'}, {}).catch(() => 'stopped');
+    await first;
+    const shown = _qrRun && _qrRun.label;
+    await selectCharacter('quick-reply-other');
+    const result = [shown, await second, getActiveSession('quick-reply-other').msgs.length];
+    // A script that opens a conversation itself goes on in that one.
+    await qrExecuteEntry(set, {id: 3, label: '导航', message: '/newchat | /sys 新对话'}, {});
+    const box = D.chats['quick-reply-other'];
+    result.push(box.sessions[0].msgs.length, box.sessions.at(-1).msgs.at(-1).content);
+    await selectCharacter(char);
+    return result;
+  }), ['后', 'stopped', 0, 0, '新对话']);
+
+  // A script that opens a Risu character ends there with one notice: nothing after it touches that chat.
+  assert.deepStrictEqual(await page.evaluate(async () => {
+    const char = getChar().id, risu = parseCard({name: 'Risu 角色', first_mes: 'opening', extensions: {risuai: {}}});
+    risu.id = 'quick-reply-risu';
+    const session = Object.assign(createBlankSession('Risu', 'quick-reply-risu-session'), {greetingChosen: true});
+    session.msgs = [{role: 'user', seq: 1, content: '保留'}]; session.nextMessageSeq = 2;
+    D.characters.push(risu); D.chats[risu.id] = {activeSid: session.id, sessions: [session]};
+    await saveData(['characters', 'sessions'], {urgent: true});
+    const notices = [], show = toast, input = document.getElementById('user-input'), results = [];
+    window.toast = function (text, kind) { notices.push([text, kind]); return show.apply(this, arguments); };
+    const script = '/setglobalvar key=beforeRisu 1 | /go Risu 角色 | /cut 0 | /send 泄漏 | /setglobalvar key=afterRisu 1';
+    try {
+      input.value = script;
+      await executeStscriptFromChat(script);
+      results.push(input.value, D.currentCharId, session.msgs.map(row => row.content), session.stscriptVars === undefined);
+      await selectCharacter(char);
+      // The same from an automatic entry inside a run, whose controller is only a part of it.
+      const set = qrFindSet('自动队列'), before = set.qrList;
+      set.qrList = [{id: 1, label: '自动导航', message: '/go Risu 角色 | /send 泄漏', executeOnAi: true}];
+      await qrRunTop(() => qrPerformAuto('executeOnAi'));
+      set.qrList = before;
+      results.push(session.msgs.length, notices);
+    } finally { window.toast = show; input.value = ''; }
+    await selectCharacter(char);
+    D.characters = D.characters.filter(row => row !== risu); delete D.chats[risu.id];
+    await saveData(['characters', 'sessions'], {urgent: true});
+    const globals = D.settings.stscript.globalVars;
+    return results.concat(globals.beforeRisu, globals.afterRisu === undefined);
+  }), ['', 'quick-reply-risu', ['保留'], true, 1, Array(2).fill(['Risu 角色不运行 STScript，脚本到此结束', 'info']), '1', true]);
+
+  // A command whose target came out empty changes nothing.
+  assert.deepStrictEqual(await page.evaluate(async () => {
+    const session = getActiveSession(getChar().id), set = {name: '空参数'}, characters = D.characters.length;
+    const run = message => qrExecuteEntry(set, {id: 1, label: '空', message}, {});
+    const before = JSON.stringify(session.msgs), results = [];
+    for (const message of ['/cut', '/getvar unset | /cut', '/cut {{getvar::unset}}', '/char-delete silent=true char={{getvar::unset}}',
+      '/persona-delete silent=true persona={{getvar::unset}}', '/delswipe {{getvar::unset}}'])
+      results.push(await run(message));
+    return [results, JSON.stringify(session.msgs) === before, D.characters.length === characters];
+  }), [['', '', '', 'false', 'false', ''], true, true]);
+
+  // Scripts that end together still have their variables saved before the run is over, and a failure is told.
+  assert.deepStrictEqual(await page.evaluate(async () => {
+    const set = {name: '同时结束'}, session = getActiveSession(getChar().id);
+    const together = async name => {
+      let release;
+      const gate = new Promise(resolve => { release = resolve; }), delay = window.stscriptDelay;
+      window.stscriptDelay = () => gate;
+      try {
+        const start = id => qrExecuteEntry(set, {id, label: String(id), message: `/delay 1 | /setvar key=${name}${id} ${id}`}, {});
+        const runs = [start(1)];
+        while (!_qrTop) await new Promise(resolve => setTimeout(resolve, 0));
+        runs.push(start(2));
+        await new Promise(resolve => setTimeout(resolve, 50));
+        release();
+        await Promise.all(runs);
+        await qrAwaitIdle();
+      } finally { window.stscriptDelay = delay; }
+    };
+    await together('both');
+    const disk = (await YeyuRepository.readAll()).data.chats[getChar().id].sessions.find(row => row.id === session.id).stscriptVars;
+    const saved = [disk.both1, disk.both2, _stscriptVarDirty];
+    const save = saveData, show = toast, notices = [];
+    window.saveData = async () => { throw new Error('写不进去'); };
+    window.toast = text => notices.push(text);
+    try { await together('lost'); } finally { window.saveData = save; window.toast = show; }
+    const lost = Object.keys(session.stscriptVars).filter(key => key.startsWith('lost')).length;
+    delete session.stscriptVars;
+    await saveData('sessions', {urgent: true});
+    return saved.concat(lost, notices, _qrTop);
+  }), ['1', '2', null, 0, '脚本变量保存失败：写不进去', null]);
+
+  // Stopping the run closes the input dialog of an automatic entry inside it, as a stop and not as a failure.
+  const stopped = page.evaluate(async () => {
+    const set = qrFindSet('自动队列'), before = set.qrList, show = toast, notices = [];
+    set.qrList = [{id: 1, label: '询问', message: '/input 请输入内容 | /setglobalvar key=afterInput 1', executeOnAi: true}];
+    window.toast = text => notices.push(text);
+    try { await qrRunTop(() => qrPerformAuto('executeOnAi')); }
+    finally { set.qrList = before; window.toast = show; }
+    return [notices, D.settings.stscript.globalVars.afterInput === undefined, !!appPromptResolver];
+  });
+  await page.locator('#app-prompt-message', {hasText: '请输入内容'}).waitFor();
+  await page.evaluate(() => stopStscriptRun());
+  assert.deepStrictEqual(await stopped, [['已由你停止'], true, false]);
+
+  // A card listener awaited by a message an automatic entry sends may run Slash commands itself, and stopping
+  // only that part of the run stops them.
+  await page.waitForFunction(() => _cardScriptLibraryLive && _cardScriptLibraryLive.state === 'ready'
+    && _cardScriptLibraryLive.frame.contentWindow.__quickReplyLibraryReady === true);
+  assert.deepStrictEqual(await page.evaluate(async () => {
+    const set = qrFindSet('自动队列'), before = set.qrList, session = getActiveSession(getChar().id), sent = session.msgs.length;
+    const frame = _cardScriptLibraryLive.frame.contentWindow;
+    frame.eval(`window.__sentTrace = [];
+      window.__onSent = async () => {
+        try { __sentTrace.push(await triggerSlash(window.__sentCommand)); } catch (error) { __sentTrace.push('stopped'); }
+      };
+      eventOn(tavern_events.MESSAGE_SENT, window.__onSent);`);
+    set.qrList = [{id: 1, label: '发送', message: '/send 测试', executeOnAi: true}];
+    const limit = work => Promise.race([work, new Promise(resolve => setTimeout(() => resolve('hung'), 5000))]);
+    const results = [];
+    frame.__sentCommand = '/pass OK';
+    results.push(await limit(qrRunTop(() => qrPerformAuto('executeOnAi')).then(() => 'done')));
+    frame.__sentCommand = '/delay 60000';
+    const stop = new AbortController();
+    const outer = qrRunTop(async abort => {
+      await qrPerformAuto('executeOnAi', {signal: stop.signal}).catch(() => {});
+      return abort.signal.aborted;
+    });
+    while (!_cardFrontendEventRuns.size) await new Promise(resolve => setTimeout(resolve, 0));
+    setTimeout(() => stop.abort(), 100);
+    results.push(await limit(outer), await limit(qrAwaitIdle().then(() => 'idle')), frame.__sentTrace);
+    frame.eval('eventRemoveListener(tavern_events.MESSAGE_SENT, window.__onSent)');
+    set.qrList = before;
+    session.msgs.splice(sent);
+    await saveData('sessions', {urgent: true});
+    renderChat();
+    return results;
+  }), ['done', false, 'idle', ['OK', 'stopped']]);
+
+  // Changing a set redraws the manager without losing what is typed in the open entry, and a name in use is
+  // only taken over after asking.
+  await page.locator('#qr-manager .qr-set-row', {hasText: '生命周期'}).click();
+  await page.locator('#qr-manager .qr-entry-row[data-qr-entry="1"]').getByRole('button', {name: '编辑'}).click();
+  await page.locator('#qr-edit-message').fill('/echo 未保存');
+  await page.evaluate(() => qrManagerBind('chat', true));
+  assert.strictEqual(await page.locator('#qr-edit-message').inputValue(), '/echo 未保存');
+  await page.evaluate(() => { window.__createSet = qrManagerCreate(); });
+  await page.locator('#app-prompt-input').fill('生命周期');
+  await page.locator('#app-prompt-ok').click();
+  await page.locator('#app-prompt-title', {hasText: '覆盖集合'}).waitFor();
+  await page.evaluate(async () => { resolveAppPrompt(false); await window.__createSet; });
+  assert.strictEqual(await page.evaluate(() => qrFindSet('生命周期').qrList.length), 1);
+
   await page.waitForFunction(() => _cardScriptLibraryLive && _cardScriptLibraryLive.state === 'ready'
     && _cardScriptLibraryLive.frame.contentWindow.__quickReplyLibraryReady === true);
   const persistenceEvidence = await page.evaluate(async () => {
@@ -187,31 +354,32 @@ let server;
     const binding = await rejectSessionSave(() => qrBind('chat', '停止后恢复', true));
     check.deepStrictEqual(session.quickReply, bindingsBefore, 'failed chat binding must restore all previous bindings');
 
-    // A real message projection uses the browser structuredClone API during the resident library refresh.
+    // The resident library refresh reads every message's variables for its SillyTavern.chat.
     // Arm the fault only after the sessions transaction completes, so the variable really reaches storage first.
     const message = session.msgs[0];
     check.ok(message, 'the library refresh needs an existing message to project');
     message.yeyuMvu = {version: 1, activeIndex: 0, candidates: [{variables: {refreshFaultProbe: true}}]};
     await saveData('sessions', {urgent: true});
     const committedBefore = (await YeyuRepository.readAll()).data;
-    const originalPut = IDBObjectStore.prototype.put, originalClone = window.structuredClone;
+    const originalPut = IDBObjectStore.prototype.put, originalView = hostWriteMessageDataView;
     let committed = false, refreshFailures = 0;
     try {
       IDBObjectStore.prototype.put = function() {
         if (this.name === 'sessions') this.transaction.addEventListener('complete', () => { committed = true; }, {once: true});
         return originalPut.apply(this, arguments);
       };
-      window.structuredClone = function(value) {
-        if (committed && value && value.refreshFaultProbe === true) {
+      hostWriteMessageDataView = function() {
+        const data = originalView.apply(this, arguments);
+        if (committed && data.refreshFaultProbe === true) {
           refreshFailures++;
           throw new DOMException('lifecycle context refresh failure', 'DataCloneError');
         }
-        return originalClone.apply(this, arguments);
+        return data;
       };
       await check.rejects(() => run('/setvar key=saved yes'), /lifecycle context refresh failure/);
     } finally {
       IDBObjectStore.prototype.put = originalPut;
-      window.structuredClone = originalClone;
+      hostWriteMessageDataView = originalView;
     }
     check.ok(committed && refreshFailures === 1, 'refresh fault must occur once after a real sessions commit');
     check.deepStrictEqual(session.stscriptVars, {keep: '1', saved: 'yes'}, 'refresh failure must retain committed variables');

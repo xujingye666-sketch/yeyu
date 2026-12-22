@@ -1,6 +1,6 @@
 {
   "schemaVersion": 3,
-  "description": "按功能域选测，规则见 docs/RELEASE_CHECKLIST.md 的验证入口；paths 支持 * 和目录前缀，related 声明跨域消费者，gate: fast 为 Fast 基础集（缺省 full）。keep 仅标注领域（data 数据安全 / main 日常主路径 / boundary 保护边界 / compat 生态兼容），不构成测试准入条件。",
+  "description": "按功能域选测，规则见 docs/TESTING.md；paths 支持 * 和目录前缀，related 声明跨域消费者，gate: fast 为 Fast 基础集（缺省 full）。keep 仅标注领域（data 数据安全 / main 日常主路径 / boundary 保护边界 / compat 生态兼容），不构成测试准入条件。",
   "profiles": {
     "node-parallel": {
       "environment": "node",
@@ -296,6 +296,7 @@
     {"id": "behavior.card-frontend-rich-toastr", "path": "tools/tests/card_frontend_rich_toastr.js", "profile": "browser", "domain": "ui", "keep": "compat", "timeoutMs": 300000},
     {"id": "behavior.card-script-generation-bridge", "path": "tools/tests/card_script_generation_bridge.js", "profile": "browser", "domain": "scripts", "keep": "compat", "timeoutMs": 420000},
     {"id": "behavior.card-script-send-intercept", "path": "tools/tests/card_script_send_intercept.js", "profile": "browser", "domain": "scripts", "keep": "compat", "timeoutMs": 300000},
+    {"id": "behavior.worldbook-scripts-browser", "path": "tools/tests/worldbook_scripts_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
     {"id": "behavior.prompt-post-processing", "path": "tools/tests/prompt_post_processing.js", "profile": "browser", "domain": "messages", "keep": "compat"},
     {"id": "behavior.generation-contract", "path": "tools/tests/generation_contract.js", "profile": "browser", "domain": "messages", "keep": "compat", "gate": "fast"},
     {"id": "behavior.generation-contract-browser", "path": "tools/tests/generation_contract_browser.js", "profile": "browser", "domain": "messages", "keep": "compat", "timeoutMs": 300000, "gate": "fast"},

@@ -3,6 +3,7 @@ const assert = require('assert');
 const path = require('path');
 const {pathToFileURL} = require('url');
 const {archive,files} = require('../fixtures/charx_fixture');
+require('../../app/src/main/assets/js/core/pure');
 require('../../app/src/main/assets/js/core/charx');
 (async()=>{
   const reference = process.argv[2];

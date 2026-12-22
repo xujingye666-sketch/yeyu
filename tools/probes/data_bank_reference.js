@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('assert'), fs = require('fs'), path = require('path'), vm = require('vm');
 const { extractFunctionSource } = require('../tests/source');
+require('../../app/src/main/assets/js/core/pure');
 const reference = process.argv[2], root = path.resolve(__dirname, '../..');
 if (!reference) throw new Error('Pass the fixed SillyTavern checkout');
 const utils = fs.readFileSync(path.join(reference, 'public/scripts/utils.js'), 'utf8');
@@ -8,7 +9,7 @@ const vectors = fs.readFileSync(path.join(reference, 'public/scripts/extensions/
 const attachments = fs.readFileSync(path.join(reference, 'public/scripts/extensions/attachments/index.js'), 'utf8');
 const scopes = { global: [{ url: 'g', name: 'Global', text: 'Global text' }], chat: [{ url: 'c', name: 'Chat', text: 'Chat text' }], character: [{ url: 'r', name: 'Role', text: 'Role text' }] };
 const st = vm.createContext({ Blob, File, console, TYPES: ['global', 'character', 'chat'], FIELDS: ['name', 'url'],
-  toastr: { warning() {} }, extension_settings: { disabled_attachments: [] }, settings: { query: 6 },
+  toastr: { warning() {} }, t: String.raw, extension_settings: { disabled_attachments: [] }, settings: { query: 6 },
   getDataBankAttachments: () => [].concat(scopes.global, scopes.chat, scopes.character),
   getDataBankAttachmentsForSource: source => scopes[source] || [],
   getFileAttachment: async url => Object.values(scopes).flat().find(row => row.url === url).text,
@@ -20,7 +21,7 @@ for (const name of ['overlapChunks', 'getQueryText']) vm.runInContext(extractFun
 for (const name of ['getAttachments', 'getAttachmentByField', 'getAttachmentByFields', 'listDataBankAttachments', 'getDataBankText', 'disableDataBankAttachment', 'enableDataBankAttachment']) vm.runInContext(extractFunctionSource(attachments, name), st);
 const char = { id: 'r', name: 'Role', dataBankAttachments: scopes.character.map(row => ({ ...row })) }, session = { id: 'c', dataBankAttachments: scopes.chat.map(row => ({ ...row })) };
 const night = vm.createContext({ Blob, console, D: { characters: [char], settings: { dataBankAttachments: scopes.global.map(row => ({ ...row })) }, chats: { r: { sessions: [session] } } },
-  saveData: async () => {}, YeyuRepository: { deleteVectorCachePrefixes: async () => {} },
+  YeyuPure, saveData: async () => {}, YeyuRepository: { deleteVectorCachePrefixes: async () => {} },
 });
 vm.runInContext(fs.readFileSync(path.join(root, 'app/src/main/assets/js/app/55-prompt-core.js'), 'utf8'), night);
 require('../tests/helpers/app-functions').loadAppFunctions(night, ['cloneData']);

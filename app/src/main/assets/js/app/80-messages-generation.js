@@ -355,7 +355,9 @@ function messageActionsHtml(char, m, i) {
       ? ''
       : '<button class="btn sm" onclick="editMessage(' + i + ')" title="编辑消息">' + uiIcon('edit') + ' 编辑</button>',
     del =
-      '<button class="btn sm danger' + (imageMessage ? '' : ' msg-action-secondary') + '" onclick="deleteMessage(' +
+      '<button class="btn sm danger' +
+      (imageMessage ? '' : ' msg-action-secondary') +
+      '" onclick="deleteMessage(' +
       i +
       ')" title="删除消息">' +
       uiIcon('trash') +
@@ -391,7 +393,15 @@ function messageActionsHtml(char, m, i) {
     '<div class="msg-actions">' +
     swipe +
     translate +
-    (imageMessage ? '' : '<button class="btn sm" data-speech-index="' + i + '" onclick="speakMessage(' + i + ')">' + uiIcon('volume') + ' 朗读</button>') +
+    (imageMessage
+      ? ''
+      : '<button class="btn sm" data-speech-index="' +
+        i +
+        '" onclick="speakMessage(' +
+        i +
+        ')">' +
+        uiIcon('volume') +
+        ' 朗读</button>') +
     edit +
     del +
     '<div class="msg-more"><button class="btn sm msg-more-toggle" aria-expanded="false" onclick="toggleMessageMore(' +
@@ -699,6 +709,11 @@ function appendMessageDom(char, msg, idx) {
     'beforebegin',
     chatDayDividerHtml(msgs, idx) + messageHtml(char, msg, idx, null, regexScriptMessageDepths(msgs)[idx])
   );
+  // The reply that was last no longer takes a new candidate.
+  var previousTail = replyTailIndex(msgs.slice(0, idx)),
+    previousActions = ct.querySelector('[data-msg-idx="' + previousTail + '"] > .msg-body > .msg-actions');
+  if (previousActions)
+    reconcileStreamElement(previousActions, messageActionsHtml(char, msgs[previousTail], previousTail));
   if (_chatArrivalMark.page === ct.getAttribute('data-chat-reconcile'))
     _chatArrivalMark.seq = Math.max(_chatArrivalMark.seq, Number(msg.seq) || 0);
   playChatArrival(tail.previousElementSibling);
@@ -804,6 +819,16 @@ function historyRenderStartResettable(sess, anchor) {
       return Number(msg && msg.seq) === Number(anchor.seq);
     });
   return Number.isFinite(idx) && idx >= fallback;
+}
+// Sending goes to the bottom anyway, so rows expanded above the default window need not be redrawn with
+// every message from then on.
+function collapseExpandedHistory() {
+  var char = getChar(),
+    sess = char ? getActiveSession(char.id) : null;
+  if (!historyRenderStartResettable(sess, { bottom: true })) return;
+  delete _historyLoadedBySession[sess.id];
+  _historyAutoLoadArmedAt = historyAutoLoadScrollCount();
+  renderChat();
 }
 function loadOlderHistory(count) {
   var char = getChar(),
@@ -1075,6 +1100,10 @@ function assistantMediaScanRow(message, index, depths) {
     index: index,
   };
 }
+// The conversation a drawn message list belongs to, kept on the list as data-chat-reconcile.
+function chatPageKey(charId, sessionId) {
+  return String(charId || '') + '|' + String(sessionId || '');
+}
 function patchRegexDisplayMessages(targets) {
   var char = getChar(),
     sess = char && getActiveSession(char.id),
@@ -1085,7 +1114,7 @@ function patchRegexDisplayMessages(targets) {
     !host ||
     !Array.isArray(targets) ||
     !targets.length ||
-    host.getAttribute('data-chat-reconcile') !== String(char.id) + '|' + String(sess.id)
+    host.getAttribute('data-chat-reconcile') !== chatPageKey(char.id, sess.id)
   )
     return false;
   var rows = new Map();
@@ -1155,14 +1184,16 @@ function renderChat(risuDisplayCompleted) {
     owner = getChatViewportState(),
     follow = owner.mode === 'follow',
     anchor = host && !follow ? captureChatReadingAnchor(true) : null,
-    pageKey = stateChar && stateSession ? String(stateChar.id) + '|' + String(stateSession.id) : '',
+    pageKey = stateChar && stateSession ? chatPageKey(stateChar.id, stateSession.id) : '',
     previousPage = host && host.getAttribute('data-chat-reconcile');
   if (host && previousPage !== pageKey) {
     if (previousPage && _chatPositionSavedForSwitch !== previousPage)
       _chatReadingPositions.set(previousPage, currentChatReadingPosition(host));
     anchor = _chatReadingPositions.get(pageKey) || { bottom: true };
-    follow = false;
-    adoptChatViewportReading('open-chat', anchor);
+    // Back at the bottom of a chat whose reply is still being written, the view goes on following it.
+    follow = anchor.bottom === true && chatReplyBeingWritten();
+    if (follow) adoptChatViewportFollow('open-chat');
+    else adoptChatViewportReading('open-chat', anchor);
     // Re-entry already rebuilds the list; shrink before reading the window to avoid another render.
     if (historyRenderStartResettable(stateSession, anchor)) delete _historyLoadedBySession[stateSession.id];
   }
@@ -1182,6 +1213,7 @@ function renderChat(risuDisplayCompleted) {
   } finally {
     _risuDisplayRenderEnvironment = previousRisuEnvironment;
   }
+  if (typeof _activeStreamRepaint === 'function') _activeStreamRepaint(true);
   if (!host) return;
   if (follow) followChatBottomThroughMedia(host, host);
   else if (anchor)
@@ -1213,7 +1245,7 @@ function renderChatContent() {
     return;
   }
   const msgs = sess ? sess.msgs : [];
-  var pageKey = String(char.id || '') + '|' + String((sess && sess.id) || '');
+  var pageKey = chatPageKey(char.id, sess && sess.id);
   if (!msgs.length) {
     _chatArrivalMark = { page: pageKey, seq: 0 };
     ct.setAttribute('data-chat-reconcile', pageKey);
@@ -1325,7 +1357,7 @@ function chatSearchEnvironment(char, sess) {
     displayName('char'),
     characterPromptName(char),
     (sess && sess.risu) || null,
-    (sess && sess.macroVars) || null,
+    (sess && sess.stscriptVars) || null,
     D.settings.stscript && D.settings.stscript.globalVars,
     isRisuCharacter(char)
       ? [

@@ -1,4 +1,4 @@
-// ===== STScript parser / runtime (SillyTavern 1.19.0 behavior, independently rewritten) =====
+// ===== STScript parser / runtime (SillyTavern behavior, independently rewritten) =====
 /** @typedef {{ [flag: number]: boolean }} StscriptParserFlags  Keyed by STSCRIPT_PARSER_FLAG values. */
 /**
  * A parsed argument: named (name=value), a closure's own argument, or one piece of an unnamed argument.
@@ -13,6 +13,7 @@
  *   _parserFlags: StscriptParserFlags,
  *   _abortController: (StscriptAbortController & { dryRun?: unknown }) | null,
  *   _hasUnnamedArgument: boolean,
+ *   _writtenArgument: boolean,
  *   [name: string]: unknown,
  * }} StscriptArgs
  */
@@ -216,6 +217,36 @@ Object.defineProperty(StscriptScope.prototype, 'pipe', {
     this._pipe = value;
   },
 });
+/**
+ * The scope macro that {{name::args}} names; `args` null only asks whether the scope defines the name at all.
+ * Like ST, a definition without wildcards wins over one with them.
+ * @param {StscriptScope} scope
+ * @param {string} name
+ * @param {string[] | null} args
+ * @returns {unknown}
+ */
+function stscriptScopeMacro(scope, name, args) {
+  var rows = scope
+    .macroList()
+    .map(function (row) {
+      return { parts: row.key.split('::'), value: row.value };
+    })
+    .filter(function (row) {
+      return (
+        row.parts[0] === name &&
+        (!args ||
+          (row.parts.length === args.length + 1 &&
+            row.parts.slice(1).every(function (part, index) {
+              return part === '*' || part === args[index];
+            })))
+      );
+    });
+  var found =
+    rows.find(function (row) {
+      return row.parts.indexOf('*') < 0;
+    }) || rows[0];
+  return found ? (found.value ?? '') : args ? '' : undefined;
+}
 /** @returns {{ key: string, value: unknown }[]} */
 StscriptScope.prototype.macroList = function () {
   var rows = Object.keys(this.macros).map(
@@ -386,37 +417,27 @@ StscriptClosure.prototype.substituteParams = function (text, scope) {
   if (text == null) return '';
   if (typeof text !== 'string') return text;
   var self = this;
-  return stscriptExpandMacros(text, function (name, args) {
-    if (name === 'pipe') return scope.pipe == null ? '' : scope.pipe;
-    // Like ST, reading a variable that was never assigned fails the command instead of reading as empty.
-    if (name === 'var') return scope.getVariable(args[0], args[1]);
-    var macros = scope.macroList(),
-      match = null;
-    for (var i = 0; i < macros.length; i++) {
-      var key = macros[i].key,
-        parts = String(key).split('::');
-      if (parts[0] !== name) continue;
-      var rest = parts.slice(1);
-      if (
-        rest.length === args.length &&
-        rest.every(function (part, idx) {
-          return part === '*' || part === args[idx];
-        })
-      ) {
-        match = macros[i].value;
-        break;
+  return stscriptExpandMacros(text, {
+    owns: function (name) {
+      return name === 'pipe' || name === 'var' || stscriptScopeMacro(scope, name, null) !== undefined;
+    },
+    resolve: function (name, args) {
+      if (name === 'pipe') return scope.pipe;
+      // Like ST, reading a variable that was never assigned fails the command instead of reading as empty.
+      if (name === 'var') return scope.getVariable(args[0], args[1]);
+      var match = stscriptScopeMacro(scope, name, args);
+      if (match instanceof StscriptClosure) {
+        match.abortController = self.abortController;
+        match.breakController = self.breakController;
+        match.scope.parent = self.scope;
       }
-    }
-    if (match instanceof StscriptClosure) {
-      match.abortController = self.abortController;
-      match.breakController = self.breakController;
-      match.scope.parent = self.scope;
       return match;
-    }
-    if (match != null) return String(match);
-    if (typeof stscriptResolveHostMacro === 'function')
-      return stscriptResolveHostMacro(name, args, scope, self.abortController);
-    return '';
+    },
+    host: function (text, values) {
+      return typeof stscriptExpandHostMacros === 'function'
+        ? stscriptExpandHostMacros(text, values, self.abortController)
+        : text;
+    },
   });
 };
 // Failures while resolving or running a command carry that command's position in the script.
@@ -590,6 +611,8 @@ StscriptClosure.prototype.execute = async function () {
         _parserFlags: executor.parserFlags,
         _abortController: closure.abortController,
         _hasUnnamedArgument: executor.unnamedArgumentList.length > 0,
+        // Unlike the one above, never true for a value that only came through the pipe.
+        _writtenArgument: executor.unnamedArgumentList.length > 0,
       };
     if (executor.name === 'break') {
       var breakValue;
@@ -983,6 +1006,27 @@ StscriptParser.prototype.parseNamedArgument = function () {
   return assignment;
 };
 /**
+ * Joins the values from `from` on into one, putting back the quotes of the quoted ones.
+ * @param {StscriptAssignment[]} values
+ * @param {boolean[]} quoted
+ * @param {number} from
+ */
+function stscriptJoinSplitRest(values, quoted, from) {
+  if (
+    values.slice(from).some(function (item) {
+      return item.value instanceof StscriptClosure;
+    })
+  )
+    return;
+  var rest = values.splice(from),
+    text = rest
+      .map(function (item, index) {
+        return quoted[from + index] ? '"' + item.value + '"' : String(item.value);
+      })
+      .join('');
+  values.push({ start: rest[0].start, end: rest[rest.length - 1].end, name: '', value: text });
+}
+/**
  * @param {boolean} [split] Split into a list of values.
  * @param {number | null} [splitCount] Split off at most this many leading values.
  * @param {boolean} [rawQuotes] Keep quotes as part of the value.
@@ -990,6 +1034,7 @@ StscriptParser.prototype.parseNamedArgument = function () {
  */
 StscriptParser.prototype.parseUnnamedArgument = function (split, splitCount, rawQuotes) {
   var value = this.jumpedEscapeSequence ? this.take() : '',
+    joinFrom = split ? splitCount || 0 : 0,
     isList = !!split,
     /** @type {StscriptAssignment[]} */ listValues = [],
     /** @type {boolean[]} */ listQuoted = [],
@@ -1083,6 +1128,8 @@ StscriptParser.prototype.parseUnnamedArgument = function (split, splitCount, raw
         listQuoted.pop();
       }
     }
+    // Text beside a quoted remainder: the rest is one value again, with its quotes.
+    if (joinFrom && listValues.length > joinFrom + 1) stscriptJoinSplitRest(listValues, listQuoted, joinFrom);
     return listValues;
   }
   value = value.trim();
@@ -1176,76 +1223,164 @@ function stscriptDryRunReadUnlessShown(fallback) {
   };
 }
 /**
+ * ST's convertValueType: closures and values without a type stay as they are.
  * @param {unknown} value
- * @param {string} [type] string (the default), number, boolean, list or dictionary.
+ * @param {string} [type]
  */
 function stscriptConvertType(value, type) {
-  if (!type || type === 'string') return value == null ? '' : String(value);
-  if (type === 'number') {
-    var number = Number(value);
-    return Number.isFinite(number) ? number : 0;
-  }
-  if (type === 'boolean') return stscriptIsTrue(value);
-  if (type === 'list' || type === 'dictionary') {
-    try {
-      // JSON.parse converts any argument to a string first.
-      return /** @type {(text: unknown) => unknown} */ (JSON.parse)(value);
-    } catch {
-      return type === 'list' ? [] : {};
-    }
-  }
-  return value;
+  if (value instanceof StscriptClosure || typeof type !== 'string') return value;
+  type = type.trim().toLowerCase();
+  var convert = Object.prototype.hasOwnProperty.call(STSCRIPT_VALUE_TYPES, type) ? STSCRIPT_VALUE_TYPES[type] : null;
+  return convert ? convert(value) : value;
 }
 /**
- * Replaces each {{macro::arg::...}}, innermost first; a macro that resolves to a closure is returned as is.
- * @param {unknown} text
- * @param {(name: string, args: string[]) => unknown} resolver
- * @returns {string | StscriptClosure}
+ * @param {unknown} value
+ * @param {(parsed: unknown) => boolean} accepts
+ * @param {unknown} fallback
  */
-function stscriptExpandMacros(text, resolver) {
-  var source = String(text == null ? '' : text),
-    out = '',
-    i = 0;
-  while (i < source.length) {
-    if (source.charAt(i) === '{' && source.charAt(i + 1) === '{') {
-      var depth = 1,
-        j = i + 2,
-        start = j;
-      while (j < source.length - 1 && depth > 0) {
-        if (source.charAt(j) === '{' && source.charAt(j + 1) === '{') {
-          depth++;
-          j += 2;
-          continue;
-        }
-        if (source.charAt(j) === '}' && source.charAt(j + 1) === '}') {
-          depth--;
-          if (depth === 0) break;
-          j += 2;
-          continue;
-        }
-        j++;
-      }
-      if (depth !== 0) {
-        out += source.charAt(i);
-        i++;
-        continue;
-      }
-      var inner = stscriptExpandMacros(source.slice(start, j), resolver),
-        // A nested macro is expected to expand to a name; one that yields a closure has no meaning here
-        // (SillyTavern has none either), and .split then throws, failing the command with that error.
-        parts = /** @type {string} */ (inner).split('::'),
-        name = parts[0],
-        args = parts.slice(1),
-        value = resolver(name, args);
-      if (value instanceof StscriptClosure) return value;
-      out += value == null ? '' : String(value);
-      i = j + 2;
+function stscriptParseJsonAs(value, accepts, fallback) {
+  try {
+    var parsed = /** @type {unknown} */ (JSON.parse(String(value)));
+    return accepts(parsed) ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+/** @type {{ [type: string]: ((value: unknown) => unknown) | undefined }} */
+var STSCRIPT_VALUE_TYPES = (function () {
+  /** @param {unknown} value */
+  function list(value) {
+    return stscriptParseJsonAs(value, Array.isArray, []);
+  }
+  /** @param {unknown} value */
+  function dictionary(value) {
+    return stscriptParseJsonAs(
+      value,
+      function (parsed) {
+        return typeof parsed === 'object';
+      },
+      {}
+    );
+  }
+  /** @param {unknown} value */
+  function integer(value) {
+    return parseInt(String(value), 10);
+  }
+  /** @param {unknown} value */
+  function decimal(value) {
+    return parseFloat(String(value));
+  }
+  function nothing() {
+    return undefined;
+  }
+  return {
+    string: String,
+    str: String,
+    null: function () {
+      return null;
+    },
+    undefined: nothing,
+    none: nothing,
+    number: Number,
+    int: integer,
+    float: decimal,
+    boolean: stscriptIsTrue,
+    bool: stscriptIsTrue,
+    list: list,
+    array: list,
+    object: dictionary,
+    dict: dictionary,
+    dictionary: dictionary,
+  };
+})();
+/**
+ * The offset just past the "}}" that closes the macro opened at `start`, or -1.
+ * @param {string} source
+ * @param {number} start
+ */
+function stscriptMacroEnd(source, start) {
+  var depth = 1,
+    index = start + 2;
+  while (index < source.length - 1) {
+    var pair = source.slice(index, index + 2);
+    if (pair !== '{{' && pair !== '}}') {
+      index++;
       continue;
     }
-    out += source.charAt(i);
-    i++;
+    depth += pair === '{{' ? 1 : -1;
+    index += 2;
+    if (!depth) return index;
   }
-  return out;
+  return -1;
+}
+/**
+ * Expands the macros of one argument. The script's own macros (pipe, var, arg, timesIndex …) are read here and
+ * reach the host as numbered values instead of text, so the prompt's macro engine expands everything else around
+ * them, nested or not, without scanning their contents again. A macro that yields a closure is returned as is.
+ * @param {string} text
+ * @param {{
+ *   owns: (name: string) => boolean,
+ *   resolve: (name: string, args: string[]) => unknown,
+ *   host: (text: string, values: string[]) => string,
+ * }} macros
+ * @returns {string | StscriptClosure}
+ */
+function stscriptExpandMacros(text, macros) {
+  /** @type {string[]} */
+  var values = [];
+  /** @type {StscriptClosure | null} */
+  var closure = null;
+  /**
+   * @param {string} source
+   * @returns {string}
+   */
+  function mark(source) {
+    var out = '',
+      cursor = 0,
+      start;
+    while (!closure && (start = source.indexOf('{{', cursor)) >= 0) {
+      // A "{" directly before "{{" is plain text, as in the macro engine: {{{pipe}}} is {value}.
+      while (source.charAt(start + 2) === '{') start++;
+      var end = stscriptMacroEnd(source, start);
+      out += source.slice(cursor, start);
+      if (end < 0) {
+        out += '{{';
+        cursor = start + 2;
+        continue;
+      }
+      out += macro(source.slice(start + 2, end - 2));
+      cursor = end;
+    }
+    return out + source.slice(cursor);
+  }
+  /** @param {string} inner */
+  function macro(inner) {
+    if (!macros.owns(inner.split('::')[0].trim())) return '{{' + mark(inner) + '}}';
+    // A nested macro is expected to expand to a name; one that yields a closure has no meaning here
+    // (SillyTavern has none either), and .split then throws, failing the command with that error.
+    var parts = /** @type {string} */ (stscriptExpandMacros(inner, macros)).split('::').map(function (part) {
+        return part.trim();
+      }),
+      value = macros.resolve(parts[0], parts.slice(1));
+    if (value instanceof StscriptClosure) {
+      closure = value;
+      return '';
+    }
+    return stscriptMacroValueMark(values.push(value == null ? '' : String(value)) - 1);
+  }
+  var marked = mark(text);
+  return closure || macros.host(marked, values);
+}
+/**
+ * How the value numbered `index` is written in the text handed to the host.
+ * @param {number} index
+ */
+function stscriptMacroValueMark(index) {
+  return '{{getglobalvar::' + stscriptMacroValueKey(index) + '}}';
+}
+/** @param {number} index */
+function stscriptMacroValueKey(index) {
+  return '\u0001stscript:' + index;
 }
 /**
  * @param {unknown} ms

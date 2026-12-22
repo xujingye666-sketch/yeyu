@@ -17,51 +17,76 @@ let browser, server;
     const session = createBlankSession('历史宏', 'history-effects-session');
     D.characters = [char]; D.currentCharId = char.id;
     D.chats = {[char.id]: {activeSid: session.id, sessions: [session]}};
-    const raw = '{{addvar::counter::1}}{{addglobalvar::globalCounter::1}}值={{getvar::counter}}，{{char}}{{//}}OPAQUE{{setvar::commentLeak::1}}{{/if}}{{////}}';
+    const raw = '{{.shorthand++}}{{incvar}}scoped{{/incvar}}{{addvar::counter::1}}{{addglobalvar::globalCounter::1}}值={{getvar::counter}}，{{char}}{{//}}OPAQUE{{setvar::commentLeak::1}}{{/if}}{{////}}';
     const message = await saveMsg('user', raw);
     buildMessages(char, session.msgs, session, {commit: false});
     buildMessages(char, session.msgs, session, {commit: false});
-    const previewUntouched = !session.macroVars && message.pendingMacroEffects != null;
+    const previewUntouched = !session.stscriptVars && message.pendingMacroEffects != null;
     buildMessages(char, session.msgs, session, {commit: true});
     buildMessages(char, session.msgs, session, {commit: true});
-    const once = session.macroVars.counter;
+    const once = session.stscriptVars.counter;
+    if (session.stscriptVars.shorthand !== 1 || session.stscriptVars.scoped !== 1) throw new Error('速写和成对宏的写入必须恰好生效一次：' + JSON.stringify(session.stscriptVars));
     const globalOnce = D.settings.stscript.globalVars.globalCounter;
-    session.macroVars.counter = 7; char.name = '新名';
+    session.stscriptVars.counter = 7; char.name = '新名';
     const dynamic = buildMessages(char, session.msgs, session, {commit: true}).messages;
-    if (session.macroVars.commentLeak != null || dynamic.some(row => row.content.includes('OPAQUE')))
+    if (session.stscriptVars.commentLeak != null || dynamic.some(row => row.content.includes('OPAQUE')))
       throw new Error('作用域注释正文或内部宏副作用泄漏');
     callDeepSeek = async () => ({content: '{{addvar::counter::10}}新回复', reasoning: '', finishReason: 'stop'});
     const sent = await doSendMessage('下一轮');
     if (generationTarget && generationTarget.postCommitTask) await generationTarget.postCommitTask;
     buildMessages(char, session.msgs, session, {commit: true});
-    const afterReply = session.macroVars.counter;
+    const afterReply = session.stscriptVars.counter;
     callDeepSeek = async () => ({content: '{{addvar::counter::100}}续写', reasoning: '', finishReason: 'stop'});
     const continued = await continueGeneration();
     if (generationTarget && generationTarget.postCommitTask) await generationTarget.postCommitTask;
     buildMessages(char, session.msgs, session, {commit: true});
     buildMessages(char, session.msgs, session, {commit: true});
-    const afterContinue = session.macroVars.counter;
+    const afterContinue = session.stscriptVars.counter;
     session.msgs.push({role: 'assistant', seq: allocateMessageSeq(session), content: '{{addvar::counter::1000}}导入的已有历史'});
     buildMessages(char, session.msgs, session, {commit: true});
-    const importedNotReplayed = session.macroVars.counter === afterContinue;
+    const importedNotReplayed = session.stscriptVars.counter === afterContinue;
     const openingSession = createBlankSession('开场白', 'opening-effects');
     D.chats[char.id].sessions.push(openingSession);
     D.chats[char.id].activeSid = openingSession.id;
     const opening = appendOpeningGreeting(char, openingSession, '{{addvar::counter::3}}值={{getvar::counter}}', 0);
     buildMessages(char, openingSession.msgs, openingSession, {commit: true});
-    openingSession.macroVars.counter = 8;
+    openingSession.stscriptVars.counter = 8;
     const openingDisplay = messageDisplayParts(char, opening).content;
     buildMessages(char, openingSession.msgs, openingSession, {commit: true});
-    const openingValue = openingSession.macroVars.counter;
+    const openingValue = openingSession.stscriptVars.counter;
     D.chats[char.id].activeSid = session.id;
     await hostWriteCreateChatMessages({charId: char.id, kind: 'library', owner: {sessionId: session.id}}, {
       messages: [{role: 'user', message: '{{addvar::hostCounter::2}}脚本新增消息'}], option: {refresh: 'none'},
     });
     buildMessages(char, session.msgs, session, {commit: true});
     buildMessages(char, session.msgs, session, {commit: true});
-    const hostCounter = session.macroVars.hostCounter;
+    const hostCounter = session.stscriptVars.hostCounter;
+    // One store per chat: what a quick reply sets, the next request's macros read.
+    let request = [];
+    callDeepSeek = async messages => { request = messages; return {content: '好', reasoning: '', finishReason: 'stop'}; };
+    await qrExecuteEntry({name: '变量'}, {id: 1, label: '写变量', message: '/setvar key=qrMood 新值'}, {});
+    await doSendMessage('心情={{getvar::qrMood}}');
+    if (generationTarget && generationTarget.postCommitTask) await generationTarget.postCommitTask;
+    const quickReplyRead = request.some(row => String(row.content).includes('心情=新值'));
+    // A send whose macros leave every variable as it was saves nothing for them.
+    const saves = [], originalSave = saveData;
+    session.stscriptVars.steady = '1';
+    const steady = {role: 'system', position: 'in_chat', depth: 0, content: '{{setvar::steady::0}}{{setvar::steady::1}}'};
+    saveData = async sections => { saves.push(sections); };
+    buildMessages(char, session.msgs, session, {commit: true, scriptInjects: [steady]});
+    const steadySaves = saves.length;
+    buildMessages(char, session.msgs, session, {commit: true, scriptInjects: [Object.assign({}, steady, {content: '{{setvar::steady::2}}'})]});
+    const changedSaves = saves.length;
+    saveData = originalSave;
+    // Values card scripts store are read as SillyTavern 1.19 prints them.
+    Object.assign(session.stscriptVars, {obj: {a: 1}, list: [1, 2], yes: true, no: false, nil: null, num: 0, padded: '007'});
+    const typed = replaceCharacterMacros('{{getvar::obj}}|{{getvar::list}}|{{getvar::yes}}|{{getvar::no}}|{{getvar::nil}}|{{getvar::num}}|{{getvar::padded}}|{{getvar::none}}',
+      char, '用户', bindCharacterMacroSession(createCharacterMacroState(), session, {commit: false}));
+    // Saved by a version that kept the macros' variables apart.
+    openingSession.macroVars = {counter: '99', macroOnly: 'kept'};
+    await saveData('sessions', {urgent: true});
     await flushPendingSave();
-    return {previewUntouched, once, globalOnce, dynamic, sent, continued, afterReply, afterContinue, importedNotReplayed, openingDisplay, openingValue, hostCounter, raw: message.content};
+    return {quickReplyRead, steadySaves, changedSaves, typed, previewUntouched, once, globalOnce, dynamic, sent, continued, afterReply, afterContinue, importedNotReplayed, openingDisplay, openingValue, hostCounter, raw: message.content};
   });
   assert.strictEqual(proof.previewUntouched, true);
   assert.strictEqual(proof.once, 1);
@@ -76,14 +101,35 @@ let browser, server;
   assert.strictEqual(proof.openingDisplay, '值=8');
   assert.strictEqual(proof.openingValue, 8);
   assert.strictEqual(proof.hostCounter, 2);
+  assert.strictEqual(proof.quickReplyRead, true, 'QR /setvar 的值须进入下一次请求的 {{getvar}}');
+  assert.deepStrictEqual([proof.steadySaves, proof.changedSaves], [0, 1], '变量最终没变时构建不得触发保存');
+  assert.strictEqual(proof.typed, '{"a":1}|[1,2]|1|0|0|0|7|');
   await page.reload();
   await waitForAppReady(page);
   const reloaded = await page.evaluate(() => {
     const char = getChar(), session = getActiveSession(char.id);
     buildMessages(char, session.msgs, session, {commit: true});
-    return {value: session.macroVars.counter, global: D.settings.stscript.globalVars.globalCounter};
+    return {value: session.stscriptVars.counter, global: D.settings.stscript.globalVars.globalCounter};
   });
   assert.deepStrictEqual(reloaded, {value: 117, global: 1});
+  const merged = await page.evaluate(async () => {
+    const char = getChar(), stored = async () => (await YeyuRepository.readAll()).data.chats[char.id].sessions
+      .find(row => row.id === 'opening-effects');
+    await ensureChatBoxes([char.id]);
+    await saveData('sessions', {urgent: true});
+    const untouched = !!(await stored()).macroVars;
+    const session = D.chats[char.id].sessions.find(row => row.id === 'opening-effects'), once = JSON.stringify(session);
+    sanitizeLoadedSession(session);
+    const idempotent = JSON.stringify(session) === once;
+    session.name = '改名';
+    await saveData('sessions', {urgent: true});
+    const disk = await stored();
+    return {untouched, idempotent, vars: session.stscriptVars, dropped: !('macroVars' in session),
+      disk: [disk.stscriptVars, 'macroVars' in disk]};
+  });
+  const mergedVars = {counter: 8, macroOnly: 'kept'};
+  assert.deepStrictEqual(merged, {untouched: true, idempotent: true, vars: mergedVars, dropped: true, disk: [mergedVars, false]},
+    '旧存档的宏变量并入唯一一份，同名以脚本变量为准，读取本身不写盘');
   // The prompt's own texts — the preset's main and post-history slots, the card's system prompt, post-history
   // instructions and examples — write once per send, and a preview writes nothing.
   const promptWrites = await page.evaluate(() => {
@@ -99,7 +145,7 @@ let browser, server;
     session.msgs = [{role: 'user', content: '你好', seq: 1}];
     const options = commit => ({commit, completionPresetRaw: raw});
     buildMessages(char, session.msgs, session, options(false));
-    const preview = session.macroVars || null;
+    const preview = session.stscriptVars || null;
     buildMessages(char, session.msgs, session, options(true));
     // A scanned script prompt reads its own writes when the scan renders it, and writes once where it is sent.
     const scanSession = createBlankSession('扫描宏', 'scan-writes-session');
@@ -116,9 +162,9 @@ let browser, server;
     {position: 'in_chat', depth: 0, role: 'system', should_scan: true, content: '{{getvar::chainKey}}'}];
     const scanned = buildMessages(char, scanSession.msgs, scanSession, {commit: true, completionPresetRaw: raw, scriptInjects: injects}).messages;
     D.worldBook = worldBook;
-    return {preview, sent: session.macroVars, scanHit: scanned.some(row => String(row.content).includes('SCAN_WRITTEN_LORE'))
+    return {preview, sent: session.stscriptVars, scanHit: scanned.some(row => String(row.content).includes('SCAN_WRITTEN_LORE'))
       && scanned.some(row => String(row.content).includes('SCAN_CHAINED_LORE')),
-      scanWrites: {scanCount: scanSession.macroVars.scanCount, scanKey: scanSession.macroVars.scanKey}};
+      scanWrites: {scanCount: scanSession.stscriptVars.scanCount, scanKey: scanSession.stscriptVars.scanKey}};
   });
   assert.deepStrictEqual(promptWrites, {preview: null,
     sent: {presetMain: 1, cardSystem: 1, presetPost: 1, cardPost: 1, example: 1},

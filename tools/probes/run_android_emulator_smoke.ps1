@@ -129,6 +129,8 @@ try {
     $androidSdk = Resolve-AndroidSdk -ProjectRoot $projectRoot -RequireAdb -RequireEmulator
     $env:JAVA_HOME = Resolve-AndroidJavaHome
     $script:adbPath = Join-Path $androidSdk "platform-tools\adb.exe"
+    # An adb server started here keeps this script's output open after it ends, so whoever reads it would wait forever.
+    $adbStartedHere = -not (Get-Process -Name adb -ErrorAction SilentlyContinue)
     $emulatorPath = Join-Path $androidSdk "emulator\emulator.exe"
     New-Item -ItemType Directory -Force -Path $artifactRoot | Out-Null
     Set-Content -LiteralPath $stdoutLog, $stderrLog -Value "" -Encoding UTF8
@@ -284,5 +286,6 @@ try {
             }
         }
     }
+    if ($adbStartedHere -and -not $KeepEmulator) { try { & $script:adbPath kill-server | Out-Null } catch {} }
     if ($freezerRestoreFailure) { throw "Unable to restore cached_apps_freezer: $($freezerRestoreFailure.Exception.Message)" }
 }

@@ -336,7 +336,7 @@ async function commitEditMessage() {
       delete message.original_content;
       delete message.translated;
       delete message.restored;
-      delete message.continueBase;
+      messageForgetContinueBase(message);
     }
     if (role === 'assistant') {
       messageSwipeNormalize(message);
@@ -402,7 +402,6 @@ async function commitEditMessage() {
     try {
       openingMedia = applyEdit(char, message, role, edited);
       rollbackMemoryDependencies(charId, sess, message);
-      invalidateCacheContexts(charId, idx, true, sess.id);
       await refreshMessageMutation(char, sess, mutation);
       await saveData(openingMedia.changed ? ['sessions', 'characters'] : 'sessions');
     } catch (error) {
@@ -482,7 +481,6 @@ async function deleteMessage(idx) {
   try {
     rollbackMemoryDependencies(charId, sess, target.message);
     sess.msgs.splice(idx, 1);
-    invalidateCacheContexts(charId, idx, true, sess.id);
     await refreshMessageMutation(target.char, sess, mutation);
     await saveData('sessions');
   } catch (error) {
@@ -816,7 +814,7 @@ function messageSwipeSetActive(message, index) {
   if (message.yeyuMvu && typeof message.yeyuMvu === 'object') message.yeyuMvu.activeIndex = active;
   if (Array.isArray(message.tavernHelperSwipeInfo) && message.tavernHelperSwipeInfo[active])
     message.extra = hostWriteMessageExtra(message, message.tavernHelperSwipeInfo[active]);
-  delete message.continueBase;
+  messageForgetContinueBase(message);
   return active;
 }
 // Finishes a candidate change already applied to `change.message` and journalled in `change.mutation`:
@@ -830,7 +828,6 @@ async function messageSwipeCommitMutation(change, eventName, eventArgs, onSaveEr
     before = change.mutation;
   try {
     rollbackMemoryDependencies(char.id, sess, message);
-    invalidateCacheContexts(char.id, index, true, sess.id);
     await refreshMessageMutation(char, sess, before);
     try {
       await prepareRegexScriptTexts(char, [
@@ -907,7 +904,6 @@ async function addMessageSwipeCandidate(text, options) {
     value = String(text == null ? '' : text);
   if (!char || !sess || !message || message.role !== 'assistant' || message.opening === true)
     throw new Error('当前最后一条不是可添加候选的普通回复');
-  if (!value) throw new Error('候选回复不能为空');
   var before = beginMessageMutation(char, sess, message),
     model = messageSwipeNormalize(message),
     newIndex = model.swipes.length;
@@ -1211,10 +1207,9 @@ var translateMessage = (function () {
       m.content = next;
       syncMvuMessageActiveSwipe(m);
       delete m.generationMeta;
-      delete m.continueBase;
+      messageForgetContinueBase(m);
       m.translated = true;
       m.edited = true;
-      invalidateCacheContexts(char.id, idx + 1, true, sess.id);
       await refreshMessageMutation(char, sess, mutation);
       await saveData('sessions', { urgent: true });
       mutation = null;
@@ -1234,6 +1229,25 @@ var translateMessage = (function () {
     }
   };
 })();
+// A continuation also merges its reasoning into the reply and clears the unfinished mark; undoing it returns both.
+// Replies continued before this record existed only have their text returned.
+function messageRememberContinueBase(message, base) {
+  var reasoning = messageReasoningTake(message);
+  messageReasoningPut(message, reasoning);
+  message.continueBase = base;
+  message.continueBaseState = cloneData({ reasoning: reasoning, generationMeta: message.generationMeta || null });
+}
+function messageForgetContinueBase(message) {
+  delete message.continueBase;
+  delete message.continueBaseState;
+}
+function messageRestoreContinueBaseState(message) {
+  var state = message.continueBaseState;
+  if (!state || typeof state !== 'object') return;
+  messageReasoningPut(message, state.reasoning);
+  if (state.generationMeta) message.generationMeta = state.generationMeta;
+  else delete message.generationMeta;
+}
 async function restoreOriginalMessage(idx, continued) {
   var action = continued ? '撤销续写' : '恢复原文',
     sess = getActiveSession(D.currentCharId);
@@ -1251,14 +1265,14 @@ async function restoreOriginalMessage(idx, continued) {
     m.content = source;
     syncMvuMessageActiveSwipe(m);
     if (m.role === 'assistant') messageSwipeNormalize(m);
-    delete m.continueBase;
+    if (continued) messageRestoreContinueBaseState(m);
+    messageForgetContinueBase(m);
     if (!continued) {
       delete m.original_content;
       delete m.translated;
       delete m.restored;
       m.edited = true;
     }
-    invalidateCacheContexts(D.currentCharId, idx + 1, true, sess.id);
     await refreshMessageMutation(char, sess, mutation);
     await saveData('sessions');
   } catch (error) {

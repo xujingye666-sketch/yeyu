@@ -98,33 +98,6 @@ stscriptAddCommand({
     return JSON.stringify(parsed);
   },
 });
-stscriptAddCommand({
-  name: 'log',
-  dryRun: 'run',
-  callback: function (args, value) {
-    var text = stscriptJoin(value),
-      parts;
-    try {
-      parts = JSON.parse(text);
-    } catch {
-      // Not JSON: keep the fallback value.
-    }
-    if (!Array.isArray(parts)) parts = text.split(' ');
-    var numbers = parts
-      .filter(function (item) {
-        return item !== '';
-      })
-      .map(function (item) {
-        return Number(stscriptResolveValue(item, args));
-      })
-      .filter(function (n) {
-        return !Number.isNaN(n);
-      });
-    if (!numbers.length) return '0';
-    var result = Math.log(numbers[0]);
-    return String(Number.isNaN(result) ? 0 : result);
-  },
-});
 ['test', 'match'].forEach(function (name) {
   stscriptAddCommand({
     name: name,

@@ -371,6 +371,9 @@ let expectedStorageFailure = false;
   modelResponseContent = '完整一句。下一句还没完';
   assert.strictEqual(await run('/sysgen trim=false return=pipe 描述天气'), '完整一句。下一句还没完');
   modelResponseContent = '模型回复';
+  assert.strictEqual(await run('/trimstart 半句话。”第二句！第三句'), '第二句！第三句');
+  assert.strictEqual(await run('/trimstart 没有句号'), '没有句号');
+  assert.strictEqual(await run('/trimend 完整一句。还没完'), '完整一句。');
   assert.strictEqual(await run('/stop'), 'false');
 
   assert.strictEqual(await run('/genraw system=系统 prefill=前缀 stop=["END"] 原始问题'), '模型回复');
@@ -378,6 +381,7 @@ let expectedStorageFailure = false;
   assert.deepStrictEqual(requests.at(-1).stop, ['END']);
   assert.strictEqual(await run('/genraw as=char 角色口吻'), '模型回复');
   assert.deepStrictEqual(requests.at(-1).messages, [{role: 'user', content: '角色口吻'}]);
+  assert.strictEqual(await run('/gen name=System 总结当前剧情 | /setvar key=summary | /getvar summary'), '模型回复');
   assert.strictEqual(await run('/translate target=日语 待翻译'), '模型回复');
   assert.ok(requests.at(-1).messages.some(message => message.content.includes('待翻译')));
   assert.strictEqual(requests.at(-1).model, 'translation-model', '翻译须使用真实任务路由');
@@ -521,6 +525,30 @@ let expectedStorageFailure = false;
   });
   assert.strictEqual(abortResult, false, '中止的过滤闭包返回 false');
   await run('/flushinject');
+
+  // Language semantics are those of SillyTavern.
+  for (const [script, expected] of [
+    ['/setvar key=t1 钥匙 | /addvar key=t1 、火把', '钥匙、火把'],
+    ['/setglobalvar key=t2 ["a"] | /addglobalvar key=t2 b | /getglobalvar t2', '["a","b"]'],
+    ['/setvar key=t3 5 | /addvar key=t3 2 | /incvar t3 | /decvar t3', '7'],
+    ['/setvar key=t3 5 | /add t3 3', '8'],
+    ['/sub 10 3 2', '5'],
+    ['/setvar key=t4 0 | /times 3 {: /while left=1 right=1 {: /break :} | /incvar t4 :} | /getvar t4', '3'],
+    ['/let x "晚安"她说 | /var x', '"晚安"她说'],
+    ['/setvar key=t5 index=k as=int 5 | /getvar t5', '{"k":5}'],
+    ['/pass abc | /pass {{reverse::{{pipe}}}}{{setvar::t6::1}}{{getvar::t6}}', 'cba1'],
+    ['/pass \\{\\{user\\}\\} | /pass {{pipe}}', '{{user}}'],
+    ['/messages 0-9999 | /pass 继续', '继续'],
+  ]) assert.strictEqual(await run(script), expected, script);
+  assert.match(await run('/setvar key=t7 {{roll:1d6}} | /getvar t7'), /^[1-6]$/, '脚本参数里的宏由宏引擎展开');
+  assert.deepStrictEqual(await page.evaluate(async () => {
+    const char = getChar(), session = getActiveSession(char.id), before = session.msgs;
+    session.msgs = [{role: 'assistant', seq: 1, content: '一'}, {role: 'user', seq: 2, content: '二'}];
+    try {
+      await runStscript('/send at=1 三 | /hide name={{char}} 0-2');
+      return session.msgs.map(row => row.content + (row.hidden ? '·隐藏' : ''));
+    } finally { session.msgs = before; }
+  }), ['一·隐藏', '三', '二'], 'at= 决定插入位置，name= 只隐藏该角色的消息');
 
   generationRouteEntered = new Promise(resolve => { signalGenerationRouteEntered = resolve; });
   holdGeneration = true;

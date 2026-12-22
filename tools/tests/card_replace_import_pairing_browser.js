@@ -3,7 +3,8 @@
 // Replacing a character with a new copy of its card pairs each of the new card's books with the book the
 // previous import left behind: by the name in the card file, then the Chinese name, then the category name,
 // and only on a single unambiguous match. A paired book keeps its category, name and user-added entries;
-// the card's book pointer follows the category that replaced the book it names.
+// the card's book pointer follows the category that holds the book it names. New and duplicated characters
+// get books of their own, whatever names are already taken.
 const assert = require('assert');
 const path = require('path');
 const {listenOnBrowserSafePort, loadPlaywright, createAssetServer} = require('./source');
@@ -23,7 +24,7 @@ let server;
   await page.goto(`http://127.0.0.1:${port}/index.html`, {waitUntil: 'load'});
   await waitForAppReady(page, {timeout: 15000});
 
-  const result = await page.evaluate(async () => {
+  await page.evaluate(() => {
     saveData = async () => {};
     const book = (name, extra) => Object.assign({name, entries: [{keys: ['钥匙'], content: name + ' 正文'}, {keys: ['门'], content: name + ' 另一条'}]}, extra || {});
     function cardJson(data) {
@@ -59,6 +60,12 @@ let server;
       category.entries.push(normalizeWBEntry({keys: ['自加'], content: '用户自己加的条目'}));
       normalizeWorldBookCategoryEntryIds(category);
     }
+    const effective = target => { D.currentCharId = target.id; return getEffectiveWBCategories(target.id).map(row => row.name); };
+    window.fixture = {book, cardJson, importFresh, replace, addUserEntry, effective};
+  });
+
+  const result = await page.evaluate(async () => {
+    const {book, importFresh, replace, addUserEntry} = window.fixture;
     const out = {};
 
     // The name in the card file pairs a book the user renamed; the pointer follows the kept name.
@@ -106,8 +113,77 @@ let server;
     delete D.worldBook.categories[0].ownerCharId;
     D.worldBook.categories[0].boundCharIds.push('someone-else');
     out.ownerlessShared = await replace(char, {character_book: book('Lore')});
+
     return out;
   });
+
+  Object.assign(result, await page.evaluate(async () => {
+    const {book, cardJson, importFresh, replace, addUserEntry, effective} = window.fixture;
+    const out = {};
+
+    // A second card with the same book name reads its own book only, never the first card's by name.
+    let char = await importFresh({character_book: book('Lore'), extensions: {world: 'Lore'}});
+    await commitPreparedCharacterCards([initializeCardForImport(parseCard(cardJson({character_book: book('Lore'), extensions: {world: 'Lore'}})))]);
+    const second = D.characters[1];
+    out.sameNameFresh = [effective(char), effective(second)];
+    // 1.2.0 left the second card's pointer on the first card's book. Every reader takes it as the card's own
+    // book, the stored pointer stays, and a book bound to the character on purpose is kept.
+    second.extensions.world = 'Lore';
+    out.legacyPointer = {books: effective(second), lorebooks: hostWriteCharLorebooks(second), first: effective(char), stored: second.extensions.world};
+    await duplicateCharacter(second.id);
+    const legacyCopy = D.characters[2];
+    out.legacyCopy = {books: effective(legacyCopy), world: legacyCopy.extensions.world};
+    await deleteCharacterData(legacyCopy.id, {deleteOwnedBooks: true});
+    D.worldBook.categories[0].boundCharIds.push(second.id);
+    out.legacyShared = {books: effective(second), primary: hostWriteCharLorebooks(second).primary};
+    D.worldBook.categories[0].boundCharIds.pop();
+    // A replace-import then stores the right pointer.
+    await replace(second, {character_book: book('Lore'), extensions: {world: 'Lore'}});
+    out.sameNameRecovered = effective(D.characters[1]);
+
+    // Taking a card's book out of use drops the card's own link to it too; binding it again brings both back.
+    char = await importFresh({character_book: book('Lore'), extensions: {world: 'Lore', other: 1}});
+    const originalCard = JSON.stringify(char.importMeta.rawCard);
+    const setScope = async (mode, save) => {
+      const keep = saveData;
+      if (save) saveData = save;
+      const done = bindCategory(D.worldBook.categories[0].id);
+      document.querySelector(`input[name="wb-bind-mode"][value="${mode}"]`).click();
+      if (mode === 'selected') document.querySelector('#wb-bind-character-list input').checked = true;
+      $('app-prompt-ok').click();
+      await done;
+      saveData = keep;
+      return [effective(char).length, char.extensions.world || ''];
+    };
+    out.bookScopes = [
+      await setScope('none', async () => { throw new Error('fixture save failed'); }),
+      await setScope('none'),
+      await setScope('selected'),
+      char.extensions.other,
+      JSON.stringify(char.importMeta.rawCard) === originalCard,
+    ];
+    // A duplicated character owns copies of the card books, so it outlives the original's.
+    char = await importFresh({character_book: book('Lore'), extensions: {world: 'Lore'}});
+    addUserEntry(D.worldBook.categories[0]);
+    // One the original has stopped using is copied without being switched on.
+    const [cardBook] = D.worldBook.categories;
+    Object.assign(cardBook, {boundCharIds: []});
+    delete char.extensions.world;
+    await duplicateCharacter(char.id);
+    out.duplicateUnused = {books: effective(D.characters[1]), owned: D.worldBook.categories.filter(row => row.ownerCharId === D.characters[1].id).length};
+    await deleteCharacterData(D.characters[1].id, {deleteOwnedBooks: true});
+    Object.assign(cardBook, {boundCharIds: [char.id]});
+    char.extensions.world = 'Lore';
+    saveData = async () => { throw new Error('fixture save failed'); };
+    await duplicateCharacter(char.id);
+    out.duplicateRolledBack = [D.characters.length, D.worldBook.categories.length, Object.keys(D.chats).length];
+    saveData = async () => {};
+    await duplicateCharacter(char.id);
+    const copy = D.characters[1];
+    await deleteCharacterData(char.id, {deleteOwnedBooks: true});
+    out.duplicateBooks = {books: effective(copy), entries: getAllWBEntries(copy.id).length, world: copy.extensions.world};
+    return out;
+  }));
 
   assert.deepStrictEqual(result.byRawName, {
     world: '我的书',
@@ -132,6 +208,15 @@ let server;
   assert.strictEqual(result.pointerElsewhere.world, 'Elsewhere', '指针指向别处时保持原样');
   assert.deepStrictEqual(result.ownerlessSingle.books.map(row => [row.name, row.owned]), [['Lore', true]], '只绑定本角色的无主随卡书参与配对并归属本角色');
   assert.deepStrictEqual(result.ownerlessShared.books.map(row => [row.name, row.owned]), [['Lore', false], ['Lore #2', true]], '绑定多个角色的无主随卡书不参与配对');
+  assert.deepStrictEqual(result.sameNameFresh, [['Lore'], ['Lore #2']], '同名书的两张卡各用自己的书，不得按名字串到对方');
+  assert.deepStrictEqual(result.legacyPointer, {books: ['Lore #2'], lorebooks: {primary: 'Lore #2', additional: []}, first: ['Lore'], stored: 'Lore'}, '1.2.0 存档里指向别人同名书的指针按自己的书读取，存档不改写');
+  assert.deepStrictEqual(result.legacyCopy, {books: ['Lore #2（副本）'], world: 'Lore #2（副本）'}, '复制旧存档角色时副本指向自己的书');
+  assert.deepStrictEqual(result.legacyShared, {books: ['Lore', 'Lore #2'], primary: 'Lore'}, '用户主动绑定的别人的书保持原样');
+  assert.deepStrictEqual(result.duplicateUnused, {books: [], owned: 1}, '原角色停用的随卡书，副本拥有自己的一份且同样停用');
+  assert.deepStrictEqual(result.sameNameRecovered, ['Lore #2'], '旧指针在替换导入后恢复到自己的书');
+  assert.deepStrictEqual(result.bookScopes, [[1, 'Lore'], [0, ''], [1, 'Lore'], 1, true], '暂不生效必须真的停用随卡书，重新绑定恢复，保存失败撤销');
+  assert.deepStrictEqual(result.duplicateRolledBack, [1, 1, 1], '复制保存失败时角色、对话与世界书一起撤销');
+  assert.deepStrictEqual(result.duplicateBooks, {books: ['Lore（副本）'], entries: 3, world: 'Lore（副本）'}, '副本拥有自己的随卡书，删除原角色后仍在');
   assert.deepStrictEqual(pageErrors, []);
   console.log('card replace import pairing passed');
 })().catch(error => {

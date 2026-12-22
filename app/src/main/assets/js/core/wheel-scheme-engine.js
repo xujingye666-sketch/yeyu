@@ -1793,14 +1793,11 @@
   /**
    * @param {WheelScheme} scheme
    * @param {WheelProgress} progress
-   * @param {unknown} [promptOverride]
+   * @param {unknown} prompt
    * @returns {WheelBiographyInput}
    */
-  function buildBiographyInput(scheme, progress, promptOverride) {
-    var base =
-        text(promptOverride) ||
-        (typeof DEFAULT_WHEEL_SCHEME_BIOGRAPHY_PROMPT === 'string' ? DEFAULT_WHEEL_SCHEME_BIOGRAPHY_PROMPT : ''),
-      system = [schemeSystemReference(scheme.system_prompt), base].filter(Boolean).join('\n\n'),
+  function buildBiographyInput(scheme, progress, prompt) {
+    var system = [schemeSystemReference(scheme.system_prompt), text(prompt)].filter(Boolean).join('\n\n'),
       request = text(scheme.prompt_template) ? resolvePrompt(scheme, progress, '无额外要求') : '',
       user = [
         request ? '[方案主请求]\n' + request : '',

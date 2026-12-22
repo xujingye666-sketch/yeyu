@@ -86,6 +86,8 @@ const ASSISTANT_PROMPT_DEFINITIONS = [
         label: '去敏感化',
         rows: 4,
         description: '追加在直接总结任务后的注意事项，把露骨内容改写成含蓄画面，适合审核严格的图片来源。',
+        // Cleared, the picture is asked for without this extra note.
+        clearable: true,
         protectedName: 'DEFAULT_IMAGE_PROMPT_DESENSITIZE',
         defaultPrompt: DEFAULT_IMAGE_PROMPT_DESENSITIZE,
       },
@@ -126,6 +128,8 @@ function assistantPromptDefinition(assistantKey, promptKey) {
   }
   return prompt || null;
 }
+// The one place that decides what a blank stored prompt means: a clearable one stays empty, any other reads as
+// its current default.
 function assistantPromptText(assistantKey, promptKey, settings) {
   var definition = assistantPromptDefinition(assistantKey, promptKey),
     source = settings || (D && D.settings) || {},
@@ -140,7 +144,9 @@ function assistantPromptText(assistantKey, promptKey, settings) {
         ? groups[assistantKey]
         : {},
     value = group[promptKey];
-  return typeof value === 'string' ? value : assistantPromptDefaultText(definition);
+  return typeof value === 'string' && (value.trim() || (definition && definition.clearable))
+    ? value
+    : assistantPromptDefaultText(definition);
 }
 // Translation, localization and memory prompts edited on the settings and memory pages are plain
 // settings fields that hold only user edits; a missing key means the current default. A clearable
@@ -339,7 +345,7 @@ function captureAssistantPromptSettings(settings, surface) {
       if (!input) return;
       var fallback = assistantPromptDefaultText(prompt),
         value = String(input.value || '').trim();
-      if (value === fallback) delete existing[prompt.key];
+      if (value === fallback || (!value && !prompt.clearable)) delete existing[prompt.key];
       else existing[prompt.key] = value;
     });
     if (Object.keys(existing).length) stored[assistant.key] = existing;
@@ -378,7 +384,7 @@ async function resetMemoryPromptsDefault() {
 async function saveMemoryManager() {
   if (blockDuringGeneration('保存对话记忆设置')) return;
   var before = copyJsonData(D.settings);
-  applyMemoryManagerSettings();
+  applyMemoryManagerSettings(D.settings);
   try {
     await saveData('meta');
   } catch (error) {
@@ -427,11 +433,11 @@ function memorySourceContent(msg, options) {
       typeof stripGeneratedBoundaryArtifacts === 'function'
         ? stripGeneratedBoundaryArtifacts(parts.content)
         : parts.content;
-  return memoryOutputText(content, 12000);
+  return memoryOutputText(content, Infinity);
 }
 function memoryPromptSourceText(value, limit) {
   var text = String(value == null ? '' : value),
-    cap = Math.max(256, Math.min(12000, Number(limit) || 2400));
+    cap = Math.max(256, Number(limit) || 2400);
   if (text.length <= cap) return text;
   var head = Math.max(128, Math.floor(cap * 0.7)),
     tail = Math.max(96, cap - head - 48);
@@ -719,19 +725,7 @@ async function detectApiModels() {
       setApiTestStatus(PROVIDER_DETECTION_STALE, 'err');
       return;
     }
-    var box = $('api-model-results');
-    box.innerHTML = ids
-      .map(function (id) {
-        return (
-          '<button type="button" class="api-model-option" onclick="chooseDetectedModel(this)" data-model="' +
-          escAttr(id) +
-          '">' +
-          esc(id) +
-          '</button>'
-        );
-      })
-      .join('');
-    box.style.display = 'grid';
+    showDetectedModels(ids);
     renderModelPresetForm();
     setApiTestStatus('连接有效 · 已发现 ' + ids.length + ' 个模型，请选择', 'ok');
   } catch (e) {

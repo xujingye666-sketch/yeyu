@@ -2,6 +2,7 @@
 var _qrAbort = null,
   _qrRun = null,
   _qrTop = null,
+  _qrRunLabels = [],
   _qrPreventAuto = [],
   _qrIdleWaiters = [],
   _qrChain = Promise.resolve(),
@@ -295,10 +296,25 @@ function qrAwaitIdle() {
   );
 }
 function stopStscriptRun() {
-  if (_qrAbort) _qrAbort.abort('已由你停止', false);
-  // Ownership follows the shared signal, not the controller object, so a prompt opened by a nested
-  // run that only borrowed the stop semantics is closed by the same stop.
-  if (typeof cancelOwnedAppPrompt === 'function') cancelOwnedAppPrompt(_qrAbort && _qrAbort.signal);
+  var run = _qrAbort;
+  while (run && run.parent) run = run.parent;
+  if (run) run.abort('已由你停止', false);
+}
+// A controller of a part of a run: stopping the run stops the part, while an /abort inside the part ends only
+// that. stopStscriptRun follows `parent` back to the whole run.
+function qrPartController(parent) {
+  var part = new StscriptAbortController(),
+    stop = function () {
+      part.abort(parent.signal.reason, parent.signal.isQuiet);
+    };
+  part.parent = parent;
+  part.postCommitRun = parent.postCommitRun;
+  part.release = function () {
+    parent.offAbort(stop);
+  };
+  if (parent.signal.aborted) stop();
+  else parent.onAbort(stop);
+  return part;
 }
 async function qrStopAndAwait() {
   stopStscriptRun();
@@ -317,6 +333,53 @@ function qrWrapError(set, item, error) {
   wrapped.qrWrapped = true;
   return wrapped;
 }
+// What the run bar names: the script started last among those still running.
+function qrShowRun(set, label) {
+  var row = { set: set, label: label };
+  _qrRunLabels.push(row);
+  qrSyncRunLabel();
+  return row;
+}
+function qrHideRun(row) {
+  _qrRunLabels = _qrRunLabels.filter(function (item) {
+    return item !== row;
+  });
+  qrSyncRunLabel();
+}
+function qrSyncRunLabel() {
+  _qrRun = _qrRunLabels[_qrRunLabels.length - 1] || null;
+  if (typeof renderStscriptRunStatus === 'function') renderStscriptRunStatus();
+}
+function qrReleaseTop(run) {
+  if (_qrAbort === run.abort) _qrAbort = null;
+  if (_qrTop === run) _qrTop = null;
+  if (typeof stscriptSetOwner === 'function') stscriptSetOwner(null);
+  qrNotifyIdle();
+}
+// A script started by hand while a run is on shares its owner and stop button, so the run is over only when
+// those have ended too, even if its own script ended first. Scripts ending together each leave the variables to the
+// other to save, so what is still unsaved is saved here.
+async function qrDrainNested(run) {
+  while (run.nested.size) await Promise.allSettled(Array.from(run.nested));
+  try {
+    await stscriptFlushVars();
+  } catch (error) {
+    console.warn('脚本变量保存失败', error);
+    if (typeof toast === 'function') toast('脚本变量保存失败：' + stscriptFormatError(error), 'err');
+  }
+  qrReleaseTop(run);
+}
+function qrTrackNested(work) {
+  var run = _qrTop,
+    task = work();
+  run.shared = true;
+  run.nested.add(task);
+  function settled() {
+    run.nested.delete(task);
+  }
+  task.then(settled, settled);
+  return task;
+}
 function qrRunTop(task, abort, owner) {
   abort = abort || new StscriptAbortController();
   owner =
@@ -326,45 +389,32 @@ function qrRunTop(task, abort, owner) {
         ? stscriptCurrentOwner()
         : { charId: '', sessionId: '' };
   if (!_qrAbort) _qrAbort = abort;
-  var run = _qrChain
-    .then(
-      function () {
-        return Promise.resolve();
-      },
-      function () {
-        return Promise.resolve();
-      }
-    )
-    .then(async function () {
-      _qrAbort = abort;
-      var activeRun = { abort: abort, owner: owner, state: 'running' };
-      _qrTop = activeRun;
-      if (typeof stscriptSetOwner === 'function') stscriptSetOwner(owner);
-      try {
-        var value = await task(abort, owner);
-        activeRun.state =
-          abort.signal.aborted || (value && value.isAborted)
-            ? 'canceled'
-            : value && value.isError
-              ? 'failed'
-              : 'completed';
-        return value;
-      } catch (error) {
-        activeRun.state = abort.signal.aborted ? 'canceled' : 'failed';
-        throw error;
-      } finally {
-        if (_qrAbort === abort) _qrAbort = null;
-        if (_qrTop && _qrTop.abort === abort) _qrTop = null;
-        _qrRun = null;
-        if (typeof stscriptSetOwner === 'function') stscriptSetOwner(null);
-        if (typeof renderStscriptRunStatus === 'function') renderStscriptRunStatus();
-        qrNotifyIdle();
-      }
-    });
-  _qrChain = run.then(
-    function () {},
-    function () {}
-  );
+  var activeRun = { abort: abort, owner: owner, state: 'running', nested: new Set(), shared: false, released: null };
+  var run = _qrChain.then(async function () {
+    _qrAbort = abort;
+    _qrTop = activeRun;
+    if (typeof stscriptSetOwner === 'function') stscriptSetOwner(owner);
+    try {
+      var value = await task(abort, owner);
+      activeRun.state =
+        abort.signal.aborted || (value && value.isAborted)
+          ? 'canceled'
+          : value && value.isError
+            ? 'failed'
+            : 'completed';
+      return value;
+    } catch (error) {
+      activeRun.state = abort.signal.aborted ? 'canceled' : 'failed';
+      throw error;
+    } finally {
+      if (activeRun.shared) activeRun.released = qrDrainNested(activeRun);
+      else qrReleaseTop(activeRun);
+    }
+  });
+  function released() {
+    return activeRun.released;
+  }
+  _qrChain = run.then(released, released);
   return run;
 }
 // A run started while another one holds the bar shares that run's stop semantics — the same signal
@@ -392,19 +442,19 @@ async function qrExecuteScript(set, item, args, options) {
     scope.setMacro('arg::' + key, args[key]);
   });
   if (!scope.macros['arg::*']) scope.setMacro('arg::*', '');
-  var previousRun = _qrRun;
-  _qrRun = { set: set.name, label: item.label };
-  if (typeof renderStscriptRunStatus === 'function') renderStscriptRunStatus();
+  var shown = qrShowRun(set.name, item.label);
   if (typeof stscriptBeginRun === 'function') stscriptBeginRun({ nested: nested, owner: options.owner });
   try {
-    var result = await executeStscript(text, {
-      scope: scope,
-      abortController: abort,
-      source: 'qr:' + set.name + '.' + item.label,
-      handleParserErrors: false,
-      handleExecutionErrors: false,
+    var result = await stscriptRunAndFlush(function () {
+      return executeStscript(text, {
+        scope: scope,
+        abortController: abort,
+        source: 'qr:' + set.name + '.' + item.label,
+        handleParserErrors: false,
+        handleExecutionErrors: false,
+      });
     });
-    if (qrExecutionCurrent(options) && typeof stscriptFlushVars === 'function') await stscriptFlushVars();
+    stscriptReportAbort(result, abort);
     return (result && result.pipe) || '';
   } catch (error) {
     var wrapped = qrWrapError(set, item, error);
@@ -413,8 +463,7 @@ async function qrExecuteScript(set, item, args, options) {
     return '';
   } finally {
     if (typeof stscriptEndRun === 'function') stscriptEndRun();
-    _qrRun = nested ? previousRun : _qrTop ? _qrRun : null;
-    if (typeof renderStscriptRunStatus === 'function') renderStscriptRunStatus();
+    qrHideRun(shown);
   }
 }
 async function qrExecuteEntry(set, item, args, options) {
@@ -422,15 +471,17 @@ async function qrExecuteEntry(set, item, args, options) {
   options = options || {};
   args = args || {};
   if (_qrTop)
-    return qrExecuteScript(
-      set,
-      item,
-      args,
-      Object.assign({}, options, {
-        nested: true,
-        abortController: options.abortController || qrInheritedStopController(_qrAbort),
-      })
-    );
+    return qrTrackNested(function () {
+      return qrExecuteScript(
+        set,
+        item,
+        args,
+        Object.assign({}, options, {
+          nested: true,
+          abortController: options.abortController || qrInheritedStopController(_qrAbort),
+        })
+      );
+    });
   var abort = options.abortController || new StscriptAbortController();
   var owner = typeof stscriptCurrentOwner === 'function' ? stscriptCurrentOwner() : { charId: '', sessionId: '' };
   return qrRunTop(
@@ -507,22 +558,38 @@ function qrIsAbortError(error) {
   return false;
 }
 // Upstream AutoExecuteHandler.performAutoExecute: each entry runs on its own, so one broken script
-// is reported and the rest of the round (and the send, chat switch or generation around it) goes
-// on. A stop still travels up to the caller.
+// is reported and one that ends itself with /abort is over, and the rest of the round (and the send, chat
+// switch or generation around it) goes on. A stop still travels up to the caller.
 async function qrPerformAutoRows(rows, options) {
   for (var i = 0; i < rows.length; i++) {
     if (!qrExecutionCurrent(options)) break;
+    var part = qrPartController(options.abortController);
     _qrPreventAuto.push(rows[i].item.preventAutoExecute !== false);
     try {
-      await qrExecuteWithOptions(rows[i].set, rows[i].item, Object.assign({}, options, { isAutoExecute: true }));
+      await qrExecuteWithOptions(
+        rows[i].set,
+        rows[i].item,
+        Object.assign({}, options, { isAutoExecute: true, abortController: part })
+      );
     } catch (error) {
-      if (qrIsAbortError(error)) throw error;
+      var endedItself = part.signal.aborted && !options.abortController.signal.aborted;
+      if (qrIsAbortError(error) && !endedItself) throw error;
+      if (endedItself) continue;
       console.warn(error);
       if (typeof toast === 'function') toast(stscriptFormatError(error), 'err');
     } finally {
+      part.release();
       _qrPreventAuto.pop();
     }
   }
+}
+// The controller of one automatic round. Inside a running script it is a part of that run.
+function qrAutoController(postCommitRun) {
+  var controller = _qrTop ? qrPartController(_qrTop.abort) : new StscriptAbortController();
+  // It reaches every command as `args._abortController`, so a generation started from inside this round
+  // (/trigger in an executeOnAi reply) can tell which post-commit run it is in.
+  controller.postCommitRun = postCommitRun || null;
+  return controller;
 }
 function qrAutoRows(eventName) {
   var rows = [];
@@ -553,10 +620,10 @@ async function qrPerformAuto(eventName, options) {
   var target = options.postCommitRun && options.postCommitRun.target;
   if ((target && target.quickReplyPreventAuto) || !qrCanAuto() || !qrExecutionCurrent(options)) return;
   var rows = qrAutoRows(eventName);
-  var abort = new StscriptAbortController();
-  // The controller reaches every command as `args._abortController`, so a generation started from
-  // inside this run (/trigger in an executeOnAi reply) can tell which post-commit run it is in.
-  if (options.postCommitRun) abort.postCommitRun = options.postCommitRun;
+  if (!rows.length) return;
+  // A script that opens a conversation (/branch-create) reaches this before its command returns.
+  if (eventName === 'executeOnChatChange' && _qrTop) stscriptFollowNavigation(_qrTop.abort);
+  var abort = qrAutoController(options.postCommitRun);
   var stop = function () {
     abort.abort('后台任务已取消', true);
   };
@@ -566,6 +633,7 @@ async function qrPerformAuto(eventName, options) {
     await qrPerformAutoRows(rows, executionOptions);
   } finally {
     if (options.signal) options.signal.removeEventListener('abort', stop);
+    if (abort.release) abort.release();
   }
 }
 var _qrWiQueue = [];
@@ -613,7 +681,12 @@ async function qrHandleWorldInfo(entries) {
   rows.forEach(function (row) {
     if (seen) seen[row.item.automationId] = true;
   });
-  await qrPerformAutoRows(rows, {});
+  var abort = qrAutoController();
+  try {
+    await qrPerformAutoRows(rows, { abortController: abort });
+  } finally {
+    if (abort.release) abort.release();
+  }
 }
 async function executeStscriptFromChat(text) {
   var input = $('user-input'),
@@ -623,23 +696,22 @@ async function executeStscriptFromChat(text) {
   var owner = typeof stscriptCurrentOwner === 'function' ? stscriptCurrentOwner() : { charId: '', sessionId: '' };
   return qrRunTop(
     async function (abort, owner) {
+      var shown = qrShowRun('聊天输入', source.slice(0, 24));
       try {
         if (typeof stscriptBeginRun === 'function') stscriptBeginRun({ nested: false, owner: owner });
-        _qrRun = { set: '聊天输入', label: source.slice(0, 24) };
-        if (typeof renderStscriptRunStatus === 'function') renderStscriptRunStatus();
-        var result = await executeStscript(source, {
-          abortController: abort,
-          handleParserErrors: false,
-          handleExecutionErrors: false,
-          source: 'chat',
+        var result = await stscriptRunAndFlush(function () {
+          return executeStscript(source, {
+            abortController: abort,
+            handleParserErrors: false,
+            handleExecutionErrors: false,
+            source: 'chat',
+          });
         });
-        if (typeof stscriptFlushVars === 'function') await stscriptFlushVars();
-        if (input && !(result && result.isAborted) && String(input.value || '') === source) {
+        if (input && (!result.isAborted || stscriptEndedAtRisu(result)) && String(input.value || '') === source) {
           input.value = '';
           if (typeof input.dispatchEvent === 'function') input.dispatchEvent(new Event('input'));
         }
-        if (result && result.isAborted && !result.isQuietlyAborted && typeof toast === 'function')
-          toast(result.abortReason || '脚本已停止', 'info');
+        stscriptReportAbort(result, abort);
         return result;
       } catch (error) {
         if (input) {
@@ -650,6 +722,7 @@ async function executeStscriptFromChat(text) {
         return { isError: true, errorMessage: stscriptFormatError(error), error: error };
       } finally {
         if (typeof stscriptEndRun === 'function') stscriptEndRun();
+        qrHideRun(shown);
       }
     },
     abort,
@@ -679,14 +752,15 @@ async function executeStscriptFromCardFrontend(text, owner, eventRun, eventSigna
   async function execute(abort, runOwner, nested) {
     try {
       if (typeof stscriptBeginRun === 'function') stscriptBeginRun({ nested: nested, owner: runOwner });
-      var result = await executeStscript(source, {
-        abortController: abort,
-        handleParserErrors: false,
-        handleExecutionErrors: false,
-        source: 'card-frontend',
+      var result = await stscriptRunAndFlush(function () {
+        return executeStscript(source, {
+          abortController: abort,
+          handleParserErrors: false,
+          handleExecutionErrors: false,
+          source: 'card-frontend',
+        });
       });
-      if (typeof stscriptFlushVars === 'function') await stscriptFlushVars();
-      if (result && result.isAborted) throw new Error(result.abortReason || '脚本已停止');
+      if (result.isAborted && !stscriptEndedAtRisu(result)) throw new Error(result.abortReason || '脚本已停止');
       return (result && result.pipe) || '';
     } catch (error) {
       throw new Error(
@@ -712,7 +786,22 @@ async function executeStscriptFromCardFrontend(text, owner, eventRun, eventSigna
       String(eventRun.owner.sessionId || '') !== runOwner.sessionId
     )
       throw new Error('所属事件调用已停止或失效');
-    if (eventRun === _qrTop) return execute(eventRun.abort, eventRun.owner, true);
+    if (eventRun === _qrTop) {
+      // The listener may belong to a part of the run, whose end stops this command without stopping the run.
+      var part = qrPartController(eventRun.abort),
+        stopPart = function () {
+          part.abort('所属事件调用已停止', true);
+        };
+      if (eventSignal) eventSignal.addEventListener('abort', stopPart, { once: true });
+      try {
+        return await qrTrackNested(function () {
+          return execute(part, eventRun.owner, true);
+        });
+      } finally {
+        if (eventSignal) eventSignal.removeEventListener('abort', stopPart);
+        part.release();
+      }
+    }
     // A synchronous emitter may have completed while its async listener is still running.
     // Continue in the normal queue, keeping cancellation attached until this command settles.
     var cancel = function () {
@@ -744,7 +833,9 @@ async function executeStscriptFromCardFrontend(text, owner, eventRun, eventSigna
     runOwner
   );
 }
-async function qrImportJson(text, bind, fileName) {
+// `confirmReplace(set)` decides whether a set may take the place of the one with its name; without it the new set
+// does, as ST's /qr-set-create has it. Resolves to null when it may not.
+async function qrImportJson(text, bind, fileName, confirmReplace) {
   var data = text;
   if (typeof text === 'string') {
     try {
@@ -757,6 +848,7 @@ async function qrImportJson(text, bind, fileName) {
   var set = qrNormalizeSet(data);
   if (!set.name) throw new Error('快捷栏集合缺少名称');
   set.yeyuSource = { type: 'file', fileName: String(fileName || '') };
+  if (confirmReplace && qrFindSet(set.name) && !(await confirmReplace(set))) return null;
   await qrUpsertSet(set, bind === true);
   return set;
 }

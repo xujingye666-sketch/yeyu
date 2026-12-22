@@ -248,10 +248,11 @@
     }
     return { entries: entries, read: read };
   }
-  // Only images can become the icon. Audio and video are kept as assets so Risu display tags
-  // ({{audio::}}, {{bgm::}}, {{video::}}) resolve them by name, as they already do for module assets.
-  var IMAGE_EXTENSION = /^(png|jpe?g|webp|gif|apng|avif|bmp|jfif)$/,
-    MEDIA_EXTENSION = /^(png|jpe?g|webp|gif|apng|avif|bmp|jfif|mp3|wav|ogg|mp4|webm|m4v|m4p|avi)$/;
+  /** @param {string} ext */
+  function mediaType(ext) {
+    var types = root.YeyuPure.mediaTypes;
+    return Object.prototype.hasOwnProperty.call(types, ext) ? types[ext] : '';
+  }
   /** @type {CharxApi['parse']} */
   async function parse(input) {
     var archive = await openArchive(input),
@@ -316,11 +317,13 @@
             : null;
         })
         .filter(function (/** @type {CharxAsset | null} */ asset) {
-          return asset && MEDIA_EXTENSION.test(asset.ext);
+          return asset && mediaType(asset.ext);
         })
     );
+    // Only images can become the icon. Audio and video are kept as assets so Risu display tags
+    // ({{audio::}}, {{bgm::}}, {{video::}}) resolve them by name, as they already do for module assets.
     var icons = assets.filter(function (asset) {
-        return asset.type === 'icon' && IMAGE_EXTENSION.test(asset.ext);
+        return asset.type === 'icon' && mediaType(asset.ext).startsWith('image/');
       }),
       icon =
         icons.find(function (asset) {

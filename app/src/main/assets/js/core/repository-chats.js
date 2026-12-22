@@ -25,7 +25,6 @@
  * @typedef {Object} RepoWholeIndexEntry
  * @property {true} whole
  * @property {RepoMediaRefs | null} media
- * @property {boolean} runtime  Whether a session carries a worldBookRuntime.
  * @property {undefined} [fields]
  * @property {undefined} [sessions]
  */
@@ -36,7 +35,6 @@
  * @property {RepoBoxFields} fields
  * @property {string[]} sessions  Stored session order.
  * @property {Record<string, RepoMediaRefs>} media  Media of each stored session.
- * @property {string[]} runtime  Sessions that carry a worldBookRuntime.
  */
 /**
  * Chat index box entry; `whole: true` marks a box stored whole, its absence a split box.
@@ -57,14 +55,13 @@
  * @property {[]} sessions
  */
 /**
- * readBox of a box stored whole. `reset`: its stored worldBookRuntime was stripped on reading.
+ * readBox of a box stored whole.
  * @typedef {Object} RepoBoxReadWhole
  * @property {true} complete
  * @property {true} whole
  * @property {RepoChatBox} box
  * @property {null} order
  * @property {null} sessions
- * @property {boolean} reset
  */
 /**
  * readBox of a split box: the sessions read now, in stored order. `complete`: every stored session is
@@ -110,14 +107,12 @@
  * @property {undefined} [sid]
  * @property {undefined} [session]
  */
-/** @typedef {[string, string | null]} RepoRuntimeReset  [charId, sid]; a null sid is a box stored whole. */
 /**
  * What a save writes against the stored index (see planSave).
  * @typedef {Object} RepoSavePlan
  * @property {RepoChatIndex} index  The index to store.
  * @property {(RepoSessionWrite | RepoBoxWrite)[]} writes
  * @property {string[][]} deletes  Record keys.
- * @property {RepoRuntimeReset[]} resets  Unheld records whose stored worldBookRuntime goes.
  * @property {Map<string, RepoHeld>} held  What the page holds once the save commits.
  * @property {string[]} released  Boxes to forget, so they are read again.
  * @property {Map<string, string>} boxHashes
@@ -136,17 +131,15 @@
  * @property {(chats: RepoChats, index: RepoChatIndex, liveCharIds?: Set<string>) => RepoSavePlan} planSave
  * @property {(tx: IDBTransaction, plan: RepoSavePlan, detached: (RepoChatBox | undefined)[]) => Promise<boolean>} applySave
  * @property {(plan: RepoSavePlan) => void} commitSave
- * @property {(index: RepoChatIndex | null, charId: string) => boolean} markRuntimeResets
- * @property {() => RepoHeldSnapshot} heldState
+ * @property {() => RepoHeldSnapshot | 'complete'} heldState
  * @property {(held: RepoHeldSnapshot | 'complete', index: RepoChatIndex | null, chats: RepoChats | null | undefined) => void} adoptHeldState
  * @property {(tx: IDBTransaction) => void} migrateFromWholeRecord
  */
 (function (g) {
   'use strict';
   // Conversation storage of schema 5. The `sessions` store holds one record per session and an index
-  // record naming, per character, the box fields (everything but `sessions`), the session order, the
-  // media each stored session references and which sessions carry a worldBookRuntime. A box whose
-  // sessions are not all objects with their own unique string id is stored whole, as given.
+  // record naming, per character, the box fields (everything but `sessions`), the session order and
+  // the media each stored session references. A box whose sessions are not all objects with their own unique string id is stored whole, as given.
   //
   // The page holds only the boxes and sessions it has read (state.chatLoad). A save writes the held
   // sessions that changed, deletes a session only when it was held and is now gone, deletes a box only
@@ -227,12 +220,6 @@
     });
     return refs;
   }
-  /** @param {unknown} box */
-  function wholeBoxHasRuntime(box) {
-    return (plainObject(box) && Array.isArray(box.sessions) ? box.sessions : []).some(function (session) {
-      return plainObject(session) && session.worldBookRuntime !== undefined;
-    });
-  }
   /** @type {RepoChatsModule['emptyIndex']} */
   function emptyIndex() {
     return { version: INDEX_VERSION, boxes: {} };
@@ -257,17 +244,16 @@
   function storedBox(charId, box) {
     if (!splittable(box))
       return {
-        entry: { whole: true, media: wholeBoxMedia(box), runtime: wholeBoxHasRuntime(box) },
+        entry: { whole: true, media: wholeBoxMedia(box) },
         records: [[boxKey(charId), box]],
       };
     /** @type {RepoSplitIndexEntry} */
-    var entry = { fields: boxFields(box), sessions: [], media: {}, runtime: [] },
+    var entry = { fields: boxFields(box), sessions: [], media: {} },
       /** @type {[string[], unknown][]} */
       records = [];
     box.sessions.forEach(function (session) {
       entry.sessions.push(session.id);
       entry.media[session.id] = media.sessionMediaRefs(session);
-      if (session.worldBookRuntime !== undefined) entry.runtime.push(session.id);
       records.push([sessionKey(charId, session.id), session]);
     });
     return { entry: entry, records: records };
@@ -462,13 +448,11 @@
     if (!entry) return null;
     if (entry.whole) {
       if (held === 'whole') return { complete: true, box: null, order: null, sessions: [] };
-      var box = await request(store.get(boxKey(charId))),
-        reset = state.runtimeResets.has(charId);
+      var box = await request(store.get(boxKey(charId)));
       if (box === undefined) throw new Error('本地对话记录缺失，请保留应用数据并重新尝试读取');
       if (plainObject(box) && Array.isArray(box.sessions))
         box.sessions.forEach(function (session) {
           if (!plainObject(session)) return;
-          if (reset) delete session.worldBookRuntime;
           // A box is stored whole because its sessions are not app-shaped; one that cannot be normalized
           // stays as stored rather than making the whole character unreadable.
           try {
@@ -477,7 +461,7 @@
             console.warn('对话「' + charId + '」中有无法整理的会话，按原样保留', error);
           }
         });
-      return { complete: true, whole: true, box: box, order: null, sessions: null, reset: reset };
+      return { complete: true, whole: true, box: box, order: null, sessions: null };
     }
     var order = Array.isArray(entry.sessions) ? entry.sessions.slice() : [],
       heldSet = held instanceof Set ? held : new Set(),
@@ -489,10 +473,8 @@
       // The box has stored sessions here, so it opens on one.
       wanted = heldSet.has(active) ? [] : [/** @type {string} */ (active)];
     }
-    var sessions = await readSessionRecords(store, charId, wanted),
-      resets = state.runtimeResets.get(charId);
+    var sessions = await readSessionRecords(store, charId, wanted);
     sessions.forEach(function (session) {
-      if (resets && resets.has(session.id)) delete session.worldBookRuntime;
       if (options.normalize) options.normalize(session);
     });
     return {
@@ -509,7 +491,7 @@
     if (!result || (!result.whole && !result.order)) return;
     if (result.whole) {
       state.chatLoad.set(charId, 'whole');
-      state.boxHashes.set(charId, result.reset ? '' : 'whole:' + hashValue(result.box));
+      state.boxHashes.set(charId, 'whole:' + hashValue(result.box));
       return;
     }
     var held = state.chatLoad.get(charId);
@@ -518,11 +500,9 @@
       state.chatLoad.set(charId, held);
       state.boxHashes.set(charId, hashValue(result.fields));
     }
-    var resets = state.runtimeResets.get(charId);
     result.sessions.forEach(function (session) {
       /** @type {Set<string>} */ (held).add(session.id);
-      // A session read while its runtime reset is pending was stripped on reading; it is written as read.
-      state.sessionHashes.set(hashKey(charId, session.id), resets && resets.has(session.id) ? '' : hashValue(session));
+      state.sessionHashes.set(hashKey(charId, session.id), hashValue(session));
     });
   }
 
@@ -588,7 +568,7 @@
 
   // Works out what a save of `chats` (the boxes in memory) writes against the stored `index`.
   // Returns {index, writes: [{charId, sid, session, hash} | {charId, box, hash}], deletes: [key],
-  // resets: [[charId, sid]], held: Map charId -> Set | 'whole', released: [charId], mediaChanged}.
+  // held: Map charId -> Set | 'whole', released: [charId], mediaChanged}.
   // `liveCharIds` are the characters that exist: a held box of one of them that memory no longer has
   // was lost (a rolled-back object graph), not deleted, so it is released for re-reading instead.
   /** @type {RepoChatsModule['planSave']} */
@@ -603,8 +583,6 @@
       writes = [],
       /** @type {string[][]} */
       deletes = [],
-      /** @type {RepoRuntimeReset[]} */
-      resets = [],
       /** @type {Map<string, RepoHeld>} */
       held = new Map(),
       /** @type {string[]} */
@@ -637,7 +615,7 @@
             deletes.push(sessionKey(charId, sid));
           });
         writes.push({ charId: charId, box: box, hash: wholeHash });
-        next.boxes[charId] = { whole: true, media: null, runtime: wholeBoxHasRuntime(box) };
+        next.boxes[charId] = { whole: true, media: null };
         held.set(charId, 'whole');
         boxHashes.set(charId, wholeHash);
         mediaChanged = true;
@@ -659,7 +637,6 @@
           fields: fields,
           sessions: order,
           media: Object.assign({}, entry && !wasWhole ? /** @type {RepoSplitIndexEntry} */ (entry).media : {}),
-          runtime: (entry && !wasWhole && Array.isArray(entry.runtime) ? entry.runtime : []).slice(),
         },
         changed = wasWhole || !entry || fieldsHash !== state.boxHashes.get(charId) || !sameList(order, storedOrder);
       if (wasWhole) deletes.push(boxKey(charId));
@@ -668,13 +645,9 @@
           deletes.push(sessionKey(charId, sid));
           if (Object.keys(nextEntry.media[sid] || {}).length) mediaChanged = true;
           delete nextEntry.media[sid];
-          nextEntry.runtime = nextEntry.runtime.filter(function (id) {
-            return id !== sid;
-          });
           changed = true;
         }
       });
-      var pending = state.runtimeResets.get(charId);
       box.sessions.forEach(function (session) {
         if (!heldSet.has(session.id) && storedOrder.indexOf(session.id) >= 0) {
           console.error('会话「' + session.id + '」尚未读取，未写入内存里的同名会话');
@@ -686,16 +659,6 @@
         writes.push({ charId: charId, sid: session.id, session: session, hash: hash });
         changed = true;
       });
-      if (pending)
-        pending.forEach(function (sid) {
-          if (!heldSet.has(sid) && storedOrder.indexOf(sid) >= 0) {
-            resets.push([charId, sid]);
-            nextEntry.runtime = nextEntry.runtime.filter(function (id) {
-              return id !== sid;
-            });
-            changed = true;
-          }
-        });
       if (!changed) {
         held.set(charId, heldSet);
         return;
@@ -732,30 +695,10 @@
         mediaChanged = true;
       delete next.boxes[charId];
     });
-    // Unheld boxes with a pending runtime reset are stripped as well.
-    state.runtimeResets.forEach(function (sids, charId) {
-      if (Object.prototype.hasOwnProperty.call(chats || {}, charId)) return;
-      var entry = next.boxes[charId];
-      if (!entry || state.chatLoad.has(charId)) return;
-      if (entry.whole) {
-        if (entry.runtime) {
-          resets.push([charId, null]);
-          next.boxes[charId] = Object.assign({}, entry, { runtime: false });
-        }
-        return;
-      }
-      var stripped = entry.runtime.filter(function (sid) {
-        if (!sids.has(sid)) return true;
-        resets.push([charId, sid]);
-        return false;
-      });
-      if (stripped.length !== entry.runtime.length) next.boxes[charId] = Object.assign({}, entry, { runtime: stripped });
-    });
     return {
       index: next,
       writes: writes,
       deletes: deletes,
-      resets: resets,
       held: held,
       released: released,
       boxHashes: boxHashes,
@@ -783,30 +726,11 @@
       if (hashValue(refs) !== hashValue(/** @type {RepoSplitIndexEntry} */ (entry).media[write.sid] || {}))
         mediaChanged = true;
       /** @type {RepoSplitIndexEntry} */ (entry).media[write.sid] = refs;
-      entry.runtime = /** @type {RepoSplitIndexEntry} */ (entry).runtime.filter(function (sid) {
-        return sid !== write.sid;
-      });
-      if (value && value.worldBookRuntime !== undefined)
-        /** @type {RepoSplitIndexEntry} */ (entry).runtime.push(write.sid);
       store.put(value, sessionKey(write.charId, write.sid));
     });
     plan.deletes.forEach(function (key) {
       store.delete(key);
     });
-    await Promise.all(
-      plan.resets.map(function (pair) {
-        var key = pair[1] === null ? boxKey(pair[0]) : sessionKey(pair[0], pair[1]);
-        return request(store.get(key)).then(function (value) {
-          if (!plainObject(value)) return;
-          if (pair[1] === null)
-            (Array.isArray(value.sessions) ? value.sessions : []).forEach(function (session) {
-              if (plainObject(session)) delete session.worldBookRuntime;
-            });
-          else delete value.worldBookRuntime;
-          store.put(value, key);
-        });
-      })
-    );
     store.put(plan.index, INDEX_KEY);
     return mediaChanged;
   }
@@ -842,59 +766,15 @@
     plan.released.forEach(function (charId) {
       release(plan.index, charId);
     });
-    plan.resets.forEach(function (pair) {
-      var sids = state.runtimeResets.get(pair[0]);
-      if (!sids) return;
-      if (pair[1] === null) state.runtimeResets.delete(pair[0]);
-      else {
-        sids.delete(pair[1]);
-        if (!sids.size) state.runtimeResets.delete(pair[0]);
-      }
-    });
-    // Resets of sessions that became held are carried by the session write itself.
-    state.runtimeResets.forEach(function (sids, charId) {
-      var held = state.chatLoad.get(charId);
-      if (held === 'whole') state.runtimeResets.delete(charId);
-      else if (held instanceof Set) {
-        sids.forEach(function (sid) {
-          if (/** @type {Set<string>} */ (held).has(sid)) sids.delete(sid);
-        });
-        if (!sids.size) state.runtimeResets.delete(charId);
-      }
-    });
-  }
-
-  // Marks the stored worldBookRuntime of every unheld session (of `charId`, or of all characters) for
-  // removal at the next save. Returns whether any was marked.
-  // Marks stored world-book runtime for removal with the next save: of every unheld session, or with
-  // `charId` of that character's active session (the one its box opens on).
-  /** @type {RepoChatsModule['markRuntimeResets']} */
-  function markRuntimeResets(index, charId) {
-    var marked = false;
-    Object.keys((index && index.boxes) || {}).forEach(function (id) {
-      if (charId && id !== String(charId)) return;
-      // Only ids of index.boxes get here.
-      var entry = /** @type {RepoChatIndex} */ (index).boxes[id],
-        held = state.chatLoad.get(id),
-        active = charId && !entry.whole ? activeStoredSession(entry) : null;
-      if (held === 'whole') return;
-      var sids = entry.whole ? (entry.runtime && !held ? [null] : []) : (entry.runtime || []).filter(function (sid) {
-        return !(held instanceof Set && held.has(sid)) && (!active || sid === active);
-      });
-      if (!sids.length) return;
-      if (!state.runtimeResets.has(id)) state.runtimeResets.set(id, new Set());
-      sids.forEach(function (sid) {
-        /** @type {Set<string>} */ (state.runtimeResets.get(id)).add(sid === null ? '' : sid);
-      });
-      marked = true;
-    });
-    return marked;
   }
 
   // What the page holds, in a form a recovery snapshot can carry: charId -> held session ids, or true
-  // for a whole box. A snapshot without it was taken when the page held everything.
+  // for a whole box. A snapshot without it was taken when the page held everything. While a snapshot's own
+  // held state still waits for the stored index, that is what the page holds: chatLoad is empty then, and
+  // a second snapshot naming nothing held would have its conversations skipped as unread.
   /** @type {RepoChatsModule['heldState']} */
   function heldState() {
+    if (state.pendingHeld) return state.pendingHeld;
     /** @type {RepoHeldSnapshot} */
     var out = {};
     state.chatLoad.forEach(function (held, charId) {
@@ -940,7 +820,6 @@
     planSave: planSave,
     applySave: applySave,
     commitSave: commitSave,
-    markRuntimeResets: markRuntimeResets,
     heldState: heldState,
     adoptHeldState: adoptHeldState,
     migrateFromWholeRecord: migrateFromWholeRecord,

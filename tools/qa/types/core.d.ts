@@ -44,7 +44,11 @@ interface RisuHistoryTextDiffChange {
   removed: boolean;
 }
 /** js/vendor/jsdiff-9.0.0.js, as far as the Risu scripts use it. */
-declare var YeyuTextDiff: { diffChars(oldStr: string, newStr: string): RisuHistoryTextDiffChange[] };
+declare var YeyuTextDiff: {
+  diffChars(oldStr: string, newStr: string): RisuHistoryTextDiffChange[];
+  /** Undefined past the edit length. */
+  diffChars(oldStr: string, newStr: string, options: { maxEditLength: number }): RisuHistoryTextDiffChange[] | undefined;
+};
 /** The jsdiff UMD factory, which fills the exports object it is given. */
 declare var YeyuTextDiffInstaller: (exports: object) => void;
 /** vendor/rpack-map.js on the page; Node loads it through require instead. */
@@ -62,6 +66,8 @@ declare var YeyuRisuLuaWorkerMain: (() => void) | undefined;
 declare var __yeyuWasmoonModule: (() => void) | undefined;
 /** vendor/wasmoon-1.16.0-glue.js: the wasmoon WebAssembly binary. */
 declare var __yeyuWasmoonGlueBase64: string | undefined;
+/** vendor/rxi-json-0.1.2.js: the Lua JSON module upstream mounts for scripts. */
+declare var __yeyuLuaJsonSource: string | undefined;
 
 // Worker scope: importScripts is native there, and risu-lua.js and risu-regex-runtime.js serialize the others in
 // front of the Worker bodies.
@@ -69,7 +75,8 @@ declare function importScripts(...urls: string[]): void;
 /** vendor/wasmoon-1.16.0.js in the Lua Worker, as far as risu-lua-worker.js uses it. */
 declare var wasmoon: { LuaFactory: new (customWasmUri?: string) => WasmoonLuaFactory };
 interface WasmoonLuaFactory {
-  createEngine(options?: { injectObjects?: boolean }): Promise<WasmoonLuaEngine>;
+  createEngine(options?: { injectObjects?: boolean; enableProxy?: boolean }): Promise<WasmoonLuaEngine>;
+  mountFile(path: string, content: string): Promise<void>;
 }
 interface WasmoonLuaEngine {
   global: WasmoonLuaGlobal;

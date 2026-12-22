@@ -42,7 +42,7 @@ let browser, server;
     D.currentCharId = char.id;
     const session = getActiveSession(char.id);
     session.risu = {scriptstate:{'$score':'9'},globalVariables:{toggle_route:'2'}};
-    session.macroVars = {score:'ST_VALUE'};
+    session.stscriptVars = {score:'ST_VALUE'};
     session.greetingChosen = true;
     session.creatorNotesSeen = true;
     appendOpeningGreeting(char,session,char.first_mes,0);
@@ -60,7 +60,7 @@ let browser, server;
     const state = createRisuMacroState(char,session,{commit:true});
     await risuRenderCBSInWorker('{{addvar::score::1}}',char,session,{state,runVar:true});
     await finalizeRisuMacroState(state);
-    return {display,readOnly:before===after,isolated:session.macroVars.score==='ST_VALUE',written:session.risu.scriptstate.$score,report:analyzeCardDependencies(char).ecosystem};
+    return {display,readOnly:before===after,isolated:session.stscriptVars.score==='ST_VALUE',written:session.risu.scriptstate.$score,report:analyzeCardDependencies(char).ecosystem};
   });
   assert.deepStrictEqual(initial,{display:'9/yes',readOnly:true,isolated:true,written:'10',report:'risu'});
   const stableEntry = await page.evaluate(async () => {

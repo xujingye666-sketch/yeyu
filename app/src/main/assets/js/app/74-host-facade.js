@@ -49,23 +49,7 @@ function hostFacadeVariable(live, args) {
     delete vars[key];
     result = '';
   } else if (args.op === 'set') result = stscriptSetStore(vars, key, value, args.option);
-  else {
-    var old = stscriptGetStore(vars, key) || 0,
-      parsed;
-    try {
-      parsed = JSON.parse(old);
-    } catch {
-      // Not JSON: keep the fallback value.
-    }
-    if (Array.isArray(parsed)) {
-      parsed.push(value);
-      result = parsed;
-      vars[key] = JSON.stringify(parsed);
-    } else {
-      result = isNaN(Number(old)) || isNaN(Number(value)) ? String(old || '') + value : Number(old) + Number(value);
-      stscriptSetStore(vars, key, result);
-    }
-  }
+  else result = stscriptAddStore(vars, key, value);
   hostWriteReplaceVariables(live, vars, option);
   return result;
 }
@@ -198,6 +182,23 @@ function hostFacadeSetPrompt(live, args) {
     filter: args[6],
   });
 }
+// Writes one path of a character's extensions. Only the top-level field it belongs to goes to the character
+// writer. SillyTavern hands regex_scripts over in its own format, while the character writer reads
+// TavernHelper's, so that field goes through the regex table instead.
+function hostFacadeWriteExtensionField(live, char, key, value) {
+  var lodash = self.YeyuMvuVendor._,
+    root = String(lodash.toPath(key)[0]),
+    current =
+      root === 'regex_scripts' ? (char.regexScripts || []).map(hostWriteRegexStoredRaw) : char.extensions?.[root],
+    field = current === undefined ? {} : { [root]: cloneData(current) };
+  lodash.set(field, key, cloneData(value));
+  if (root !== 'regex_scripts')
+    return hostEntityWriteCharacter(live, char.id, { extensions: field }, 'replace', { render: 'immediate' });
+  var rows = (Array.isArray(field[root]) ? field[root] : []).map(function (raw) {
+    return Object.assign(hostWriteRegexOfficial(raw), { substitute_regex: raw && raw.substituteRegex });
+  });
+  return hostWriteReplaceRegexes(live, rows, { type: 'character', name: char.id });
+}
 async function hostFacadeAction(live, name, args) {
   var context = cardFrontendRequireCurrent(live),
     session = context.session;
@@ -219,9 +220,7 @@ async function hostFacadeAction(live, name, args) {
   if (name === 'writeExtensionField') {
     let char = D.characters[Number(args[0])];
     if (!char) return;
-    var extension = cloneData(char.extensions || {});
-    self.YeyuMvuVendor._.set(extension, args[1], cloneData(args[2]));
-    return hostEntityWriteCharacter(live, char.id, { extensions: extension }, 'replace', { render: 'immediate' });
+    return hostFacadeWriteExtensionField(live, char, args[1], args[2]);
   }
   if (name === 'generate') {
     if (args[0] === 'regenerate') return regenerateLast();
@@ -244,7 +243,6 @@ async function hostFacadeAction(live, name, args) {
     return;
   }
   if (name === 'saveContextSettings') {
-    invalidateCacheContexts();
     await saveData(['meta', 'personas']);
     return;
   }

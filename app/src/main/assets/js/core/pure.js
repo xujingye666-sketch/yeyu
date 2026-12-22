@@ -180,6 +180,9 @@
  * @property {(value: unknown) => string} decodeAttrText
  * @property {(value: unknown) => string} escapeHtmlAttr
  * @property {(value: unknown) => string} inlineJsArg
+ * @property {Readonly<Record<string, string>>} mediaTypes  MIME type of every media extension cards may use.
+ * @property {(text: unknown) => string} trimToStartSentence  The text after its first sentence.
+ * @property {(text: unknown) => string} trimToEndSentence  The text up to the end of its last whole sentence.
  * @property {(value: unknown, allowBlob?: boolean) => string} safeImageSource
  * @property {(value: unknown) => string} remoteImageUrl
  * @property {(width: unknown, radius: unknown) => PureImagePresentation} safeImagePresentation
@@ -194,6 +197,7 @@
  * @property {(id: unknown, occupiedHues: unknown) => number} identityHue
  * @property {(hex: unknown) => number | null} colorHue
  * @property {(value: unknown) => PureReasoningSplit} splitReasoningContent
+ * @property {(text: string, from: number, name: string, anyName?: boolean) => number} reasoningBlockEnd
  * @property {(r: number, g: number, b: number) => PureOklch} rgbToOklch
  * @property {(L: number, C: number, H: number) => string} oklchToHex
  * @property {(foreground: string, background: string) => number} contrastRatio
@@ -486,13 +490,46 @@
         .replace(/&/g, '\\u0026')
     );
   }
+  // The one list of media formats a card, CHARX archive or expression pack may carry. The first extension
+  // listed for a type is the one an asset of that type is saved under.
+  /** @type {PureApi['mediaTypes']} */
+  var MEDIA_TYPES = Object.freeze({
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      webp: 'image/webp',
+      gif: 'image/gif',
+      apng: 'image/apng',
+      bmp: 'image/bmp',
+      jfif: 'image/jpeg',
+      avif: 'image/avif',
+      mp4: 'video/mp4',
+      webm: 'video/webm',
+      avi: 'video/x-msvideo',
+      m4p: 'video/mp4',
+      m4v: 'video/x-m4v',
+      mp3: 'audio/mpeg',
+      wav: 'audio/wav',
+      ogg: 'audio/ogg',
+    }),
+    IMAGE_DATA_URL = new RegExp(
+      '^data:(?:' +
+        Object.values(MEDIA_TYPES)
+          .filter(function (mime) {
+            return mime.startsWith('image/');
+          })
+          .concat('image/jpg')
+          .join('|') +
+        ');base64,[a-zA-Z0-9+/=\\s]+$',
+      'i'
+    );
   /** @type {PureApi['safeImageSource']} */
   function safeImageSource(value, allowBlob) {
     var src = String(value || '').trim();
     if (!src) return '';
     if (allowBlob && /^blob:[^\s]+$/i.test(src)) return src;
     if (/^file:\/\/\/android_asset\/[a-zA-Z0-9_./-]+$/i.test(src) && src.indexOf('..') < 0) return src;
-    if (/^data:image\/(?:png|jpe?g|webp|gif);base64,[a-zA-Z0-9+/=\s]+$/i.test(src)) return src;
+    if (IMAGE_DATA_URL.test(src)) return src;
     return '';
   }
   /** @type {PureApi['remoteImageUrl']} */
@@ -1346,6 +1383,57 @@
     }
     return out;
   }
+  // SillyTavern trimToStartSentence: the text after its first sentence, or all of it when no sentence ends in it. The
+  // first character never ends one.
+  /** @type {PureApi['trimToStartSentence']} */
+  function trimToStartSentence(text) {
+    var input = String(text == null ? '' : text),
+      end = /(?:[.!?。！？]+["'*”’」)）\]】]*|\n)\s*/g;
+    end.lastIndex = 1;
+    return end.test(input) ? input.slice(end.lastIndex) : input;
+  }
+  // SillyTavern trimToEndSentence: the text up to the end of its last whole sentence.
+  /** @type {PureApi['trimToEndSentence']} */
+  function trimToEndSentence(text) {
+    var input = String(text == null ? '' : text),
+      characters = Array.from(input);
+    for (var i = characters.length - 1; i >= 0; i--) {
+      var emoji = /\p{Emoji_Presentation}|\p{Extended_Pictographic}/u.test(characters[i]);
+      if (!emoji && !'.!?*")}`]$。！？”）】’」_'.includes(characters[i])) continue;
+      return characters
+        .slice(0, !emoji && i > 0 && /\s/.test(characters[i - 1]) ? i : i + 1)
+        .join('')
+        .trimEnd();
+    }
+    return input.trimEnd();
+  }
+  // Where the reasoning block ends whose opening tag `<name>` stops at `from`, or -1 when it never closes. A closing tag
+  // ends the nearest open block of its name and those left open inside it; one that names no open block ends this one
+  // only when nothing else does, and only as <thinking>…</think> unless `anyName` lets every name stand in. A tag quoted in backticks is only mentioned; a lone pair of
+  // backticks quotes nothing but the tag itself.
+  /** @type {PureApi['reasoningBlockEnd']} */
+  function reasoningBlockEnd(text, from, name, anyName) {
+    var open = [name.toLowerCase()],
+      stray = -1,
+      token = /(`+)[^\r\n]*?\1(?!`)|<\s*(\/?)\s*(think|thinking|analysis|analyze|reasoning|thought)\b[^>]*>/gi,
+      match;
+    token.lastIndex = from;
+    while ((match = token.exec(text))) {
+      if (match[1]) {
+        var code = match[0].slice(match[1].length, -match[1].length),
+          tag = /<\s*(\/?)\s*(?:think|thinking|analysis|analyze|reasoning|thought)\b[^>]*>/i.exec(code);
+        if (tag && tag[0] !== code && (match[1].length === 1 || tag[1]))
+          token.lastIndex = match.index + match[1].length;
+        continue;
+      }
+      var tagName = String(match[3]).toLowerCase();
+      if (!match[2]) open.push(tagName);
+      else if (open.lastIndexOf(tagName) >= 0) open.length = open.lastIndexOf(tagName);
+      else if (stray < 0 && (anyName || (/^think/.test(tagName) && /^think/i.test(name)))) stray = token.lastIndex;
+      if (!open.length) return token.lastIndex;
+    }
+    return stray;
+  }
   /** @type {PureApi['splitReasoningContent']} */
   function splitReasoningContent(value) {
     var content = sanitizeText(value || ''),
@@ -1360,6 +1448,27 @@
         return '\uE012' + held.length + '\uE013';
       });
     }
+    // Only a block outside the thinking is a real update: a draft or a mention inside it is thinking.
+    var updateOrThinking =
+        /<\s*(UpdateVariable)\b[^>]*>[\s\S]*?<\s*\/\s*UpdateVariable\s*>|<\s*(think|thinking|analysis|reasoning|thought)\b[^>]*>/gi,
+      settled = '',
+      at = 0;
+    for (var found; (found = updateOrThinking.exec(content)); ) {
+      var end = found[1]
+        ? updateOrThinking.lastIndex
+        : reasoningBlockEnd(content, updateOrThinking.lastIndex, found[2], true);
+      if (end < 0) break;
+      settled += content.slice(at, found.index);
+      if (found[1]) {
+        held.push(found[0]);
+        settled += '\uE012' + held.length + '\uE013';
+      } else {
+        var thinking = content.slice(updateOrThinking.lastIndex, content.lastIndexOf('<', end - 1)).trim();
+        if (thinking) reasoning.push(thinking);
+      }
+      updateOrThinking.lastIndex = at = end;
+    }
+    content = settled + content.slice(at);
     hold(/<\s*UpdateVariable\b[^>]*>[\s\S]*?<\s*\/\s*UpdateVariable\s*>/gi);
     hold(/<\s*UpdateVariable\b[^>]*>[\s\S]*$/i);
     /** @param {RegExp} pattern */
@@ -1370,9 +1479,6 @@
         return '';
       });
     }
-    take(
-      /<\s*(?:think|thinking|analysis|reasoning|thought)\b[^>]*>([\s\S]*?)<\s*\/\s*(?:think|thinking|analysis|reasoning|thought)\s*>/gi
-    );
     take(/<\|(?:thinking|analysis|reasoning|thought)\|>([\s\S]*?)<\|end_(?:thinking|analysis|reasoning|thought)\|>/gi);
     take(
       /\[(?:think|thinking|analysis|reasoning|thought)\]([\s\S]*?)\[\/(?:think|thinking|analysis|reasoning|thought)\]/gi
@@ -2682,6 +2788,9 @@
     decodeAttrText: decodeAttrText,
     escapeHtmlAttr: escapeHtmlAttr,
     inlineJsArg: inlineJsArg,
+    mediaTypes: MEDIA_TYPES,
+    trimToStartSentence: trimToStartSentence,
+    trimToEndSentence: trimToEndSentence,
     safeImageSource: safeImageSource,
     remoteImageUrl: remoteImageUrl,
     safeImagePresentation: safeImagePresentation,
@@ -2696,6 +2805,7 @@
     identityHue: identityHue,
     colorHue: colorHue,
     splitReasoningContent: splitReasoningContent,
+    reasoningBlockEnd: reasoningBlockEnd,
     rgbToOklch: rgbToOklch,
     oklchToHex: oklchToHex,
     contrastRatio: contrastRatio,

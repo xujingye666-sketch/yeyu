@@ -278,6 +278,20 @@ let browser, server;
   const readOnly = await page.evaluate(async () => {
     const state = {readOnly: _storageHealth.readOnlyFallback, risuEdit: getActiveSession('schema4-risu').msgs[0].schema5Edit};
     appConfirm = async () => true;
+    // A retry that fails before the stored index can be read keeps what the snapshot says it holds, or the
+    // next start would skip its conversations as unread.
+    const held = () => JSON.stringify(JSON.parse(localStorage.getItem(FALLBACK_KEY)).chatHeld);
+    const heldBefore = held(), get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function () {
+      if (this.name === 'sessions') throw new DOMException('fixture unreadable', 'UnknownError');
+      return get.apply(this, arguments);
+    };
+    try {
+      await retryPendingPrimarySave();
+    } finally {
+      IDBObjectStore.prototype.get = get;
+    }
+    state.failedRetry = {readOnly: _storageHealth.readOnlyFallback, heldKept: heldBefore !== '{}' && held() === heldBefore};
     await retryPendingPrimarySave();
     sessionStorage.setItem('schema5-readable', '1');
     const data = (await YeyuRepository.readAll()).data;
@@ -289,6 +303,7 @@ let browser, server;
   });
   assert.strictEqual(readOnly.readOnly, true, '主库读取失败时只读展示快照');
   assert.strictEqual(readOnly.risuEdit, '只读期快照');
+  assert.deepStrictEqual(readOnly.failedRetry, {readOnly: true, heldKept: true}, '重试失败后快照仍记着它持有哪些对话');
   assert.strictEqual(readOnly.written, '只读期快照', '确认覆盖后快照写回');
   assert.deepStrictEqual(readOnly.st, ['schema4-main', 'schema4-second'], '快照持有的角色按快照写回');
   assert.deepStrictEqual(sorted(readOnly.plain), sorted(wholeRecord[PLAIN]), '快照未持有的角色对话不被覆盖');

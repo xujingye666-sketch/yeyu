@@ -61,6 +61,8 @@
  * @property {(config: VectorConfig) => string} routeIdentity
  * @property {(text: unknown, config: VectorConfig) => string} vectorCacheKey
  * @property {(texts: string[], config: VectorConfig, options?: VectorRequestOptions) => Promise<number[][]>} requestEmbeddings
+ * @property {(key: string) => number[] | null} recallQueryVector
+ * @property {(key: string, vector: number[]) => void} rememberQueryVector
  * @property {(options?: VectorPrepareOptions) => Promise<VectorRetrieval>} prepareRetrieval
  */
 (function (g) {
@@ -169,13 +171,14 @@
         } catch {
           // Body unreadable: report the status alone.
         }
-        /** @type {Error & {status?: number}} */
+        /** @type {Error & {status?: number, responseText?: string}} */
         var error = new Error(
           '嵌入接口返回错误' +
             (response && response.status ? ' ' + response.status : '') +
             (detail ? ': ' + detail.slice(0, 300) : '')
         );
         error.status = Number(response && response.status) || 0;
+        error.responseText = detail;
         throw error;
       }
       // The JSON body of the embeddings response.
@@ -222,7 +225,23 @@
       if (timer && typeof g.clearTimeout === 'function') g.clearTimeout(timer);
     }
   }
-  var EMBEDDING_BATCH_SIZE = 64;
+  // Several OpenAI-compatible services take at most ten texts per request; SillyTavern sends ten as well.
+  var EMBEDDING_BATCH_SIZE = 10;
+  // Every turn asks with new text, so query vectors are reused in memory only (a resend, a continuation)
+  // and never stored, where they would pile up without an owner to remove them.
+  var QUERY_VECTOR_LIMIT = 32,
+    /** @type {Map<string, number[]>} */
+    queryVectors = new Map();
+  /** @type {VectorApi['recallQueryVector']} */
+  function recallQueryVector(key) {
+    return queryVectors.get(key) || null;
+  }
+  /** @type {VectorApi['rememberQueryVector']} */
+  function rememberQueryVector(key, vector) {
+    queryVectors.delete(key);
+    queryVectors.set(key, vector);
+    if (queryVectors.size > QUERY_VECTOR_LIMIT) queryVectors.delete(queryVectors.keys().next().value || '');
+  }
   /** @type {VectorApi['prepareRetrieval']} */
   async function prepareRetrieval(options) {
     // Each group may carry its own query text; groups without one share options.query.
@@ -270,7 +289,8 @@
       keys = texts.map(function (text) {
         return vectorCacheKey(text, config);
       }),
-      // Repeated candidates and candidates equal to the query share one cached vector per key.
+      storableKeys = new Set(keys.slice(queryTexts.length)),
+      // Repeated candidates and candidates equal to the query share one vector per key.
       /** @type {Record<string, string>} */
       textByKey = Object.create(null),
       uniqueKeys = keys.filter(function (key, index) {
@@ -279,12 +299,19 @@
         return true;
       }),
       cache = options.cache || {},
-      stored = typeof cache.getMany === 'function' ? await cache.getMany(uniqueKeys) : [],
+      stored = typeof cache.getMany === 'function' ? await cache.getMany(Array.from(storableKeys)) : [],
       /** @type {Record<string, number[]>} */
       byKey = Object.create(null);
     (Array.isArray(stored) ? stored : []).forEach(function (row) {
       var vector = normalizedVector(row && row.vector);
       if (row && String(row.key || '') in textByKey && vector) byKey[String(row.key)] = vector;
+    });
+    var queryKeys = uniqueKeys.filter(function (key) {
+      return !storableKeys.has(key);
+    });
+    queryKeys.forEach(function (key) {
+      var vector = recallQueryVector(key);
+      if (vector) byKey[key] = vector;
     });
     var missing = uniqueKeys
       .filter(function (key) {
@@ -303,12 +330,14 @@
           config,
           options
         ),
-        records = batch.map(function (row, index) {
-          var record = { key: row.key, vector: created[index], updatedAt: Date.now() };
-          byKey[row.key] = record.vector;
-          return record;
-        });
-      if (typeof cache.putMany === 'function') await cache.putMany(records);
+        /** @type {RepoVectorRecord[]} */
+        records = [];
+      batch.forEach(function (row, index) {
+        byKey[row.key] = created[index];
+        if (storableKeys.has(row.key)) records.push({ key: row.key, vector: created[index], updatedAt: Date.now() });
+        else rememberQueryVector(row.key, created[index]);
+      });
+      if (records.length && typeof cache.putMany === 'function') await cache.putMany(records);
     }
     /** @type {Record<string, VectorMatch[]>} */
     var hits = {};
@@ -338,6 +367,8 @@
     routeIdentity: routeIdentity,
     vectorCacheKey: vectorCacheKey,
     requestEmbeddings: requestEmbeddings,
+    recallQueryVector: recallQueryVector,
+    rememberQueryVector: rememberQueryVector,
     prepareRetrieval: prepareRetrieval,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

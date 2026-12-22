@@ -110,7 +110,7 @@
 function installYeyuRisuRegex(g) {
   'use strict';
 
-  // RisuAI v2026.10.211 process/scripts.ts semantics. The caller owns CBS,
+  // RisuAI process/scripts.ts semantics. The caller owns CBS,
   // message persistence, emotion state and worker lifecycle.
   var MODES = Object.freeze(['editinput', 'editoutput', 'editprocess', 'editdisplay']);
   var META_RE = /<(.+?)>/g;
@@ -373,7 +373,9 @@ function installYeyuRisuRegex(g) {
      * @param {RisuRegexCompiledScript} compiled
      */
     function replaceAndRender(pass, compiled) {
-      pass.value = pass.render(pass.value.replace(compiled.regex, compiled.output), compiled.parsed, 'replacement');
+      var replaced = pass.value.replace(compiled.regex, compiled.output);
+      // A script that changed nothing leaves the text as it is, macros it holds included.
+      if (replaced !== pass.value) pass.value = pass.render(replaced, compiled.parsed, 'replacement');
     }
 
     /**

@@ -98,13 +98,17 @@ function renderCardScriptStatus(char, force) {
         '>打开脚本库面板</button>'
     );
   if (library.kind === 'stopped')
-    actions.push('<button type="button" class="btn sm" onclick="resumeCurrentCardScriptLibrary()">重新开启脚本库</button>');
+    actions.push(
+      '<button type="button" class="btn sm" onclick="resumeCurrentCardScriptLibrary()">重新开启脚本库</button>'
+    );
   if (stack.frontends && stack.frontends.count > 0)
     actions.push('<button type="button" class="btn sm" onclick="stopCurrentCardFrontends()">停止全部卡片前端</button>');
   if (running)
     stops.push('<button type="button" class="btn sm danger" onclick="stopCurrentCardScripts()">停止当前脚本</button>');
   if (['loading', 'ready', 'failed'].includes(library.kind))
-    stops.push('<button type="button" class="btn sm danger" onclick="stopCurrentCardScriptLibrary()">停止脚本库</button>');
+    stops.push(
+      '<button type="button" class="btn sm danger" onclick="stopCurrentCardScriptLibrary()">停止脚本库</button>'
+    );
   host.hidden = false;
   host.innerHTML =
     '<h3 class="ui-group-title">脚本运行</h3>' +
@@ -118,7 +122,12 @@ function renderCardScriptStatus(char, force) {
       : '') +
     '<div class="ui-group">' +
     cardSettingsSwitchHtml('card-script-enabled', '启用这张卡片的脚本', scriptsOn, 'toggleCardScripts(this.checked)') +
-    cardSettingsSwitchHtml('card-regex-enabled', '启用这张卡片的正则', cardRegexesEnabled(target), 'toggleCardRegexes(this.checked)') +
+    cardSettingsSwitchHtml(
+      'card-regex-enabled',
+      '启用这张卡片的正则',
+      cardRegexesEnabled(target),
+      'toggleCardRegexes(this.checked)'
+    ) +
     (runtimeRows.length
       ? '<details class="card-runtime-info"><summary>运行内容</summary><ul class="card-script-runtime-details">' +
         runtimeRows
@@ -270,11 +279,53 @@ async function toggleCardRegexes(enabled) {
     toast('正则开关保存失败：' + error.message, 'err');
   }
   invalidateCardScriptStack(char);
-  if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts();
   if (typeof invalidateCardScriptDisplayCache === 'function') invalidateCardScriptDisplayCache(char);
   renderCardScriptStatus(char);
   renderCardDependencyStatus(char);
   renderChat();
+}
+// Asks once per world book in use whether the scripts it carries may run. The question waits while a dialog is open or a
+// reply is being written: the answer restarts the script library.
+var _worldBookScriptAsk = 0;
+function askWorldBookScripts() {
+  if (_worldBookScriptAsk || !worldBooksAwaitingScriptAnswer(getChar()).length) return;
+  _worldBookScriptAsk = setTimeout(async function () {
+    var char = getChar(),
+      category = char && cardFrontendReady(char) && worldBooksAwaitingScriptAnswer(char)[0],
+      saved = true;
+    if (category && !getTopOpenModal() && !blockDuringGeneration('', true)) {
+      var names = worldBookScriptNames(category),
+        scripts = worldBookScriptSignature(category),
+        run = await appConfirm(
+          '世界书「' +
+            wbCategoryDisplayName(category) +
+            '」带有 ' +
+            names.length +
+            ' 个脚本：' +
+            names.join('、') +
+            '。\n\n脚本运行后可以读取和修改夜欲的页面、对话、变量与世界书，也能联网，请只运行你信任的。选「取消」不影响条目生效，以后可以在这本书的分类设置里开启。',
+          '运行世界书里的脚本？',
+          '运行'
+        );
+      // Another dialog that took this one's place answered nothing.
+      if (run || !getTopOpenModal()) saved = await setWorldBookScripts(category, run, scripts);
+    }
+    _worldBookScriptAsk = 0;
+    if (category && saved) askWorldBookScripts();
+  }, 600);
+}
+async function setWorldBookScripts(category, run, scripts) {
+  var before = category.scriptAnswer;
+  category.scriptAnswer = { run: run === true, scripts: scripts };
+  try {
+    await persistWorldBookChange({ urgent: true });
+    return true;
+  } catch (error) {
+    if (before === undefined) delete category.scriptAnswer;
+    else category.scriptAnswer = before;
+    toast('世界书脚本开关保存失败，已恢复原状态：' + error.message, 'err');
+    return false;
+  }
 }
 function resumeCurrentCardScriptLibrary() {
   var char = typeof getChar === 'function' ? getChar() : null;

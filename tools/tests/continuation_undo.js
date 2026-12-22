@@ -52,12 +52,15 @@ let server;
     await commitGeneratedResponse(target, '第一段续写。', {continuedBase: message.content, reasoning: '第一段思考', finishReason: 'stop'});
     const afterFirst = message.content;
     const firstBase = message.continueBase;
+    const firstReasoning = message.reasoning;
+    message.generationMeta = {incomplete: true, interruptionReason: 'network_interrupted'};
     await commitGeneratedResponse(target, '第二段续写。', {continuedBase: message.content, reasoning: '第二段思考', finishReason: 'stop'});
-    return {afterFirst, firstBase, latestBase: message.continueBase, content: message.content};
+    return {afterFirst, firstBase, firstReasoning, completed: !message.generationMeta?.incomplete, latestBase: message.continueBase, content: message.content};
   });
   assert.strictEqual(setup.firstBase, '续写前原文。', '首次续写必须保存续写前正文');
   assert.strictEqual(setup.latestBase, setup.afterFirst, '连续续写必须只保留最近一段之前的正文');
   assert(setup.content.includes('第二段续写。'));
+  assert.strictEqual(setup.completed, true, '续写成功后不再是没写完的回复');
 
   await page.reload({waitUntil: 'load'});
   await waitForAppReady(page, {timeout: 15000});
@@ -80,7 +83,7 @@ let server;
   assert.strictEqual(await undoButton.isVisible(), true, '展开更多菜单后撤销入口必须可点击');
   const beforeUndo = await page.evaluate(() => {
     const message = getActiveSession(D.currentCharId).msgs[1];
-    return {reasoning: message.reasoning, time: message.time, continued: message.continued, marker: message.marker, seq: message.seq, role: message.role};
+    return {time: message.time, continued: message.continued, marker: message.marker, seq: message.seq, role: message.role};
   });
   await undoButton.click();
   await page.waitForFunction(() => {
@@ -93,11 +96,15 @@ let server;
     return {
       content: message.content,
       hasBase: Object.prototype.hasOwnProperty.call(message, 'continueBase'),
-      other: {reasoning: message.reasoning, time: message.time, continued: message.continued, marker: message.marker, seq: message.seq, role: message.role}
+      reasoning: message.reasoning,
+      incomplete: message.generationMeta?.incomplete,
+      hasState: Object.prototype.hasOwnProperty.call(message, 'continueBaseState'),
+      other: {time: message.time, continued: message.continued, marker: message.marker, seq: message.seq, role: message.role}
     };
   });
   assert.strictEqual(afterUndo.content, setup.afterFirst, '一次撤销只能移除最近一段续写');
   assert.strictEqual(afterUndo.hasBase, false, '撤销后必须清除单级快照');
+  assert.deepStrictEqual([afterUndo.reasoning, afterUndo.incomplete, afterUndo.hasState], [setup.firstReasoning, true, false], '撤销续写必须一起还原思考与没写完标记');
   assert.deepStrictEqual(afterUndo.other, beforeUndo, '撤销续写不得改动消息其他部分');
   assert.strictEqual(await page.locator('[data-msg-idx="1"] .msg-bubble').textContent().then(text => text.includes('第二段续写。')), false, '气泡必须立即移除最近续写内容');
   assert.strictEqual(await page.getByRole('button', {name: '撤销续写', exact: true}).count(), 0, '撤销后入口必须立即消失');
@@ -218,6 +225,19 @@ let server;
     const ok = await continueGeneration();
     return {ok, regularCarriesMarker, state: _generationState};
   }, {raw: builtinRaw, target, jailbreakMarker});
+  const besides = await page.evaluate(async () => {
+    const session = getActiveSession(getChar().id);
+    session.msgs.at(-1).hidden = true;
+    const hidden = await continueGeneration();
+    session.msgs.at(-1).hidden = false;
+    const image = {type: 'image_url', image_url: {url: 'data:image/png;base64,AAAA'}},
+      text = value => ({type: 'text', text: value});
+    return {
+      hidden,
+      parts: nativeProviderMessages([{role: 'user', content: [text('一'), image]}, {role: 'user', content: '二'}, {role: 'user', content: '三'}], 'gemini', {}).turns.map(turn => turn.parts.map(part => part.text || 'IMAGE'))
+    };
+  });
+  assert.deepStrictEqual(besides, {hidden: false, parts: [['一', 'IMAGE', '二\n\n三']]}, '隐藏的末条不能续写；合并同角色消息不得打乱图文顺序');
   assert.deepStrictEqual(outcome, {ok: true, regularCarriesMarker: true, state: 'idle'}, '普通请求带发送后指令，手动续写入口必须完成一次固定响应生成');
   assert.strictEqual(continuationRequests.length, 1, '手动续写只能发出一个主请求');
   assert.strictEqual(continuationRequests[0].url, 'https://continuation.test/v1/chat/completions');

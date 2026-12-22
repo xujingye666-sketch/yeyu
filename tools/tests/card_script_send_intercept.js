@@ -67,7 +67,8 @@ async function waitLibrary(page) {
       }
       __sendInterceptHostCalls++;
       __sendInterceptHostPrompts.push((messages || []).map(row => ({role: row.role, content: String(row.content || '')})));
-      return {display: '宿主回复 ' + __sendInterceptHostCalls, reasoning: '', usage: null, finishReason: 'stop'};
+      const reply = '宿主回复 ' + __sendInterceptHostCalls;
+      return {content: reply, display: reply, reasoning: '', usage: null, finishReason: 'stop'};
     };
     const char = parseCard({name: '发送拦截测试卡', description: '测试', first_mes: '开场'});
     char.id = 'send-intercept-card';
@@ -112,16 +113,15 @@ async function waitLibrary(page) {
   assert.deepStrictEqual(types.map(row => row.type).slice(0, 3), ['normal', 'regenerate', 'continue']);
   assert.ok(types.slice(0, 3).every(row => row.dryRun === false));
 
-  const stscriptBefore = await page.evaluate(() => __sendInterceptPlanningCalls);
-  await page.evaluate(() => STSCRIPT_COMMANDS.gen.callback({}, 'STScript交互原文'));
-  const stscript = await page.evaluate(() => ({
+  const chatState = () => page.evaluate(() => ({
     planning: __sendInterceptPlanningCalls,
     rows: getActiveSession(getChar().id).msgs.map(row => ({role: row.role, content: row.content})),
-    prompts: __sendInterceptHostPrompts.slice()
   }));
-  assert.strictEqual(stscript.planning, stscriptBefore + 1, 'STScript /gen 必须进入同一发送拦截窗口');
-  assert.ok(stscript.rows.some(row => row.role === 'user' && row.content === '规划改写：STScript交互原文'));
-  assert.ok(stscript.prompts.at(-1).some(row => row.role === 'user' && row.content.includes('规划改写：STScript交互原文')));
+  const beforeGen = await chatState();
+  const generated = await page.evaluate(async () => (await executeStscript('/gen STScript静默原文')).pipe);
+  assert.ok(generated, '/gen 必须把生成的文本交给下一条命令');
+  assert.deepStrictEqual(await chatState(), beforeGen, '/gen 是静默生成：不写聊天，也不进入发送拦截窗口');
+  assert.ok(await page.evaluate(() => __sendInterceptHostPrompts.at(-1).some(row => row.role === 'user' && row.content.includes('STScript静默原文'))));
   const triggerBefore = await library.evaluate(() => __sendInterceptEvents.length);
   const triggerPlanningBefore = await page.evaluate(() => __sendInterceptPlanningCalls);
   await page.evaluate(() => STSCRIPT_COMMANDS.trigger.callback({}));
@@ -147,6 +147,40 @@ async function waitLibrary(page) {
   assert.strictEqual(await page.evaluate(() => doSendMessage('无监听器原文')), true);
   assert.strictEqual(await page.evaluate(() => __sendInterceptPlanningCalls), noListenerPlanning, '无监听器时不得产生额外模型调用');
   assert.ok(await page.evaluate(() => getActiveSession(getChar().id).msgs.some(row => row.role === 'user' && row.content === '无监听器原文')));
+
+  // A script may name entries for the next request, and puts shared settings back while its frame is torn down.
+  library = await waitLibrary(page);
+  const forced = await page.evaluate(async () => {
+    D.worldBook.categories = [{id: 'forced-book', name: '点名书', boundCharIds: [getChar().id], entries: [normalizeWBEntry({id: 'e1', keys: ['不会出现的词'], content: '被点名的条目'})]}];
+    return cardFrontendWorldbookRows(D.worldBook.categories[0])[0].uid;
+  });
+  const force = content => library.evaluate(row => SillyTavern.eventSource.emit(SillyTavern.eventTypes.WORLDINFO_FORCE_ACTIVATE, new Set([row])), {world: '点名书', uid: forced, content});
+  await force('被点名的条目');
+  const scans = await page.evaluate(() => [false, true, true].map(commitRuntime =>
+    resolveWorldBook([{text: '无关'}], getChar().id, getActiveSession(getChar().id), {commitRuntime, generationType: 'new', globalScanData: {}}).count));
+  assert.deepStrictEqual(scans, [1, 1, 0], '脚本点名的条目只对下一次发送生效');
+  await force('脚本改过的条目');
+  const helper = await page.evaluate(async () => {
+    const char = getChar(), session = getActiveSession(char.id),
+      build = () => cardFrontendPresetGenerationMessages(char, session, null, {user_input: '无关'}, new AbortController(), false).then(rows => JSON.stringify(rows));
+    return [await build(), await build()].map(text => [text.includes('脚本改过的条目'), text.includes('被点名的条目')]);
+  });
+  assert.deepStrictEqual(helper, [[true, false], [false, false]], '卡片自己的生成也用掉点名，并采用脚本给的内容');
+  const settings = () => page.evaluate(() => [D.worldBook.scan_depth, D.worldBook.recursive]);
+  await page.evaluate(() => Object.assign(D.worldBook, {scan_depth: 5, recursive: false}));
+  const original = await settings();
+  await library.evaluate(() => {
+    const before = window.getLorebookSettings();
+    window.setLorebookSettings({scan_depth: 2, recursive: true});
+    window.addEventListener('pagehide', () => window.setLorebookSettings({scan_depth: before.scan_depth, recursive: before.recursive}));
+  });
+  assert.deepStrictEqual(await settings(), [2, true]);
+  await page.evaluate(() => {
+    D.characters.push({id: 'plain-character', name: '普通角色', description: '', first_mes: '你好', extensions: {}, regexScripts: []});
+    selectCharacter('plain-character'); // Stays pending on the opening picker.
+  });
+  await page.waitForFunction(() => D.currentCharId === 'plain-character' && !_cardScriptLibraryLive && !_cardFrontendRetiring.size);
+  assert.deepStrictEqual(await settings(), original, '脚本退场时必须能还原它改过的世界书设置');
 
   assert.deepStrictEqual(pageErrors, []);
 

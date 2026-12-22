@@ -1,4 +1,4 @@
-// ===== SillyTavern 1.19.0 World Info, vector, Regex, and Quick Reply imports =====
+// ===== SillyTavern World Info, vector, Regex, and Quick Reply imports =====
 function stscriptWorldbookLive() {
   var char = stscriptChar(),
     session = stscriptSess();

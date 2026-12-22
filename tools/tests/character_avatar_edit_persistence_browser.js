@@ -2,7 +2,7 @@
 
 // An avatar that is stored but cannot be read for a moment is not an avatar the user removed. Opening the editor
 // while the media read fails, then saving only a new name once reads work again, must keep the stored avatar
-// through media cleanup and a reload.
+// through media cleanup and a reload. Nor does saving the card touch the greeting of a chat already open on it.
 const assert = require('assert');
 const path = require('path');
 const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
@@ -78,7 +78,31 @@ let browser, server;
   const reloaded = await storedState();
   assert.strictEqual(reloaded.name, '改名守夜人');
   assert.strictEqual(reloaded.avatar, PIXEL_PNG, '重载应用后原头像仍在');
-  console.log('renaming a character after a failed avatar read keeps the stored avatar');
+
+  const greetings = await page.evaluate(async () => {
+    const char = D.characters[0];
+    Object.assign(char, {alternate_greetings: ['第二种开场']});
+    const session = getActiveSession(char.id);
+    session.msgs = [];
+    appendOpeningGreeting(char, session, '第二种开场', 1);
+    const saveTags = async tags => {
+      await editCharacter(char.id);
+      $('c-tags').value = tags;
+      await commitCharacterEditor();
+      return getActiveSession(char.id).msgs.map(message => message.content);
+    };
+    const chosen = await saveTags('灯塔，海');
+    editMessage(0);
+    $('edit-msg-content').value = '亲手改写的开场';
+    appConfirm = async () => true;
+    await saveEditMessage();
+    return {chosen, edited: await saveTags('灯塔'), tags: D.characters[0].tags};
+  });
+  assert.deepStrictEqual(greetings.chosen, ['第二种开场'], '编辑角色不得把已选开场换回第一条');
+  assert.deepStrictEqual(greetings.edited, ['亲手改写的开场'], '编辑角色不得覆盖改写过的开场');
+  await open();
+  assert.strictEqual(await page.evaluate(() => getActiveSession(D.characters[0].id).msgs[0].content), '亲手改写的开场');
+  console.log('saving the character editor keeps the stored avatar and the open greeting');
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

@@ -2,7 +2,7 @@
 
 // Reproducible load and render benchmark. One run measures one asset tree (the source tree, a built tree or a
 // baseline worktree) over the same deterministic library; `compare` turns two run reports into a before/after
-// table. Scope and limits are documented in the probe table of docs/RELEASE_CHECKLIST.md.
+// table. Scope and limits are documented in docs/TESTING.md.
 //
 //   node tools/probes/perf_benchmark.js run --assets <assets dir> --label <name> [--seed-assets <assets dir>]
 //        --card <heavy ST card.png> --card <Risu card.png> [--runs 5] [--cpu 4] [--out <dir>]

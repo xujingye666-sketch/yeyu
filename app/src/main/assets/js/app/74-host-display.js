@@ -64,7 +64,8 @@ async function hostDisplayRefresh(live, value) {
   renderChat();
   await cardFrontendAwaitBroadcastEvent(
     message.role === 'user' ? 'user_message_rendered' : 'character_message_rendered',
-    [index]
+    [index],
+    { rebuildFrames: true }
   );
 }
 function hostDisplayCall(live, name, args) {

@@ -1,6 +1,6 @@
 /* global YeyuFaker */
 // Loaded on demand from js/vendor/faker-9.7.0.js.
-// ===== ST-Prompt-Template 1.17.9 compatibility runtime =====
+// ===== ST-Prompt-Template compatibility runtime =====
 var PROMPT_TEMPLATE_DECORATORS = new Set([
   'activate',
   'dont_activate',
@@ -437,13 +437,10 @@ function promptTemplateSpecialKind(entry) {
   if (decorated) return decorated;
   return /\[INITIALVARIABLES\]|@INJECT|\[GENERATE:|\[RENDER:/.test(comment) ? 'special' : '';
 }
-function promptTemplateSpecialEnabled(entry) {
-  var raw = objectRecord(entry && entry._raw) || entry || {};
-  return raw.disable === true || raw.disabled === true || raw.enabled === false || (entry && entry.enabled === false);
-}
 function promptTemplateEntryEnabled(entry) {
   if (promptTemplateHasDecorator(entry, 'always_enabled')) return true;
-  return promptTemplateSpecialKind(entry) ? promptTemplateSpecialEnabled(entry) : !!(entry && entry.enabled);
+  // Upstream runs a special entry while its switch is off, whatever state it was imported in.
+  return promptTemplateSpecialKind(entry) ? entry.enabled === false : !!(entry && entry.enabled);
 }
 function promptTemplateEntryLabel(entry) {
   return (
@@ -480,13 +477,24 @@ function promptTemplateLive(char, session, messageId) {
 function promptTemplateOwnerKey(char, session) {
   return String((char && char.id) || '') + '|' + String((session && session.id) || '');
 }
-function promptTemplateUpdateInitialOwner(transaction) {
+// Initial variables hold while the books in effect are the ones they were read from.
+function promptTemplateInitialSource(char, session) {
+  return _worldBookRevision + JSON.stringify(promptTemplateEnabledLoreBooks(char, session));
+}
+function promptTemplateUpdateInitialOwner(transaction, source) {
   if (transaction.cancelled) return;
   var key = promptTemplateOwnerKey(transaction.char, transaction.session),
     next = cloneData(transaction.initial) || {},
     current = _promptTemplateInitialByOwner.get(key);
-  if (current) promptTemplateSyncVariableView(current, next);
-  else _promptTemplateInitialByOwner.set(key, next);
+  if (current) {
+    promptTemplateSyncVariableView(current.value, next);
+    current.source = source;
+  } else _promptTemplateInitialByOwner.set(key, { value: next, source: source });
+}
+// The last initial variables read for a chat; `current` asks only for ones its books still back.
+function promptTemplateOwnerInitial(char, session, current) {
+  var row = _promptTemplateInitialByOwner.get(promptTemplateOwnerKey(char, session));
+  return row && (!current || row.source === promptTemplateInitialSource(char, session)) ? row.value : null;
 }
 function promptTemplateInjectionSnapshot(char, session) {
   var stored = _promptTemplateStickyInjections.get(promptTemplateOwnerKey(char, session)),
@@ -570,6 +578,8 @@ function promptTemplateCreateTransaction(char, session, messageId, env, swipeId)
     messageTargets: new Map(),
     dirty: dirty,
     injections: promptTemplateInjectionSnapshot(char, session),
+    deferInjected: false,
+    injectedReads: [],
     activated: [],
     forcedEntries: new Map(),
     processed: new Map(),
@@ -969,7 +979,7 @@ function promptTemplateApplyDelta(base, next, latest) {
       out[key] = cloneData(next[key]);
       return;
     }
-    out[key] = promptTemplateApplyDelta(base[key], next[key], out[key]);
+    if (!promptTemplateSame(base[key], next[key])) out[key] = promptTemplateApplyDelta(base[key], next[key], out[key]);
   });
   return out;
 }
@@ -1007,6 +1017,24 @@ function promptTemplateRefreshCanonical(transaction, preserveDirty) {
       value = preserveDirty && row.dirty ? promptTemplateApplyDelta(row.base, row.scope, latest) : latest;
     row.scope = value;
     row.base = cloneData(latest);
+  });
+}
+// The transaction copied the chat and global variables before the prompt was built; its templates run after the
+// build's macros and read what those wrote. Names a template already wrote keep the template's value. A build that
+// commits nothing hands over its own copies, which reach this transaction only.
+function promptTemplateAdoptMacroVariables(run) {
+  var transaction = run.transaction,
+    state = run.macroState;
+  run.macroState = null;
+  if (!state) return;
+  [
+    ['global', state.globalVars],
+    ['local', state.vars],
+  ].forEach(function (row) {
+    var scope = row[0],
+      latest = state.commit === false ? row[1] : promptTemplateCanonicalScope(transaction, scope);
+    transaction.scopes[scope] = promptTemplateApplyDelta(transaction.bases[scope], transaction.scopes[scope], latest);
+    transaction.bases[scope] = cloneData(latest);
   });
 }
 function promptTemplateCanonicalSnapshot(transaction) {
@@ -1315,7 +1343,6 @@ function promptTemplateWorldInfoExtensionKey(field) {
 function promptTemplateWorldInfoOfficial(entry) {
   entry = entry || {};
   var raw = objectRecord(entry._raw) || {},
-    filter = objectRecord(entry.characterFilter) || { isExclude: false, names: [], tags: [] },
     settings = promptTemplateWorldInfoSettings(entry, raw),
     extensions = Object.assign({}, objectRecord(entry.extensions) || {});
   Object.keys(settings).forEach(function (field) {
@@ -1361,14 +1388,10 @@ function promptTemplateWorldInfoOfficial(entry) {
     extensions: extensions,
     hash: raw.hash,
     triggers: cloneData(entry.triggers || []),
-    characterFilter: {
-      isExclude: !!filter.isExclude,
-      names: cloneData(filter.names || []),
-      tags: cloneData(filter.tags || []),
-    },
-    characterFilterNames: cloneData(filter.names || []),
-    characterFilterTags: cloneData(filter.tags || []),
-    characterFilterExclude: !!filter.isExclude,
+    characterFilter: wbCharacterFilter(entry.characterFilter) || [],
+    characterFilterNames: wbCharacterFilterNames(entry.characterFilter, 'character'),
+    characterFilterTags: wbCharacterFilterNames(entry.characterFilter, 'tag'),
+    characterFilterExclude: wbCharacterFilterExcludes(entry.characterFilter),
     matchPersonaDescription: settings.matchPersonaDescription,
     matchCharacterDescription: settings.matchCharacterDescription,
     matchCharacterPersonality: settings.matchCharacterPersonality,
@@ -1386,7 +1409,7 @@ function promptTemplatePersonaWorld(char) {
 }
 function promptTemplateDefaultWorldInfoName(char, session) {
   return (
-    String((char && char.extensions && char.extensions.world) || '') ||
+    characterPrimaryBookName(char) ||
     promptTemplatePersonaWorld(char) ||
     String((session && session.tavernHelperChatLorebook) || '')
   );
@@ -1466,7 +1489,7 @@ function promptTemplateEnabledLoreBooks(char, session, sources) {
       value = String(value || '');
       if (value && !names.includes(value)) names.push(value);
     },
-    primary = String((char && char.extensions && char.extensions.world) || ''),
+    primary = characterPrimaryBookName(char),
     globalIds = new Set((worldBook.globalCategoryIds || []).map(String));
   if (chara) push(primary);
   if (global)
@@ -1512,7 +1535,8 @@ function promptTemplateSelectionEntry(original) {
   });
 }
 function promptTemplateWorldKeyMatch(source, key, entry, char, random) {
-  key = promptTemplateMacroResult(key, char, random);
+  key = String(promptTemplateMacroResult(key, char, random) || '').trim();
+  if (!key) return false;
   var parsed = wbParseRegexPattern(key);
   if (parsed && parsed.valid) {
     parsed.regex.lastIndex = 0;
@@ -1710,9 +1734,14 @@ function promptTemplateMessageRole(message) {
   var role = String((message && message.role) || '');
   return role === 'user' || role === 'assistant' || role === 'system' ? role : 'system';
 }
-function promptTemplateMacroResult(value, char, random) {
+// `scopes` are a transaction's variables, so text it evaluates reads what its templates wrote before the save.
+function promptTemplateMacroResult(value, char, random, scopes) {
   var state = characterMacroStateForChar(char);
   if (state && typeof random === 'function') state.random = random;
+  if (state && scopes && state.ecosystem !== 'risu') {
+    state.vars = Object.assign({}, scopes.local);
+    state.globalVars = Object.assign({}, scopes.global);
+  }
   return replaceCharacterMacros(String(value == null ? '' : value), char, displayName('user'), state);
 }
 function promptTemplateChatText(char, session, message, index) {
@@ -1857,44 +1886,58 @@ function promptTemplateDeactivateInjections(transaction) {
   });
   if (!owner.size) _promptTemplateStickyInjections.delete(ownerKey);
 }
+// While a request is generated, reading an injection leaves a placeholder by default, so what a later template injects
+// under the key is still included; promptTemplateApplyInjected fills it in at the end.
 function promptTemplateInjected(transaction, key, postprocess, outlet) {
   key = String(key || '');
-  if (outlet === true && !(Array.isArray(postprocess) && postprocess.length))
-    return '{{outletPromptsInjected:' + key + '}}';
-  var map = transaction.injections.get(key),
-    value = map
-      ? Array.from(map.values())
-          .sort(function (a, b) {
-            return a.order - b.order;
-          })
-          .map(function (row) {
-            return row.prompt;
-          })
-          .join('\n')
-      : '';
+  if (outlet === undefined ? transaction.deferInjected : outlet === true) {
+    if (!(Array.isArray(postprocess) && postprocess.length)) return '{{outletPromptsInjected:' + key + '}}';
+    transaction.injectedReads.push({ key: key, postprocess: postprocess.slice() });
+    return '{{outletPromptsInjectedPP:' + (transaction.injectedReads.length - 1) + '}}';
+  }
+  var map = transaction.injections.get(key);
+  if (!map) return '';
+  var value = Array.from(map.values())
+    .sort(function (a, b) {
+      return a.order - b.order;
+    })
+    .map(function (row) {
+      return row.prompt;
+    })
+    .join('\n');
   (Array.isArray(postprocess) ? postprocess : []).forEach(function (row) {
     if (row && row.search !== undefined) value = value.replace(row.search, row.replace == null ? '' : row.replace);
   });
   return value;
 }
-function promptTemplateApplyInjected(transaction, value) {
-  var output = String(value == null ? '' : value);
-  for (var count = 0; count < 16 && output.indexOf('{{outletPromptsInjected:') >= 0; count++)
-    output = output.replace(/\{\{outletPromptsInjected:(.+?)\}\}/g, function (_, key) {
-      return promptTemplateInjected(transaction, key);
-    });
-  return output;
+// `open` holds the keys being filled in: an injection that reads its own key finds nothing there.
+function promptTemplateApplyInjected(transaction, value, open) {
+  open = open || [];
+  return String(value == null ? '' : value).replace(
+    /\{\{outletPromptsInjected(PP)?:(.+?)\}\}/g,
+    function (_, read, key) {
+      var row = read ? transaction.injectedReads[Number(key)] : { key: key };
+      return row && !open.includes(row.key)
+        ? promptTemplateApplyInjected(
+            transaction,
+            promptTemplateInjected(transaction, row.key, row.postprocess, false),
+            open.concat(row.key)
+          )
+        : '';
+    }
+  );
 }
 async function promptTemplateExecuteRun(command, owner, abort, nested) {
   stscriptBeginRun({ nested: nested, owner: owner });
   try {
-    var result = await executeStscript(String(command || ''), {
-      abortController: abort,
-      handleParserErrors: false,
-      handleExecutionErrors: false,
-      source: 'prompt-template',
+    var result = await stscriptRunAndFlush(function () {
+      return executeStscript(String(command || ''), {
+        abortController: abort,
+        handleParserErrors: false,
+        handleExecutionErrors: false,
+        source: 'prompt-template',
+      });
     });
-    await stscriptFlushVars();
     return String(result && result.pipe !== undefined ? result.pipe : result == null ? '' : result);
   } finally {
     stscriptEndRun();
@@ -2305,7 +2348,8 @@ function promptTemplateIncludeApi(transaction, context, char, session) {
         source = promptTemplateMacroResult(
           applyRegexScriptsToText(source, 'worldbook', 'send', char).text,
           char,
-          transaction.env.random
+          transaction.env.random,
+          transaction.scopes
         );
         return promptTemplateEval(source, context, { when: promptTemplateEntryLabel(row) });
       });
@@ -2343,7 +2387,8 @@ function promptTemplateIncludeApi(transaction, context, char, session) {
         return promptTemplateMacroResult(
           await promptTemplateEval(promptTemplatePresetPrompt(name), context, { when: String(name || '') }),
           char,
-          transaction.env.random
+          transaction.env.random,
+          transaction.scopes
         );
       });
     },
@@ -2364,7 +2409,8 @@ function promptTemplateIncludeApi(transaction, context, char, session) {
             when: String(name || '') + '.' + String(label || ''),
           }),
           char,
-          transaction.env.random
+          transaction.env.random,
+          transaction.scopes
         );
       });
     };
@@ -2482,7 +2528,8 @@ function promptTemplateVariableTools(transaction, context, char, session) {
         return promptTemplateMacroResult(
           await promptTemplateEval(content, context, { options: options || {} }),
           char,
-          transaction.env.random
+          transaction.env.random,
+          transaction.scopes
         );
       });
     },
@@ -2533,7 +2580,7 @@ async function promptTemplateCreateContext(transaction, env) {
       characterId: String(char.id || ''),
       charAvatar: promptAvatarSrc('char', char),
       userAvatar: promptAvatarSrc('user', char),
-      charLoreBook: String((char.extensions && char.extensions.world) || ''),
+      charLoreBook: characterPrimaryBookName(char),
       userLoreBook: promptTemplatePersonaWorld(char),
       chatLoreBook: String(session.tavernHelperChatLorebook || ''),
       get lastUserMessageId() {
@@ -2673,6 +2720,7 @@ function promptTemplateInitialVariablesError(entry, reason, error) {
   promptTemplateToast().error(message);
 }
 async function promptTemplateLoadInitialEntries(transaction, entries, env) {
+  var booksRead = promptTemplateInitialSource(transaction.char, transaction.session);
   transaction.initial = {};
   for (var i = 0; i < entries.length; i++) {
     var entry = entries[i],
@@ -2680,7 +2728,12 @@ async function promptTemplateLoadInitialEntries(transaction, entries, env) {
     if (kind !== 'initial_variables' || !promptTemplateEntryEnabled(entry)) continue;
     var context = await promptTemplateContext(transaction, Object.assign({}, env, { world_info: entry })),
       source = await promptTemplateEval(
-        promptTemplateMacroResult(String(entry.content || ''), transaction.char, transaction.env.random),
+        promptTemplateMacroResult(
+          String(entry.content || ''),
+          transaction.char,
+          transaction.env.random,
+          transaction.scopes
+        ),
         context,
         { when: promptTemplateEntryLabel(entry) }
       ),
@@ -2698,7 +2751,7 @@ async function promptTemplateLoadInitialEntries(transaction, entries, env) {
     }
     transaction.initial = promptTemplateMerge(transaction.initial, value);
   }
-  if (!transaction.preview) promptTemplateUpdateInitialOwner(transaction);
+  if (!transaction.preview) promptTemplateUpdateInitialOwner(transaction, booksRead);
 }
 // An @@if decorator gates its entry; a condition that fails or throws skips it. The context may still be
 // pending: awaiting it inside the guard skips the entry when building it fails.
@@ -2784,7 +2837,12 @@ async function promptTemplatePreloadEntries(transaction, entries, env) {
           (!_promptTemplateFeatures.preload_only && !kind));
     if (!hit || !hit.allowed || !wanted || !promptTemplateEntryEnabled(current)) continue;
     var value = await promptTemplateEval(
-      promptTemplateMacroResult(String(current.content || ''), transaction.char, transaction.env.random),
+      promptTemplateMacroResult(
+        String(current.content || ''),
+        transaction.char,
+        transaction.env.random,
+        transaction.scopes
+      ),
       await promptTemplateContext(transaction, Object.assign({}, env, { world_info: current })),
       { when: promptTemplateEntryLabel(current) }
     );
@@ -2819,7 +2877,7 @@ async function promptTemplatePrepareEntries(transaction) {
     preloadEnv = promptTemplatePreloadEnv(transaction, preparation),
     resetEnv = Object.assign({}, preloadEnv, { world_info: undefined });
   transaction.entries = entries;
-  var ownerInitial = _promptTemplateInitialByOwner.get(promptTemplateOwnerKey(transaction.char, transaction.session));
+  var ownerInitial = promptTemplateOwnerInitial(transaction.char, transaction.session, true);
   if (preparation || !ownerInitial) await promptTemplateLoadInitialEntries(transaction, entries, preloadEnv);
   else transaction.initial = cloneData(ownerInitial);
   for (var row of entries) {
@@ -2842,7 +2900,8 @@ async function promptTemplatePrepareEntries(transaction) {
         promptTemplateMacroResult(
           String(define.description || '') + '\n---\n' + String(define.scenario || ''),
           transaction.char,
-          transaction.env.random
+          transaction.env.random,
+          transaction.scopes
         ),
         await promptTemplateContext(transaction, preloadEnv),
         { when: 'preparation.character' }
@@ -2904,13 +2963,19 @@ function promptTemplatePhaseEntries(transaction, kind, messageId) {
       if (kind === 'before' || kind === 'after')
         return promptTemplateCommentStartsWith(entry, '[GENERATE:' + messageId + ':' + kind.toUpperCase() + ']');
       return (
-        promptTemplateSpecialKind(entry) === kind && (!promptTemplateHasDecorator(entry, kind) || !promptTemplateDecoratorValue(entry, kind))
+        promptTemplateSpecialKind(entry) === kind &&
+        (!promptTemplateHasDecorator(entry, kind) || !promptTemplateDecoratorValue(entry, kind))
       );
     });
 }
 function promptTemplateWorldInfoSource(transaction, entry, env) {
   return applyRegexScriptsToText(
-    promptTemplateMacroResult(String(entry.content || ''), transaction.char, transaction.env.random),
+    promptTemplateMacroResult(
+      String(entry.content || ''),
+      transaction.char,
+      transaction.env.random,
+      transaction.scopes
+    ),
     'worldbook',
     env && env.runType === 'render' ? 'display' : 'send',
     transaction.char
@@ -3042,6 +3107,8 @@ async function promptTemplateProcessGenerationMessages(run, messages) {
     return messages;
   }
   if (!transaction.preview) promptTemplateDeactivateRegex({ basic: true });
+  promptTemplateAdoptMacroVariables(run);
+  transaction.deferInjected = true;
   try {
     var out = (Array.isArray(messages) ? messages : []).map(function (row) {
         return Object.assign({}, row);
@@ -3065,6 +3132,7 @@ async function promptTemplateProcessGenerationMessages(run, messages) {
     var overallAfter = _promptTemplateFeatures.generate_loader
       ? await promptTemplateEvalEntries(transaction, 'generate_after', globalEnv, collect, overallBefore + collect)
       : '';
+    transaction.deferInjected = false;
     if (overallBefore && out.length) out[0].content = promptTemplateWrapContent(out[0].content, overallBefore, '');
     if (overallAfter && out.length)
       out[out.length - 1].content = promptTemplateWrapContent(out[out.length - 1].content, '', overallAfter);
@@ -3499,8 +3567,7 @@ async function promptTemplatePrepareContextFor(char, session, env, messageId, st
   if (!char || !session) throw new Error('当前没有可用对话');
   if (isRisuCharacter(char)) throw new Error('Risu 卡片不运行 ST Prompt Template / EJS');
   var transaction = promptTemplateCreateTransaction(char, session, messageId, env),
-    ownerKey = promptTemplateOwnerKey(char, session),
-    initial = _promptTemplateInitialByOwner.get(ownerKey);
+    initial = promptTemplateOwnerInitial(char, session, true);
   transaction.stscriptRunToken = stscriptRunToken || null;
   promptTemplateBindSignal(transaction, env.signal);
   if (initial) transaction.initial = cloneData(initial);
@@ -3531,9 +3598,7 @@ var EjsTemplate = {
     var current = promptTemplateCurrent();
     if (!current.char || !current.session) return {};
     var transaction = promptTemplateCreateTransaction(current.char, current.session, messageId, {}, swipeId);
-    transaction.initial = cloneData(
-      _promptTemplateInitialByOwner.get(promptTemplateOwnerKey(current.char, current.session)) || {}
-    );
+    transaction.initial = cloneData(promptTemplateOwnerInitial(current.char, current.session) || {});
     return promptTemplateVariablesView(transaction);
   },
   saveVariables: async function (context) {
@@ -3567,9 +3632,8 @@ Object.defineProperty(EjsTemplate, 'defines', {
 Object.defineProperty(EjsTemplate, 'initialVariables', {
   enumerable: true,
   get: function () {
-    var current = promptTemplateCurrent(),
-      key = current.char && current.session ? promptTemplateOwnerKey(current.char, current.session) : '';
-    return key ? _promptTemplateInitialByOwner.get(key) || {} : {};
+    var current = promptTemplateCurrent();
+    return (current.char && current.session && promptTemplateOwnerInitial(current.char, current.session)) || {};
   },
 });
 window.EjsTemplate = EjsTemplate;

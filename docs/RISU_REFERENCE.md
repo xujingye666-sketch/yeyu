@@ -4,11 +4,11 @@
 
 ## `module.risum` 固定参考
 
-只读参考为 [RisuAI](https://github.com/kwaroran/RisuAI) 的本地检出（下称 `<对照目录>`），tag `v2026.10.211`，提交 `02a83695d81eb4e083453c4524b8c7d463df95aa`；不得为对照更新或修改它。容器来源为 `src/ts/process/modules.ts` 的 exportModuleLegacy/readModule，字节替换来源为 `src/ts/rpack/rpack_js.js` 和 rpack_map.bin。
+只读参考为 [RisuAI](https://github.com/kwaroran/RisuAI) 的本地检出（下称 `<对照目录>`），提交见 `tools/fixtures/upstream_references.json`；不得修改它。容器来源为 `src/ts/process/modules.ts` 的 exportModuleLegacy/readModule，字节替换来源为 `src/ts/rpack/rpack_js.js` 和 rpack_map.bin。
 
 本地解码器为 `core/risu-module.js`，只解码不执行；容器字段和 API 返回形状直接读实现。需特别保留的上游边界：资产载荷按索引对应 module.assets 三元组 `[名称,持久化引用,类型]`，官方允许元数据多于载荷，多出项保留但无字节；结束标记后的数据不属模块。浏览器用经典脚本映射，不 fetch file URL。
 
-512 字节互逆映射 SHA-256 为 `428e939c41617140ef2fad0420d9163cc80ce7c9b2f5e620223a25acc8afd498`。解码器按格式重写，未复制 rpack_js.js；上游说明 RPack.js 在 RisuAI 外适用 AGPL-3.0，许可证登记见[发行依赖](FRONTEND_MODULES.md#本地发行依赖)。
+512 字节互逆映射 SHA-256 为 `428e939c41617140ef2fad0420d9163cc80ce7c9b2f5e620223a25acc8afd498`。解码器按格式重写，未复制 rpack_js.js；上游说明 RPack.js 在 RisuAI 外适用 AGPL-3.0，许可证登记见[发行依赖](THIRD_PARTY.md)。
 
 ## 参考原卡固定身份
 
@@ -60,7 +60,7 @@
 | pick | 固定 pickHashRand/sfc32；本地种子为持久角色 id＋session id，推进为普通消息数 mod 1000，开场不计。显示位置/裁剪不改种子，同身份和消息数下重绘/重载一致；增加消息可变，相差 1000 重复。不新增缓存。random/randint 不固定。 |
 | 转义与别名 | 转义使用 U+E9B8–U+E9BF 占位到最外层还原，防止嵌套时当分隔符；`:each` 是 doc-only，只有 #each 开循环，前者保留求值嵌套后的文本、不报未知宏。 |
 
-历史宏来源映射用 `core/risu-history.js` 与已有 jsdiff，避免再造差异算法；写入与 runVar/rmVar 归[数据模型](DATA_MODEL.md#8-导入与未知字段)，普通 Prompt/重绘不得重复已提交变量副作用。开场对应独立 firstMessage，chatIndex 为 -1，普通宏消息序列排除 opening。
+历史宏来源映射用 `core/risu-history.js` 与已有 jsdiff，避免再造差异算法；只在要保存文本时计算，显示不算；编辑距离超过上限时，首尾相同部分以外按整段改写处理，其中的宏固定为当时结果。写入与 runVar/rmVar 归[数据模型](DATA_MODEL.md#8-导入与未知字段)，普通 Prompt/重绘不得重复已提交变量副作用。开场对应独立 firstMessage，chatIndex 为 -1，普通宏消息序列排除 opening。
 
 ## Token 估算与不支持项
 
@@ -70,10 +70,11 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 
 源码参考以固定 `scripts.ts`（flags/actions/顺序）、`triggers.ts`（事件/条件/effect/权限）、`scriptings.ts`（Lua hook）、`command.ts` 和 `process/index.svelte.ts` 为准；本地调用链读 `33-risu-execution.js`，不在文档复制逐函数实现。以下边界不可因整理或重构改变：
 
-- Risu Regex/CBS/世界书匹配用独立可终止 Worker，不借 ST Regex，不在主线程执行世界书正则。语法错报告后继续下一脚本；超时/取消终止 Worker。批量行失败只撤销该行，后续显示可继续；发送首个失败仍让整次发送失败。
-- Trigger 普通递归上限 10，低级权限保留官方例外，不另加效果总数/深度门槛；长循环让出并检查停止。V1 比较采用先通过再反向判否，非数值（含字符串 null）成立，未知 operator 也通过并诊断；V2 正向比较不受影响。未知 effect/缺宿主明确失败。
+- Risu Regex/CBS/世界书匹配用独立可终止 Worker，不借 ST Regex，不在主线程执行世界书正则。语法错报告后继续下一脚本；超时/取消终止 Worker。批量行失败只撤销该行，后续显示可继续；发送和输出遇到超时仍整次失败。
+- Trigger 普通递归上限 10，低级权限保留官方例外，不另加效果总数/深度门槛；长循环让出并检查停止。V1 比较采用先通过再反向判否，非数值（含字符串 null）成立，未知 operator 也通过并诊断；V2 正向比较不受影响。未知 effect/缺宿主明确失败。选择弹窗（showAlert select、v2GetAlertSelect、Lua alertSelect、`/buttons`）都返回选项序号文本，取消为空串。v2Calculate 与 `calc` 宏共用一份算式实现。
 - Risu command 独立于 STScript。保留 `/cut` 的 splice 返回行、`/del N` 保留末 N 行；`/setinput` 已接真实输入框（官方为占位）。multisend 同事务按序等待完整生成，clear 每次清事务消息；失败/停止/owner 变化整体不提交。test_lorebook 必须实际激活，不能给伪结果。
-- Lua 在 Wasmoon Worker 真运行，无 DOM 或主线程回退。计算保护只算 Worker 活动时间，资源/排队/已让出事件循环的 RPC 不算；取消终止 Worker 与宿主请求，迟到结果不得续接。cbs 默认 runVar=false。同 mode/code 可复用引擎，跨 hook 持久状态归聊天变量。
+- 发送、输出、显示各阶段的触发器、Lua 监听和表单/按钮 Lua 自身出错时，只撤销出错那一个脚本的写入，提示一次，其余脚本和发送、回复入库照常；同一会话的显示错误在显示缓存清空前不重复提示。取消、归属变化、超时仍终止整个事务；手动触发器自身就是整个事务，出错即失败。提交时只核对消息与 `session.risu` 未被别处改动，会话其他字段的并发改动保留。
+- Lua 在 Wasmoon Worker 真运行，无 DOM 或主线程回退；`json` 是上游同一份 json.lua，引擎同样关闭代理，因此空表、null/nil 和非法表报错与上游一致。计算保护只算 Worker 活动时间，资源/排队/已让出事件循环的 RPC 不算；取消终止 Worker 与宿主请求，迟到结果不得续接。cbs 默认 runVar=false。同 mode/code 可复用引擎，跨 hook 持久状态归聊天变量。
 - editprocess 只跑正则、不跑 Lua，Lua editRequest 消费完整消息数组。流式不重复输出副作用，最终按官方 strong 模式处理；显示顺序为 Lua editDisplay → display trigger → CBS/Regex。流式显示只读，变量/情绪/刷新不离开求值。ImgGen 顺序见后表。
 - CHARX 模块按上游替代角色脚本列表、采用卡片 lowLevelAccess，不是卡外模块。Lua edit hook 始终低权限；editDisplay 可写聊天变量，不可改消息/角色或调用低级网络/模型。
 - output/manual 的 sendAIprompt 不设本轮追加次数门槛，由停止按钮终止后续调用。GUI/reload 在提交后刷新，不复刻执行中间态即时绘制。
@@ -101,7 +102,7 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 | --- | --- |
 | getTokens / Tokenize | 不引入精确分词器或模型资产。Lua getTokens 保持异步接口，用 YeyuPure.estTokens 字符估算，与世界书/Prompt/裁剪一致；Tokenize/v2Tokenize 要真实 token ID，明确不支持，不用字符序号冒充。 |
 | axmodel、submodel/axLLM | 无独立辅助模型配置，明确失败/诊断；主模型多模态另有真实能力。jbtoggled 无 jailbreak 配置为 0。 |
-| metadata 模型映射 | 读取 chat 实际路由，三名称键用 API 模型标识；普通兼容路由用固定未知模型 `OpenAICompatible/AsIs/Unknown=0/4/0`。仅官方 api.deepseek.com 四模型精确匹配：chat/reasoner 为 0/12/13，v4-pro/v4-flash 为 0/12/14，代理不凭模型名猜。编号不等于已装 tokenizer；mobile 按官方 UA，local/node 专指 Tauri/Node，均 0，risutype=web、version=2026.10.211。 |
+| metadata 模型映射 | 读取 chat 实际路由，三名称键用 API 模型标识；普通兼容路由用固定未知模型 `OpenAICompatible/AsIs/Unknown=0/4/0`。仅官方 api.deepseek.com 四模型精确匹配：chat/reasoner 为 0/12/13，v4-pro/v4-flash 为 0/12/14，代理不凭模型名猜。编号不等于已装 tokenizer；mobile 按官方 UA，local/node 专指 Tauri/Node，均 0，risutype=web、version 为登记的上游版本。 |
 | mainPrompt/jailbreak/globalNote | 无卡外 Risu preset/plugin 来源时为空，不能据此声称支持配置；authorNote 取会话并回退全局。 |
 | 相似搜索 | 无等价现成宿主；embedding 依赖卡外配置且排序不同。需卡外服务时另行决定。 |
 | 卡外 module/plugin | 无全局模块管理器，moduleenabled/moduleassetlist 按无已启用模块；CHARX 内嵌 module 已展开为角色内容，不能混淆。 |

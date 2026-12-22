@@ -78,7 +78,7 @@ function regexMatches(source, regex) {
   var match = regex.exec(source);
   return match ? [match] : [];
 }
-// SillyTavern@7e8663cd public/scripts/extensions/regex/engine.js runRegexScript.
+// SillyTavern public/scripts/extensions/regex/engine.js runRegexScript.
 // engine.js evaluates a replacement in three ordered steps per match: {{match}} becomes $0,
 // then $0/$N/$<name> are substituted with macro-expanded trimStrings applied to each group,
 // and only then is substituteParams called on the result. Both trim and replacement macros need

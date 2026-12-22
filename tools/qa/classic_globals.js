@@ -4,7 +4,7 @@ const { Linter } = require('eslint');
 
 const root = path.resolve(__dirname, '../..');
 const assets = 'app/src/main/assets';
-// Locked ESLint parser's latest standard; the supported WebView 151 is newer.
+// The locked ESLint parser's latest standard; WebView updates itself and stays ahead of it.
 const ecmaVersion = 'latest';
 
 function readClassicScripts(projectRoot = root) {

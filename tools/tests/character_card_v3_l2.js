@@ -99,8 +99,8 @@ let server;
     }
     const depthRows = resolved.inChat.get(4) || [];
     assert(depthRows.some(row => row.role === 'assistant' && row.content.includes('Starfall')));
-    const promptText = [resolved.beforeChar, resolved.stableBeforeChar, resolved.afterChar, resolved.stableAfterChar, resolved.beforeUser]
-      .concat(Array.from(resolved.inChat.values()).flat().map(row => row.content)).join('\n');
+    const promptText = [resolved.beforeCharItems, resolved.afterCharItems, resolved.beforeUserItems, ...resolved.inChat.values()]
+      .flat().map(row => row.content).join('\n');
     assert(promptText.includes('Always active lore.'));
     assert(!promptText.includes('Must not enter the prompt.') && !promptText.includes('@@'));
 

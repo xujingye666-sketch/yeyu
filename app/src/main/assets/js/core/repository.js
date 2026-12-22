@@ -71,9 +71,8 @@
  * @property {(charId: unknown) => 'held' | 'partial' | 'stored'} chatBoxStatus
  * @property {() => string[]} storedChatIds
  * @property {(charId: unknown) => string | undefined} storedActiveSessionId
- * @property {(charId: unknown) => boolean} markWorldBookRuntimeResets
  * @property {(charId: unknown) => void} releaseChatBox
- * @property {() => RepoHeldSnapshot} heldChatState
+ * @property {() => RepoHeldSnapshot | 'complete'} heldChatState
  * @property {(held: RepoHeldSnapshot | 'complete', data: Partial<RepoLibrary> | null | undefined) => void} adoptHeldChatState
  * @property {(data: Partial<RepoLibrary>, options?: RepoSaveOptions) => Promise<RepoSaveResult>} save
  * @property {(draft: unknown) => Promise<RepoStreamDraft>} saveStreamDraft
@@ -86,8 +85,7 @@
  * @property {(keys: string[] | null | undefined) => Promise<RepoVectorRecord[]>} loadVectorCache
  * @property {(records: RepoVectorRecord[] | null | undefined) => Promise<number>} saveVectorCache
  * @property {(prefixes: string[] | null | undefined) => Promise<number>} deleteVectorCachePrefixes
- * @property {RepoDbModule['split']} split
- * @property {RepoDbModule['compose']} compose
+ * @property {RepoMediaModule['recoveryCopy']} recoveryCopy
  * @property {RepoDbModule['changedSections']} changedSections
  * @property {RepoDbModule['hashValue']} hashValue
  * @property {RepoMediaModule['detachMedia']} detachMedia
@@ -477,10 +475,6 @@
     var entry = knownIndex && knownIndex.boxes[String(charId == null ? '' : charId)];
     return entry && entry.fields ? entry.fields.activeSid : undefined;
   }
-  /** @type {RepoApi['markWorldBookRuntimeResets']} */
-  function markWorldBookRuntimeResets(charId) {
-    return chats.markRuntimeResets(knownIndex, charId == null ? '' : String(charId));
-  }
   /** @type {RepoApi['heldChatState']} */
   function heldChatState() {
     return chats.heldState();
@@ -760,7 +754,6 @@
     chatBoxStatus: chatBoxStatus,
     storedChatIds: storedChatIds,
     storedActiveSessionId: storedActiveSessionId,
-    markWorldBookRuntimeResets: markWorldBookRuntimeResets,
     releaseChatBox: releaseChatBox,
     heldChatState: heldChatState,
     adoptHeldChatState: adoptHeldChatState,
@@ -775,8 +768,7 @@
     loadVectorCache: loadVectorCache,
     saveVectorCache: saveVectorCache,
     deleteVectorCachePrefixes: deleteVectorCachePrefixes,
-    split: split,
-    compose: compose,
+    recoveryCopy: media.recoveryCopy,
     changedSections: changedSections,
     hashValue: hashValue,
     detachMedia: detachMedia,

@@ -94,8 +94,7 @@ async function retryWorldBookLocalization(catId) {
     report.unresolved =
       pendingWorldBookLocalizationEntries(cat).length + (wbCategoryNeedsLocalizationRetry(cat) ? 1 : 0);
     assertLocalizationReadyForCommit(report, '世界书补全汉化');
-    if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts();
-    await saveData(['worldbook', 'sessions'], { urgent: true });
+    await saveData('worldbook', { urgent: true });
     renderWBAll();
     renderWBSidebar();
     updateChatUI();
@@ -636,13 +635,12 @@ async function confirmWBImport() {
       else directCount++;
     });
     if (!total) throw new Error('没有可导入的有效世界书条目；空白记录未保存');
-    updateImportProgress('正在保存世界书', '已准备 ' + total + ' 条有效内容，正在保存…', false);
+    beginImportSave('正在保存世界书');
     D.worldBook.categories = categories;
     D.worldBook.globalCategoryIds = globalIds;
     D.worldBook.activeCategoryId = activeId;
     try {
-      if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts();
-      await saveData(['worldbook', 'sessions'], { urgent: true });
+      await saveData('worldbook', { urgent: true });
     } catch (error) {
       D.worldBook.categories = before.categories;
       D.worldBook.globalCategoryIds = before.globalCategoryIds;
@@ -652,6 +650,7 @@ async function confirmWBImport() {
     renderWBAll();
     renderWBSidebar();
     updateChatUI();
+    syncCardScriptLibrary();
     if ($('wb-scan-depth')) loadWBSettings();
     _lastImportReports.worldbook =
       '已导入 ' +

@@ -84,7 +84,7 @@
   },
   "app/src/main/assets/js/app/44-wheel-game.js": {
     "complexity": {
-      "count": 2
+      "count": 1
     }
   },
   "app/src/main/assets/js/app/45-expression-assets.js": {
@@ -100,9 +100,6 @@
   "app/src/main/assets/js/app/48-stscript-parser.js": {
     "complexity": {
       "count": 2
-    },
-    "max-depth": {
-      "count": 1
     },
     "max-params": {
       "count": 1
@@ -162,7 +159,7 @@
   },
   "app/src/main/assets/js/app/58-prompt-pipeline.js": {
     "complexity": {
-      "count": 2
+      "count": 1
     },
     "max-lines-per-function": {
       "count": 1
@@ -190,7 +187,7 @@
   },
   "app/src/main/assets/js/app/66-stscript-commands.js": {
     "complexity": {
-      "count": 5
+      "count": 3
     }
   },
   "app/src/main/assets/js/app/66-stscript-data-bank.js": {

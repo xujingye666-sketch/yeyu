@@ -60,7 +60,7 @@ function cardScriptTavernHelperRows(char) {
       id: String(value.id || 'tavern_helper_' + index),
       name: String(value.name || value.scriptName || '脚本 ' + (index + 1)),
       type: type,
-      enabled: value.enabled !== false && outer.enabled !== false,
+      enabled: value.enabled !== false && outer.enabled !== false && !record.folderOff,
       content: content,
       data: objectRecord(value.data) || {},
       source: selected.source,
@@ -70,16 +70,56 @@ function cardScriptTavernHelperRows(char) {
   });
   return rows;
 }
+// ---- scripts bound to a world book ----
+// JS-Slash-Runner keeps them in the book itself, in an entry that never activates. The stored rows, most often one list.
+function worldBookScriptTrees(category) {
+  return ((category && category.entries) || []).reduce(function (trees, entry) {
+    var extra = entry && entry._raw && entry._raw.extra,
+      bound = extra && objectRecord(extra.tavern_helper);
+    return bound && Array.isArray(bound.scripts) ? trees.concat(bound.scripts) : trees;
+  }, []);
+}
+function worldBookScriptNames(category) {
+  return hostWriteFlattenScripts(worldBookScriptTrees(category), 'worldbook', 'worldbook', []).map(function (record) {
+    return String(record.node.name || '未命名脚本');
+  });
+}
+// The answer to whether a book's scripts may run, `category.scriptAnswer`, holds for the scripts it was given for: other
+// code under an allowed book has to be asked about again. No imported file can carry an answer.
+function worldBookScriptSignature(category) {
+  return cardFrontendHash(
+    JSON.stringify(
+      hostWriteFlattenScripts(worldBookScriptTrees(category), 'worldbook', 'worldbook', []).map(function (record) {
+        return [record.node.id, record.node.content];
+      })
+    )
+  );
+}
+function worldBookScriptAnswer(category) {
+  var answer = objectRecord(category && category.scriptAnswer);
+  return answer && answer.scripts === worldBookScriptSignature(category) ? answer.run === true : null;
+}
+function worldBookScriptsAllowed(category) {
+  return worldBookScriptAnswer(category) === true;
+}
+// The books in use for this character whose scripts the user has yet to answer for.
+function worldBooksAwaitingScriptAnswer(char) {
+  return getEffectiveWBCategories(char.id).filter(function (category) {
+    return worldBookScriptNames(category).length > 0 && worldBookScriptAnswer(category) === null;
+  });
+}
 function hostWriteScriptPayload(value) {
   var row = objectRecord(value);
   return objectRecord(row && row.value) || row;
 }
-function hostWriteFlattenScripts(rows, scope, section, out) {
+// A script in a folder that is switched off is off as well.
+function hostWriteFlattenScripts(rows, scope, section, out, folderOff) {
   (Array.isArray(rows) ? rows : []).forEach(function (stored) {
     var node = hostWriteScriptPayload(stored);
     if (!node) return;
-    if (String(node.type || 'script') === 'folder') hostWriteFlattenScripts(node.scripts, scope, section, out);
-    else out.push({ scope: scope, section: section, node: node, stored: stored });
+    if (String(node.type || 'script') === 'folder')
+      hostWriteFlattenScripts(node.scripts, scope, section, out, folderOff || node.enabled === false);
+    else out.push({ scope: scope, section: section, node: node, stored: stored, folderOff: folderOff === true });
   });
   return out;
 }

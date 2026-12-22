@@ -53,6 +53,7 @@ function bindListReorder(list, options) {
   }
   function grab() {
     var row = press.row,
+      pointerId = press.pointerId,
       startY = press.y;
     press = null;
     if (!row.isConnected) return stopListening();
@@ -72,6 +73,7 @@ function bindListReorder(list, options) {
       previous = from > 0 ? tops[from] - (tops[from - 1] + heights[from - 1]) : 0;
     drag = {
       row: row,
+      pointerId: pointerId,
       rows: rows,
       from: from,
       to: from,
@@ -183,18 +185,19 @@ function bindListReorder(list, options) {
       if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > LIST_REORDER_SLOP_PX) cancelPress();
       return;
     }
-    if (!drag) return;
+    if (!drag || event.pointerId !== drag.pointerId) return;
     event.preventDefault();
     drag.pointerY = event.clientY;
     updateDrag();
   }
-  function onPointerUp() {
+  // A second finger ends a press still waiting, but only the finger that lifted the row can drop it.
+  function onPointerUp(event) {
     if (press) return cancelPress();
-    if (drag) finishDrag(true);
+    if (drag && event.pointerId === drag.pointerId) finishDrag(true);
   }
-  function onPointerCancel() {
+  function onPointerCancel(event) {
     if (press) return cancelPress();
-    if (drag) finishDrag(false);
+    if (drag && event.pointerId === drag.pointerId) finishDrag(false);
   }
 
   list.addEventListener('pointerdown', onPointerDown);

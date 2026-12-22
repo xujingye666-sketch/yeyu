@@ -221,7 +221,9 @@ const jqueryStub = `
   assert.strictEqual(result.disposedEventCalls, 0);
   assert.strictEqual(result.globalReady, true);
   assert.deepStrictEqual(result.mvu, {pendingBeforeParent: true, pendingAfterParent: true, resolvedAfterState: true});
-  assert.deepStrictEqual(result.versions, ['1.19.0', '4.11.3', '4.11.3']);
+  const {sillyTavern, jsSlashRunner, risuAI} = require('../fixtures/upstream_references.json');
+  assert.deepStrictEqual(result.versions, [sillyTavern.version, jsSlashRunner.version, jsSlashRunner.version], '卡片读到的宿主版本必须与登记的上游一致');
+  assert.ok(require('fs').readFileSync(require('path').join(__dirname, '../../app/src/main/assets/js/app/32-risu-runtime.js'), 'utf8').includes("risuCompatibilityVersion: '" + risuAI.version + "'"), 'Risu 版本宏必须与登记的上游一致');
   assert.deepStrictEqual(pageErrors, []);
 
   console.log('audio, event, DOM and utility browser checks passed');

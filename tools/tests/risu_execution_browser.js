@@ -32,7 +32,7 @@ let browser, server;
   await page.evaluate(async () => {
     const char=D.characters[0];D.currentCharId=char.id;
     const session=getActiveSession(char.id);session.greetingChosen=true;session.creatorNotesSeen=true;
-    session.macroVars={count:'ST_UNCHANGED'};
+    session.stscriptVars={count:'ST_UNCHANGED'};
     ensureProviderSettings(D.settings);
     Object.assign(activeProviderForSettings(D.settings),{apiUrl:location.origin+'/risu-execution/v1',apiKey:'synthetic-local',model:'synthetic-model',reasoningEffort:'off'});
     Object.assign(D.settings,{useMemory:false,embeddingEnabled:false,styleAuditEnabled:false,maxContextTokens:0});
@@ -201,7 +201,7 @@ let browser, server;
     const char=getChar(),session=getActiveSession(char.id),state=JSON.stringify(session.risu);
     renderChat();renderChat();
     await saveData('sessions',{urgent:true});
-    return {vars:session.risu.scriptstate,raw:session.msgs.map(row=>row.content),effective:session.msgs.map(risuMessageText),st:session.macroVars.count,state};
+    return {vars:session.risu.scriptstate,raw:session.msgs.map(row=>row.content),effective:session.msgs.map(risuMessageText),st:session.stscriptVars.count,state};
   });
   assert.equal(snap.vars.$count,'13');
   assert.deepStrictEqual(snap.raw,['INPUT','RAW_REPLY {{addvar::count::2}}']);
@@ -254,7 +254,7 @@ let browser, server;
   await page.evaluate(()=>risuCardSources(getChar()).triggers.push({type:'manual',comment:'choose',conditions:[],effect:[{type:'v2GetAlertSelect',value:'first|second',display:'选择',outputVar:'selected'}]}));
   page.once('dialog', dialog=>dialog.accept('1'));
   assert.equal(await page.evaluate(()=>runRisuManualTrigger('choose')),true);
-  assert.equal(await page.evaluate(()=>getActiveSession(getChar().id).risu.scriptstate.$selected),'second');
+  assert.equal(await page.evaluate(()=>getActiveSession(getChar().id).risu.scriptstate.$selected),'1','固定 Risu 的选择弹窗返回选项序号');
   await page.evaluate(()=>risuCardSources(getChar()).triggers.push(
     {type:'manual',comment:'commandNested',conditions:[],effect:[{type:'setvar',var:'commandNested',operator:'=',value:'{{getvar::commandValue}}'}]},
     {type:'manual',comment:'commands',conditions:[],effect:[{type:'v2Command',value:'/setvar key=commandValue 2 | /addvar key=commandValue 3 | /sendas COMMAND_ROW | /trigger commandNested | /setinput COMMAND_INPUT'}]}
@@ -303,6 +303,42 @@ let browser, server;
   assert.equal(duplicated.swipes[1],'SWIPE_KEPT');
   assert.equal(duplicated.addedSwipes,undefined);
   assert.deepStrictEqual(duplicated.text,['EDITED','EDITED']);
+  // A row a script rebuilds from chatId alone keeps the message it names; alertInput offers its default.
+  await page.evaluate(()=>{
+    const last=getActiveSession(getChar().id).msgs.at(-1);last.swipes=[last.content,'REBUILT_SWIPE'];last.swipeId=0;
+    risuCardSources(getChar()).triggers.push({type:'manual',comment:'rebuild',conditions:[],effect:[{type:'triggerlua',code:`
+      rebuild = async(function(id)
+        addChat(id, 'char', 'ADDED')
+        local rows = {}
+        for i, row in ipairs(getFullChat(id)) do rows[i] = { role = row.role, data = row.data .. '!', chatId = row.chatId } end
+        setFullChat(id, rows)
+        setChatVar(id, 'sameId', tostring(getChat(id, 0).chatId == rows[1].chatId))
+        setChatVar(id, 'typed', alertInput(id, 'ASK', 'DEFAULT_TEXT'):await())
+      end)
+    `}]});
+  });
+  const beforeRebuild=await page.evaluate(()=>getActiveSession(getChar().id).msgs.map(row=>row.seq));
+  let offered='';
+  page.once('dialog', dialog=>{offered=dialog.defaultValue();dialog.accept(offered);});
+  assert.equal(await page.evaluate(()=>runRisuManualTrigger('rebuild')),true);
+  const rebuilt=await page.evaluate(()=>{const session=getActiveSession(getChar().id),vars=session.risu.scriptstate;return {seqs:session.msgs.slice(0,-1).map(row=>row.seq),swipes:session.msgs.at(-2).swipes,texts:session.msgs.slice(-2).map(row=>risuMessageText(row).slice(-1)),sameId:vars.$sameId,typed:vars.$typed};});
+  assert.deepStrictEqual(rebuilt.seqs,beforeRebuild,'chatId 必须认回原消息');
+  assert.equal(rebuilt.swipes[1],'REBUILT_SWIPE');
+  assert.deepStrictEqual([rebuilt.texts,rebuilt.sameId,rebuilt.typed,offered],[['!','!'],'true','DEFAULT_TEXT','DEFAULT_TEXT']);
+  // Before the first reply, the last character message is the greeting this conversation opened with.
+  assert.deepStrictEqual(await page.evaluate(async()=>{
+    const char=getChar(),session=getActiveSession(char.id),kept=session.msgs,greetings=char.alternate_greetings;
+    char.alternate_greetings=['ALT_ZERO','ALT_ONE'];
+    session.msgs=[Object.assign({},kept[0],{role:'assistant',opening:true,openingIndex:2,content:'ALT_ONE',swipes:[char.first_mes,'ALT_ZERO','ALT_ONE'],swipeId:2})];
+    risuCardSources(char).triggers.push({type:'manual',comment:'greet',conditions:[],effect:[{type:'triggerlua',code:"function greet(id) setChatVar(id, 'greet', getCharacterLastMessage(id) .. '|' .. getCharacterFirstMessage(id, 0) .. '|' .. getCharacterFirstMessage(id, 9)) end"}]});
+    await runRisuManualTrigger('greet');
+    const value=session.risu.scriptstate.$greet;
+    session.msgs=kept;char.alternate_greetings=greetings;
+    return value;
+  }),'ALT_ONE|ALT_ZERO|');
+  assert.deepStrictEqual(await page.evaluate(()=>['<Thoughts>a</Thoughts>正文<Thoughts>b</Thoughts>尾','<Thoughts>a<Thoughts>b</Thoughts>c</Thoughts>尾','前<Thoughts>a<Thoughts>b</Thoughts>尾','前<Thoughts>未闭合'].map(risuStripThoughts)),['正文尾','尾','前尾','前<Thoughts>未闭合']);
+  // A script that changes nothing must not evaluate the macros again.
+  assert.equal(await page.evaluate(()=>YeyuRisuRegex.run('A',[{type:'editdisplay',in:'zzz',out:'x'},{type:'editdisplay',in:'A',out:'B'}],'editdisplay',{render:text=>text+'+'}).data),'B++');
   await page.evaluate(()=>{
     const char=getChar(),session=getActiveSession(char.id),card=risuCardSources(char).card;
     session.msgs=[];session.risu.scriptstate.$historyCount='0';session.risu.scriptstate.$historyValue='BEFORE';char.nickname='BEFORE';
@@ -338,6 +374,47 @@ let browser, server;
   await page.evaluate(()=>{switchAppPage('chat');updateChatUI();renderChat();});
   await page.waitForFunction(()=>document.querySelector('#chat-messages').textContent.includes('PREFIX Name=AFTER value=AFTER SCRIPT'));
   assert.equal(await page.evaluate(()=>getActiveSession(getChar().id).risu.scriptstate.$historyCount),'111');
+  // A card whose scripts fail in every stage still sends and keeps the reply: each failure takes back only its own
+  // script's writes. A status block becoming a page of HTML is a rewrite too long to align, and the session's other
+  // fields may change meanwhile.
+  const restoreCard=await page.evaluateHandle(()=>{
+    const char=getChar(),session=getActiveSession(char.id),card=risuCardSources(char).card,kept=[card.triggerscript,card.customScripts];
+    session.msgs=[];session.risu.scriptstate={$hp:'100'};
+    const set=(key,value)=>({type:'setvar',var:key,operator:'=',value}),broken={type:'v2NoSuchEffect'};
+    card.triggerscript=[
+      {type:'manual',comment:'broken lua',conditions:[],effect:[{type:'triggerlua',code:`
+        function onInput(id) setChatVar(id, 'luaBad', '1') error('INPUT_BROKEN') end
+        function onOutput(id)
+          setState(id, 'bag', {}) local bag = getState(id, 'bag') table.insert(bag, 'sword') setState(id, 'bag', bag)
+          setChatVar(id, 'unset', tostring(getState(id, 'missing') == nil))
+        end
+        listenEdit('editRequest', function(id, rows) return rows[999].content end)
+        listenEdit('editOutput', function(id, text) return nil .. text end)
+      `}]},
+      {type:'start',comment:'broken start',conditions:[],effect:[set('startBad','1'),broken]},
+      {type:'output',comment:'before',conditions:[],effect:[set('kept','1')]},
+      {type:'output',comment:'broken output',conditions:[],effect:[set('kept','2'),{type:'v2SetAuthorNote',value:'BAD_NOTE'},{type:'v2Impersonate',role:'user',value:'BAD_ROW'},{type:'v2DeclareLocalVar',var:'seen',value:'BAD_LOCAL',valueType:'value',indent:0},broken]},
+      {type:'output',comment:'after',conditions:[],effect:[set('seen','{{getvar::kept}}')]},
+    ];
+    card.customScripts=[
+      {type:'editoutput',in:'\\[HIT:(\\d+)\\]',out:'{{settempvar::left::{{? {{getvar::hp}} - $1}}}}{{setvar::hp::{{tempvar::left}}}}'},
+      {type:'editoutput',in:'<Status>[\\s\\S]*</Status>',out:'<div>'+Array.from({length:400},(_,row)=>'<p class="r'+row+'">'+(row*7919)+'</p>').join('')+'PANEL_END</div>'},
+    ];
+    const commit=risuCommitOutput;
+    risuCommitOutput=function(){risuCommitOutput=commit;const result=commit.apply(this,arguments);session.name='RENAMED_MEANWHILE';return result;};
+    return kept;
+  });
+  modelReply='{{char}} strikes [HIT:30]\n<Status>'+Array.from({length:60},(_,row)=>'角色'+row+'|位置:客厅|心情:平静').join('\n')+'</Status>{{getvar::hp}}';
+  await page.locator('#user-input').fill('BROKEN_CARD');await page.locator('#composer-action-btn').click();
+  await page.waitForFunction(()=>_generationState==='idle'&&getActiveSession(getChar().id).msgs.length===2);
+  const survived=await page.evaluate(()=>{
+    const session=getActiveSession(getChar().id),template=risuMessageTemplate(session.msgs[1]);
+    return {vars:session.risu.scriptstate,badNote:session.risu.authorNote==='BAD_NOTE',name:session.name,user:session.msgs[0].content,
+      dynamic:template.startsWith('{{char}}')&&template.endsWith('PANEL_END</div>\n{{getvar::hp}}')};
+  });
+  assert.deepStrictEqual(survived,{vars:{$hp:'70',$kept:'1',$seen:'1',$__bag:'["sword"]',$unset:'true'},badNote:false,name:'RENAMED_MEANWHILE',user:'BROKEN_CARD',dynamic:true},
+    '卡片脚本出错只撤销它自己的写入，回复与并发改动照常保留');
+  await page.evaluate(kept=>{const card=risuCardSources(getChar()).card;[card.triggerscript,card.customScripts]=kept;},restoreCard);
   await page.evaluate(()=>{
     risuCardSources(getChar()).triggers.push({type:'manual',comment:'cancel loop',conditions:[],effect:[{type:'triggerlua',code:"function onInput(id) setChatVar(id, 'cancelledWrite', 'bad') while true do end end"}]});
   });

@@ -56,7 +56,7 @@ let browser, server;
     await script('/vector-query 4'); check(dataBankSettings().queryMessages===4,'command updates manager query');
     await dataBankSaveSettings({queryMessages:8});
     check(await script('/vector-query')==='8' && !('queryMessages' in D.settings.dataBank),'manager updates single source');
-    const macroText='{{char}} said {{getvar::bankTest}}'; session.macroVars={bankTest:'macro-value'};
+    const macroText='{{char}} said {{getvar::bankTest}}'; session.stscriptVars={bankTest:'macro-value'};
     check(dataBankQuery(char,session,[{content:macroText}])==='资料库角色 said macro-value','query uses real character and session macros');
     check(presetTaskScriptModule().substituteParams(macroText)==='资料库角色 said macro-value','preset module uses same real macros');
     await dataBankSaveSettings({queryMessages:6});

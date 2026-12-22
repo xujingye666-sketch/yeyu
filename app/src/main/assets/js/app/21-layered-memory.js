@@ -17,6 +17,9 @@ var MEMORY_RETRIEVAL_THRESHOLD = 0.2,
   MEMORY_DIRECT_SCAN_LIMIT = 96;
 var MEMORY_SUMMARY_LIFECYCLE_VERSION = 2,
   MEMORY_SUMMARY_DETAIL_ROUNDS = 3;
+// Message text one summary request may carry, and the room each message is always given.
+var MEMORY_V5_SOURCE_MAX_CHARS = 96000,
+  MEMORY_V5_SOURCE_MESSAGE_CHARS = 3200;
 var MEMORY_V5_OUTLINE_TEXT_MAX_CHARS = 6000,
   MEMORY_V5_MODEL_DETAIL_MAX_CHARS = 10000,
   MEMORY_V5_SUMMARY_OUTLINE_PREFIX = '久远剧情概览：',
@@ -28,6 +31,7 @@ var MEMORY_V5_OUTLINE_TEXT_MAX_CHARS = 6000,
     MEMORY_V5_SUMMARY_DETAIL_PREFIX.length;
 var _memoryV5TokenBlockNotices = Object.create(null);
 var _memoryV5Indexes = new WeakMap();
+var _memoryV5Retrievals = new WeakMap();
 var _memoryV5NormalizedStores = new WeakMap();
 var MEMORY_VOLATILE_STATE_PATTERN =
   /(?:资金|余额|金钱|现金|存款|金币|货币|背包|库存|(?:当前|现有|现在|目前|此刻).{0,12}(?:拥有|持有|携带|队伍|阵容|等级|经验|地点|位置|伤势|生命|体力|在场)|(?:队伍|阵容|编队).{0,8}(?:成员|构成|列表|包括|目前|当前)|等级|经验值|生命值|体力值|当前位置|所在地|当前在场|current\s+(?:money|balance|inventory|party|team|level|location|health)|\binventory\b|\bbalance\b)/i;
@@ -70,8 +74,8 @@ function memoryV5OptionalLimit(value, min, max) {
   if (!Number.isFinite(number) || number <= 0) return 0;
   return Math.max(min, Math.min(max, number));
 }
-function memoryV5SummaryMaxTokens(cap) {
-  var limit = memoryV5OptionalLimit(D.settings.summaryTokenLimit, 1024, 65536);
+function memoryV5SummaryMaxTokens(cap, settings) {
+  var limit = memoryV5OptionalLimit((settings || D.settings).summaryTokenLimit, 1024, 65536);
   return limit > 0 && cap > 0 ? Math.min(limit, cap) : limit;
 }
 function memoryV5Decimal(value, min, max, fallback) {
@@ -563,13 +567,15 @@ function memoryV5Cosine(vector, doc) {
   });
   return Math.max(0, Math.min(1, dot / (vector.norm * doc.norm)));
 }
-function memoryV5DocumentCosine(a, b) {
-  if (!a || !b) return 0;
+function memoryV5DocumentVector(doc) {
   var weights = Object.create(null);
-  (b.weights || []).forEach(function (pair) {
+  (doc.weights || []).forEach(function (pair) {
     weights[pair[0]] = Number(pair[1] || 0);
   });
-  return memoryV5Cosine({ weights: weights, norm: b.norm }, a);
+  return { weights: weights, norm: doc.norm };
+}
+function memoryV5DocumentCosine(a, b) {
+  return a && b ? memoryV5Cosine(memoryV5DocumentVector(b), a) : 0;
 }
 function memoryV5EntityMatch(row, query, tokens) {
   var values = [row && row.subject, row && row.object]
@@ -651,24 +657,30 @@ function memoryV5RetrievalText(rows) {
   );
 }
 // Maximal marginal relevance: each pick trades its score against its likeness to the picks before it.
+// Every remaining row carries its highest likeness so far, so a pick is compared with each row only once.
 function memoryV5MmrRerank(results, limit) {
   var reranked = [],
-    remaining = results.slice(),
+    remaining = results.map(function (item) {
+      return { item: item, redundancy: 0 };
+    }),
     cap = Math.max(1, Number(limit) || 24);
   while (remaining.length && reranked.length < cap) {
     var bestAt = 0,
       bestValue = -Infinity;
-    remaining.forEach(function (item, at) {
-      var redundancy = reranked.reduce(function (max, chosen) {
-          return Math.max(max, memoryV5DocumentCosine(item.doc, chosen.doc));
-        }, 0),
-        value = MEMORY_RETRIEVAL_MMR_LAMBDA * item.score - (1 - MEMORY_RETRIEVAL_MMR_LAMBDA) * redundancy;
+    remaining.forEach(function (entry, at) {
+      var value = MEMORY_RETRIEVAL_MMR_LAMBDA * entry.item.score - (1 - MEMORY_RETRIEVAL_MMR_LAMBDA) * entry.redundancy;
       if (value > bestValue + 1e-12) {
         bestValue = value;
         bestAt = at;
       }
     });
-    reranked.push(remaining.splice(bestAt, 1)[0]);
+    var chosen = remaining.splice(bestAt, 1)[0].item,
+      vector = memoryV5DocumentVector(chosen.doc);
+    reranked.push(chosen);
+    if (reranked.length < cap)
+      remaining.forEach(function (entry) {
+        entry.redundancy = Math.max(entry.redundancy, memoryV5Cosine(vector, entry.item.doc));
+      });
   }
   return reranked;
 }
@@ -678,6 +690,23 @@ function memoryV5CompareEntryPriority(a, b) {
     Number(b.lastConfirmedSeq) - Number(a.lastConfirmedSeq) ||
     String(a.id).localeCompare(String(b.id))
   );
+}
+// One send builds its prompt several times over the same memory, so each store keeps its last retrieval for that
+// send; a later one ranks again, since recency has moved on.
+function memoryV5Retrieve(store, query, tokenBudget, limit, vectorScores) {
+  var key = JSON.stringify([
+      regexScriptScopeId(null, 'send'),
+      String(query || ''),
+      memoryV5EnsureIndex(store).sourceFingerprint,
+      Number(tokenBudget) || 0,
+      Number(limit) || 0,
+      vectorScores || null,
+    ]),
+    last = _memoryV5Retrievals.get(store);
+  if (last && last.key === key) return last.result;
+  var result = memoryV5RetrieveDetailed(store, query, tokenBudget, limit, vectorScores);
+  _memoryV5Retrievals.set(store, { key: key, result: result });
+  return result;
 }
 function memoryV5RetrieveDetailed(store, query, tokenBudget, limit, vectorScores) {
   var tokensFor = function (rows) {
@@ -880,34 +909,54 @@ function memoryV5CompressedUntilIndex(sess, msgs) {
   }
   return cut;
 }
-function memoryV5CompressionPlan(sess, count) {
+// The next batch: the oldest unsummarised messages, as many as the frequency and one request's text allow, and
+// always at least one. What does not fit waits for the following batch instead of being cut.
+function memoryV5CompressionPlan(sess, count, settings) {
+  settings = settings || D.settings;
   var store = ensureSessionMemoryStore(sess),
     rows = memoryV5OrdinaryMessages(sess),
     through = memoryV5HistoryEnd(store),
-    frequency = memoryV5SummaryFrequency(count == null ? D.settings.autoSummaryEvery : count),
-    recent = memoryV5RecentMessageLimit(D.settings.recentMsgLimit, frequency),
+    frequency = memoryV5SummaryFrequency(count == null ? settings.autoSummaryEvery : count),
+    recent = memoryV5RecentMessageLimit(settings.recentMsgLimit, frequency),
     eligible = rows.filter(function (msg) {
       return !memoryV5MessageCoveredByHistory(sess, msg, through);
     }),
     available = Math.max(0, eligible.length - recent);
   if (available < 1) return null;
+  // Messages at one history position (a finished side story and the message it hangs on) are summarised together,
+  // so they enter a batch, and count against its room, as one.
   var take = Math.min(available, frequency),
-    ordered = eligible
-      .map(function (msg) {
-        return memoryV5MessageHistorySeq(sess, msg);
-      })
-      .sort(function (a, b) {
-        return a - b;
-      }),
-    boundary = ordered[take - 1],
-    source = eligible.filter(function (msg) {
-      return memoryV5MessageHistorySeq(sess, msg) <= boundary;
+    positions = new Map();
+  eligible.forEach(function (msg) {
+    var seq = memoryV5MessageHistorySeq(sess, msg),
+      position = positions.get(seq) || { seq: seq, count: 0, chars: 0 };
+    position.count++;
+    position.chars += memoryV5MessageContent(msg).length;
+    positions.set(seq, position);
+  });
+  var taken = 0,
+    chars = 0,
+    boundary = 0;
+  Array.from(positions.values())
+    .sort(function (a, b) {
+      return a.seq - b.seq;
+    })
+    .every(function (position) {
+      if (taken && (taken >= take || chars + position.chars > MEMORY_V5_SOURCE_MAX_CHARS)) return false;
+      taken += position.count;
+      chars += position.chars;
+      boundary = position.seq;
+      return true;
     });
+  var source = eligible.filter(function (msg) {
+    return memoryV5MessageHistorySeq(sess, msg) <= boundary;
+  });
   return source.length
     ? {
         source: source,
         previousSummary: store.historySummary || null,
         uncompressedCount: eligible.length,
+        availableCount: available,
         recentMessageLimit: recent,
       }
     : null;
@@ -945,7 +994,7 @@ async function memoryV5AutoSummaryTriggerState(char, sess, plan, count, options)
     tokenReached = limit > 0 && current >= limit,
     fixedFloor = 0,
     tokenBlocked = false;
-  if (tokenReached && !countReached && plan && plan.source && plan.source.length >= 2 && estimated != null) {
+  if (tokenReached && !countReached && plan && plan.availableCount >= 2 && estimated != null) {
     var remaining = (sess.msgs || []).filter(function (msg) {
         return plan.source.indexOf(msg) < 0;
       }),
@@ -967,21 +1016,50 @@ async function memoryV5AutoSummaryTriggerState(char, sess, plan, count, options)
     fixedFloorTokens: fixedFloor,
   };
 }
+// The length above which a message has to be shortened so all of `texts` fit one request; Infinity when they
+// already fit. Shorter messages leave their unused room to the longer ones.
+function memoryV5SourceTextCap(texts) {
+  var room = Math.max(MEMORY_V5_SOURCE_MAX_CHARS, texts.length * MEMORY_V5_SOURCE_MESSAGE_CHARS),
+    lengths = texts
+      .map(function (text) {
+        return text.length;
+      })
+      .sort(function (a, b) {
+        return a - b;
+      });
+  for (var index = 0; index < lengths.length; index++) {
+    var share = Math.floor(room / (lengths.length - index));
+    if (lengths[index] > share) return share;
+    room -= lengths[index];
+  }
+  return Infinity;
+}
 function memoryV5SerializedRows(source, char) {
   var persona = getActivePersona(char && char.id),
     userName = (persona && persona.name) || '用户',
-    charName = canonicalCharacterName(char);
-  return source.map(function (msg) {
+    charName = canonicalCharacterName(char),
+    texts = source.map(memoryV5MessageContent),
+    cap = memoryV5SourceTextCap(texts);
+  return source.map(function (msg, index) {
     return {
       seq: Number(msg.seq) || 0,
       role: msg.role,
       speaker: msg.role === 'user' ? userName : charName,
-      content:
-        typeof memoryPromptSourceText === 'function'
-          ? memoryPromptSourceText(memoryV5MessageContent(msg), 3200)
-          : memoryV5MessageContent(msg).slice(0, 3200),
+      content: memoryPromptSourceText(texts[index], cap),
     };
   });
+}
+// Messages a summary request had to shorten, for the preview to name.
+function memoryV5ShortenedSeqs(source) {
+  var texts = source.map(memoryV5MessageContent),
+    cap = memoryV5SourceTextCap(texts);
+  return source
+    .filter(function (_msg, index) {
+      return texts[index].length > cap;
+    })
+    .map(function (msg) {
+      return Number(msg.seq) || 0;
+    });
 }
 function memoryV5SummaryPayloadValid(payload) {
   if (
@@ -1136,7 +1214,7 @@ function memoryV5CandidateMatches(store, candidate) {
 function memoryV5LifecyclePayloadValid(payload) {
   return !!(payload && typeof payload === 'object' && !Array.isArray(payload) && Array.isArray(payload.operations));
 }
-async function memoryV5ResolveLifecycleOperations(store, entries, controller) {
+async function memoryV5ResolveLifecycleOperations(store, entries, controller, settings) {
   var direct = [],
     ambiguous = [];
   (entries || []).forEach(function (candidate, index) {
@@ -1201,7 +1279,7 @@ async function memoryV5ResolveLifecycleOperations(store, entries, controller) {
         controller: controller,
         route: 'memorySummary',
         schema: memoryV5LifecyclePayloadValid,
-        maxTokens: memoryV5SummaryMaxTokens(4096),
+        maxTokens: memoryV5SummaryMaxTokens(4096, settings),
         ignoreUserMaxTokens: true,
       }
     );
@@ -1323,6 +1401,7 @@ function memoryV5BatchRequest(char, targetSession, source) {
     previous: previous,
     hash: hash,
     rotate: rotate,
+    shortenedSeqs: memoryV5ShortenedSeqs(source),
     input: JSON.stringify(inputPayload),
   };
 }
@@ -1393,12 +1472,12 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
   requestOptions = requestOptions || {};
   var request = memoryV5BatchRequest(char, targetSession, source),
     previous = request.previous,
-    prompt = settingsPromptText('memorySummaryPrompt');
+    prompt = settingsPromptText('memorySummaryPrompt', requestOptions.settings);
   var payload = await requestStructuredJson(prompt, request.input, {
     controller: controller,
     route: 'memorySummary',
     schema: memoryV5SummaryPayloadValid,
-    maxTokens: memoryV5SummaryMaxTokens(0),
+    maxTokens: memoryV5SummaryMaxTokens(0, requestOptions.settings),
     ignoreUserMaxTokens: true,
   });
   if (
@@ -1420,7 +1499,7 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
         });
       })
       .filter(memoryV5DurableCandidate),
-    operations = await memoryV5ResolveLifecycleOperations(request.store, entries, controller);
+    operations = await memoryV5ResolveLifecycleOperations(request.store, entries, controller, requestOptions.settings);
   return {
     historySummary: summary,
     entries: entries,
@@ -1430,6 +1509,7 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
     previousSummaryId: (previous && previous.id) || '',
     previousSummary: copyJsonData(previous),
     truncatedLayers: truncatedLayers,
+    shortenedSeqs: request.shortenedSeqs,
   };
 }
 function memoryV5MergeConfirmedEntry(target, row) {
@@ -1674,16 +1754,16 @@ function memoryReviewChangeHtml(change) {
 function memoryReviewBodyHtml(review, store) {
   var changes = memoryReviewChangeRows(review, store),
     summary = review.batch.historySummary || {},
-    truncatedLayers = review.batch.truncatedLayers || [],
-    truncationNotice = truncatedLayers.length
-      ? '<div class="memory-review-truncation notice" role="alert">' +
-        truncatedLayers
-          .map(function (item) {
-            return esc(item.layer) + '超过 ' + Number(item.limit) + ' 字，尾部已截断';
-          })
-          .join('；') +
-        '。确认前请检查并编辑摘要正文。</div>'
-      : '';
+    shortened = review.batch.shortenedSeqs || [],
+    cuts = (review.batch.truncatedLayers || []).map(function (item) {
+      return esc(item.layer) + '超过 ' + Number(item.limit) + ' 字，尾部已截断';
+    });
+  if (shortened.length) cuts.push('第 ' + shortened.join('、') + ' 条消息太长，整理时只读了开头和结尾');
+  var truncationNotice = cuts.length
+    ? '<div class="memory-review-truncation notice" role="alert">' +
+      cuts.join('；') +
+      '。确认前请检查并编辑摘要正文。</div>'
+    : '';
   return (
     truncationNotice +
     '<section class="memory-review-block"><div class="fg"><label for="memory-review-text">历史摘要正文</label><textarea id="memory-review-text" data-autogrow="long" rows="7">' +
@@ -1919,7 +1999,7 @@ async function runAutoMemorySummary(char, sessionId, options) {
     trigger = await memoryV5AutoSummaryTriggerState(char, sess, plan, count, options),
     noticeKey = [char.id, sess.id, trigger.limit].join(':');
   if (stopped()) return false;
-  if (!plan || plan.source.length < 2 || (!trigger.countReached && !trigger.tokenReached)) return false;
+  if (!plan || plan.availableCount < 2 || (!trigger.countReached && !trigger.tokenReached)) return false;
   if (trigger.tokenBlocked) {
     if (!_memoryV5TokenBlockNotices[noticeKey]) {
       _memoryV5TokenBlockNotices[noticeKey] = true;
@@ -1955,10 +2035,10 @@ async function manualMemorySummary() {
   }
   var char = getChar();
   if (!char) return;
-  applyMemoryManagerSettings();
-  var sess = getActiveSession(char.id),
-    count = memoryV5SummaryFrequency(D.settings.autoSummaryEvery),
-    plan = memoryV5CompressionPlan(sess, count);
+  // The form's current values shape this run only; saving them is the page's own button.
+  var settings = applyMemoryManagerSettings(Object.assign({}, D.settings)),
+    sess = getActiveSession(char.id),
+    plan = memoryV5CompressionPlan(sess, settings.autoSummaryEvery, settings);
   if (!plan) {
     toast('没有可总结的较早对话；最近消息会保留原文', 'info');
     return;
@@ -1972,6 +2052,7 @@ async function manualMemorySummary() {
       controller: _memoryJobController,
       sourceName: 'manual',
       review: true,
+      settings: settings,
     });
   } finally {
     _memoryJobController = null;
@@ -1984,7 +2065,7 @@ function memoryV5ContextParts(sess, query, maxTokens, vectorScores) {
   var store = ensureSessionMemoryStore(sess),
     budget = memoryV5OptionalLimit(D.settings.memoryRetrievalTokenBudget, 256, 8192);
   if (Number(maxTokens) > 0) budget = budget > 0 ? Math.min(budget, Number(maxTokens)) : Number(maxTokens);
-  var detailed = memoryV5RetrieveDetailed(store, query, budget, 24, vectorScores),
+  var detailed = memoryV5Retrieve(store, query, budget, 24, vectorScores),
     selectedIds = new Set(
       detailed.rows.map(function (row) {
         return String(row.id || '');
@@ -2024,6 +2105,8 @@ function rollbackMemoryAfterSeq(sess, seq) {
     summary = store.historySummary;
   if (summary && Number(summary.sourceEndSeq) >= cut) store.historySummary = null;
   (store.longTermEntries || []).forEach(function (row) {
+    // What the user typed in was never derived from these messages; only the user retires it.
+    if (row.origin === 'manual') return;
     var affected =
       (row.evidenceRanges || []).some(function (range) {
         return Number(range.endSeq) >= cut;
@@ -2163,9 +2246,8 @@ function loadMemoryManager() {
   renderMemoryManagerState(currentChar, currentChar ? getActiveSession(currentChar.id) : null);
   if (typeof promptConstraintWarningUi === 'object') promptConstraintWarningUi.bind();
 }
-function applyMemoryManagerSettings() {
-  var s = D.settings,
-    frequency = memoryV5SummaryFrequency($('mm-auto-summary-every').value);
+function applyMemoryManagerSettings(s) {
+  var frequency = memoryV5SummaryFrequency($('mm-auto-summary-every').value);
   s.autoSummaryEvery = frequency;
   s.recentMsgLimit = memoryV5RecentMessageLimit($('mm-recent-msg-limit').value, frequency);
   syncMemoryRecentLimit(true);
@@ -2175,6 +2257,7 @@ function applyMemoryManagerSettings() {
   s.useMemory = $('mm-use-memory').checked;
   storeSettingsPrompt(s, 'memorySummaryPrompt', $('mm-summary-prompt').value);
   storeSettingsPrompt(s, 'memoryInjectPrompt', $('mm-inject-prompt').value);
+  return s;
 }
 function memoryV5ImportanceLabel(value) {
   value = memoryV5Number(value, 1, 5, 3);
@@ -2210,24 +2293,30 @@ function memoryV5SeqRangeLabel(start, end) {
 function memoryV5MetaItem(label, value) {
   return '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>';
 }
+// A passing state retired on arrival stays retired until the user has edited it into something worth keeping.
+function memoryV5EntryRestorable(row) {
+  return (
+    ['archived', 'stale'].includes(row.status) &&
+    (row.staleReason !== 'volatile_snapshot' || row.userMaintained === true)
+  );
+}
 function memoryV5EntryHtml(row, inactive) {
-  var restorable = (row.status === 'archived' || row.status === 'stale') && row.staleReason !== 'volatile_snapshot',
-    actions =
-      '<button type="button" class="btn text sm accent" onclick="editMemoryV5Entry(' +
-      jsArg(row.id) +
-      ')">编辑</button>' +
-      (inactive
-        ? restorable
-          ? '<button type="button" class="btn text sm accent" onclick="restoreMemoryV5Entry(' +
-            jsArg(row.id) +
-            ')">恢复使用</button>'
-          : ''
-        : '<button type="button" class="btn text sm accent" onclick="archiveMemoryV5Entry(' +
+  var actions =
+    '<button type="button" class="btn text sm accent" onclick="editMemoryV5Entry(' +
+    jsArg(row.id) +
+    ')">编辑</button>' +
+    (inactive
+      ? memoryV5EntryRestorable(row)
+        ? '<button type="button" class="btn text sm accent" onclick="restoreMemoryV5Entry(' +
           jsArg(row.id) +
-          ')">停用</button>') +
-      '<button type="button" class="btn text sm danger" onclick="deleteMemoryV5Entry(' +
-      jsArg(row.id) +
-      ')">删除</button>';
+          ')">恢复使用</button>'
+        : ''
+      : '<button type="button" class="btn text sm accent" onclick="archiveMemoryV5Entry(' +
+        jsArg(row.id) +
+        ')">停用</button>') +
+    '<button type="button" class="btn text sm danger" onclick="deleteMemoryV5Entry(' +
+    jsArg(row.id) +
+    ')">删除</button>';
   var origin = { summary: 'AI 总结', manual: '手动添加', legacy: '旧版导入' }[String(row.origin || '')] || '来源未知',
     start = Math.max(1, Number(row.sourceStartSeq) || 1),
     end = Math.max(start, Number(row.sourceEndSeq) || start),
@@ -2288,8 +2377,8 @@ function renderMemoryManagerState(char, sess) {
     newestFirst = function (a, b) {
       return b.updatedAt - a.updatedAt;
     };
-  var summaryStart = Math.max(0, Number(summary && summary.startSeq) || 0),
-    summaryEnd = Math.max(summaryStart, Number(summary && summary.endSeq) || 0),
+  var summaryStart = Math.max(0, Number(summary && summary.sourceStartSeq) || 0),
+    summaryEnd = Math.max(summaryStart, Number(summary && summary.sourceEndSeq) || 0),
     summaryMeta = summary
       ? [
           summaryEnd ? memoryV5SeqRangeLabel(Math.max(1, summaryStart), summaryEnd) : '',
@@ -2532,7 +2621,7 @@ async function restoreMemoryV5Entry(id) {
   var sess = currentMemorySession(),
     store = ensureSessionMemoryStore(sess),
     row = memoryV5FindEntry(store, id);
-  if (!row || !['archived', 'stale'].includes(row.status) || row.staleReason === 'volatile_snapshot') return;
+  if (!row || !memoryV5EntryRestorable(row)) return;
   var before = copyJsonData(store);
   memoryV5SetEntryStatus(row, 'active', '');
   row.updatedAt = Date.now();

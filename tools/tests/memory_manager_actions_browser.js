@@ -310,6 +310,51 @@ let server;
   ]);
   assert.strictEqual(capacity.derivedCount, 1000);
 
+  // Rewriting a reply retires what was summarised from it and leaves what the user typed in; a long reply
+  // reaches the model whole, and only a message larger than a whole batch is shortened and named.
+  const longReplies = await page.evaluate(async () => {
+    const char = getChar(), sess = createBlankSession('长回复', 'long-session');
+    const reply = seq => '甲'.repeat(2600) + `【第${seq}条中段】` + '乙'.repeat(2400);
+    sess.msgs = Array.from({length: 40}, (_, i) => ({seq: i + 1, role: i % 2 ? 'assistant' : 'user', content: reply(i + 1)}));
+    sess.nextMessageSeq = 41;
+    D.chats[char.id].sessions.push(sess);
+    const entry = (id, origin) => memoryV5NormalizeLongTerm({id, type: 'key_event', content: `约定${id}`, origin, sourceStartSeq: 40, sourceEndSeq: 40, sourceHash: 'h'}, sess.id);
+    ensureSessionMemoryStore(sess).longTermEntries = [entry('typed', 'manual'), entry('derived', 'summary')];
+    rollbackMemoryDependencies(char.id, sess, sess.msgs[39]);
+    const kept = sess.memoryStore.longTermEntries.map(row => [row.id, row.status]);
+    const inputs = [], realRequest = requestStructuredJson;
+    requestStructuredJson = async (_prompt, input) => {
+      inputs.push(JSON.parse(input).new_messages);
+      return {history_outline: '', recent_history_summary: '长回复摘要', long_term_entries: []};
+    };
+    const summarize = async () => {
+      const plan = memoryV5CompressionPlan(sess, 40);
+      const {review} = await summarizeMessagesToMemory(char, plan.source, false, 0, sess.id, {review: true});
+      return {size: plan.source.length, html: memoryReviewBodyHtml(review, sess.memoryStore)};
+    };
+    try {
+      const first = await summarize();
+      const whole = inputs[0].every((row, i) => row.content === memoryV5MessageContent(sess.msgs[i]) && row.content.includes(`【第${i + 1}条中段】`));
+      sess.msgs[0].content = '巨'.repeat(MEMORY_V5_SOURCE_MAX_CHARS + 1);
+      const second = await summarize();
+      // A finished side story is summarised with the message it hangs on: the pair waits together when it does not fit.
+      const text = (seq, length) => ({seq, role: 'user', content: '字'.repeat(length)});
+      sess.msgs = [text(1, MEMORY_V5_SOURCE_MAX_CHARS - 36000), text(2, 35900),
+        {seq: 6, role: 'user', kind: 'branch-return', branchReturnSummary: true, returnMode: 'completed_side_story', branchPointSeq: 2, content: '支'.repeat(500)},
+        text(3, 10), text(4, 10), text(5, 10)];
+      const anchored = memoryV5CompressionPlan(sess, 40, {...D.settings, recentMsgLimit: 2});
+      const paired = {anchor: memoryV5MessageHistorySeq(sess, sess.msgs[2]), batch: anchored && anchored.source.map(row => row.seq)};
+      return {kept, paired, first: first.size, firstNotice: first.html.includes('只读了开头和结尾'), whole, second: second.size, secondNotice: second.html.includes('第 1 条消息太长')};
+    } finally {
+      requestStructuredJson = realRequest;
+    }
+  });
+  assert.deepStrictEqual(longReplies, {
+    kept: [['typed', 'active'], ['derived', 'stale']],
+    paired: {anchor: 2, batch: [1]},
+    first: 19, firstNotice: false, whole: true, second: 1, secondNotice: true,
+  });
+
   assert.deepStrictEqual(pageErrors, [], `页面脚本错误：${pageErrors.join('\n')}`);
   assert.deepStrictEqual(consoleErrors, [], `控制台错误：${consoleErrors.join('\n')}`);
   console.log(JSON.stringify({memoryManagerActions: true, saveFailureRollback: true, uniqueIdentities: true, protectedCapacity: true, reviewWrite: true, realPage: true}));

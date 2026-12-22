@@ -151,6 +151,8 @@
  * @property {(text: unknown, context: RisuCBSContext | null | undefined, earlier?: unknown) => RisuCBSVisibleSpan[] | null} visibleSpans
  * @property {(nodes: RisuCBSNode[] | null | undefined) => number} templateBlockCount
  * @property {(messageCount: number, identity: string) => number} pickHashRand
+ * @property {(expression: unknown, getChatVariable?: (name: string) => string, getGlobalVariable?: (name: string) => string) => number | undefined} calculate
+ *   The value of a `$chat` and `@global` variable expression.
  * @property {new (code: string, message: string, detail?: RisuCBSErrorDetail | null) => Error & {code: string, detail: RisuCBSErrorDetail | null}} Error
  * @property {OpenRecord} capabilities
  */
@@ -158,7 +160,7 @@
 function installYeyuRisuCBS(g) {
   'use strict';
 
-  // RisuAI v2026.10.211 parser/CBS semantics, rewritten as a synchronous,
+  // RisuAI parser/CBS semantics, rewritten as a synchronous,
   // dependency-free evaluator. Runtime integration supplies all mutable state.
   var BLOCKS = Object.freeze([
     '#when',
@@ -897,15 +899,15 @@ function installYeyuRisuCBS(g) {
     '!': (a, b) => (b ? 0 : 1),
   });
 
-  // Fixed Risu process/infunctions.ts calcString semantics. This intentionally
-  // preserves its permissive tokenization and left-associative exponentiation.
+  // Fixed Risu process/infunctions.ts calcString semantics, shared with the v2Calculate trigger effect.
+  // This intentionally preserves its permissive tokenization and left-associative exponentiation.
   /**
    * @param {unknown} expression
    * @param {((name: string) => string) | undefined} getChatVariable
    * @param {((name: string) => string) | undefined} getGlobalVariable
    * @returns {number | undefined}  Undefined only when | or & meets a missing operand.
    */
-  function safeMath(expression, getChatVariable, getGlobalVariable) {
+  function calculate(expression, getChatVariable, getGlobalVariable) {
     /** @param {string} input */
     function toRPN(input) {
       var output = '',
@@ -1400,7 +1402,7 @@ function installYeyuRisuCBS(g) {
     'previouscharchat lastcharmessage': (a, x) => x.prior('char'),
     'previoususerchat lastusermessage': (a, x) => x.prior('user'),
     lastmessage: (a, x, m) => (m.rows.length ? messageData(m.rows[m.rows.length - 1]) : ''),
-    'lastmessageid lastmessageindex': (a, x, m) => (m.rows.length ? String(m.rows.length - 1) : ''),
+    'lastmessageid lastmessageindex': (a, x, m) => String(m.rows.length - 1),
     previouschatlog: (a, x, m) => (m.rows[Number(a[0])] ? messageData(m.rows[Number(a[0])]) : 'Out of range'),
     'history messages': (a, x, m) => x.jsonHistory('', a.indexOf('role') >= 0, m.depth),
     'userhistory usermessages': (a, x, m) => x.jsonHistory('user', false, m.depth),
@@ -1470,7 +1472,7 @@ function installYeyuRisuCBS(g) {
     'setvar addvar setdefaultvar': writeVariable,
     calc: function (a, x) {
       try {
-        return String(safeMath(a[0], x.getChatVar, x.getGlobalVar));
+        return String(calculate(a[0], x.getChatVar, x.getGlobalVar));
       } catch {
         return '0';
       }
@@ -2042,13 +2044,15 @@ function installYeyuRisuCBS(g) {
     function inline(node, depth) {
       if (node.tag.indexOf('? ') === 0) {
         try {
-          return String(safeMath(evalEmbedded(node.tag.slice(2), depth), getChatVar, getGlobalVar));
+          return String(calculate(evalEmbedded(node.tag.slice(2), depth), getChatVar, getGlobalVar));
         } catch {
           return '0';
         }
       }
       var parsed = splitTag(node.tag, depth),
         name = parsed.name;
+      // Whatever leaves this macro standing leaves it as upstream does, with the macros inside it rendered.
+      if (parsed.raw !== node.tag) node = Object.assign({}, node, { raw: '{{' + parsed.raw + '}}' });
       // // is doc_only in the fixed upstream registry. The parser preserves
       // its text (after nested CBS evaluation); it is not a closing tag.
       if (parsed.raw.trimStart().indexOf('//') === 0) return '{{' + parsed.raw + '}}';
@@ -2142,9 +2146,10 @@ function installYeyuRisuCBS(g) {
         keep = true;
         header = header.slice(7).trim();
       }
-      var match = header.match(/^(.*)\s+as\s+([^\s]+)$/) || header.match(/^(.*)\s+([^\s]+)$/),
-        slotKey = '__slot_' + (match ? match[2] : 'slot');
-      var loopArray = parseArray(match ? match[1] : header);
+      var as = header.lastIndexOf(' as '),
+        cut = as >= 0 ? as : header.lastIndexOf(' '),
+        slotKey = '__slot_' + (cut >= 0 ? header.slice(cut + (as >= 0 ? 4 : 1)).trim() : 'slot');
+      var loopArray = parseArray(cut >= 0 ? header.slice(0, cut) : header);
       if (loopArray.length) traceBranch(node, 'body');
       var output = '';
       for (var j = 0; j < loopArray.length; j++) {
@@ -2547,6 +2552,7 @@ function installYeyuRisuCBS(g) {
     visibleSpans: visibleSpans,
     templateBlockCount: templateBlockCount,
     pickHashRand: pickRandom,
+    calculate: calculate,
     Error: RisuCBSError,
     capabilities: Object.freeze({
       supported: supported,

@@ -127,6 +127,13 @@ function risuLorebookCreateTransaction(char, session) {
 
   return {
     source: initial.source,
+    // Every change replaces a list, so holding the lists is enough to go back to them.
+    checkpoint: function () {
+      var saved = [globalLore, localLore, globalChanged, localChanged];
+      return function () {
+        [globalLore, localLore, globalChanged, localChanged] = saved;
+      };
+    },
     getGlobalLorebooks: function () {
       return cloneJsonValue(globalLore);
     },
@@ -242,7 +249,6 @@ function risuLorebookPromptShape(resolved, messageCount, render) {
       entryKey: 'risu:' + active.index,
       order: Number(active.order) || 0,
       sequence: sequence,
-      stable: false,
       role: active.role || 'system',
     };
     if (['before_desc', 'after_desc', 'personality', 'scenario'].includes(active.pos)) {
@@ -269,14 +275,9 @@ function risuLorebookPromptShape(resolved, messageCount, render) {
     );
   return {
     isRisu: true,
-    beforeChar: '',
-    afterChar: '',
-    stableBeforeChar: '',
-    stableAfterChar: '',
     beforeCharItems: beforeCharItems,
     afterCharItems: afterCharItems,
     inChat: inChat,
-    beforeUser: '',
     beforeUserItems: [],
     anTopItems: [],
     anBottomItems: [],

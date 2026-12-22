@@ -50,6 +50,38 @@ let server;
   assert.deepStrictEqual(moved.global, ['a', 'c'], '改归属后脚本必须离开持久化全局列表');
   assert.deepStrictEqual(moved.character, ['b'], '改归属后脚本必须落到持久化角色列表');
 
+  // Showing a depth-bounded script in chat too keeps its bounds but takes it off the world book, while a script
+  // imported with both official flags rewrites entries as in ST. Preset rows keep only ST's own fields.
+  const bothPhases = await page.evaluate(async () => {
+    const row = (id, patch) => Object.assign({id, scriptName: id, findRegex: '/x/g', replaceString: 'y', placement: [2, 5],
+      disabled: false, markdownOnly: false, promptOnly: true, maxDepth: 2}, patch);
+    const savedPreset = D.settings.chatCompletionPresetInUse, savedGlobals = D.settings.regexScripts, char = {id: 'both-phases'};
+    const runs = () => [['worldbook', 0], ['assistant', 0], ['assistant', 3]].map(([role, depth]) => regexTransformOps(char, role, 'send', depth).length);
+    const result = {};
+    try {
+      for (const scope of ['global', 'preset']) {
+        for (const [name, patch] of [['bounded', {}], ['unbounded', {maxDepth: null}], ['imported', {markdownOnly: true}]]) {
+          D.settings.regexScripts = scope === 'global' ? [normalizeRegexScriptRecord(row(name, patch), {imported: true})] : [];
+          D.settings.chatCompletionPresetInUse = {extensions: {regex_scripts: scope === 'preset' ? [row(name, patch)] : []}};
+          invalidateRegexScriptRuntimeCache();
+          openRegexScriptEditor(scope, scope === 'preset' ? 'in_use' : '', name);
+          document.getElementById('regex-script-phase-display').checked = true;
+          await saveRegexScriptEditor();
+          result[scope + '-' + name] = runs();
+        }
+      }
+      return result;
+    } finally {
+      D.settings.chatCompletionPresetInUse = savedPreset;
+      D.settings.regexScripts = savedGlobals;
+      invalidateRegexScriptRuntimeCache();
+    }
+  });
+  assert.deepStrictEqual(bothPhases, {
+    'global-bounded': [0, 1, 0], 'global-unbounded': [0, 1, 1], 'global-imported': [1, 1, 0],
+    'preset-bounded': [0, 1, 0], 'preset-unbounded': [0, 1, 1], 'preset-imported': [1, 1, 0]
+  }, '编辑成同时显示和发送的脚本不得改写世界书且保留深度，导入时双官方标志的按 ST 改写');
+
   async function savedCharacterScripts() {
     return page.evaluate(async () => {
       await flushPendingSave();
@@ -119,7 +151,7 @@ let server;
 
   assert.strictEqual(setup.total, 10);
   // The fixture's nested-quantifier script compiles, so it is no longer counted as unsafe.
-  assert.deepStrictEqual(setup.summary, {total: 10, disabled: 2, unsupportedTarget: 0, worldBook: 0, unsupportedPhase: 0, unsafe: 0, unrecognizedReplacement: 1, replacementMacros: {'raw::$1': 1}});
+  assert.deepStrictEqual(setup.summary, {total: 10, disabled: 1, unsupportedTarget: 0, worldBook: 0, unsupportedPhase: 0, unsafe: 0, unrecognizedReplacement: 1, replacementMacros: {'raw::$1': 1}});
   assert.deepStrictEqual(setup.mapping.fixture_ai_display, {enabled: true, user: false, assistant: true, display: true, send: false});
   assert.deepStrictEqual(setup.mapping.fixture_ai_send, {enabled: true, user: false, assistant: true, display: false, send: true});
   assert.deepStrictEqual(setup.mapping.fixture_ai_both, {enabled: true, user: false, assistant: true, display: true, send: true});
@@ -127,7 +159,7 @@ let server;
   assert.deepStrictEqual(setup.mapping.fixture_user_send, {enabled: true, user: true, assistant: false, display: false, send: true});
   assert.deepStrictEqual(setup.mapping.fixture_user_both, {enabled: true, user: true, assistant: false, display: true, send: true});
   assert.strictEqual(setup.mapping.fixture_disabled.enabled, false, 'disabled 项必须默认关闭');
-  assert.deepStrictEqual(setup.mapping.fixture_missing_defaults, {enabled: false, user: false, assistant: true, display: true, send: true}, '缺字段项必须默认关闭、仅指向 AI、两环节非破坏性执行');
+  assert.deepStrictEqual(setup.mapping.fixture_missing_defaults, {enabled: true, user: false, assistant: true, display: true, send: true}, '缺字段项必须按 ST 视为启用、仅指向 AI、两环节非破坏性执行');
   // SillyTavern substitutes unconditionally and keeps an unknown marker, so the script still runs.
   assert.strictEqual(setup.unrecognizedMacroReason, '', '含未识别宏的脚本必须照常执行，宏标记原样保留');
   assert.strictEqual(setup.rawPreserved, true);
@@ -144,6 +176,13 @@ let server;
       minDepth: 0, maxDepth: 1, targetAssistant: true, applySend: true, enabled: true
     })]};
     const depthOps = [0, 1, 2].map(depth => regexTransformOps(depthChar, 'assistant', 'send', depth).length);
+    // ST runs an unmarked script when the message arrives, so it precedes marked scripts listed before it.
+    const sourceChar = {id: 'source', regexScripts: [
+      {id: 'marked', findRegex: '/B/g', replaceString: 'C', placement: [2], markdownOnly: true, promptOnly: true, disabled: false},
+      {id: 'unmarked', findRegex: '/A/g', replaceString: 'B', placement: [2], minDepth: 2, disabled: false}
+    ].map(row => normalizeRegexScriptRecord(row, {imported: true}))};
+    await prepareRegexScriptTexts(sourceChar, ['display', 'send'].map(phase => ({role: 'assistant', phase, text: 'A', depth: 0})));
+    const sourceFirst = ['display', 'send'].map(phase => applyRegexScriptsToText('A', 'assistant', phase, sourceChar, {depth: 0}).text);
     const removalChar = {id: 'remove', regexScripts: [normalizeRegexScriptRecord({
       id: 'remove-update', findRegex: '/<UpdateVariable>[\\s\\S]*?<\\/UpdateVariable>/g', replaceString: '',
       targetAssistant: true, applySend: true, enabled: true
@@ -168,7 +207,7 @@ let server;
     const escaped = applyRegexScriptsToText(escapedInput, 'assistant', 'send', escapedChar).text;
     // regexFromString falls back to a bare expression for "/abc" and for a literal with bad flags.
     const fallback = ['/abc', '/a/gg'].map(input => regexScriptSafety(input)).map(row => [row.valid, row.pattern, row.flags]);
-    // Hidden and /comment rows are is_system in ST and take no depth; a continued reply is -1.
+    // Hidden and /comment rows are is_system in ST: not counted, though each has its own; a continued reply is -1.
     const row = role => ({role, content: role});
     const depthMatrix = [
       [row('user'), row('assistant'), {role: 'system', kind: 'stscript-comment', content: 'c'}, row('user')],
@@ -182,6 +221,7 @@ let server;
       stickyOnce: runStandardReplaceParts('aab', 'a', 'y', 'X').filter(part => part.literal == null).length,
       allowed: allowed.map(row => row.valid),
       depthOps,
+      sourceFirst,
       removed,
       summary,
       standardMacro
@@ -189,13 +229,14 @@ let server;
   });
   assert.deepStrictEqual(engineParity.allowed, [true, true, true], '前瞻、反向引用和惰性量词必须通过脚本判据');
   assert.deepStrictEqual(engineParity.depthOps, [1, 1, 0], 'minDepth 与 maxDepth 必须按官方规则限定消息深度');
+  assert.deepStrictEqual(engineParity.sourceFirst, ['C', 'C'], '未勾 only 的脚本必须先于已勾的脚本执行且不看深度');
   assert.strictEqual(engineParity.removed, '正文结尾', '纯删除脚本必须移除变量更新块');
   assert.deepStrictEqual(engineParity.summary, {total: 3, disabled: 0, unsupportedTarget: 0, worldBook: 1, unsupportedPhase: 1, unsafe: 0, unrecognizedReplacement: 1, replacementMacros: {'raw::$&': 1}});
   assert.match(engineParity.standardMacro, /^value [ab]$/);
   assert.strictEqual(engineParity.escaped, '[hi] <AxB>hi</AxB>', 'ESCAPED 只转义宏值，查找正则自身的分组必须照常生效');
   assert.deepStrictEqual(engineParity.fallback, [[true, '/abc', ''], [true, '/a/gg', '']], '无结尾斜杠或 flags 非法时必须按 ST 回退为裸表达式');
   assert.strictEqual(engineParity.stickyOnce, 1, '只有 y 没有 g 时只替换一次');
-  assert.deepStrictEqual(engineParity.depthMatrix, [[2, 1, null, 0], [2, 1, null, 0], [2, 1, 0, -1]], '隐藏与注释消息不占深度，续写目标深度为 -1');
+  assert.deepStrictEqual(engineParity.depthMatrix, [[2, 1, 1, 0], [2, 1, 1, 0], [2, 1, 0, -1]], '隐藏与注释消息不占深度，但自己有深度；续写目标深度为 -1');
 
   const slashRegex = await page.evaluate(async () => {
     const char=getChar(), savedPreset=D.settings.chatCompletionPresetInUse, savedScripts=char.regexScripts;
@@ -228,7 +269,7 @@ let server;
   // that rewrites its own text showed the raw source in the dialog and the rewritten text in chat.
   const greetingPreview = await page.evaluate(async () => {
     const char = getChar(), active = getActiveSession(char.id);
-    active.macroVars = {preview: 'saved'};
+    active.stscriptVars = {preview: 'saved'};
     char.first_mes = '{{setvar::preview::first}}{{getvar::preview}} AI_DISPLAY';
     char.alternate_greetings = ['{{setvar::preview::second}}{{getvar::preview}} AI_DISPLAY', 'AI_DISPLAY {{user}} 尾声'];
     char.regexScripts.push(normalizeRegexScriptRecord({
@@ -248,7 +289,7 @@ let server;
     const result = {
       text: list(),
       chatBody: host.querySelector('.stream-content-slot').textContent,
-      vars: JSON.parse(JSON.stringify(active.macroVars))
+      vars: JSON.parse(JSON.stringify(active.stscriptVars))
     };
     resolveGreetingChoice(null);
     await choice;
@@ -272,12 +313,12 @@ let server;
   };
   assert(display.user.includes('用户显示') && display.user.includes('USER_SEND') && display.user.includes('用户两处'), '用户消息显示必须区分仅显示、仅发送与两者');
   assert(!display.user.includes('USER_DISPLAY') && !display.user.includes('USER_BOTH'));
-  // fixture_ai_both declares minDepth 3, and this reply is the newest message, so the depth
-  // bound must keep it from running in either phase while the other two still apply.
+  // fixture_ai_both has neither official flag, so ST rewrites the reply on arrival without a depth and its
+  // minDepth 3 never keeps it from running.
   assert(display.assistant.includes('AI显示') && display.assistant.includes('ai_send'), 'AI 回复显示必须区分显示与发送环节');
-  assert(display.assistant.includes('AI_BOTH') && !display.assistant.includes('BOTH|AI_BOTH'), '超出 minDepth 的脚本不得在显示环节执行');
+  assert(display.assistant.includes('BOTH|AI_BOTH'), '未勾 only 的脚本在显示环节不受 minDepth 限制');
   assert(!display.assistant.includes('AI_DISPLAY'));
-  assert(display.assistant.includes('DISABLED_TOKEN') && display.assistant.includes('MISSING_DEFAULT'), '关闭项与缺字段项不得执行');
+  assert(display.assistant.includes('DISABLED_TOKEN') && display.assistant.includes('缺省替换'), '关闭项不得执行，缺 disabled 的项必须执行');
 
   // ---- official evaluation-order differences, checked against engine.js runRegexScript ----
   // engine.js runs the replacement callback once per match: {{match}} becomes $0, the groups
@@ -411,7 +452,7 @@ let server;
   assert(execution.requestUser.includes('USER_DISPLAY') && execution.requestUser.includes('用户发送') && execution.requestUser.includes('用户两处'), '用户消息请求体必须区分三种环节');
   assert(!execution.requestUser.includes('USER_SEND') && !execution.requestUser.includes('USER_BOTH'));
   assert(execution.requestAssistant.includes('AI_DISPLAY') && execution.requestAssistant.includes('AI发送'), 'AI 回复请求体必须区分显示与发送环节');
-  assert(execution.requestAssistant.includes('AI_BOTH') && !execution.requestAssistant.includes('BOTH|AI_BOTH'), '超出 minDepth 的脚本不得在发送环节执行');
+  assert(execution.requestAssistant.includes('BOTH|AI_BOTH'), '未勾 only 的脚本在发送环节不受 minDepth 限制');
   assert(!execution.requestAssistant.includes('ai_send'));
   assert.deepStrictEqual(execution.storedAfter, execution.storedBefore, '显示与请求构建不得改写存储消息');
 

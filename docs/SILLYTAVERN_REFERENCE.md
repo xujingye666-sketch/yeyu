@@ -1,16 +1,17 @@
 # SillyTavern 官方语义对照
 
-本页固定本地 SillyTavern 对照环境的身份和复现步骤；下文 `<ST 对照目录>` 指按下表身份检出的本地 SillyTavern 目录。对照环境只用于判断作品在官方宿主中的加载、调用与运行语义；不得修改其源码、插件、版本或配置。
+本页说明本地 SillyTavern 对照环境的身份、更新方法和复现步骤；下文 `<ST 对照目录>` 指本地 SillyTavern 检出目录。对照环境只用于判断作品在官方宿主中的加载、调用与运行语义，不修改其源码、插件或配置。
 
 ## 固定身份
 
-| 组件 | 本地路径 | 身份 |
-|---|---|---|
-| SillyTavern | `<ST 对照目录>` | `1.19.0`；HEAD `7e8663cd9c184a550b37238218bdd32c6efc68e9`；tag `1.19.0` |
-| 酒馆助手 / JS-Slash-Runner | `data\default-user\extensions\JS-Slash-Runner` | `4.11.3`；HEAD `1292dbfa0f16943f70d55cfdf3bb5a0ce690ef8b`；`dist/index.js` SHA-256 `E735F6EE5A0C2198DC980847F9B6284E3D36D6B394BBE38B0C4D801482FBA7F7` |
-| 提示词模板 / ST-Prompt-Template | `data\default-user\extensions\ST-Prompt-Template` | `1.17.9`；HEAD `d6f520d149aba146305b0b781ddd691d449c28d2`；`dist/index.js` SHA-256 `07190ADDBAE12F348CB7944DE1D5A125E1C1F686DD82540721AE58C8868A63E3` |
+全部上游（SillyTavern、酒馆助手、提示词模板、MVU、RisuAI）的仓库、版本、提交与插件 dist 哈希只登记在 `tools/fixtures/upstream_references.json`；核验脚本、Risu 探针和版本断言都读它。插件装在 `<ST 对照目录>` 的 `data\default-user\extensions\` 下，目录名为 `JS-Slash-Runner` 与 `ST-Prompt-Template`。
 
-固定身份是复现依据，不随上游自动更新；核验脚本检查版本、提交、插件 dist 哈希、源码洁净状态及服务配置。
+身份是复现依据，只在一轮上游同步里更新：
+
+1. 各仓库拉取新版，用 `git diff <登记提交> <新提交>` 逐条看会影响卡、世界书、预设、脚本和生成内容的改动；上游自己的界面、服务端与账号功能不跟。
+2. 要跟的改进现有实现与测试；不跟的写进[兼容矩阵](COMPATIBILITY_MATRIX.md)的例外并注明理由，已记录的有意差异保持不变。
+3. 检出新版，更新登记文件，以及 `73-card-frontend-body.js` 与 `32-risu-runtime.js` 对卡片回报的版本（测试会核对两者一致）。
+4. 运行下面的核验脚本和本页“语义复现入口”的探针。
 
 运行前先执行只读核验：
 
@@ -18,7 +19,7 @@
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools/probes/sillytavern_reference_verify.ps1 -ReferenceRoot <ST 对照目录>
 ```
 
-任何身份不符都应先停止对照，不自动更新或修复组件。
+身份不符时停止对照，先查清是登记还是检出有误。
 
 ## 启动
 
@@ -50,7 +51,7 @@ node server.js --browserLaunchEnabled=false
 
 ## 语义复现入口
 
-下列探针只读消费固定参考，把夜欲实现与官方语义逐项对照。命令中的 `<对照目录>` 是上表 SillyTavern 的本地路径。
+下列探针只读消费固定参考，把夜欲实现与官方语义逐项对照。命令中的 `<对照目录>` 即 `<ST 对照目录>`。
 
 | 探针 | 用途 | 命令 |
 | --- | --- | --- |

@@ -105,6 +105,27 @@ let server;
       nullIndex: await outcome(YeyuVectorRetrieval.requestEmbeddings(['a', 'b'], config, reply([{index: null, embedding: [1]}, {index: null, embedding: [2]}]))),
     };
   });
+  const batches = await page.evaluate(async () => {
+    const config = {apiUrl: 'https://embedding.test/v1', apiKey: 'synthetic-key', model: 'batch-model'}, sizes = [], stored = [];
+    const run = () => YeyuVectorRetrieval.prepareRetrieval({
+      query: '本轮问题', config, groups: {memory: {limit: 3}},
+      candidates: Array.from({length: 25}, (_, index) => ({id: 'm' + index, group: 'memory', text: '记忆' + index})),
+      cache: {getMany: async keys => stored.filter(row => keys.includes(row.key)), putMany: async rows => { stored.push(...rows); }},
+      fetch: async (_url, options) => {
+        const input = JSON.parse(options.body).input;
+        sizes.push(input.length);
+        return {ok: true, json: async () => ({data: input.map((_, index) => ({index, embedding: [1, index]}))})};
+      },
+    });
+    await run();
+    await run();
+    const refused = await YeyuVectorRetrieval.requestEmbeddings(['a'], config, {fetch: async () =>
+      new Response(JSON.stringify({error: {message: 'batch size should not be larger than 10'}}), {status: 400})}).catch(error => vectorRetrievalFailureStatus(error));
+    return {sizes, stored: stored.length, queryStored: stored.some(row => row.key.includes('本轮问题')), refused};
+  });
+  assert.deepStrictEqual(batches.sizes, [10, 10, 6], '每批不超过 10 条，重发同一问题不再请求');
+  assert.deepStrictEqual([batches.stored, batches.queryStored], [25, false], '只有条目向量落库，查询向量不落库');
+  assert.match(batches.refused, /HTTP 400 · batch size should not be larger than 10/, '检索状态须带供应商原文');
   assert.deepStrictEqual(malformedRows.nullRow, {error: 'Error', message: '嵌入接口返回的数据不完整'}, '嵌入响应的空行必须按数据不完整报错，不得抛出 TypeError');
   assert.deepStrictEqual(malformedRows.nullIndex, {value: [[1], [2]]}, '空 index 的行按出现顺序对应输入');
 

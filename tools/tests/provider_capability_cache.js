@@ -161,6 +161,42 @@ runStreamPage(async scenario => {
     assert.notStrictEqual(compatibleRoute.capabilities['thinkingDisable.reasoningEffort'], false);
   `);
 
+  await scenario('max_tokens 被点名拒绝后改名重试', `
+    await reset();
+    const send = async refusal => {
+      const bodies = [];
+      window.fetch = async (_url, options) => {
+        bodies.push(JSON.parse(options.body));
+        return 'max_tokens' in bodies.at(-1) ? new Response(JSON.stringify({error: {message: refusal}}), {status: 400}) : new Response('{}', {status: 200});
+      };
+      const route = {providerId: 'p', apiUrl: 'https://api.example/v1', apiKey: 'secret', model: 'gpt-5', capabilities: {}};
+      const body = {model: route.model, messages: [{role: 'user', content: 'test'}], max_tokens: 4096, temperature: 0.7};
+      const error = await fetchCompatibleCompletion(route, body).then(() => null, failure => failure);
+      return {bodies, error};
+    };
+    const renamed = await send("Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.");
+    assert.strictEqual(renamed.error, null);
+    assert.strictEqual(renamed.bodies.length, 2);
+    assert.strictEqual(renamed.bodies[1].max_completion_tokens, 4096);
+    assert.strictEqual(renamed.bodies[1].temperature, 0.7);
+    const tooLarge = await send('max_tokens is too large: 4096. This model supports at most 2048 completion tokens.');
+    assert.strictEqual(tooLarge.bodies.length, 1, '只是数值超限时不改名重试');
+    assert.match(tooLarge.error.message, /too large/);
+
+    const asked = [];
+    window.fetch = async (_url, options) => {
+      asked.push(JSON.parse(options.body));
+      return 'max_tokens' in asked.at(-1)
+        ? new Response(JSON.stringify({error: {message: "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."}}), {status: 400})
+        : body([chunk('{"value":"ok"}'), sse({choices: [{delta: {}, finish_reason: 'stop'}]}), done]);
+    };
+    const jsonSchema = {name: 'card', value: {type: 'object'}};
+    await callDeepSeek([{role: 'user', content: 'test'}], null, {transient: true, noRetry: true, maxTokens: 512, jsonSchema});
+    assert.strictEqual(asked.length, 2, '不参与协商的请求也要改名重试');
+    assert.strictEqual(asked[1].max_completion_tokens, 512);
+    assert.deepStrictEqual(asked[1].response_format, asked[0].response_format, '改名不得动卡片的 schema');
+  `);
+
   await scenario('json_schema 被拒后降级', `
     await reset();
     const schemaDefinition = {name: 'fixture_schema', schema: {type: 'object', properties: {value: {type: 'string'}}, required: ['value'], additionalProperties: false}};

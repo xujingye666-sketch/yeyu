@@ -142,6 +142,16 @@ let server;
     char.description='<%= networkLoop.self===networkLoop %>:<%= await (await fetch(location.origin+"/ejs-network/unstable")).text() %>';
     const unstable=text(await build(true));
     delete EjsTemplate.defines.networkLoop;
+    // Signing the library is only paid for by builds whose responses can be replayed.
+    const signNetwork=generationPromptNetworkKey; let signed=0;
+    generationPromptNetworkKey=(...args)=>{signed++; return signNetwork(...args);};
+    char.description='<%= 1+1 %>'; await build(true); await build(false);
+    const signedWithoutFetch=signed;
+    char.description='<%= await (await fetch(location.origin+"/ejs-network/edited")).text() %><% window.__ejsDuringPreview?.(); %>';
+    window.__ejsDuringPreview=()=>{ saveData('meta'); };
+    const editedPreview=text(await build(true)); delete window.__ejsDuringPreview;
+    const editedSend=text(await build(false));
+    generationPromptNetworkKey=signNetwork;
     char.description='UI_FETCH:<%= await (await fetch(location.origin+"/ejs-network/ui")).text() %>';
     ensureProviderSettings(D.settings);
     Object.assign(activeProviderForSettings(D.settings),{apiUrl:location.origin+'/ejs-network/api/v1',apiKey:'synthetic-local',model:'fixture',reasoningEffort:'off'});
@@ -160,6 +170,7 @@ let server;
     D.chats[char.id].activeSid=session.id; renderChat();
     const ownerFresh=text(await build(true));
     return {postFirst,postAgain,postChanged,unstable,uiPreview,ownerFresh,first,repeated,sent,next,changed,unchangedHost,isolated,errorFirst,errorSend,streamFirst,streamAgain,
+      signedWithoutFetch,editedPreview,editedSend,
       resources,resourceAgain,aborted,afterCancel,afterCancelSend,errors};
   });
   assert.ok(network.first.includes('true:true:yes:value:1|value:2|other:1:other:1'), 'native Response identity, metadata, clone and body are real');
@@ -179,6 +190,8 @@ let server;
   assert.ok(network.postFirst===network.postAgain && network.postChanged.includes('POST:c:yes'),'parallel POSTs replay individually and changed bodies stay fresh');
   assert.deepStrictEqual(postBodies,['a','b','c','b'],'request signing does not consume or serialize parallel uploads');
   assert.ok(network.unstable.includes('true:unstable:1'),'cyclic definitions preserve real object identity and execution without replay');
+  assert.strictEqual(network.signedWithoutFetch,0,'builds without template requests never serialize the library');
+  assert.ok(network.editedPreview.includes('edited:1') && network.editedSend.includes('edited:2'),'data saved while a preview builds invalidates its replay');
   assert.ok(network.uiPreview,'actual preset-page UI must show the real fetch result');
   assert.strictEqual(networkCounts.get('wireMatchesPreview'),1,'actual send must reuse the matching UI preview result');
   assert.strictEqual(networkCounts.get('ui'),2,'UI preview and actual send share one fetch; returning after a chat switch fetches anew');
@@ -317,6 +330,14 @@ let server;
     D.worldBook.categories[0].entries.pop();
     const overlay = prepared.getvar('overlay');
     const initialOnly = prepared.getvar('initialOnly');
+    // Editing the entry, or switching it on (which stops a special entry), shows in the next read.
+    const rereadInitial = async change => {
+      Object.assign(initial, change);
+      await saveData('worldbook');
+      return (await EjsTemplate.prepareContext({runType: 'command'}, 1)).getvar('initialOnly');
+    };
+    const initialEdits = [await rereadInitial({content: '{"initialOnly":12}'}), await rereadInitial({enabled: true})];
+    await rereadInitial({content: '{"overlay":"initial","initialOnly":9}', enabled: false});
     const activationRun = await promptTemplatePrepareGeneration(char, session, 1, {generationType: 'normal'});
     const activatedWorldbook = resolveWorldBook(['no matching key'], char.id, session, {promptTemplateRun: activationRun, maxContext: 0});
     const forcedWorldbook = JSON.stringify(activatedWorldbook).includes('MANUAL-FORCED');
@@ -362,6 +383,7 @@ let server;
       exports: Object.keys(EjsTemplate).sort(),
       overlay,
       initialOnly,
+      initialEdits,
       messages,
       rendered,
       local: structuredClone(session.stscriptVars),
@@ -385,6 +407,7 @@ let server;
   assert.deepStrictEqual(result.exports, oracle.exports.slice().sort());
   assert.strictEqual(result.overlay, 'local');
   assert.strictEqual(result.initialOnly, 9);
+  assert.deepStrictEqual(result.initialEdits, [12, undefined], '初始变量必须跟随条目的正文与开关');
   assert.strictEqual(result.messages.length, 2, '@INJECT reference no-op must not add a message');
   assert.strictEqual(result.messages[0].content, 'BM0');
   assert.strictEqual(result.messages[1].content, 'I:readyM1:readyA:saved');

@@ -137,27 +137,26 @@ let server;
 
   const previewVariables = await page.evaluate(async () => {
     const char = getChar(), session = getActiveSession(char.id), helper = _cardScriptLibraryLive.frame.contentWindow.TavernHelper;
-    const description = char.description, local = session.macroVars, chat = session.stscriptVars, global = D.settings.stscript.globalVars;
+    const description = char.description, chat = session.stscriptVars, global = D.settings.stscript.globalVars;
     try {
       helper.replaceVariables({visited: ['initial'], nested: {rows: [{value: 'original'}]}}, {type: 'global'});
-      helper.replaceVariables({nested: {rows: [{value: 'original'}]}}, {type: 'chat'});
-      session.macroVars = {visited: ['local'], nested: {rows: [{value: 'original'}]}};
+      helper.replaceVariables({visited: ['local'], nested: {rows: [{value: 'original'}]}}, {type: 'chat'});
       char.description = '{{addglobalvar::visited::preview}}{{addvar::visited::preview}}' +
         '<% getvar("nested", {scope: "global"}).rows[0].value = "changed"; getvar("nested", {scope: "local"}).rows[0].value = "changed" %>';
       await flushPendingSave();
-      const state = () => JSON.stringify([session.macroVars, session.stscriptVars, D.settings.stscript.globalVars]);
+      const state = () => JSON.stringify([session.stscriptVars, D.settings.stscript.globalVars]);
       const before = state();
       await updateTokensBar(char);
       const tokensUnchanged = state() === before;
       const preview = await buildPresetRoundPreview();
       const previewUnchanged = state() === before;
       await assembleGenerationPrompt(char, session, session.msgs, {charId: char.id, sessionId: session.id, mode: 'new', messageIndex: session.msgs.length}, {});
-      const generationCommitted = D.settings.stscript.globalVars.visited === '["initial","preview"]' &&
+      const generationCommitted = D.settings.stscript.globalVars.visited === '["initial","preview"]' && session.stscriptVars.visited === '["local","preview"]' &&
         D.settings.stscript.globalVars.nested.rows[0].value === 'changed' && session.stscriptVars.nested.rows[0].value === 'changed';
       await flushPendingSave();
       return {tokensUnchanged, previewUnchanged, previewBuilt: !!preview, generationCommitted};
     } finally {
-      char.description = description; session.macroVars = local; session.stscriptVars = chat; D.settings.stscript.globalVars = global;
+      char.description = description; session.stscriptVars = chat; D.settings.stscript.globalVars = global;
     }
   });
   assert.deepStrictEqual(previewVariables, {tokensUnchanged: true, previewUnchanged: true, previewBuilt: true, generationCommitted: true});
@@ -272,7 +271,7 @@ let server;
     check(openingMessage.openingIndex === 0 && __hostContractHostSession.openingIndex === 0 && openingMessage.content === 'greet-a', 'the negative-index handoff must select the first greeting');
     await helper.setChatMessages([{message_id: 0, swipe_id: 1}], {refresh: 'none'});
     check(openingMessage.openingIndex === 1 && __hostContractHostSession.openingIndex === 1, `setChatMessages must sync the opening selection: ${openingMessage.openingIndex}/${__hostContractHostSession.openingIndex}`);
-    Object.assign(openingMessage, {original_content: 'greet-b', translated: true, continueBase: 'greet-b', futureMessageField: {seed: 1}});
+    Object.assign(openingMessage, {original_content: 'greet-b', translated: true, continueBase: 'greet-b', continueBaseState: {reasoning: ''}, futureMessageField: {seed: 1}});
     await helper.setChatMessage('翻译后的开场改写', 0, {refresh: 'none'});
     check(openingMessage.translated === true && openingMessage.original_content === 'greet-b' && openingMessage.continueBase === 'greet-b' && openingMessage.futureMessageField, 'a plain opening text edit must keep translation state and unknown fields');
     check(openingMessage.openingIndex === 1 && openingMessage.swipes[1] === '翻译后的开场改写', 'a plain opening text edit must keep the selected candidate');
@@ -283,7 +282,7 @@ let server;
     openingMessage.extra = {api: 'greet-b-info'};
     await helper.setChatMessage('第三条开场', 0, {swipe_id: 2});
     check(openingMessage.translated === undefined && openingMessage.original_content === undefined
-      && openingMessage.continueBase === undefined && openingMessage.futureMessageField.seed === 1,
+      && openingMessage.continueBase === undefined && openingMessage.continueBaseState === undefined && openingMessage.futureMessageField.seed === 1,
       'moving the opening to another candidate must clear candidate display state and preserve unknown fields');
     check(openingMessage.openingIndex === 2 && __hostContractHostSession.openingIndex === 2 && openingMessage.content === '第三条开场',
       'moving the opening candidate must select the new greeting');
@@ -508,6 +507,14 @@ let server;
       equal([projected.position, projected.role, projected.depth], [4, 1, 1], 'loadWorldInfo must follow a TavernHelper position write');
       const stored = D.worldBook.categories.find(row => row.name === 'Host Contract Book').entries.find(row => row.id === '0');
       check(stored._raw.contract_unknown.preserve === true && !('position' in stored._raw) && !('enabled' in stored._raw), 'TavernHelper writes keep unknown fields in _raw without public field names');
+    }
+    {
+      // A copied entry still names its source's uid: it becomes a new entry and overwrites neither the source nor the next one.
+      await helper.createWorldbook('Copy Book', [{uid: 0, name: '甲', content: '甲文'}, {uid: 1, name: '乙', content: '乙文'}]);
+      const copied = await helper.updateWorldbookWith('Copy Book', ([first, second]) => [first, {...first, name: '甲副本', content: '副本文'}, second]);
+      equal(copied.map(entry => [entry.name, entry.content]), [['甲', '甲文'], ['甲副本', '副本文'], ['乙', '乙文']], 'copying a worldbook entry must keep every entry');
+      equal([copied[0].uid, copied[2].uid, new Set(copied.map(entry => entry.uid)).size], [0, 1, 3], 'only the copy takes a new uid');
+      await helper.deleteWorldbook('Copy Book');
     }
     const beforeMissingLoreSet = (await helper.getLorebookEntries('Host Contract Book')).length;
     await helper.setLorebookEntries('Host Contract Book', [{uid: 9999, content: 'ignored'}]);
@@ -778,18 +785,41 @@ let server;
     ['sessions', 'meta', 'characters', 'worldbook'].forEach(section => check(saves.includes(section), `missing save channel ${section}: ${saves.join(',')}`));
     {
       // With an active raw, a whole-preset write reaches its named copy and an open manager's draft, so saving the
-      // manager afterwards keeps it.
+      // manager afterwards keeps it. The draft's own unsaved edits survive the write and a save that fails.
       loadPromptManager();
+      const activeName = presetSettingsStore().activeChatCompletionPresetName;
+      const jailbreakOf = raw => raw.prompts.find(row => row.identifier === 'jailbreak').content;
+      const draftRaw = () => _completionPresetDraftRows.find(row => row.name === activeName).preset;
+      draftRaw().prompts.find(row => row.identifier === 'jailbreak').content = 'UNSAVED_EDIT';
       await helper.updatePresetWith('in_use', preset => {
         preset.prompts.find(row => row.id === 'main').content = 'WHOLE_WRITE_MAIN';
         return preset;
       });
       const mainOf = raw => raw.prompts.find(row => row.identifier === 'main').content;
-      const activeName = presetSettingsStore().activeChatCompletionPresetName;
       const named = () => presetSettingsStore().chatCompletionPresets.find(row => row.name === activeName).preset;
-      check(mainOf(presetSettingsStore().chatCompletionPresetInUse) === 'WHOLE_WRITE_MAIN' && mainOf(named()) === 'WHOLE_WRITE_MAIN' && mainOf(_completionPresetDraftRows.find(row => row.name === activeName).preset) === 'WHOLE_WRITE_MAIN', 'a whole-preset write must reach the in-use raw, its named copy and the open draft');
+      check(mainOf(presetSettingsStore().chatCompletionPresetInUse) === 'WHOLE_WRITE_MAIN' && mainOf(named()) === 'WHOLE_WRITE_MAIN' && mainOf(draftRaw()) === 'WHOLE_WRITE_MAIN', 'a whole-preset write must reach the in-use raw, its named copy and the open draft');
+      const originalSave = saveData;
+      saveData = async () => { throw new Error('disk full'); };
+      try { await savePromptManager(); } finally { saveData = originalSave; }
+      check(jailbreakOf(draftRaw()) === 'UNSAVED_EDIT' && jailbreakOf(named()) !== 'UNSAVED_EDIT', 'a failed save must keep the unsaved draft');
+      // Presets a script adds, renames or deletes meanwhile are not undone by saving the manager; a deletion that
+      // cannot be saved leaves everything in place.
+      const presetNames = rows => rows.map(row => row.name).join();
+      const listedBefore = presetNames(presetSettingsStore().chatCompletionPresets);
+      await helper.createPreset('脚本新建');
+      await helper.createPreset('脚本临时');
+      check(await helper.renamePreset('脚本新建', '脚本改名') === true, 'renaming a preset must succeed');
+      saveData = async () => { throw new Error('disk full'); };
+      try {
+        for (const name of [activeName, '脚本临时'])
+          check(await helper.deletePreset(name).then(() => false, () => true), 'a deletion that is not saved must fail');
+      } finally { saveData = originalSave; }
+      check(presetSettingsStore().activeChatCompletionPresetName === activeName && _completionPresetDraftActive === activeName && mainOf(presetSettingsStore().chatCompletionPresetInUse) === 'WHOLE_WRITE_MAIN', 'a failed deletion must keep the preset in use');
+      check(presetNames(presetSettingsStore().chatCompletionPresets) === listedBefore + ',脚本改名,脚本临时' && presetNames(_completionPresetDraftRows) === listedBefore + ',脚本改名,脚本临时', 'a failed deletion must keep the list and the draft');
+      await helper.deletePreset('脚本临时');
       await savePromptManager();
-      check(mainOf(presetSettingsStore().chatCompletionPresetInUse) === 'WHOLE_WRITE_MAIN' && mainOf(named()) === 'WHOLE_WRITE_MAIN', 'saving the manager after a script write must keep the write');
+      check(presetNames(presetSettingsStore().chatCompletionPresets) === listedBefore + ',脚本改名', 'saving the manager must keep script presets as they are: ' + presetNames(presetSettingsStore().chatCompletionPresets));
+      check(mainOf(presetSettingsStore().chatCompletionPresetInUse) === 'WHOLE_WRITE_MAIN' && mainOf(named()) === 'WHOLE_WRITE_MAIN' && jailbreakOf(named()) === 'UNSAVED_EDIT', 'saving the manager after a script write must keep the write');
     }
     return {
       directBindings: oracleValue.exposure.directRequired.length,

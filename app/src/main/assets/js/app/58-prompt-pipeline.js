@@ -1,11 +1,4 @@
 // ===== Prompt history normalization =====
-function promptBridgeExcludedMessage(message) {
-  return !!(
-    message &&
-    ((typeof isBranchReturnRevertMessage === 'function' && isBranchReturnRevertMessage(message)) ||
-      message.kind === 'branch-return-revert')
-  );
-}
 function rollingHistorySummaryMessage(summary) {
   return {
     role: 'system',
@@ -15,17 +8,16 @@ function rollingHistorySummaryMessage(summary) {
     sourceEndSeq: Number(summary.sourceEndSeq) || 0,
   };
 }
+// The messages a request sends as chat history: what the user can see, /sys lines included, without image results,
+// drafts, cut-off replies and records the app keeps for itself.
+function promptHistoryMessage(message) {
+  if (!message || message.hidden === true) return false;
+  if (message.role === 'system' && message.kind === 'stscript-system') return true;
+  return memoryV5IsOrdinaryMessage(message);
+}
 function buildRollingConversationMessages(sess, completeMsgs) {
   var store = sess && sess.memoryStore,
-    raw = (completeMsgs || []).filter(function (message) {
-      if (message && message.hidden === true) return false;
-      if (message && message.role === 'system' && message.kind === 'stscript-system') return true;
-      return typeof memoryV5IsOrdinaryMessage === 'function'
-        ? memoryV5IsOrdinaryMessage(message)
-        : typeof promptBridgeExcludedMessage === 'function'
-          ? !promptBridgeExcludedMessage(message)
-          : !!(message && (message.role === 'user' || message.role === 'assistant'));
-    }),
+    raw = (completeMsgs || []).filter(promptHistoryMessage),
     summary =
       D.settings.useMemory !== false && store && store.historySummary && store.historySummary.active !== false
         ? store.historySummary
@@ -211,7 +203,11 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
   if (!buildOptions.skipDataBank && typeof dataBankPromptSnapshot === 'function')
     scriptInjects.push.apply(
       scriptInjects,
-      dataBankPromptSnapshot(buildOptions.dataBankCharacter || char, buildOptions.retrievalSession || sessForBuild, buildOptions.dataBankMessages || completeMsgs)
+      dataBankPromptSnapshot(
+        buildOptions.dataBankCharacter || char,
+        buildOptions.retrievalSession || sessForBuild,
+        buildOptions.dataBankMessages || completeMsgs
+      )
     );
   const personaPosition = Number(persona?.position || 0),
     personaDescription = String(persona?.desc || ''),
@@ -365,7 +361,6 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
           groupOverride: item && item.groupOverride === true,
           order: Number(item && item.order) || 0,
           sequence: Number.isFinite(Number(item && item.sequence)) ? Number(item.sequence) : index,
-          stable: item && item.stable === true,
           role: String((item && item.role) || 'system'),
           characterPosition: String((item && item.characterPosition) || ''),
           outletName: String((item && item.outletName) || ''),
@@ -375,63 +370,6 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
       .filter(function (item) {
         return !!item.content;
       });
-  }
-  function worldBookPositionItems(items, dynamic, stable) {
-    var normalized = worldBookItemRows(items);
-    if (normalized.length) return normalized;
-    var fallback = [];
-    if (stable)
-      fallback.push({
-        content: String(stable),
-        entryId: '',
-        entryKey: '',
-        groupKey: '',
-        groupOverride: false,
-        order: 0,
-        sequence: 0,
-        stable: true,
-      });
-    if (dynamic)
-      fallback.push({
-        content: String(dynamic),
-        entryId: '',
-        entryKey: '',
-        groupKey: '',
-        groupOverride: false,
-        order: 0,
-        sequence: fallback.length,
-        stable: false,
-      });
-    return fallback;
-  }
-  function worldBookSegments(items) {
-    var stable = [],
-      dynamic = [];
-    (items || []).forEach(function (item) {
-      (item && item.stable === true ? stable : dynamic).push(item);
-    });
-    return [
-      {
-        stable: true,
-        content: stable
-          .map(function (item) {
-            return item.content;
-          })
-          .filter(Boolean)
-          .join('\n'),
-      },
-      {
-        stable: false,
-        content: dynamic
-          .map(function (item) {
-            return item.content;
-          })
-          .filter(Boolean)
-          .join('\n'),
-      },
-    ].filter(function (item) {
-      return !!item.content;
-    });
   }
   var queryLimit =
       typeof memoryV5Number === 'function' ? memoryV5Number(promptSettings.memoryQueryMessageLimit, 4, 8, 6) : 6,
@@ -451,7 +389,11 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
         : memoryQueryText,
     vectorState =
       typeof vectorRetrievalStateForSession === 'function'
-        ? vectorRetrievalStateForSession(buildOptions.retrievalSession || sessForBuild, memoryQueryText, worldBookVectorQueryText)
+        ? vectorRetrievalStateForSession(
+            buildOptions.retrievalSession || sessForBuild,
+            memoryQueryText,
+            worldBookVectorQueryText
+          )
         : { state: 'unprepared', fingerprint: 'vector_unprepared', worldBookHitKeys: new Set(), memoryScores: {} },
     vectorRetrievalFingerprint = String((vectorState && vectorState.fingerprint) || 'vector_unprepared');
   var memoryPayload =
@@ -676,6 +618,7 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
       authorNote: String(plannedAuthorNoteText || ''),
     },
     worldBookResolveOptions = {
+      messages: rawConversationMsgs,
       commitRuntime: buildOptions.commit === true,
       vectorHitKeys: vectorState && vectorState.worldBookHitKeys,
       maxContextReached: maxContextReached,
@@ -749,22 +692,22 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
         ''
       )
     : '';
-  var allBeforeCharParts = worldBookPositionItems(wb.beforeCharItems, wb.beforeChar, wb.stableBeforeChar),
+  var allBeforeCharParts = worldBookItemRows(wb.beforeCharItems),
     characterPositionParts = allBeforeCharParts.filter(function (item) {
       return !!item.characterPosition;
     }),
     beforeCharParts = allBeforeCharParts.filter(function (item) {
       return !item.characterPosition;
     }),
-    afterCharParts = worldBookPositionItems(wb.afterCharItems, wb.afterChar, wb.stableAfterChar),
-    beforeUserParts = worldBookPositionItems(wb.beforeUserItems, wb.beforeUser, '');
+    afterCharParts = worldBookItemRows(wb.afterCharItems),
+    beforeUserParts = worldBookItemRows(wb.beforeUserItems);
   if (Object.prototype.hasOwnProperty.call(generationOverrides, 'world_info_before'))
     beforeCharParts = String(generationOverrides.world_info_before || '')
-      ? [{ content: String(generationOverrides.world_info_before), stable: false }]
+      ? [{ content: String(generationOverrides.world_info_before) }]
       : [];
   if (Object.prototype.hasOwnProperty.call(generationOverrides, 'world_info_after'))
     afterCharParts = String(generationOverrides.world_info_after || '')
-      ? [{ content: String(generationOverrides.world_info_after), stable: false }]
+      ? [{ content: String(generationOverrides.world_info_after) }]
       : [];
   var anTopParts = worldBookItemRows(wb.anTopItems),
     anBottomParts = worldBookItemRows(wb.anBottomItems),
@@ -813,12 +756,15 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
   var presetLayers = [],
     presetDialogueBlocks = [],
     presetAssembly = null;
-  (wb.isRisu ? beforeCharParts : worldBookSegments(beforeCharParts)).forEach(function (segment) {
-    sections.worldInfoBefore.push({
-      role: wb.isRisu ? segment.role || 'system' : 'system',
-      content: segment.content,
-    });
-  });
+  // SillyTavern joins a slot's entries by order into one message; Risu lore keeps one message per entry.
+  function placeWorldBookSlot(section, items) {
+    if (wb.isRisu)
+      items.forEach(function (item) {
+        section.push({ role: item.role || 'system', content: item.content });
+      });
+    else if (items.length) section.push({ role: 'system', content: joinWorldBookParts(items) });
+  }
+  placeWorldBookSlot(sections.worldInfoBefore, beforeCharParts);
   if (wb.isRisu)
     characterPositionParts
       .filter(function (item) {
@@ -846,12 +792,7 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
       .forEach(function (item) {
         sections.characterCard.push({ role: item.role || 'system', content: item.content });
       });
-  (wb.isRisu ? afterCharParts : worldBookSegments(afterCharParts)).forEach(function (segment) {
-    sections.worldInfoAfter.push({
-      role: wb.isRisu ? segment.role || 'system' : 'system',
-      content: segment.content,
-    });
-  });
+  placeWorldBookSlot(sections.worldInfoAfter, afterCharParts);
 
   if (!risuUtilityBot) {
     const examplesRaw = char.mes_example ? yield macroReplace(promptClean(char.mes_example)) : '';
@@ -860,11 +801,17 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
       exampleBottom = joinWorldBookParts(emBottomParts),
       exampleBody = [exampleTop, examples, exampleBottom].filter(Boolean).join('\n');
     if (exampleBody) sections.dialogueExamples.push({ role: 'system', content: exampleBody });
-    presetDialogueBlocks = presetDialogueExampleBlocks(examples, String(userName || 'User'), String(charName || 'Assistant'));
-    if (!presetDialogueBlocks.length && (exampleTop || exampleBottom)) presetDialogueBlocks = [[{ role: 'system', content: '' }]];
+    presetDialogueBlocks = presetDialogueExampleBlocks(
+      examples,
+      String(userName || 'User'),
+      String(charName || 'Assistant')
+    );
+    if (!presetDialogueBlocks.length && (exampleTop || exampleBottom))
+      presetDialogueBlocks = [[{ role: 'system', content: '' }]];
     if (presetDialogueBlocks.length) {
       if (exampleTop) presetDialogueBlocks[0].unshift({ role: 'system', content: exampleTop });
-      if (exampleBottom) presetDialogueBlocks[presetDialogueBlocks.length - 1].push({ role: 'system', content: exampleBottom });
+      if (exampleBottom)
+        presetDialogueBlocks[presetDialogueBlocks.length - 1].push({ role: 'system', content: exampleBottom });
     }
   }
 
@@ -1005,23 +952,17 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
         : '';
   // Author note top/bottom entries wrap the note itself, and still reach the prompt in
   // the note slot when this round has no note text of its own.
-  var ephemeralInChat = [],
-    ephemeralBeforeUser = beforeUserParts,
-    requestedAuthorNote = risuUtilityBot
-      ? ''
-      : [
-          personaPosition === 2 ? personaDescription : '',
-          joinWorldBookParts(anTopParts),
-          plannedAuthorNoteActive ? authorNoteText : '',
-          joinWorldBookParts(anBottomParts),
-          personaPosition === 3 ? personaDescription : '',
-        ]
-          .filter(Boolean)
-          .join('\n'),
-    ephemeralAuthorNote =
-      requestedAuthorNote && authorNotePosition === 'chat'
-        ? { content: requestedAuthorNote, depth: authorNoteDepth, role: authorNoteRole }
-        : null;
+  var requestedAuthorNote = risuUtilityBot
+    ? ''
+    : [
+        personaPosition === 2 ? personaDescription : '',
+        joinWorldBookParts(anTopParts),
+        plannedAuthorNoteActive ? authorNoteText : '',
+        joinWorldBookParts(anBottomParts),
+        personaPosition === 3 ? personaDescription : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
   if (requestedAuthorNote && authorNotePosition !== 'chat')
     scriptInjects.push({
       id: '__authors_note__',
@@ -1030,18 +971,6 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
       depth: authorNoteDepth,
       content: requestedAuthorNote,
       should_scan: false,
-    });
-  if (wb.inChat && wb.inChat.size)
-    wb.inChat.forEach(function (rows, depth) {
-      rows.forEach(function (row, index) {
-        ephemeralInChat.push({
-          depth: Number(depth) || 0,
-          role: row.role || 'system',
-          content: row.content,
-          order: Number(row.order) || 0,
-          sequence: Number.isFinite(Number(row.sequence)) ? Number(row.sequence) : index,
-        });
-      });
     });
   if (buildOptions.commit === true && latestUserForBuild && typeof rememberMessageMemoryScores === 'function')
     rememberMessageMemoryScores(latestUserForBuild, {
@@ -1069,108 +998,47 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
     if (m._yeyuGenerationImageKey) apiMessage._yeyuGenerationImageKey = String(m._yeyuGenerationImageKey);
     target.push(apiMessage);
     conversationPromptMessages.add(apiMessage);
-    if (m === latest && m.role === 'user') latestUserApiMessage = apiMessage;
   }
-  function depthRowMessages(rows) {
-    return rows.map(function (item) {
-      return { role: item.role, content: item.content };
-    });
-  }
-  // ST populationInjectionPrompts: one message per role at a depth, in assistant, user, system order.
-  function depthRoleMessages(rows) {
-    return ['assistant', 'user', 'system']
-      .map(function (role) {
-        return {
-          role: role,
-          content: rows
-            .filter(function (item) {
-              return item.role === role;
-            })
-            .map(function (item) {
-              return item.content;
-            })
-            .join('\n'),
-        };
-      })
-      .filter(function (message) {
-        return message.content;
+  // Everything this round places in the chat at a depth, under its SillyTavern extension prompt key; 57
+  // presetInsertInChat injects it together with the preset's own in-chat prompts. Risu rows keep their order.
+  function collectDepthPrompts() {
+    var rows = [];
+    function add(key, depth, role, content) {
+      rows.push({
+        key: wb.isRisu ? '' : key,
+        depth: depth,
+        role: role,
+        content: content,
+        separate: wb.isRisu === true,
       });
-  }
-  // ST 语义：深度条目与作者注记每次生成按当前聊天末尾倒数定位，不随历史消息持久重放；
-  // before_user 在深度注入后再插入，保持与最新用户消息紧邻。
-  function injectConversationDepthEntries(chat) {
-    var attached = (historyOverride.with_depth_entries === false ? [] : ephemeralInChat).map(function (item, index) {
-      return {
-        depth: Math.max(0, Number(item.depth) || 0),
-        role: ['user', 'assistant'].includes(item.role) ? item.role : 'system',
-        content: item.content,
-        order: Number(item.order) || 0,
-        sequence: Number.isFinite(Number(item.sequence)) ? Number(item.sequence) : index,
-      };
-    });
-    if (ephemeralAuthorNote)
-      attached.push({
-        depth: Math.max(0, Number(ephemeralAuthorNote.depth) || 0),
-        role: ephemeralAuthorNote.role,
-        content: ephemeralAuthorNote.content,
-        order: Infinity,
-        sequence: Infinity,
-      });
-    if (!risuUtilityBot && personaPosition === 4 && personaDescription)
-      attached.push({
-        depth: Math.max(0, Number(persona.depth ?? 2)),
-        role: ['system', 'user', 'assistant'][Number(persona.role) || 0] || 'system',
-        content: personaDescription,
-        order: 0,
-        sequence: Infinity,
-      });
-    scriptInjects.forEach(function (row, index) {
-      if (row.position === 'in_chat' && row.content)
-        attached.push({ depth: row.depth, role: row.role, content: row.content, order: 0, sequence: index });
-    });
-    var byDepth = {};
-    attached.forEach(function (item) {
-      var key = String(item.depth);
-      (byDepth[key] || (byDepth[key] = [])).push(item);
-    });
-    Object.keys(byDepth)
-      .map(Number)
-      .sort(function (a, b) {
-        return b - a;
-      })
-      .forEach(function (depth) {
-        var rows = byDepth[String(depth)].sort(function (a, b) {
-            return a.sequence - b.sequence || a.order - b.order;
-          }),
-          at = Math.max(0, chat.length - Math.min(100, depth));
-        chat.splice.apply(chat, [at, 0].concat(wb.isRisu ? depthRowMessages(rows) : depthRoleMessages(rows)));
-      });
-    if (latestUserApiMessage && ephemeralBeforeUser.length) {
-      var userAt = chat.indexOf(latestUserApiMessage),
-        beforeUserText = ephemeralBeforeUser
-          .map(function (item) {
-            return item.content;
-          })
-          .filter(Boolean)
-          .join('\n');
-      if (userAt >= 0 && beforeUserText)
-        chat.splice(userAt, 0, { role: 'system', content: '[世界书 / 当前用户消息之前]\n' + beforeUserText });
     }
+    if (wb.inChat && historyOverride.with_depth_entries !== false)
+      wb.inChat.forEach(function (items, depth) {
+        items.forEach(function (item) {
+          add('customDepthWI', depth, item.role, item.content);
+        });
+      });
+    scriptInjects.forEach(function (row) {
+      if (row.position === 'in_chat')
+        add(row.id === '4_vectors_data_bank' ? row.id : 'script_inject_' + row.id, row.depth, row.role, row.content);
+    });
+    if (!risuUtilityBot && personaPosition === 4)
+      add(
+        'PERSONA_DESCRIPTION',
+        persona.depth ?? 2,
+        ['system', 'user', 'assistant'][Number(persona.role) || 0],
+        personaDescription
+      );
+    if (authorNotePosition === 'chat') add('2_floating_prompt', authorNoteDepth, authorNoteRole, requestedAuthorNote);
+    return rows;
   }
-  var latestUserApiMessage = null;
+  var depthPrompts = collectDepthPrompts();
   toInclude.forEach(function (message) {
     if (message !== continuationHistoryMessage) appendConversationMessage(message, sections.chatHistory);
   });
-  injectConversationDepthEntries(sections.chatHistory);
   if (!risuUtilityBot && depthPromptText.trim()) {
-    var depth = Math.max(
-        0,
-        Math.min(
-          50,
-          parseInt(
-            depthPrompt && typeof depthPrompt === 'object' ? depthPrompt.depth || depthPrompt.injection_depth : 0
-          ) || 0
-        )
+    var depth = wbDepth(
+        depthPrompt && typeof depthPrompt === 'object' ? (depthPrompt.depth ?? depthPrompt.injection_depth) : null
       ),
       rawDepthRole = String(
         depthPrompt && typeof depthPrompt === 'object' ? depthPrompt.role || depthPrompt.message_role || '' : ''
@@ -1204,7 +1072,14 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
             ? sections.dialogueExamples
             : sections.chatHistory
         ).unshift(depthMessage);
-    } else sections.chatHistory.splice(Math.max(0, sections.chatHistory.length - depth), 0, depthMessage);
+    } else
+      depthPrompts.push({
+        key: wb.isRisu ? '' : 'DEPTH_PROMPT',
+        depth: depth,
+        role: depthRole,
+        content: depthMessage.content,
+        separate: wb.isRisu === true,
+      });
   }
   // 记忆尾部属于请求附加上下文，不参与预设的聊天深度计数。
   if (!risuUtilityBot && previewMemoryText) {
@@ -1232,6 +1107,7 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
   if (continuationHistoryMessage) appendConversationMessage(continuationHistoryMessage, sections.continuation);
   var result;
   if (risuUtilityBot) {
+    sections.chatHistory = presetInsertInChat(sections.chatHistory, depthPrompts);
     var utilityBotMain = applyRisuWorldBookInjection('', 'main');
     if (utilityBotMain) sections.main.push({ role: 'system', content: utilityBotMain });
     result = PROMPT_SECTIONS.flatMap(function (section) {
@@ -1248,6 +1124,10 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
       completionPresetRaw: completionPresetForBuild,
       personaDescription: personaPromptDescription,
       extensionPrompts: scriptInjects,
+      depthPrompts: depthPrompts,
+      beforeUserText: beforeUserParts.length
+        ? '[世界书 / 当前用户消息之前]\n' + joinWorldBookParts(beforeUserParts)
+        : '',
       charDescription: presetSections.charDescription,
       charPersonality: presetSections.charPersonality,
       scenario: presetSections.scenario,
@@ -1316,14 +1196,18 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
     });
   }
   // Capture the rendered controls before outbound normalization strips their identifiers.
-  var continuationControls = continuationTarget && result.filter(function (row) {
-    return row.identifier === 'continueTarget' || row.identifier === 'continueNudge';
-  });
+  var continuationControls =
+    continuationTarget &&
+    result.filter(function (row) {
+      return row.identifier === 'continueTarget' || row.identifier === 'continueNudge';
+    });
   if (presetAssembly) {
     var finalizedPresetMessages = presetFinalizeMessages(result, completionPresetForBuild);
     result.splice.apply(result, [0, result.length].concat(finalizedPresetMessages));
   }
   if (typeof finalizeCharacterMacroState === 'function') finalizeCharacterMacroState(macroState);
+  // The variables as this build leaves them, for the templates that run on its messages.
+  if (buildOptions.promptTemplateRun) buildOptions.promptTemplateRun.macroState = macroState;
   Object.keys(worldBookOutlets).forEach(function (name) {
     if (!usedWorldBookOutlets.has(name))
       wbMetrics.details = (wbMetrics.details || [])

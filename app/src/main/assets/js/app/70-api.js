@@ -133,9 +133,16 @@ async function readTransientCompletionResponse(resp, options) {
       }
       if (signal && signal.aborted) return abort();
       if (signal) signal.addEventListener('abort', abort, { once: true });
-      reader.read().then(function (value) {
-        finish(null, value);
-      }, finish);
+      reader.read().then(
+        function (value) {
+          finish(null, value);
+        },
+        // A connection that breaks after the finish reason ends the reply the way a clean close does.
+        function (error) {
+          if (finishReason) finish(null, { done: true });
+          else finish(error);
+        }
+      );
     });
   }
   function consume(events) {
@@ -904,6 +911,23 @@ function completionWirePreview(messages, target, route, settings, options) {
   return wire.tools?.length ? rows.concat({ role: 'tools', content: JSON.stringify(wire.tools) }) : rows;
 }
 
+// A request that must go out as asked (a card's own JSON schema, a style check) takes no part in capability
+// negotiation. Renaming the output limit changes nothing it asked for, so that one refusal is still answered.
+async function sendCompletionRequest(route, body, signal, options) {
+  try {
+    return await fetchCompatibleCompletion(route, body, signal, options);
+  } catch (error) {
+    if (
+      options.retryCapabilities !== false ||
+      !error ||
+      !error.status ||
+      rejectedProviderCapability(error.status, error.responseText, body) !== 'max_tokens' ||
+      !rejectProviderCapability(route, 'max_tokens')
+    )
+      throw error;
+    return await fetchCompatibleCompletion(route, body, signal, options);
+  }
+}
 // A transient request returns its result to the caller. Every other request is a main-chat reply read by
 // streamResponse and committed by its caller (deferCommit), the generation coordinator in the app; a call
 // asking for neither has nobody to commit it and fails before sending.
@@ -1045,7 +1069,7 @@ async function callDeepSeek(messages, target, options) {
       // 非流式回复没有推理流可计时，等待时长就是它的「思考用时」。
       requestSentAt = Date.now();
       try {
-        resp = await fetchCompatibleCompletion(route, body, requestController.signal, {
+        resp = await sendCompletionRequest(route, body, requestController.signal, {
           retryCapabilities: options.noRetry !== true,
           conversationId: conversationId,
         });

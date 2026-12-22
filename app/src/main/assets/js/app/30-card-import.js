@@ -263,6 +263,31 @@ function cardImageSources(source) {
     },
   };
 }
+// Hand-made and converted cards also write text fields as numbers or lists; every consumer takes a string.
+function cardFieldText(value) {
+  if (typeof value === 'string') return value;
+  if (value == null || value === false) return '';
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
+}
+function splitTagText(value) {
+  return String(value || '')
+    .split(/[,，]/)
+    .map(function (tag) {
+      return tag.trim();
+    })
+    .filter(Boolean);
+}
+function cardTagList(value) {
+  if (!Array.isArray(value)) return splitTagText(typeof value === 'string' ? value : '');
+  return value
+    .filter(function (tag) {
+      return typeof tag === 'string' || typeof tag === 'number';
+    })
+    .map(String)
+    .filter(function (tag) {
+      return tag.trim();
+    });
+}
 function parseCard(json) {
   var problem = characterCardJsonProblem(json);
   if (problem) throw new Error(problem);
@@ -271,7 +296,7 @@ function parseCard(json) {
     data = source.data,
     extensions = source.extensions,
     text = function (keys) {
-      return firstCardValue(data, keys, '') || '';
+      return cardFieldText(firstCardValue(data, keys, ''));
     },
     notes = cardCreatorNotes(data),
     firstMes = normalizeGreetingValue(
@@ -290,7 +315,7 @@ function parseCard(json) {
       Object.assign({}, data, { first_mes: firstMes, alternate_greetings: alternateGreetings })
     ).concat(collectEmbeddedV3ImageAssets(data));
   return {
-    name: firstCardValue(data, ['name', 'char_name', 'character_name', 'nickname'], '未命名'),
+    name: text(['name', 'char_name', 'character_name', 'nickname']) || '未命名',
     nickname: String(data.nickname || ''),
     description: text(['description', 'char_description', 'definition']),
     personality: text(['personality', 'char_persona', 'persona']),
@@ -299,7 +324,7 @@ function parseCard(json) {
     mes_example: text(['mes_example', 'example_dialogue', 'message_examples', 'examples']),
     system_prompt: text(['system_prompt', 'systemPrompt']),
     post_history_instructions: text(['post_history_instructions', 'postHistoryInstructions']),
-    creator: data.creator || data.creator_comment || '',
+    creator: text(['creator', 'creator_comment']),
     creator_notes: notes.original,
     creator_notes_clean: notes.cleaned.cleaned,
     creator_notes_display: notes.display,
@@ -309,22 +334,13 @@ function parseCard(json) {
     creation_date: Number.isFinite(Number(data.creation_date)) ? Number(data.creation_date) : null,
     modification_date: Number.isFinite(Number(data.modification_date)) ? Number(data.modification_date) : null,
     assets: Array.isArray(data.assets) ? JSON.parse(JSON.stringify(data.assets)) : [],
-    character_version: data.character_version || '',
+    character_version: text(['character_version']),
     alternate_greetings: alternateGreetings,
     extensions: extensions,
     avatar_emoji: '',
     avatar_image: images.avatar,
     background_image: images.background,
-    tags: Array.isArray(data.tags)
-      ? data.tags
-      : typeof data.tags === 'string'
-        ? data.tags
-            .split(',')
-            .map(function (t) {
-              return t.trim();
-            })
-            .filter(Boolean)
-        : [],
+    tags: cardTagList(data.tags),
     character_book: characterBook,
     regexScripts: extractCharacterRegexScripts(data, rawCard),
     media_assets: mediaAssets,
@@ -401,26 +417,6 @@ var parseCharacterCardJsonText = function (raw) {
     );
   }
 };
-// The first extension listed for a type is the one an asset of that type is saved under.
-var CARD_ASSET_MIME_TYPES = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  gif: 'image/gif',
-  apng: 'image/apng',
-  bmp: 'image/bmp',
-  jfif: 'image/jpeg',
-  avif: 'image/avif',
-  mp4: 'video/mp4',
-  webm: 'video/webm',
-  avi: 'video/x-msvideo',
-  m4p: 'video/mp4',
-  m4v: 'video/x-m4v',
-  mp3: 'audio/mpeg',
-  wav: 'audio/wav',
-  ogg: 'audio/ogg',
-};
 function cardAssetMime(asset, path) {
   var declaredExt = String((asset && asset.ext) || '')
       .trim()
@@ -432,7 +428,8 @@ function cardAssetMime(asset, path) {
       .pop()
       .trim()
       .toLowerCase();
-  return CARD_ASSET_MIME_TYPES[declaredExt] || CARD_ASSET_MIME_TYPES[pathExt] || '';
+  var types = pureApi().mediaTypes;
+  return types[declaredExt] || types[pathExt] || '';
 }
 function cardAssetExtension(asset, path, mime) {
   var declared = String(
@@ -442,11 +439,12 @@ function cardAssetExtension(asset, path, mime) {
           .pop() ||
         ''
     ).toLowerCase(),
-    type = String(mime || '').toLowerCase();
+    type = String(mime || '').toLowerCase(),
+    types = pureApi().mediaTypes;
   if (cardAssetMime({ ext: declared }, '') === type) return declared;
   return (
-    Object.keys(CARD_ASSET_MIME_TYPES).find(function (ext) {
-      return CARD_ASSET_MIME_TYPES[ext] === type;
+    Object.keys(types).find(function (ext) {
+      return types[ext] === type;
     }) || declared
   );
 }
@@ -475,6 +473,23 @@ function cardAssetContentType(bytes) {
   if (bytes.length >= 12 && cardBytesHaveText(bytes, 4, 'ftyp')) return 'video/mp4';
   return '';
 }
+// The first background image a container embeds becomes the card's own when the card names none. The
+// stored asset shares its data URL, so the bytes are kept once.
+function adoptEmbeddedBackground(card, asset, bytes, mime) {
+  card.background_image = cardBytesToDataUrl(bytes, mime);
+  delete asset.blob;
+  delete asset.bytes;
+  asset.data_url = card.background_image;
+  Object.assign(card.importMeta, {
+    backgroundExplicit: true,
+    backgroundPresentation: '',
+    backgroundPresentationVersion: 0,
+    sourceBackgroundStatus: 'explicit',
+  });
+}
+function isBackgroundImageAsset(asset, mime) {
+  return String((asset && asset.type) || '').toLowerCase() === 'background' && mime.indexOf('image/') === 0;
+}
 // A card without a background of its own shows one derived from its avatar.
 function markAvatarDerivedBackground(meta, status) {
   meta.backgroundExplicit = false;
@@ -490,12 +505,8 @@ function parseEmbeddedCharacterText(text, imgUrl, embeddedAssets) {
     data = parsed && parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
   card.avatar_image = imgUrl;
   meta.embeddedCardImage = true;
-  if (!card.background_image) {
-    card.background_image = '';
-    markAvatarDerivedBackground(meta, 'avatar-derived-png');
-  }
-  if (!embeddedAssets || !Array.isArray(data && data.assets)) return card;
-  data.assets.forEach(function (asset, index) {
+  card.background_image = card.background_image || '';
+  (embeddedAssets && Array.isArray(data && data.assets) ? data.assets : []).forEach(function (asset, index) {
     var uri = String((asset && asset.uri) || ''),
       match = uri.match(/^__asset:(\d+)$/),
       stored = /^risustored:[0-9a-f]{64}$/i.test(uri),
@@ -505,12 +516,13 @@ function parseEmbeddedCharacterText(text, imgUrl, embeddedAssets) {
     try {
       bytes = base64ToBytes(record.text);
     } catch {
-      if (String(card.background_image || '') === uri) throw new Error('主背景素材无法读取');
+      if (!card.background_image && isBackgroundImageAsset(asset, cardAssetMime(asset, asset.name)))
+        throw new Error('主背景素材无法读取');
       return;
     }
     var mime = cardAssetContentType(bytes) || cardAssetMime(asset, asset.name);
     if (!mime) return;
-    upsertCardMediaAsset(card, {
+    var storedAsset = upsertCardMediaAsset(card, {
       id: cardAssetStableId(asset, index),
       kind: 'ccv3_asset',
       assetType: String(asset.type || 'other'),
@@ -523,7 +535,10 @@ function parseEmbeddedCharacterText(text, imgUrl, embeddedAssets) {
       mime: mime,
       mediaHash: 'png-crc32:' + record.crc.toString(16) + ':' + bytes.length,
     });
+    if (!card.background_image && isBackgroundImageAsset(asset, mime))
+      adoptEmbeddedBackground(card, storedAsset, bytes, mime);
   });
+  if (!card.background_image) markAvatarDerivedBackground(meta, 'avatar-derived-png');
   return card;
 }
 
@@ -555,17 +570,18 @@ async function readCHARX(file) {
     }
   }
   moduleBytes = null;
-  // Like ST, a declared icon that is not in the archive leaves the default avatar; the import report
-  // names it (cardImportAuditItems) instead of rejecting the whole card.
-  var iconBytes = await parsed.readAsset(parsed.icon);
-  if (iconBytes) {
-    card.avatar_image = cardBytesToDataUrl(iconBytes, cardAssetMime(parsed.icon, parsed.icon.path));
+  // Like ST, a declared icon that is not in the archive, or holds no image, leaves the default avatar; the
+  // import report names it (cardImportAuditItems) instead of rejecting the whole card.
+  var iconBytes = await parsed.readAsset(parsed.icon),
+    iconMime = cardImageContentType(iconBytes);
+  if (iconMime) {
+    card.avatar_image = cardBytesToDataUrl(iconBytes, iconMime);
     card.importMeta.embeddedCardImage = true;
   }
   iconBytes = null;
   for (var asset of parsed.assets) {
     var mime = cardAssetMime(asset, asset.path),
-      backgroundImage = asset.type === 'background' && mime.indexOf('image/') === 0,
+      backgroundImage = isBackgroundImageAsset(asset, mime),
       record = {
         id: cardAssetStableId(card.assets && card.assets[asset.index], asset.index),
         kind: 'ccv3_asset',
@@ -590,15 +606,7 @@ async function readCHARX(file) {
       card,
       Object.assign(record, { status: 'ready', blob: new Blob([bytes], { type: mime }), mediaHash: asset.mediaHash })
     );
-    if (backgroundImage && !card.background_image) {
-      card.background_image = cardBytesToDataUrl(bytes, mime);
-      delete storedAsset.blob;
-      storedAsset.data_url = card.background_image;
-      card.importMeta.backgroundExplicit = true;
-      card.importMeta.backgroundPresentation = '';
-      card.importMeta.backgroundPresentationVersion = 0;
-      card.importMeta.sourceBackgroundStatus = 'explicit';
-    }
+    if (backgroundImage && !card.background_image) adoptEmbeddedBackground(card, storedAsset, bytes, mime);
     bytes = null;
   }
   if (!card.background_image && card.avatar_image) markAvatarDerivedBackground(card.importMeta, 'avatar-derived-charx');
@@ -643,8 +651,8 @@ function pngTextChunk(type, chunk) {
     },
   };
 }
-// The card texts (`chara`, `ccv3`) and embedded assets of a PNG. The first non-empty text of each
-// keyword wins and is only decoded while its slot is empty; assets are the first tEXt chunk named
+// The card texts (`chara`, `ccv3`, in any letter case as ST reads them) and embedded assets of a PNG.
+// The first non-empty text of each keyword wins and is only decoded while its slot is empty; assets are the first tEXt chunk named
 // chara-ext-asset_N or risustored:<sha256>.
 async function readPNGCardChunks(bytes) {
   var payloads = {},
@@ -658,13 +666,15 @@ async function readPNGCardChunks(bytes) {
     if (start + len + 4 > bytes.length) throw new Error('PNG chunk 长度越界');
     var text = pngTextChunk(type, bytes.subarray(start, start + len)),
       keyword = text ? text.keyword : '',
+      cardKeyword = keyword.toLowerCase(),
       assetMatch = keyword.match(/^chara-ext-asset_:?(\d+)$/),
       assetKey = assetMatch
         ? Number(assetMatch[1])
         : /^risustored:[0-9a-f]{64}$/i.test(keyword)
           ? keyword.toLowerCase()
           : null;
-    if ((keyword === 'chara' || keyword === 'ccv3') && !payloads[keyword]) payloads[keyword] = await text.read();
+    if ((cardKeyword === 'chara' || cardKeyword === 'ccv3') && !payloads[cardKeyword])
+      payloads[cardKeyword] = await text.read();
     else if (type === 'tEXt' && assetKey !== null && !embeddedAssets[assetKey])
       embeddedAssets[assetKey] = {
         text: text.read(),
@@ -752,6 +762,14 @@ function updateImportProgress(text, detail, step) {
   setImportProgressText('detail', detail || _importProgressDone + ' / ' + _importProgressTotal);
   if ($('import-progress-fill'))
     $('import-progress-fill').style.width = Math.round((_importProgressDone * 100) / _importProgressTotal) + '%';
+}
+// Cancelling can no longer keep anything from being saved once the save itself has begun.
+function beginImportSave(text) {
+  updateImportProgress(text, '全部处理完成，保存期间请稍候');
+  var cancel = $('import-progress-cancel');
+  if (!cancel) return;
+  cancel.disabled = true;
+  cancel.textContent = '正在保存';
 }
 function hideImportProgress() {
   _importProgressActive = false;
@@ -2102,6 +2120,11 @@ async function handleFileImport(e) {
         sourceCards = Array.isArray(j) ? j : [j];
       chars = parseCardList(sourceCards);
     } else throw new Error('请选择 PNG、JSON 或 CHARX 的 V2/V3 角色卡');
+    if (_importLocalizationCancelled) {
+      releasePendingImportUrls(chars);
+      toast('已取消导入', 'info');
+      return;
+    }
     pending = chars.filter(Boolean);
     pending.forEach(function (char) {
       char._src = f.name;
@@ -2361,6 +2384,8 @@ function worldBookImportUnsupportedItems(book, bookLabel) {
   worldBookImportEntryRows(book).forEach(function (row) {
     var entry = row.value;
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+    // The entry that holds a book's scripts is never meant to activate.
+    if (objectRecord(entry.extra) && objectRecord(entry.extra.tavern_helper)) return;
     var extensions = objectRecord(entry.extensions) || {},
       label = worldBookImportEntryLabel(entry, row.index, row.key),
       position = firstCardValue(entry, ['position'], extensions.position),
@@ -2839,6 +2864,18 @@ function characterBookBaseName(c, book) {
   var candidate = String(book.localizedName || book.localized_name || book.name || '').trim();
   return !candidate || isGenericExportWorldBookName(candidate) ? canonicalCharacterName(c) + ' 世界书' : candidate;
 }
+// Category names are the key pointers and card scripts look books up by, so each stays unique.
+function uniqueWorldBookCategoryName(worldBook, baseName) {
+  var name = baseName,
+    n = 2;
+  while (
+    worldBook.categories.some(function (x) {
+      return x.name === name;
+    })
+  )
+    name = baseName + ' #' + n++;
+  return name;
+}
 // Called by importCharacterBookForCharacter only, once the card has its importMeta.
 function importCharacterBookCategoryForCharacter(c, book, sourceLabel, targetWorldBook) {
   if (!c || !book || typeof book !== 'object') return 0;
@@ -2848,18 +2885,9 @@ function importCharacterBookCategoryForCharacter(c, book, sourceLabel, targetWor
   if (records.length) {
     var worldBook = targetWorldBook || D.worldBook;
     if (!worldBook.categories) worldBook.categories = [];
-    var baseName = characterBookBaseName(c, book),
-      name = baseName,
-      n = 2;
-    while (
-      worldBook.categories.some(function (x) {
-        return x.name === name;
-      })
-    )
-      name = baseName + ' #' + n++;
     var cat = {
       id: 'cat_' + uid(),
-      name: name,
+      name: uniqueWorldBookCategoryName(worldBook, characterBookBaseName(c, book)),
       localizedName: String(book.localizedName || book.localized_name || ''),
       color: '#6366f1',
       entries: [],
@@ -3036,34 +3064,43 @@ function replacedCharacterBooks(worldBook, previous) {
     );
   });
 }
-// How a replace-import maps the new card's books onto the books the previous import left behind. Each
-// new book pairs with the one previous book that agrees on the name in the card file, then on the
-// Chinese name, then on the category name; a different name in the card file rules a book out, and a
-// tie pairs nothing. `pairs` lines up with importedBooks (null keeps a book new). `world` is the card's
-// book pointer: the category that replaced the book the card's own character_book became, or, for a
-// card without one, the category that replaced the book its pointer names; undefined leaves the pointer
-// as the card file has it. Reads only; the commit applies the plan.
+// The book as the character's card holds it, found by where the import read it; null when it is gone.
+// rawPath identifies a book in the card it came from, never a position in a replacement card.
+function characterBookCardSource(book, character) {
+  var rawPath = String((book.sourceMeta && book.sourceMeta.rawPath) || '');
+  if (rawPath === 'character.importMeta.rawCard') return character.character_book || null;
+  var match = rawPath.match(/^character\.extensions\.yeyu\.boundWorldBooks\[(\d+)\]$/);
+  return (match && exportedAdditionalCharacterBooks(character)[Number(match[1])]) || null;
+}
+// The name a card book has in its card file. Imports that stored no rawName are recovered from the card,
+// without interpreting literal numeric suffixes.
+function characterBookRawName(book, character) {
+  var meta = book.sourceMeta || {};
+  if (Object.prototype.hasOwnProperty.call(meta, 'rawName')) return String(meta.rawName || '');
+  return String((characterBookCardSource(book, character) || {}).name || '');
+}
+// How an import maps the new card's books onto the books the replaced character's previous import left
+// behind (none for a new character). Each new book pairs with the one previous book that agrees on the
+// name in the card file, then on the Chinese name, then on the category name; a different name in the
+// card file rules a book out, and a tie pairs nothing. `pairs` lines up with importedBooks (null keeps a book new). `world` is the card's
+// book pointer: the category that holds the card's own character_book, or, for a card without one, the
+// category that holds the book its pointer names; undefined leaves the pointer as the card file has it.
+// The pointer is a name, and an earlier import may already own the name in the card file, so a new
+// character's pointer has to follow the category its book really became. Reads only; the commit applies
+// the plan.
 function planCharacterBookReplacement(card, previous, importedBooks, previousBooks) {
   var pairs = importedBooks.map(function () {
-    return null;
-  });
-  if (!previous) return { pairs: pairs, world: undefined };
-  // rawPath identifies a book in the previous card, never a position in the replacement card.
-  // This recovers names from older imports without interpreting literal numeric suffixes.
+      return null;
+    }),
+    pointer = String((card.extensions && card.extensions.world) || '');
+  // A new character's books are bound by id; without a pointer of its own the card needs none.
+  if (!previous && !pointer) return { pairs: pairs, world: undefined };
   function bookNames(book, character, imported) {
-    var meta = book.sourceMeta || {},
-      source = null;
-    if (meta.rawPath === 'character.importMeta.rawCard') source = character.character_book;
-    else {
-      var match = String(meta.rawPath || '').match(/^character\.extensions\.yeyu\.boundWorldBooks\[(\d+)\]$/);
-      if (match) source = exportedAdditionalCharacterBooks(character)[Number(match[1])];
-    }
+    var source = imported && characterBookCardSource(book, character);
     return {
-      rawName: Object.prototype.hasOwnProperty.call(meta, 'rawName')
-        ? String(meta.rawName || '')
-        : String((source && source.name) || ''),
+      rawName: characterBookRawName(book, character),
       localizedName: String(book.localizedName || ''),
-      name: imported && source ? characterBookBaseName(character, source) : String(book.name || ''),
+      name: source ? characterBookBaseName(character, source) : String(book.name || ''),
     };
   }
   var remaining = previousBooks.map(function (book) {
@@ -3095,17 +3132,16 @@ function planCharacterBookReplacement(card, previous, importedBooks, previousBoo
     if (!rawPath || rawPath === 'character.importMeta.rawCard') world = pairs[index] ? pairs[index].name : book.name;
   });
   // The pointer a card without character_book carries from its own file can name a book the user has
-  // since renamed; only the category that replaced that very book takes it over.
-  if (world === undefined && card.extensions && card.extensions.world) {
-    var pointer = String(card.extensions.world);
+  // since renamed or one whose name was taken; only the category holding that very book takes it over.
+  if (world === undefined && pointer) {
     importedBooks.some(function (book, index) {
       var names = keys[index],
         named =
           names.name === pointer ||
           (book.localizedName && String(book.localizedName) === pointer) ||
           names.rawName === pointer;
-      if (!pairs[index] || !named) return false;
-      world = pairs[index].name;
+      if (!named) return false;
+      world = (pairs[index] || book).name;
       return true;
     });
   }
@@ -3207,82 +3243,64 @@ async function commitPreparedCharacterCards(prepared, options) {
   }
   return true;
 }
-async function confirmImport() {
-  if (!pending || !pending.length) {
-    toast('没有待导入的角色', 'info');
-    return;
-  }
-  var originals = pending.slice(),
-    modes = originals.map(function (card) {
-      return pendingImportMode(card);
-    }),
-    componentModes = originals.map(function (card) {
-      return pendingComponentMode(card);
-    }),
-    snapshots = pendingImportSnapshots(originals),
-    prepared = [],
-    result = null;
-  if (!(await confirmDirectImportRisks(originals, modes))) return;
+// The message that closes a finished import: what was saved and what the cards' books left out.
+function characterImportSummary(result, componentModes) {
+  var prepared = result.cards,
+    bookReport = prepared.reduce(
+      function (total, c) {
+        var report = characterBookImportReport(c);
+        total.imported += report.imported;
+        total.blank += report.blank;
+        total.unrecognized += report.unrecognized;
+        total.unsupportedItems = total.unsupportedItems.concat(report.unsupportedItems || []);
+        return total;
+      },
+      { imported: 0, blank: 0, unrecognized: 0, unsupportedItems: [] }
+    ),
+    regexCount = prepared.reduce(function (total, c) {
+      return total + (Array.isArray(c.regexScripts) ? c.regexScripts.length : 0);
+    }, 0),
+    fullCount = componentModes.filter(function (mode) {
+      return mode === 'full';
+    }).length,
+    bookDetails = [];
+  if (bookReport.blank)
+    bookDetails.push('有 ' + bookReport.blank + ' 条空白记录未保存：这些记录里没有名称、关键词、正文和备注。');
+  if (bookReport.unrecognized)
+    bookDetails.push(
+      '有 ' + bookReport.unrecognized + ' 条无法识别的记录未保存：这些记录的结构不符合可读取的世界书条目格式。'
+    );
+  if (bookReport.unsupportedItems.length)
+    bookDetails.push('识别但不应用：' + importUnsupportedItemsText(bookReport.unsupportedItems, 8));
+  return (
+    '已导入 ' +
+    prepared.length +
+    ' 个角色（AI 汉化 ' +
+    result.aiCards +
+    ' 个，直接导入 ' +
+    result.directCards +
+    ' 个；完整保留 ' +
+    fullCount +
+    ' 个，仅基础 ' +
+    (componentModes.length - fullCount) +
+    ' 个），并保存 ' +
+    bookReport.imported +
+    ' 条随卡世界书内容' +
+    (regexCount ? '、' + regexCount + ' 条角色专属正则脚本' : '') +
+    '。' +
+    (bookDetails.length ? ' ' + bookDetails.join(' ') : '')
+  );
+}
+// Prepares and saves the confirmed cards; null when nothing was saved, with the reason already shown.
+async function savePendingCharacterCards(originals, modes, componentModes) {
+  var snapshots = pendingImportSnapshots(originals);
   showImportProgress('正在导入角色卡', '正在创建不可变的本次工作副本…', Math.max(4, originals.length + 4));
   try {
-    result = await preparePendingCharacterCards(originals, modes, componentModes);
-    prepared = result.cards;
+    var result = await preparePendingCharacterCards(originals, modes, componentModes);
     assertPendingImportUnchanged(originals, snapshots);
-    updateImportProgress('正在保存角色卡', '全部处理完成，正在保存角色和随卡世界书');
-    await commitPreparedCharacterCards(prepared);
-    assertPendingImportUnchanged(originals, snapshots);
-    discardPendingImports();
-    renderCharList();
-    renderWBSidebar();
-    $('import-preview').innerHTML = '';
-    var bookReport = prepared.reduce(
-        function (total, c) {
-          var report = characterBookImportReport(c);
-          total.imported += report.imported;
-          total.blank += report.blank;
-          total.unrecognized += report.unrecognized;
-          total.unsupportedItems = total.unsupportedItems.concat(report.unsupportedItems || []);
-          return total;
-        },
-        { imported: 0, blank: 0, unrecognized: 0, unsupportedItems: [] }
-      ),
-      regexCount = prepared.reduce(function (total, c) {
-        return total + (Array.isArray(c.regexScripts) ? c.regexScripts.length : 0);
-      }, 0),
-      bookDetails = [];
-    if (bookReport.blank)
-      bookDetails.push('有 ' + bookReport.blank + ' 条空白记录未保存：这些记录里没有名称、关键词、正文和备注。');
-    if (bookReport.unrecognized)
-      bookDetails.push(
-        '有 ' + bookReport.unrecognized + ' 条无法识别的记录未保存：这些记录的结构不符合可读取的世界书条目格式。'
-      );
-    if (bookReport.unsupportedItems.length)
-      bookDetails.push('识别但不应用：' + importUnsupportedItemsText(bookReport.unsupportedItems, 8));
-    toast(
-      '已导入 ' +
-        prepared.length +
-        ' 个角色（AI 汉化 ' +
-        result.aiCards +
-        ' 个，直接导入 ' +
-        result.directCards +
-        ' 个；完整保留 ' +
-        componentModes.filter(function (mode) {
-          return mode === 'full';
-        }).length +
-        ' 个，仅基础 ' +
-        componentModes.filter(function (mode) {
-          return mode === 'basic';
-        }).length +
-        ' 个），并保存 ' +
-        bookReport.imported +
-        ' 条随卡世界书内容' +
-        (regexCount ? '、' + regexCount + ' 条角色专属正则脚本' : '') +
-        '。' +
-        (bookDetails.length ? ' ' + bookDetails.join(' ') : ''),
-      'ok'
-    );
-    closeModal('import-modal');
-    hideImportProgress();
+    beginImportSave('正在保存角色卡');
+    await commitPreparedCharacterCards(result.cards);
+    return result;
   } catch (error) {
     if (_importLocalizationController) _importLocalizationController.abort();
     try {
@@ -3295,9 +3313,39 @@ async function confirmImport() {
       hideImportProgress();
       await showLocalizationFailureDetails(error);
     }
+    return null;
   } finally {
     hideImportProgress();
   }
+}
+async function confirmImport() {
+  if (!pending || !pending.length) {
+    toast('没有待导入的角色', 'info');
+    return;
+  }
+  var originals = pending.slice(),
+    modes = originals.map(function (card) {
+      return pendingImportMode(card);
+    }),
+    componentModes = originals.map(function (card) {
+      return pendingComponentMode(card);
+    });
+  if (!(await confirmDirectImportRisks(originals, modes))) return;
+  var result = await savePendingCharacterCards(originals, modes, componentModes);
+  if (!result) return;
+  // The cards are stored from here on, so a page that fails to redraw is not a failed import: saying so
+  // would have the reader import them again.
+  discardPendingImports();
+  $('import-preview').innerHTML = '';
+  try {
+    renderCharList();
+    renderWBSidebar();
+    toast(characterImportSummary(result, componentModes), 'ok');
+  } catch (error) {
+    console.error('Imported cards were saved but the page could not refresh', error);
+    toast('已保存 ' + result.cards.length + ' 个角色，但列表没有刷新成功，重新打开应用后即可看到', 'info');
+  }
+  closeModal('import-modal');
 }
 
 async function convertBlobToBase64(blobUrl) {

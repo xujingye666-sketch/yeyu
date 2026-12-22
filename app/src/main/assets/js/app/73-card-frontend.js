@@ -1,5 +1,5 @@
 // ===== Same-origin card frontend host =====
-// Executable card HTML runs in unsandboxed same-origin iframes aligned with TavernHelper 4.11.3.
+// Executable card HTML runs in unsandboxed same-origin iframes aligned with TavernHelper.
 // The frame receives host API functions directly and can also access the real parent window.
 var CARD_FRONTEND_MARK_OPEN = 'FRONT',
   CARD_FRONTEND_MARK_CLOSE = '',
@@ -89,7 +89,7 @@ var CARD_FRONTEND_MARK_OPEN = 'FRONT',
     STREAM_TOKEN_RECEIVED: 'stream_token_received',
     STREAM_REASONING_DONE: 'stream_reasoning_done',
     FILE_ATTACHMENT_DELETED: 'file_attachment_deleted',
-    WORLDINFO_FORCE_ACTIVATE: 'world_info_force_activate',
+    WORLDINFO_FORCE_ACTIVATE: 'worldinfo_force_activate',
     OPEN_CHARACTER_LIBRARY: 'open_character_library',
     ONLINE_STATUS_CHANGED: 'online_status_changed',
     IMAGE_SWIPED: 'image_swiped',
@@ -119,7 +119,7 @@ var CARD_FRONTEND_MARK_OPEN = 'FRONT',
   // have to come from the host document (index.html) and from every frame that runs card code.
   CARD_FRONTEND_FONT_AWESOME_URL = 'css/vendor/fontawesome-6.7.2/css/all.min.css',
   CARD_FRONTEND_BASE_CSS =
-    'html,body{margin:0;padding:0;background:transparent;height:auto;max-height:none;}body{overflow-x:hidden;}img,video,canvas{max-width:100%;}.yeyu-frontend-image-failed,.yeyu-frontend-image-loading{box-sizing:border-box!important;display:flex!important;width:100%!important;max-width:100%!important;min-height:64px!important;align-items:center!important;justify-content:center!important;flex-direction:column!important;gap:7px!important;margin:6px 0!important;padding:9px!important;border:1px dashed #8d8d99!important;border-radius:7px!important;background:#1b1b22!important;color:#f2f2f5!important;font:13px/1.45 system-ui,sans-serif!important;text-align:center!important;overflow-wrap:anywhere!important;}.yeyu-frontend-image-failed-address{display:block!important;width:100%!important;color:#c8c8d2!important;font:11px/1.4 ui-monospace,monospace!important;overflow-wrap:anywhere!important;}.yeyu-frontend-image-retry{box-sizing:border-box!important;min-height:36px!important;padding:6px 14px!important;border:1px solid #9999aa!important;border-radius:6px!important;background:#30303b!important;color:#fff!important;font:600 13px/1 system-ui,sans-serif!important;cursor:pointer!important;}',
+    'html,body{margin:0;padding:0;background:transparent;height:auto;max-height:none;}body{overflow-x:hidden;}img,video,canvas{max-width:100%;}.yeyu-frontend-image-failed,.yeyu-frontend-image-loading{box-sizing:border-box!important;display:flex!important;width:100%!important;max-width:100%!important;min-height:64px!important;align-items:center!important;justify-content:center!important;flex-direction:column!important;gap:7px!important;margin:6px 0!important;padding:9px!important;border:1px dashed #8d8d99!important;border-radius:7px!important;background:#1b1b22!important;color:#f2f2f5!important;font:13px/1.45 system-ui,sans-serif!important;text-align:center!important;overflow-wrap:anywhere!important;}img[data-yeyu-image-failed]{display:none!important;}.yeyu-frontend-image-failed-address{display:block!important;width:100%!important;color:#c8c8d2!important;font:11px/1.4 ui-monospace,monospace!important;overflow-wrap:anywhere!important;}.yeyu-frontend-image-retry{box-sizing:border-box!important;min-height:36px!important;padding:6px 14px!important;border:1px solid #9999aa!important;border-radius:6px!important;background:#30303b!important;color:#fff!important;font:600 13px/1 system-ui,sans-serif!important;cursor:pointer!important;}',
   // Font Awesome 6 comes first and the official template's Font Awesome 7 stays last: the 7 release
   // only declares the 7/5/4 families, so cards written against the 6 class names need the 6 faces
   // registered as well, while the template's own class rules keep winning.
@@ -151,6 +151,8 @@ var CARD_FRONTEND_MARK_OPEN = 'FRONT',
   CARD_FRONTEND_SCROLL_IDLE_MS = 150,
   // Ceiling on how long one starting frontend holds the queue before the next one starts.
   CARD_FRONTEND_MOUNT_STEP_MS = 400,
+  // How long a rebuilt frontend may keep its predecessor on screen while it has not laid out yet.
+  CARD_FRONTEND_REBUILD_HOLD_MS = 2000,
   // Remembered heights and "recently used" marks are keyed per content and would otherwise grow for
   // the whole session; both are kept as bounded LRUs.
   CARD_FRONTEND_KEY_MEMORY_LIMIT = 500,
@@ -921,7 +923,7 @@ function cardScriptLibrarySignature(char) {
   return cardFrontendHash(
     JSON.stringify(
       scan.scripts.map(function (row) {
-        return [row.id, row.name, row.type, row.enabled, row.content];
+        return [row.id, row.name, row.type, row.enabled, row.content].concat(row.worldbook || []);
       })
     )
   );
@@ -1096,6 +1098,7 @@ var CARD_FRONTEND_ST_MESSAGE_KEYS = {
   excludeFromUsage: 1,
   continued: 1,
   continueBase: 1,
+  continueBaseState: 1,
   regenerated: 1,
   incomplete: 1,
   streamDraft: 1,
@@ -1145,13 +1148,14 @@ function cardFrontendSafeOwnKey(key) {
 function cardFrontendScriptOwnedKey(key) {
   return cardFrontendSafeOwnKey(key) && !CARD_FRONTEND_ST_MESSAGE_KEYS[key];
 }
-function cardFrontendSillyTavernMessage(char, message) {
+// `shared` leaves the stored values uncopied, for a receiver that copies the whole view itself.
+function cardFrontendSillyTavernMessage(char, message, shared) {
   var role = String((message && message.role) || 'assistant'),
     row = {};
   Object.keys(message || {})
     .filter(cardFrontendScriptOwnedKey)
     .forEach(function (key) {
-      row[key] = cardFrontendCopy(message[key]);
+      row[key] = shared ? message[key] : cardFrontendCopy(message[key]);
     });
   row.name = role === 'user' ? displayName('user') : canonicalCharacterName(char);
   row.is_user = role === 'user';
@@ -1162,19 +1166,19 @@ function cardFrontendSillyTavernMessage(char, message) {
   row.swipes = Array.isArray(message && message.swipes) ? message.swipes.map(String) : [row.mes];
   row.__yeyu_seq = cardFrontendWholeNumber(message && message.seq);
   if (message) {
-    var extra = hostWriteImageExtraView(message, row.swipe_id, objectRecord(row.extra) || {});
+    var extra = hostWriteImageExtraView(message, row.swipe_id, Object.assign({}, objectRecord(row.extra)));
     if (Object.keys(extra).length) row.extra = extra;
   }
   row.variables = row.swipes.map(function (_, index) {
-    return cardFrontendHostMessageData(message, index, char);
+    return shared ? hostWriteMessageDataView(message, index, char) : cardFrontendHostMessageData(message, index, char);
   });
   return row;
 }
-function cardFrontendSillyTavernContext(char, session) {
+function cardFrontendSillyTavernContext(char, session, shared) {
   hostVariableSchemaSync();
   return {
     sillyTavernChat: (session && Array.isArray(session.msgs) ? session.msgs : []).map(function (message) {
-      return cardFrontendSillyTavernMessage(char, message);
+      return cardFrontendSillyTavernMessage(char, message, shared);
     }),
     sillyTavernChatId: String((session && session.id) || ''),
   };
@@ -1326,12 +1330,31 @@ function cardFrontendDirectStartup(token, source) {
   var live = cardFrontendActiveLive(token, source);
   if (!live) return null;
   try {
-    return cardFrontendDirectConfig(token, source);
+    var config = cardFrontendDirectConfig(token, source);
+    if (live.kind !== 'library') live.seenState = cardFrontendSeenState(live);
+    return config;
   } catch (error) {
     if (!error || error.cardFrontendStale !== true) throw error;
     cardFrontendCancelStartup(live);
     return null;
   }
+}
+// What a message frontend can read about its own message when its scripts start. Empty while the reply is still
+// being written: the message is not in the chat yet, so whatever the card read then was not its own.
+function cardFrontendSeenState(live) {
+  if (live.owner.pendingCommit === true) return '';
+  var session = cardFrontendOwnedSession(live),
+    message = session && session.msgs[live.owner.messageIndex];
+  return message
+    ? cardFrontendHash(
+        JSON.stringify([
+          message.content,
+          messageActiveSwipeIndex(message),
+          hostWriteMessageDataView(message, null, cardFrontendCharacter(live)),
+          session.stscriptVars || null,
+        ])
+      )
+    : '';
 }
 function cardFrontendCancelStartup(live) {
   if (!live) return false;
@@ -1360,8 +1383,12 @@ function cardFrontendSurfaceHostApiError(live, name, error) {
 // A synchronous host call answers synchronously (the frame's requestSync relies on it); either way a
 // failure is shown to the reader as well as returned to the card.
 function cardFrontendDirectCall(token, source, name, args, eventSource) {
-  var live = cardFrontendDirectLive(token, source, eventSource);
   name = String(name || '');
+  // A script puts back the world book settings it changed while its frame is torn down (MVU does), when the
+  // instance no longer speaks for what is on screen. The settings are everyone's, so this one write still counts.
+  var retiring = _cardFrontendRetiring.has(String(token || '')) && cardFrontendLiveForToken(token, source);
+  if (retiring && name === 'setLorebookSettings') return hostWriteSetLorebookSettings(retiring, args && args.value);
+  var live = cardFrontendDirectLive(token, source, eventSource);
   var called;
   try {
     called = cardFrontendCall(live, name, args);
@@ -1383,7 +1410,7 @@ function cardFrontendDirectLive(token, source, eventSource) {
   cardFrontendEventSourceOptions(live, eventSource);
   return live;
 }
-// ---- read-only worldbook bridge (Tavern Helper 4.11.3 shapes) ----
+// ---- read-only worldbook bridge (Tavern Helper shapes) ----
 function cardFrontendWorldbookCategories() {
   return D && D.worldBook && Array.isArray(D.worldBook.categories)
     ? D.worldBook.categories.filter(function (row) {
@@ -1527,9 +1554,7 @@ function cardFrontendWorldbookEntry(row) {
       ignoreBudget: entry.ignoreBudget === true,
       outletName: String(entry.outletName || ''),
       triggers: Array.isArray(entry.triggers) ? entry.triggers.slice() : [],
-      characterFilter: entry.characterFilter
-        ? cardFrontendCopy(entry.characterFilter)
-        : { isExclude: false, names: [], tags: [] },
+      characterFilter: wbCharacterFilter(entry.characterFilter) || [],
     };
   if (extra) result.extra = extra;
   return result;
@@ -1601,7 +1626,6 @@ function cardFrontendSillyTavernWorldInfoEntry(row, category) {
     roleName = String(sourceRole == null ? entry.role || 'system' : sourceRole).toLowerCase(),
     role = roleName === 'user' || roleName === '1' ? 1 : roleName === 'assistant' || roleName === '2' ? 2 : 0,
     displayIndex = Number(raw.displayIndex ?? raw.display_index ?? entry.displayIndex ?? row.index),
-    filter = objectRecord(entry.characterFilter) || { isExclude: false, names: [], tags: [] },
     // The fields the entry and its extensions block both carry, each under its own name.
     excludeRecursion = entry.excludeRecursion === true,
     preventRecursion = entry.preventRecursion === true,
@@ -1682,11 +1706,7 @@ function cardFrontendSillyTavernWorldInfoEntry(row, category) {
     world: cardFrontendWorldbookName(category),
     extensions,
     triggers: cardFrontendCopy(entry.triggers || []),
-    characterFilter: {
-      isExclude: filter.isExclude === true,
-      names: cardFrontendCopy(filter.names || []),
-      tags: cardFrontendCopy(filter.tags || []),
-    },
+    characterFilter: wbCharacterFilter(entry.characterFilter) || [],
   });
   return raw;
 }
@@ -2096,6 +2116,7 @@ function cardFrontendFinalizeRetire(live, force) {
   var remove = function () {
     clearTimeout(retiring.timer);
     _cardFrontendRetiring.delete(live.token);
+    if (live.kind === 'library') hostWriteReleaseScriptSettings(live.token, force === true);
     try {
       (container || live.canvas || frame).remove();
     } catch {
@@ -2877,10 +2898,12 @@ function openCardFrontendFullscreen(key, mode) {
   );
   return true;
 }
-function cardFrontendDispose(key) {
+// `keepFrame` leaves the frame itself to the caller, who retires it later.
+function cardFrontendDispose(key, keepFrame) {
   var live = _cardFrontendLive.get(key);
   if (!live) return false;
   _cardFrontendLive.delete(key);
+  if (live.releaseHold) live.releaseHold();
   if (live.fullscreenHostScrollTimer) clearTimeout(live.fullscreenHostScrollTimer);
   cardFrontendClearInteraction(live);
   if (_cardFrontendLayoutObserver && live.node)
@@ -2894,7 +2917,7 @@ function cardFrontendDispose(key) {
   stopCardFrontendGenerationsForLive(live, false);
   cardFrontendClearOwnerRegistrations(live);
   cardFrontendFlushHeightWaiters(live);
-  cardFrontendRetireFrame(live);
+  if (keepFrame !== true) cardFrontendRetireFrame(live, live.canvas);
   // Disposing a frame resizes the block under the reader without any gesture, so a live bottom follow is
   // told where the list stands now rather than judging the scroll that follows against older numbers.
   chatBottomFollowRepin();
@@ -2965,6 +2988,7 @@ function cardScriptLibraryMount(char, scan, page) {
         id: String(row.id || ''),
         name: String(row.name || ''),
         info: String(row.info || ''),
+        worldbook: row.worldbook || null,
         button: cardFrontendCopy(row.button) || {},
         content: mvuResidentScriptSource(char, row),
         modules: Array.isArray(row.modules) ? row.modules.slice() : [],
@@ -3009,7 +3033,7 @@ function refreshCardScriptLibraryContext(char, session, preserveChat) {
     current = Math.max(0, rows.length - 1),
     preserve = preserveChat === true,
     payload = { messageId: current, lastMessageId: current };
-  if (!preserve) Object.assign(payload, cardFrontendSillyTavernContext(target, active));
+  if (!preserve) Object.assign(payload, cardFrontendSillyTavernContext(target, active, true));
   payload.preserveChat = preserve;
   return cardFrontendSend(live, 'context', payload);
 }
@@ -3116,7 +3140,6 @@ async function cardScriptSendInterceptApply(record, incoming) {
     found.message.content = record.originalContent;
     throw new Error('发送拦截正文保存失败，已恢复原文：' + String((error && error.message) || error));
   }
-  invalidateCacheContexts(record.charId, record.messageIndex + 1, true, record.sessionId);
   renderChat();
   return true;
 }
@@ -3163,7 +3186,6 @@ async function cardScriptSendInterceptDelete(live) {
     record.deleted = false;
     throw new Error('本轮用户消息删除保存失败，已恢复：' + String((error && error.message) || error));
   }
-  invalidateCacheContexts(record.charId, record.messageIndex, true, record.sessionId);
   renderChat();
   updateTokensBar(found.char);
   return true;
@@ -3465,12 +3487,31 @@ function cardScriptLibraryGenerationCommitted(target) {
   if (!char || isRisuCharacter(char) || !session) return false;
   return refreshCardScriptLibraryContext(char, session);
 }
+function cardScriptLibraryPage(owner, signature) {
+  return owner ? [owner.charId, owner.sessionId, signature].join('|') : '';
+}
+// After a change to which books are in use, or to a book: a book taken out of use stops its scripts, a new one asks. A
+// running library that this does not concern is left alone.
+var _cardScriptLibrarySyncTimer = 0;
+function scheduleCardScriptLibrarySync() {
+  if (_cardScriptLibrarySyncTimer) return;
+  _cardScriptLibrarySyncTimer = setTimeout(function () {
+    _cardScriptLibrarySyncTimer = 0;
+    var char = getChar(),
+      live = _cardScriptLibraryLive;
+    if (!char) return;
+    if (!live || live.key !== cardScriptLibraryPage(cardScriptLibraryOwner(char), cardScriptLibrarySignature(char)))
+      syncCardScriptLibrary(char);
+    else askWorldBookScripts();
+  }, 100);
+}
 function syncCardScriptLibrary(char) {
   var target = char || getChar(),
     scan = target ? cardScriptLibraryScan(target) : { active: [] },
     signature = target ? cardScriptLibrarySignature(target) : '',
     owner = target && cardScriptLibraryOwner(target),
-    page = owner ? [owner.charId, owner.sessionId, signature].join('|') : '';
+    page = cardScriptLibraryPage(owner, signature);
+  if (owner && cardFrontendReady(target)) askWorldBookScripts();
   if (
     !target ||
     !scan.active.length ||
@@ -3834,7 +3875,57 @@ function cardFrontendRunScheduler(char, pinnedOnly) {
   });
   if (next && cardFrontendStart(target, next)) cardFrontendHoldMountGate(next.key);
 }
-function cardFrontendMount(char, node, key) {
+// Runs a message's frontends again in place, as TavernHelper does whenever their message is rendered, updated or
+// swiped: a card reads its message once, at start, and the frame survives every repaint of an unchanged block.
+// `force` is for an explicit request; otherwise only a frontend whose message has changed since it started is
+// rebuilt. One that has not started yet will read the current state by itself.
+function cardFrontendRebuildMessage(messageIndex, force) {
+  var char = getChar(),
+    session = char && cardFrontendSession(char);
+  if (!session) return;
+  Array.from(_cardFrontendLive.values()).forEach(function (live) {
+    if (
+      live.seenState === undefined ||
+      live.owner.messageIndex !== messageIndex ||
+      !cardFrontendLiveOwns(live, char.id, session.id) ||
+      (!force && live.seenState === cardFrontendSeenState(live))
+    )
+      return;
+    cardFrontendRebuild(char, live);
+  });
+}
+// The old frame stays on screen, inert, above its successor until that has laid out, so neither an empty box nor
+// a jump shows in between.
+function cardFrontendRebuild(char, live) {
+  var key = live.key;
+  if (!live.node.isConnected || !cardFrontendReady(char)) return;
+  if (live.heightReady)
+    cardFrontendRememberHeight(key, live.contentHeight, live.normalGeometry && live.normalGeometry.width);
+  cardFrontendDispose(key, true);
+  [
+    ['position', 'absolute'],
+    ['inset', '0'],
+    ['z-index', '1'],
+    ['pointer-events', 'none'],
+  ].forEach(function (style) {
+    live.canvas.style.setProperty(style[0], style[1], 'important');
+  });
+  cardFrontendMount(char, live.node, key, live.canvas);
+  var next = _cardFrontendLive.get(key),
+    timer = 0;
+  cardFrontendSetOwnedStyle(live.slot, 'position', 'relative');
+  cardFrontendSetOwnedStyle(next.canvas, 'opacity', '0');
+  next.releaseHold = function () {
+    clearTimeout(timer);
+    next.releaseHold = null;
+    cardFrontendSetOwnedStyle(next.canvas, 'opacity', null);
+    cardFrontendSetOwnedStyle(next.slot, 'position', null);
+    cardFrontendRetireFrame(live, live.canvas);
+  };
+  timer = setTimeout(next.releaseHold, CARD_FRONTEND_REBUILD_HOLD_MS);
+}
+// `held` is the canvas of the instance this one replaces, left in the slot until the new one shows.
+function cardFrontendMount(char, node, key, held) {
   var record = _cardFrontendSource.get(key),
     slot = node.querySelector('.yeyu-card-frontend-slot');
   if (!slot) return;
@@ -3864,7 +3955,9 @@ function cardFrontendMount(char, node, key) {
   frame.style.height = '1px';
   canvas.appendChild(range);
   canvas.appendChild(frame);
-  slot.replaceChildren(canvas);
+  // Moving a frame reloads it, so a held canvas is never re-inserted.
+  if (held) held.before(canvas);
+  else slot.replaceChildren(canvas);
   var mounted = {
     key: key,
     node: node,
@@ -3963,7 +4056,9 @@ function syncCardFrontendSlots(char) {
         /^TH-message--\d+--/,
         'TH-message--' + live.owner.messageIndex + '--'
       );
-      cardFrontendSend(live, 'context', cardFrontendConfig(target, session, live.owner, live.token));
+      // Started on a reply that was still streaming, which has now become this message.
+      if (live.seenState === '' && live.owner.pendingCommit !== true) cardFrontendRebuild(target, live);
+      else cardFrontendSend(live, 'context', cardFrontendConfig(target, session, live.owner, live.token));
       return;
     }
     if (live) cardFrontendDispose(key);
@@ -4349,6 +4444,22 @@ async function cardFrontendInvokeEventListener(row, args, options) {
     release();
   }
 }
+// A card announcing one of these itself asks for the redraw, so it is not limited to changed messages.
+function cardFrontendRebuildForEvent(event, force) {
+  if (
+    [
+      CARD_FRONTEND_TAVERN_EVENT_VALUES.USER_MESSAGE_RENDERED,
+      CARD_FRONTEND_TAVERN_EVENT_VALUES.CHARACTER_MESSAGE_RENDERED,
+      CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_UPDATED,
+      CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED,
+    ].includes(event.key)
+  )
+    cardFrontendRebuildMessage(event.args[0], force === true);
+}
+// The one event SillyTavern itself acts on when a script emits it.
+function cardFrontendHandleOwnEvent(event) {
+  if (event.key === CARD_FRONTEND_TAVERN_EVENT_VALUES.WORLDINFO_FORCE_ACTIVATE) worldBookForceActivate(event.args[0]);
+}
 async function cardFrontendDispatchEvent(name, args, options) {
   options = options || {};
   if (options.stscriptRun && !options.signal)
@@ -4357,6 +4468,8 @@ async function cardFrontendDispatchEvent(name, args, options) {
     });
   var normalized = !isRisuCharacter(getChar()) && cardFrontendEventArguments(name, args);
   if (!normalized) return Array.isArray(args) ? args : [];
+  cardFrontendHandleOwnEvent(normalized);
+  if (options.dryRun !== true && !options.live) cardFrontendRebuildForEvent(normalized, options.rebuildFrames);
   var rows = cardFrontendClaimOwnRenders(
     _cardFrontendEventListeners.filter(function (row) {
       return (
@@ -4424,6 +4537,8 @@ function cardFrontendDispatchSyncEvent(name, args, options) {
   options = options || {};
   var normalized = !isRisuCharacter(getChar()) && cardFrontendEventArguments(name, args);
   if (!normalized) return;
+  cardFrontendHandleOwnEvent(normalized);
+  cardFrontendRebuildForEvent(normalized, options.rebuildFrames);
   var rows = _cardFrontendEventListeners.filter(function (row) {
     return row.name === normalized.key;
   });
@@ -4545,9 +4660,9 @@ function cardFrontendEmitInOrder(events, owners) {
     events.length ? emit(events[0]) : Promise.resolve()
   );
 }
-// Saving a character rebuilds the greeting of a chat that holds nothing else, as ST's
-// createOrEditCharacter does: MESSAGE_RECEIVED before the chat is redrawn, CHARACTER_MESSAGE_RENDERED
-// after it.
+// Announces a greeting that a character write put into the open chat (an empty chat took one, or a card script
+// rewrote an unedited one) in the order of ST's createOrEditCharacter: MESSAGE_RECEIVED before the chat is
+// redrawn, CHARACTER_MESSAGE_RENDERED after it.
 function cardFrontendRedrawGreeting(redraw) {
   var owners = cardFrontendListeningOwners(),
     events = cardFrontendFirstMessageEvents(),
@@ -4844,13 +4959,13 @@ var CARD_FRONTEND_CALLS = {
     cardFrontendAwaitBroadcastEvent(
       args && args.name,
       args && args.args,
-      cardFrontendEventSourceOptions(live, args && args.eventSource)
+      Object.assign(cardFrontendEventSourceOptions(live, args && args.eventSource), { rebuildFrames: true })
     ).then(function () {}),
   eventEmitAndWait: (live, args) =>
     cardFrontendDispatchSyncEvent(
       args && args.name,
       args && args.args,
-      cardFrontendEventSourceOptions(live, args && args.eventSource)
+      Object.assign(cardFrontendEventSourceOptions(live, args && args.eventSource), { rebuildFrames: true })
     ),
   substitudeMacros: (live, args, context) =>
     cardFrontendSubstitudeMacros(context.char, context.session, args && args.value, args && args.messageId),
@@ -5289,6 +5404,7 @@ var CARD_FRONTEND_NOTICES = {
     // A live bottom follow outranks them as well. Pinning before them meant pinning again after
     // them; going last writes the newest message once and skips the write when it is already there.
     if (following) cardFrontendNotifyLayout(live);
+    if (live.releaseHold) live.releaseHold();
     // The frontend that was holding the start queue has laid out; the next one may begin.
     if (_cardFrontendMountingKey === live.key) cardFrontendReleaseMountGate(true);
   },

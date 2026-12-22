@@ -97,6 +97,16 @@ let browser,server;
   assert.strictEqual(await entityPopup.locator('.modal-body').textContent(),'图库测试');
   await entityPopup.getByRole('button',{name:'确定',exact:true}).click();
   assert.strictEqual(await page.evaluate(()=>window.entityPopupResult),'');
+  // A question closed any way but by its choices answers '' and lets the script go on.
+  await page.evaluate(()=>{window.choice=runScript('/buttons labels=["去森林","回家"] 天黑了，去哪？ | /pass [{{pipe}}]');});
+  const choiceDialog=page.locator('#stscript-choice-modal');
+  await choiceDialog.getByText('天黑了，去哪？').waitFor();
+  await page.keyboard.press('Escape');
+  assert.strictEqual(await page.evaluate(()=>window.choice),'[]');
+  await page.evaluate(()=>{window.choice=runScript('/buttons multiple=true labels=["甲","乙"] 选');});
+  await choiceDialog.locator('.prompt-choice',{hasText:'乙'}).click();
+  await choiceDialog.getByRole('button',{name:'确定'}).click();
+  assert.strictEqual(await page.evaluate(()=>window.choice),'["乙"]');
   await page.evaluate(()=>{window.popupResult=runScript('/pass hello | /popup header=测试 result=true cancelButton=取消');});
   await page.getByRole('button',{name:'确定',exact:true}).last().click();
   assert.strictEqual(await page.evaluate(()=>window.popupResult),'1');

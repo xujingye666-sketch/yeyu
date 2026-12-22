@@ -230,50 +230,11 @@ function dataBankChunks(text, file, settings) {
     overlap = length > 0 ? Math.round((length * settings.overlap) / 100) : 0,
     chunks = dataBankSplit(text, overlap > 0 ? Math.max(1, length - overlap) : length);
   if (!overlap) return chunks;
+  var half = Math.floor(overlap / 2);
   return chunks.map(function (chunk, index) {
-    var half = Math.floor(overlap / 2),
-      before = index && half ? chunks[index - 1].slice(-half) : '',
-      after = index < chunks.length - 1 ? chunks[index + 1].slice(0, half) : '',
-      first = before.indexOf('.'),
-      skip = 2;
-    ['!', '?', '\n'].forEach(function (character) {
-      var at = before.indexOf(character);
-      if (at > 0 && at < first) {
-        first = at;
-        skip = character === '\n' ? 1 : 2;
-      }
-    });
-    if (first > 0) before = before.substring(first + skip);
-    var characters = Array.from(after),
-      punctuation = new Set([
-        '.',
-        '!',
-        '?',
-        '*',
-        '"',
-        ')',
-        '}',
-        '`',
-        ']',
-        '$',
-        '。',
-        '！',
-        '？',
-        '”',
-        '）',
-        '】',
-        '’',
-        '」',
-        '_',
-      ]);
-    for (var at = characters.length - 1; at >= 0; at--) {
-      var emoji = /(\p{Emoji_Presentation}|\p{Extended_Pictographic})/u.test(characters[at]);
-      if (punctuation.has(characters[at]) || emoji) {
-        after = characters.slice(0, !emoji && at > 0 && /\s/.test(characters[at - 1]) ? at : at + 1).join('');
-        break;
-      }
-    }
-    return [before, chunk, after.trimEnd()].filter(Boolean).join(' ');
+    var before = index && half ? YeyuPure.trimToStartSentence(chunks[index - 1].slice(-half)) : '',
+      after = index < chunks.length - 1 ? YeyuPure.trimToEndSentence(chunks[index + 1].slice(0, half)) : '';
+    return [before, chunk, after].filter(Boolean).join(' ');
   });
 }
 function dataBankCachePrefix(url) {
@@ -429,13 +390,12 @@ async function dataBankSearch(context, source, query, options) {
       config = normalizeEmbeddingSettings(D.settings),
       ingested = await dataBankIngestRows(context, source, settings, config, controller, check),
       queryKey = YeyuVectorRetrieval.vectorCacheKey(query, config),
-      cached = await YeyuRepository.loadVectorCache([queryKey]),
-      vector = cached.length ? cached[0].vector : null;
+      vector = YeyuVectorRetrieval.recallQueryVector(queryKey);
     if (!ingested.candidates.length) return { urls: [], chunks: '', groups: new Map() };
     if (!vector) {
       vector = (await YeyuVectorRetrieval.requestEmbeddings([query], config, { controller: controller }))[0];
       ingested.check();
-      await YeyuRepository.saveVectorCache([{ key: queryKey, vector: vector, updatedAt: Date.now() }]);
+      YeyuVectorRetrieval.rememberQueryVector(queryKey, vector);
     }
     ingested.check();
     var count = Number(options.count),

@@ -175,6 +175,11 @@ var {
       toast(words.blocked, 'info');
       return false;
     }
+    // The request leaves hidden messages out, so the model would continue a text it cannot see.
+    if (mode === 'continue' && last.hidden === true) {
+      toast('要继续的这条消息已隐藏，请先取消隐藏', 'info');
+      return false;
+    }
     const target = replyMissing
         ? { charId: char.id, sessionId: sess.id, mode: 'new' }
         : { charId: char.id, sessionId: sess.id, mode: mode, messageIndex: tail, messageSeq: last.seq },
@@ -637,7 +642,9 @@ var doAPICall = (function () {
   // The continued segment's result carries every field forward; only the fields both segments
   // contribute to are combined.
   function mergeAutoContinuationResult(char, first, second) {
-    var mergedContent = mergeContinuationContent(String(first.content || ''), String(second.content || ''), char);
+    var added = String(second.content || ''),
+      mergedContent = String(first.content || '');
+    if (added.trim()) mergedContent = mergeContinuationContent(mergedContent, added, char);
     return Object.assign({}, first, second, {
       content: mergedContent,
       display: cleanDisplayText(mergedContent, 'assistant'),
@@ -672,17 +679,34 @@ var doAPICall = (function () {
         call.tokenRelay = null;
         return delivered;
       },
-      // Always throws: first saves the streamed draft this generation owns as an interrupted reply.
-      saveInterruption: async function (error) {
+      // Always throws: first keeps what arrived, `reply` or the partial result the error carries. A streamed
+      // draft this generation owns is saved as an interrupted reply; an impersonation goes to the composer.
+      saveInterruption: async function (error, reply) {
         if (!error || typeof error !== 'object') error = new Error(String(error || '生成中断'));
+        reply = reply || error.partialResult;
+        if (target.mode === 'impersonate' && reply && reply.display) offerImpersonation(target, reply.display);
         if (_activeStreamDraft && streamDraftOwnedByGeneration(_activeStreamDraft, target)) {
-          var saved = await autoSaveInterruptedStreamDraft(target, error, call.finishTokens());
+          var saved = await autoSaveInterruptedStreamDraft(target, error, reply, call.finishTokens());
           if (saved.saved) error.autoSavedIncomplete = true;
         }
         throw error;
       },
     };
     return call;
+  }
+  // The composer is shared by every conversation, so the text only goes in while its own one is on screen.
+  // False when the reader has moved on and it was dropped.
+  function offerImpersonation(target, text) {
+    if (!chatViewportTargetVisible(target)) {
+      if (text) toast('你已离开那个对话，代拟的文字没有填入输入框', 'info');
+      return false;
+    }
+    var input = $('user-input');
+    if (input) {
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return true;
   }
   // A failed first request whose partial reply auto-continuation may finish instead of failing the turn.
   function autoContinuablePartialReply(error, target) {
@@ -767,7 +791,7 @@ var doAPICall = (function () {
     if (failure.refused) {
       call.tokenRelay.discardSegment();
       if (draft) checkpointStreamDraft(target, call.sess, result.content, { draft: draft, force: true });
-    } else if (!failure.cancelled && failure.partial?.content) {
+    } else if (failure.partial) {
       result = mergeAutoContinuationResult(
         call.char,
         result,
@@ -783,11 +807,11 @@ var doAPICall = (function () {
           stopReason: stopReason,
           force: true,
         });
-      await call.saveInterruption(failure.error);
+      await call.saveInterruption(failure.error, result);
     }
     if (draft) result.streamDraftId = draft.draftId;
     toast(failure.notice, 'info');
-    if (interruptedError) await call.saveInterruption(interruptedError);
+    if (interruptedError) await call.saveInterruption(interruptedError, result);
     return result;
   }
   // Settles the character, chat and reply the generation aims at, once earlier post-commit work and the
@@ -798,8 +822,6 @@ var doAPICall = (function () {
     call.char = generationTargetCharacter(target);
     call.checkCancelled();
     if (!call.char) throw new Error('未选择角色');
-    if (target.viewportContextId == null)
-      target.viewportContextId = chatViewportTargetVisible(target) ? _chatViewportOwner.contextId : -1;
     var sess = generationSessionForTarget(target);
     call.sess = sess;
     if (!sess) throw new Error('当前对话不可用');
@@ -880,19 +902,15 @@ var doAPICall = (function () {
             stopReason: 'user_cancelled',
             force: true,
           });
-        await call.saveInterruption(cardFrontendGenerationAbortError('已取消'));
+        await call.saveInterruption(cardFrontendGenerationAbortError('已取消'), result);
       }
       if (target.mode === 'impersonate') {
         call.finishTokens();
-        var input = $('user-input'),
-          impersonated = String(result.display || '');
-        if (input) {
-          input.value = impersonated;
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.IMPERSONATE_READY, [impersonated], {
-          signal: promptController.signal,
-        });
+        var impersonated = String(result.display || '');
+        if (offerImpersonation(target, impersonated))
+          await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.IMPERSONATE_READY, [impersonated], {
+            signal: promptController.signal,
+          });
         publishUsage(result.usage || null, target);
         scheduleTokensBar(call.char);
         return impersonated;
@@ -1004,7 +1022,6 @@ var {
   cardFrontendGenerationAttachImages,
   cardFrontendGenerationAttachPromptImages,
   cardFrontendGenerationPrepareInjects,
-  cardFrontendGenerationInsertInjects,
   cardFrontendGenerationRawPreset,
   cardFrontendPresetGenerationMessages,
   cardFrontendGenerationRequestOptions,
@@ -1108,10 +1125,12 @@ var {
         'json_schema',
       ];
     if (raw) keys.push('ordered_prompts');
+    // An empty list asks for no tools: MVU's extra model sends one with every request.
+    if (Array.isArray(config.tools) && !config.tools.length) keys.push('tools');
     cardFrontendGenerationRejectUnknownKeys(config, keys, raw ? 'generateRaw' : 'generate');
     if (raw && Object.prototype.hasOwnProperty.call(config, 'preset_name'))
       throw new Error(
-        'generateRaw 不接受 preset_name：JS-Slash-Runner 4.11.3 的公开类型与运行时矛盾，夜欲选择明确拒绝而不是静默忽略'
+        'generateRaw 不接受 preset_name：JS-Slash-Runner 的公开类型与运行时矛盾，夜欲选择明确拒绝而不是静默忽略'
       );
     cardFrontendGenerationCheckTypes(config, '', {
       preset_name: 'string',
@@ -1289,30 +1308,17 @@ var {
       if (row.should_scan === true && content) scan.push(content);
       if (position === 'none') continue;
       if (position !== 'in_chat') throw new Error(label + ' 的 position 无效：' + position);
+      // Scanning goes by `scan`, which also takes the rows that are not sent.
       inChat.push({
+        id: 'generate',
+        position: 'in_chat',
         role: role,
         content: content,
         depth: Math.max(0, Math.floor(Number(row.depth) || 0)),
-        order: index,
+        should_scan: false,
       });
     }
     return { inChat: inChat, scan: scan };
-  }
-  function cardFrontendGenerationInsertInjects(messages, rows) {
-    var out = (Array.isArray(messages) ? messages : []).map(function (row) {
-      var copy = { role: row.role, content: row.content, name: row.name };
-      if (row._yeyuGenerationImageKey) copy._yeyuGenerationImageKey = String(row._yeyuGenerationImageKey);
-      return copy;
-    });
-    (rows || [])
-      .slice()
-      .sort(function (a, b) {
-        return b.depth - a.depth || a.order - b.order;
-      })
-      .forEach(function (row) {
-        out.splice(Math.max(0, out.length - row.depth), 0, { role: row.role, content: row.content });
-      });
-    return out;
   }
   function cardFrontendGenerationRawPreset(config, userInput) {
     var base = completionPresetRawForGeneration('in_use'),
@@ -1434,7 +1440,7 @@ var {
       };
     if (target) target.promptTemplateRun = promptTemplateRun;
     await stscriptRestorePromptFilters(char, session);
-    buildOptions.scriptInjects = await hostPromptPrepare(char, session, controller.signal);
+    buildOptions.scriptInjects = (await hostPromptPrepare(char, session, controller.signal)).concat(injects.inChat);
     if (controller.signal.aborted) throw cardFrontendGenerationAbortError();
     await prepareVectorRetrievalForPrompt(buildChar, session, history, { signal: controller.signal });
     if (controller.signal.aborted) throw cardFrontendGenerationAbortError();
@@ -1447,8 +1453,14 @@ var {
       });
     } finally {
       _regexScriptRoundRandom = previousRandom;
+      // Read-only for the conversation, yet a request that is sent: it uses up what a script asked to activate.
+      worldBookForgetForced();
     }
-    var messages = cardFrontendGenerationInsertInjects(built.messages || [], injects.inChat);
+    var messages = (built.messages || []).map(function (row) {
+      var copy = { role: row.role, content: row.content, name: row.name };
+      if (row._yeyuGenerationImageKey) copy._yeyuGenerationImageKey = String(row._yeyuGenerationImageKey);
+      return copy;
+    });
     if (input.inputAfterPrompt)
       messages.push({ role: 'user', content: user, _yeyuGenerationImageKey: input.hasTopImage ? 'input' : undefined });
     await cardFrontendGenerationAttachPromptImages(messages, input.historyImages, 'overrides.chat_history.prompts');
@@ -1821,7 +1833,6 @@ var {
     cardFrontendGenerationAttachImages,
     cardFrontendGenerationAttachPromptImages,
     cardFrontendGenerationPrepareInjects,
-    cardFrontendGenerationInsertInjects,
     cardFrontendGenerationRawPreset,
     cardFrontendPresetGenerationMessages,
     cardFrontendGenerationRequestOptions,
@@ -1896,6 +1907,8 @@ var generateQuietForCharacter = (function () {
       controller: controller,
       maxTokens: Math.max(0, Math.floor(Number(options.maxTokens) || 0)),
     };
+    // A length asked for this one request wins over the reply limit in settings.
+    if (requestOptions.maxTokens > 0) requestOptions.ignoreUserMaxTokens = true;
     if (options.routeOverride) requestOptions.routeOverride = Object.assign({}, options.routeOverride);
     if (Array.isArray(options.stop) && options.stop.length)
       requestOptions.requestBodyPatch = { stop: options.stop.map(String) };

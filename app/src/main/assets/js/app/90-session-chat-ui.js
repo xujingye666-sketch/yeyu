@@ -173,13 +173,7 @@ function renderSessions() {
 function syncChatHeaderTyping() {
   var heading = $('chat-session-switch');
   if (!heading) return;
-  var target = typeof generationTarget === 'undefined' ? null : generationTarget,
-    writing =
-      (_generationState === 'preparing' || _generationState === 'streaming') &&
-      !!target &&
-      typeof chatViewportTargetVisible === 'function' &&
-      chatViewportTargetVisible(target);
-  heading.classList.toggle('typing', writing);
+  heading.classList.toggle('typing', typeof chatReplyBeingWritten === 'function' && chatReplyBeingWritten());
 }
 function renderSessionManager() {
   var panel = $('session-manager-panel'),
@@ -503,7 +497,8 @@ async function deleteSession(sid) {
     ownedData = beginOwnedChatDataRemoval(char.id, cascade.ids, cascade.rows);
   mutation.capture(c, ['activeSid'], true);
   removeChatSessionCascade(c, cascade, mutation);
-  if (cascade.ids.includes(c.activeSid)) c.activeSid = c.sessions[0].id;
+  var leftActive = cascade.ids.includes(c.activeSid);
+  if (leftActive) c.activeSid = c.sessions[0].id;
   mutation.seal();
   try {
     await saveData('sessions', ownedData.saveOptions());
@@ -516,12 +511,16 @@ async function deleteSession(sid) {
   }
   ownedData.commit();
   if (typeof clearMvuSessionRuntime === 'function') clearMvuSessionRuntime(char.id, cascade.ids);
-  renderChat();
-  updateChatUI();
   toast(
     cascade.descendants.length ? '对话和 ' + cascade.descendants.length + ' 条后代支线已删除' : '对话已删除',
     'info'
   );
+  if (leftActive) {
+    await finishSessionSwitch(char, null, getActiveSession(char.id));
+    return;
+  }
+  renderChat();
+  updateChatUI();
 }
 
 async function switchSession(sid) {
@@ -553,6 +552,8 @@ async function switchSession(sid) {
   } catch (error) {
     if (c.activeSid === sid) c.activeSid = before;
     if (typeof adoptChatViewportReading === 'function') adoptChatViewportReading('switch-session-revert');
+    // A reply being written here went on unseen while the other conversation was selected.
+    renderChat();
     toast('对话切换保存失败：' + error.message, 'err');
     return;
   }
@@ -649,6 +650,7 @@ async function addSession() {
   } catch (error) {
     mutation.rollback();
     if (typeof adoptChatViewportReading === 'function') adoptChatViewportReading('new-session-revert');
+    renderChat();
     toast('新建对话保存失败：' + error.message, 'err');
     return;
   }
@@ -700,7 +702,6 @@ function resetClearedSession(sess, mutation) {
   sess.memoryStore = makeEmptyMemoryStore();
   [
     'worldBookRuntime',
-    'macroVars',
     'stscriptVars',
     'scriptState',
     'risu',
@@ -716,6 +717,7 @@ function resetClearedSession(sess, mutation) {
     'promptInjections',
     'personaId',
     'temporaryUserName',
+    'narratorName',
     'pickRerollSeed',
     'lockedBackground',
     'checkpoint',

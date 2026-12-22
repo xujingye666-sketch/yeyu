@@ -137,7 +137,7 @@ function stscriptParseReasoningText(value, strict) {
       escapeRegexText(String(template.prefix || '')) +
       '([\\s\\S]*?)' +
       escapeRegexText(String(template.suffix || '')),
-    match = new RegExp(pattern).exec(text);
+    match = new RegExp(pattern, 'i').exec(text);
   if (!match) return null;
   return {
     reasoning: String(match[1] || '').trim(),
@@ -202,40 +202,6 @@ function stscriptTrimGeneratedNames(value) {
     output = output.replace(new RegExp('^\\s*' + escapeRegexText(String(name || '')) + '\\s*:\\s*', 'i'), '');
   });
   return output.trim();
-}
-function stscriptTrimToSentence(value) {
-  var output = String(value || ''),
-    characters = Array.from(output),
-    punctuation = new Set([
-      '.',
-      '!',
-      '?',
-      '*',
-      '"',
-      ')',
-      '}',
-      '`',
-      ']',
-      '$',
-      '。',
-      '！',
-      '？',
-      '”',
-      '）',
-      '】',
-      '’',
-      '」',
-      '_',
-    ]);
-  for (var i = characters.length - 1; i >= 0; i--) {
-    var character = characters[i],
-      emoji = /\p{Emoji_Presentation}|\p{Extended_Pictographic}/u.test(character);
-    if (punctuation.has(character) || emoji) {
-      var end = !emoji && i > 0 && /\s/.test(characters[i - 1]) ? i : i + 1;
-      return characters.slice(0, end).join('').trimEnd();
-    }
-  }
-  return output.trimEnd();
 }
 
 // API/provider and request settings
@@ -950,6 +916,7 @@ stscriptAddCommand({
   name: 'flushinject',
   aliases: ['flushinjects'],
   callback: function (args, value) {
+    if (stscriptBlankTarget(args, value)) return '';
     return hostPromptCommandRemove(stscriptChar(), stscriptSess(), String(stscriptJoin(value) || ''));
   },
 });
@@ -1007,7 +974,7 @@ stscriptAddCommand({
   namedArgumentList: stscriptSecretArgs,
   callback: async function (args, value) {
     var provider = stscriptResolveSecretProvider(args.key);
-    if (!provider) return '';
+    if (!provider || stscriptBlankTarget(args, value)) return '';
     var row = stscriptSecretRow(provider, value);
     if (!row) return '';
     var before = stscriptSettingsSnapshot();
@@ -1144,6 +1111,7 @@ async function stscriptSetReasoningCollapsed(value, mode) {
     range = stscriptParseRange(value, messages.length),
     changed = false,
     before = [];
+  if (!range) return '';
   for (var index = range[0]; index <= range[1]; index++) {
     if (!messages[index] || !String((messageOwnReasoningFields(messages[index]) || {}).reasoning || '').trim())
       continue;
@@ -1216,7 +1184,38 @@ function stscriptCompletion(args, messages, options) {
   );
 }
 
+// The request options /gen and /genraw share. ST lets length=, stop= and the like name a variable too.
+function stscriptGenerationLimits(args) {
+  var stop = args.stop == null ? [] : stscriptParseJsonAs(stscriptResolveValue(args.stop, args), Array.isArray, []);
+  return {
+    maxTokens: args.length == null ? 0 : Math.max(0, Number(stscriptResolveValue(args.length, args)) || 0),
+    stop: stop.map(String),
+  };
+}
 // Raw/system generation, stop, translation, and summary
+// A quiet generation: the answer goes to the pipe, never to the chat. name= answers as that character; a name no
+// character has (ST offers System) only labels the prompt in ST's text completion formats, so it changes nothing here.
+stscriptAddCommand({
+  name: 'gen',
+  dryRun: 'model',
+  namedArgumentList: ['lock', 'trim', 'length', 'stop', 'name', 'as'].map(function (name) {
+    return { name: name };
+  }),
+  callback: async function (args, value) {
+    var session = stscriptSess(),
+      char = (args.name && stscriptEntityCurrentCharacter(args.name)) || stscriptChar(),
+      prompt = stscriptJoin(value);
+    if (!char || !session) throw new Error('当前没有可用对话');
+    if (!prompt.trim()) return '';
+    var output = await generateQuietForCharacter(
+      char,
+      session,
+      prompt,
+      Object.assign(stscriptGenerationLimits(args), { abortController: args._abortController })
+    );
+    return stscriptIsTrue(args.trim) ? YeyuPure.trimToEndSentence(output) : output;
+  },
+});
 stscriptAddCommand({
   name: 'genraw',
   dryRun: 'model',
@@ -1224,28 +1223,22 @@ stscriptAddCommand({
     return { name: name };
   }),
   callback: async function (args, value) {
-    var prompt = String(stscriptJoin(value) || '');
+    var prompt = stscriptJoin(value),
+      system = args.system ? stscriptJoin(stscriptResolveValue(args.system, args)) : '',
+      prefill = args.prefill ? stscriptJoin(stscriptResolveValue(args.prefill, args)) : '',
+      limits = stscriptGenerationLimits(args),
+      messages = [];
     if (!prompt) return '';
-    var messages = [];
-    if (args.system) messages.push({ role: 'system', content: String(args.system) });
+    if (system) messages.push({ role: 'system', content: system });
     messages.push({ role: 'user', content: prompt });
-    if (args.prefill) messages.push({ role: 'assistant', content: String(args.prefill) });
-    var stop = [];
-    if (args.stop) {
-      try {
-        stop = JSON.parse(String(args.stop));
-      } catch {
-        // Not JSON: keep the fallback value.
-      }
-      if (!Array.isArray(stop)) stop = [];
-    }
+    if (prefill) messages.push({ role: 'assistant', content: prefill });
     var result = await stscriptCompletion(args, messages, {
       transient: true,
       nonStream: true,
       // As in ST, length= is this reply's own budget; without it the chat reply limit applies.
-      maxTokens: Number(args.length) || 0,
-      ignoreUserMaxTokens: Number(args.length) > 0,
-      requestBodyPatch: stop.length ? { stop: stop.map(String) } : null,
+      maxTokens: limits.maxTokens,
+      ignoreUserMaxTokens: limits.maxTokens > 0,
+      requestBodyPatch: limits.stop.length ? { stop: limits.stop } : null,
     });
     return stscriptIsFalse(args.trim) ? String(result.content || '') : stscriptTrimGeneratedNames(result.content);
   },
@@ -1281,7 +1274,7 @@ stscriptAddCommand({
     if (!stscriptPromptReturnModes.includes(returnType))
       throw new Error('/sysgen 的 return 必须是 pipe、object、chat-html、popup-html、toast-html 或 none');
     var output = await generateQuietForCharacter(char, session, prompt, { abortController: args._abortController });
-    if (stscriptIsTrue(args.trim)) output = stscriptTrimToSentence(output);
+    if (stscriptIsTrue(args.trim)) output = YeyuPure.trimToEndSentence(output);
     if (typeof formatRegexedStringForContext === 'function')
       output = formatRegexedStringForContext(char, session, {
         text: output,

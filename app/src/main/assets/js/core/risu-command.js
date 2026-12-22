@@ -303,7 +303,7 @@
           var range = arg.split('-');
           setMessages(state, cutRows.slice(parseInt(range[0]), parseInt(range[1])));
         } else if (!isNaN(parseInt(arg))) {
-          // v2026.10.211 assigns splice's removed row back to the chat.
+          // RisuAI assigns splice's removed row back to the chat.
           setMessages(state, cutRows.splice(parseInt(arg), 1));
         } else {
           setMessages(
@@ -319,7 +319,7 @@
         var size = parseInt(arg);
         if (!isNaN(size)) {
           var deleteRows = messages(state);
-          // v2026.10.211 keeps the last `size` rows despite the command's label.
+          // RisuAI keeps the last `size` rows despite the command's label.
           setMessages(state, deleteRows.slice(deleteRows.length - size));
         }
         return pipe;
@@ -452,7 +452,7 @@
     run: run,
     CommandError: CommandError,
     capabilities: Object.freeze({
-      source: 'RisuAI v2026.10.211 src/ts/process/command.ts',
+      source: 'RisuAI src/ts/process/command.ts',
       commands: Object.freeze([
         'input',
         'echo',

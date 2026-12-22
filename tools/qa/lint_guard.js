@@ -15,8 +15,8 @@
 // - tsconfig.json keeps the policy's typed files and every strict option.
 const fs = require('node:fs');
 const path = require('node:path');
-const { isDeepStrictEqual } = require('node:util');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
+const { isDeepStrictEqual, promisify } = require('node:util');
 const { ESLint } = require('eslint');
 const globals = require('globals');
 const { parseScript } = require('./classic_globals');
@@ -43,8 +43,17 @@ const STRICT_FAMILY = [
 ];
 
 const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 });
+const gitAsync = async (...args) =>
+  (await promisify(execFile)('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 })).stdout;
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 const errors = [];
+
+// The comment and unused-global checks both walk the classic scripts; parse each file once.
+const parsed = new Map();
+function parseOnce(text, file) {
+  if (!parsed.has(file)) parsed.set(file, parseScript(text, file));
+  return parsed.get(file);
+}
 const under = (file, dirs) => dirs.some((dir) => file === dir || file.startsWith(`${dir}/`));
 
 function trackedFiles() {
@@ -110,7 +119,7 @@ function checkComments(files, typed, words) {
   for (const file of files) {
     const text = read(file);
     const checkJs = typed.has(file);
-    for (const comment of parseScript(text, file).getAllComments()) {
+    for (const comment of parseOnce(text, file).getAllComments()) {
       const where = `${file}:${comment.loc.start.line}`;
       if (INLINE_ESLINT.test(comment.value))
         errors.push(`${where} 禁止行内 ESLint 配置或豁免注释；例外请改 tools/qa/lint_policy.js 并写明理由`);
@@ -162,18 +171,18 @@ function checkCoverage(scripts) {
       errors.push(`${file} 不在 lint_policy.js 的检查目录内`);
 }
 
-function suppressionAt(revision) {
+async function suppressionAt(revision) {
   try {
-    return JSON.parse(git('show', `${revision}:${SUPPRESSIONS}`));
+    return JSON.parse(await gitAsync('show', `${revision}:${SUPPRESSIONS}`));
   } catch {
     return {};
   }
 }
 
 // Paths renamed between two trees, new path -> old paths. NUL-separated output keeps non-ASCII paths raw.
-function renames(...range) {
+async function renames(...range) {
   const moved = new Map(),
-    fields = git('diff', '-M', '--name-status', '-z', ...range).split('\0');
+    fields = (await gitAsync('diff', '-M', '--name-status', '-z', ...range)).split('\0');
   for (let index = 0; fields[index]; ) {
     const status = fields[index];
     if (status[0] === 'R') moved.set(fields[index + 2], [fields[index + 1]]);
@@ -223,7 +232,21 @@ function compareSuppressions(label, before, after, moved) {
   }
 }
 
-function checkSuppressions() {
+// Reads history a few commits at a time; each entry only depends on its own commit and the one before.
+async function suppressionHistory(commits) {
+  const history = [];
+  for (let start = 0; start < commits.length; start += 6) {
+    const batch = commits.slice(start, start + 6).map(async (commit, offset) => {
+      const parent = commits[start + offset - 1];
+      const [rows, moved] = await Promise.all([suppressionAt(commit), parent ? renames(parent, commit) : new Map()]);
+      return { commit, rows, moved };
+    });
+    history.push(...(await Promise.all(batch)));
+  }
+  return history;
+}
+
+async function checkSuppressions() {
   const current = fs.existsSync(path.join(ROOT, SUPPRESSIONS)) ? JSON.parse(read(SUPPRESSIONS)) : {};
   for (const [file, rules] of Object.entries(current))
     for (const rule of Object.keys(rules))
@@ -234,18 +257,15 @@ function checkSuppressions() {
   }
   // The first version is the frozen baseline; from then on each version is checked against the last.
   const commits = git('log', '--first-parent', '--reverse', '--format=%H', '--', SUPPRESSIONS).split('\n').filter(Boolean);
-  let previous = null,
-    previousCommit = null;
-  for (const commit of commits) {
-    const next = suppressionAt(commit);
-    validateSuppressions(`提交 ${commit.slice(0, 8)}`, next);
-    if (previous) compareSuppressions(`提交 ${commit.slice(0, 8)}`, previous, next, renames(previousCommit, commit));
-    previous = next;
-    previousCommit = commit;
+  let previous = null;
+  for (const { commit, rows, moved } of await suppressionHistory(commits)) {
+    validateSuppressions(`提交 ${commit.slice(0, 8)}`, rows);
+    if (previous) compareSuppressions(`提交 ${commit.slice(0, 8)}`, previous, rows, moved);
+    previous = rows;
   }
   validateSuppressions('工作区', current);
   if (previous)
-    compareSuppressions('工作区', previous, current, unstagedRenames(previous, current, renames(previousCommit)));
+    compareSuppressions('工作区', previous, current, unstagedRenames(previous, current, await renames(commits.at(-1))));
 }
 
 // Classic scripts share one global scope, so no-unused-vars cannot see a top-level name that no other
@@ -257,7 +277,7 @@ function checkClassicGlobals(words) {
   );
   for (const file of scripts) {
     const text = read(file),
-      sourceCode = parseScript(text, file),
+      sourceCode = parseOnce(text, file),
       ownWords = new Map();
     for (const word of text.match(/[\w$]+/g) || []) ownWords.set(word, (ownWords.get(word) || 0) + 1);
     for (const variable of sourceCode.scopeManager.globalScope.variables) {
@@ -308,7 +328,7 @@ async function main() {
   await checkConfig(new ESLint({ cwd: ROOT }), linted);
   checkScripts();
   checkCoverage(scripts);
-  checkSuppressions();
+  await checkSuppressions();
   checkClassicGlobals(words);
   if (errors.length) {
     console.error(`lint guard failed:\n${errors.map((error) => `- ${error}`).join('\n')}`);

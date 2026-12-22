@@ -103,7 +103,7 @@ npm ci
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -Gate Fast
 ```
 
-刚克隆仓库且尚未拉取正式 tag 时，可加上 `-BaselineRef HEAD`。验证方式、测试准入和版本规则见[发布检查清单](docs/RELEASE_CHECKLIST.md)，代码结构见[架构说明](docs/ARCHITECTURE.md)与[前端模块索引](docs/FRONTEND_MODULES.md)，数据格式见[数据模型](docs/DATA_MODEL.md)，界面规范见 [DESIGN.md](DESIGN.md)。
+刚克隆仓库且尚未拉取正式 tag 时，可加上 `-BaselineRef HEAD`。验证方式与测试准入见[验证与测试](docs/TESTING.md)，版本与发布规则见[发布检查清单](docs/RELEASE_CHECKLIST.md)；代码结构、数据格式和界面规范从[文档导航](docs/README.md)进入。
 
 </details>
 
@@ -111,7 +111,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -G
 
 ## 许可
 
-本项目采用 [GNU Affero General Public License v3.0](LICENSE) 许可证发布。随应用分发的第三方库、字体和素材仍遵循各自原有的许可，具体来源与许可证文件见[本地发行依赖](docs/FRONTEND_MODULES.md#本地发行依赖)。应用图标由 OpenAI 图像生成工具制作，源图与适配图随项目按 AGPL-3.0 分发。
+本项目采用 [GNU Affero General Public License v3.0](LICENSE) 许可证发布。随应用分发的第三方库、字体和素材仍遵循各自原有的许可，具体来源与许可证文件见[本地发行依赖](docs/THIRD_PARTY.md)。应用图标由 OpenAI 图像生成工具制作，源图与适配图随项目按 AGPL-3.0 分发。
 
 ## 反馈
 

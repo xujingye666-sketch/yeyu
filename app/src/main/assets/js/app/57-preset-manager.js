@@ -437,33 +437,177 @@ function completionPresetSyncHostWrite(name) {
     if (!row) throw new Error("预设 '" + name + "' 不存在");
     if (active === name) settings.chatCompletionPresetInUse = cloneData(row.preset);
   }
-  var rollbackDraft = null;
-  if (Array.isArray(_completionPresetDraftRows)) {
-    var draft = _completionPresetDraftRows.find(function (item) {
-      return item && String(item.name || '') === name;
+  return completionPresetSyncDraftRows(name);
+}
+// Brings an open manager's draft in step with presets written, added or deleted elsewhere since it last saw them:
+// their content for `name`, or for every preset when omitted. Unsaved edits stay, so a deleted preset that was edited
+// here is kept. Returns the undo for a write that then fails to save.
+function completionPresetSyncDraftRows(name) {
+  if (!Array.isArray(_completionPresetDraftRows)) return null;
+  var drafts = _completionPresetDraftRows,
+    known = _completionPresetDraftBase.rows,
+    active = _completionPresetDraftActive,
+    undo = [],
+    listed = false;
+  function named(rows, wanted) {
+    return rows.find(function (row) {
+      return row && String(row.name || '') === String(wanted || '');
     });
-    if (draft) {
-      var beforeDraft = cloneData(draft.preset);
-      draft.preset = cloneData(row.preset);
-      rollbackDraft = function () {
-        draft.preset = beforeDraft;
-      };
-    }
   }
-  return rollbackDraft;
+  function add(rows, row) {
+    rows.push(row);
+    undo.push(function () {
+      if (rows.includes(row)) rows.splice(rows.indexOf(row), 1);
+    });
+  }
+  function remove(rows, row) {
+    var at = rows.indexOf(row);
+    rows.splice(at, 1);
+    undo.push(function () {
+      rows.splice(at, 0, row);
+    });
+  }
+  // The page keeps its draft while another one is shown, so it is brought up to date either way.
+  function show(name) {
+    if (_completionPresetDraftActive === name) return listed && completionPresetRenderSelect();
+    _completionPresetDraftActive = name;
+    if ($('prompt-entry-modal').classList.contains('open')) closeModal('prompt-entry-modal');
+    completionPresetRenderFields();
+  }
+  if (active && named(known, active) && !presetNamedRow(active)) completionPresetCaptureFields();
+  presetRows().forEach(function (row) {
+    var draft = named(drafts, row.name),
+      base = named(known, row.name);
+    if (!base) {
+      add(known, cloneData(row));
+      if (!draft) add(drafts, cloneData(row));
+      listed = true;
+    } else if (draft && (name == null || String(row.name) === name))
+      undo.push(completionPresetMergeIntoDraft(draft, 'preset', base, 'preset', row.preset));
+  });
+  known.slice().forEach(function (base) {
+    if (presetNamedRow(base.name)) return;
+    var draft = named(drafts, base.name);
+    remove(known, base);
+    if (!draft || !completionPresetDraftValueEqual(draft.preset, base.preset)) return;
+    remove(drafts, draft);
+    listed = true;
+  });
+  show(active && !named(drafts, active) ? '' : active);
+  var shown = _completionPresetDraftActive;
+  return function () {
+    undo.reverse().forEach(function (restore) {
+      restore();
+    });
+    show(_completionPresetDraftActive === shown ? active : _completionPresetDraftActive);
+  };
+}
+// The draft takes only what the write changed since the draft last saw the saved preset, so unsaved edits stay.
+function completionPresetMergeIntoDraft(draft, draftKey, base, baseKey, saved) {
+  var beforeDraft = draft[draftKey],
+    beforeBase = base[baseKey];
+  draft[draftKey] = presetMergeChanges(beforeBase, beforeDraft, saved);
+  base[baseKey] = cloneData(saved);
+  return function () {
+    draft[draftKey] = beforeDraft;
+    base[baseKey] = beforeBase;
+  };
+}
+// A preset renamed elsewhere keeps its draft, unless the draft already has that name for another one.
+function completionPresetRenameDraft(oldName, newName) {
+  if (!Array.isArray(_completionPresetDraftRows)) return;
+  if (
+    _completionPresetDraftRows.some(function (row) {
+      return row.name === newName;
+    })
+  )
+    return;
+  [_completionPresetDraftRows, _completionPresetDraftBase.rows].forEach(function (rows) {
+    rows.forEach(function (row) {
+      if (row.name === oldName) row.name = newName;
+    });
+  });
+  if (_completionPresetDraftActive === oldName) _completionPresetDraftActive = newName;
+  completionPresetRenderSelect();
+}
+// `mine` with the changes that lead from `base` to `theirs`. Records merge by key and lists of identified rows
+// (prompts, prompt orders, scripts) by row; where both sides changed the same value, `theirs` wins.
+function presetMergeChanges(base, mine, theirs) {
+  if (completionPresetDraftValueEqual(base, theirs)) return mine;
+  if (completionPresetDraftValueEqual(base, mine)) return cloneData(theirs);
+  if ([base, mine, theirs].every(isObjectRecord)) return presetMergeRecord(base, mine, theirs);
+  var ids = [base, mine, theirs].map(presetRowIds);
+  return ids.every(Boolean) ? presetMergeRows(base, mine, theirs, ids) : cloneData(theirs);
+}
+function presetMergeRecord(base, mine, theirs) {
+  var out = Object.assign({}, mine);
+  new Set(Object.keys(base).concat(Object.keys(theirs))).forEach(function (key) {
+    var value = presetMergeChanges(base[key], mine[key], theirs[key]);
+    if (value === undefined) delete out[key];
+    else out[key] = value;
+  });
+  return out;
+}
+function presetRowIds(rows) {
+  if (!Array.isArray(rows)) return null;
+  var ids = rows.map(function (row) {
+    return row && (row.identifier ?? row.character_id ?? row.id);
+  });
+  return ids.every(function (id, index) {
+    return id != null && ids.indexOf(id) === index;
+  })
+    ? ids
+    : null;
+}
+function presetMergeRows(base, mine, theirs, ids) {
+  var [baseIds, mineIds, theirIds] = ids,
+    kept = baseIds.filter(function (id) {
+      return theirIds.includes(id);
+    }),
+    reordered = !completionPresetDraftValueEqual(
+      kept,
+      theirIds.filter(function (id) {
+        return baseIds.includes(id);
+      })
+    ),
+    // A row one side removed stays removed; the side that reordered the list leads its order.
+    alive = function (id) {
+      return !baseIds.includes(id) || (mineIds.includes(id) && theirIds.includes(id));
+    },
+    order = (reordered ? theirIds : mineIds).filter(alive),
+    other = reordered ? mineIds : theirIds;
+  other.forEach(function (id, index) {
+    if (!alive(id) || order.includes(id)) return;
+    var before = other.slice(0, index).findLast(function (row) {
+      return order.includes(row);
+    });
+    order.splice(before === undefined ? 0 : order.indexOf(before) + 1, 0, id);
+  });
+  return order.map(function (id) {
+    var row = [base[baseIds.indexOf(id)], mine[mineIds.indexOf(id)], theirs[theirIds.indexOf(id)]];
+    if (!row[1]) return cloneData(row[2]);
+    return row[2] ? presetMergeChanges(row[0], row[1], row[2]) : row[1];
+  });
 }
 // Writes that roll back on failure record the default's extensions layer before the first write may create it.
 function completionPresetCaptureDefaultExtensions(journal) {
   journal.capture(presetSettingsStore(), ['chatCompletionPresetDefaultExtensions'], true);
 }
-// An open prompt manager showing the unnamed default keeps its draft in step with helper writes.
+// An open prompt manager keeps its draft of the unnamed default in step with helper writes.
 function completionPresetSyncDefaultDraft() {
-  if (!Array.isArray(_completionPresetDraftRows) || _completionPresetDraftActive || !_completionPresetDefaultRaw)
-    return null;
-  var beforeDraft = _completionPresetDefaultRaw;
-  _completionPresetDefaultRaw = cloneData(activeCompletionPresetRaw());
+  if (!Array.isArray(_completionPresetDraftRows) || !_completionPresetDefaultRaw) return null;
+  var draft = { preset: _completionPresetDefaultRaw },
+    rollback = completionPresetMergeIntoDraft(
+      draft,
+      'preset',
+      _completionPresetDraftBase,
+      'unnamed',
+      activeCompletionPresetRaw()
+    );
+  _completionPresetDefaultRaw = draft.preset;
   return function () {
-    _completionPresetDefaultRaw = beforeDraft;
+    rollback();
+    _completionPresetDefaultRaw = draft.preset;
   };
 }
 function completionPresetSaveHostWriteDebounced(name) {
@@ -1287,8 +1431,7 @@ var completionPresetApplySettingsInQueue = (function () {
     };
     return run;
   }
-  // Writes the patch's changed keys into the live settings under the journal; true when cached contexts were
-  // invalidated, so the sessions are saved as well.
+  // Writes the patch's changed keys into the live settings under the journal.
   function applyPatch(run, settingsRef, patch, mutation) {
     patch.chatCompletionPresetInUse = cloneData(run.eventData.preset);
     var keys = Object.keys(patch);
@@ -1298,33 +1441,26 @@ var completionPresetApplySettingsInQueue = (function () {
     });
     mutation.seal();
     run.applied = true;
-    return typeof invalidateCacheContexts === 'function' && invalidateCacheContexts();
   }
-  return async function completionPresetApplySettingsInQueue(buildPatch, name, onSaveError) {
-    var settingsRef = D.settings,
-      patch = buildPatch(settingsRef),
-      mutation = createMutationJournal(),
-      run = openTransaction(settingsRef, patch, name),
-      eventData = run.eventData,
-      // Set once the save succeeded; from then on the runtime refresh may have run, so a rollback restarts it too.
-      persisted = false,
+  // Lets the outgoing library adjust the preset, then applies and saves it; a failure undoes all of it. Returns false
+  // when the save failed and onSaveError took the error.
+  async function commitPatch(run, settingsRef, patch, onSaveError) {
+    var mutation = createMutationJournal(),
       saveError;
     try {
       if (typeof cardScriptLibrarySillyTavernEmitAsync === 'function')
-        await cardScriptLibrarySillyTavernEmitAsync('oai_preset_changed_before', [eventData], run.oldLive);
+        await cardScriptLibrarySillyTavernEmitAsync('oai_preset_changed_before', [run.eventData], run.oldLive);
       else if (typeof cardScriptLibrarySillyTavernEmit === 'function')
-        cardScriptLibrarySillyTavernEmit('oai_preset_changed_before', [eventData]);
-      var sessionsChanged = applyPatch(run, settingsRef, patch, mutation);
+        cardScriptLibrarySillyTavernEmit('oai_preset_changed_before', [run.eventData]);
+      applyPatch(run, settingsRef, patch, mutation);
       if (typeof saveData === 'function') {
         try {
-          await saveData(sessionsChanged ? ['meta', 'sessions'] : 'meta', { urgent: true });
+          await saveData('meta', { urgent: true });
         } catch (error) {
           saveError = error;
           throw error;
         }
       }
-      persisted = true;
-      await completionPresetRefreshRuntime(eventData.presetName, run.transaction);
       return true;
     } catch (error) {
       if (run.applied || run.eventPersisted) {
@@ -1332,19 +1468,27 @@ var completionPresetApplySettingsInQueue = (function () {
         run.eventRollbacks.reverse().forEach(function (rollback) {
           rollback();
         });
-        if (persisted) {
-          if (typeof cardScriptLibraryDispose === 'function') cardScriptLibraryDispose();
-          var live = completionPresetStartCardScripts(typeof getChar === 'function' ? getChar() : null);
-          if (live && typeof cardScriptLibraryAwaitReady === 'function') await cardScriptLibraryAwaitReady(live);
-        }
-        if ((persisted || run.eventPersisted) && typeof saveData === 'function')
+        if (run.eventPersisted && typeof saveData === 'function')
           await saveData(['meta', 'sessions'], { urgent: true });
       }
-      if (onSaveError && error === saveError) {
-        onSaveError(error);
-        return false;
+      if (!onSaveError || error !== saveError) throw error;
+      onSaveError(error);
+      return false;
+    }
+  }
+  return async function completionPresetApplySettingsInQueue(buildPatch, name, onSaveError) {
+    var settingsRef = D.settings,
+      patch = buildPatch(settingsRef),
+      run = openTransaction(settingsRef, patch, name);
+    try {
+      if (!(await commitPatch(run, settingsRef, patch, onSaveError))) return false;
+      // The preset is saved and in use from here on, whatever its scripts do while they restart.
+      try {
+        await completionPresetRefreshRuntime(run.eventData.presetName, run.transaction);
+      } catch (error) {
+        if (typeof toast === 'function') toast('预设已经生效，但它的脚本没能重新载入：' + error.message, 'err');
       }
-      throw error;
+      return true;
     } finally {
       if (_completionPresetRuntimeTransaction === run.transaction) _completionPresetRuntimeTransaction = null;
     }
@@ -1446,13 +1590,23 @@ async function deletePreset(name) {
       return String((row && row.name) || '') === name;
     });
   if (index < 0) return false;
-  rows.splice(index, 1);
-  var s = presetSettingsStore();
+  var s = presetSettingsStore(),
+    journal = createMutationJournal();
+  journal.capture(s, ['activeChatCompletionPresetName', 'chatCompletionPresetInUse'], true);
+  journal.splice(rows, index, 1);
   if (s.activeChatCompletionPresetName === name) {
     s.activeChatCompletionPresetName = '';
     s.chatCompletionPresetInUse = null;
   }
-  await saveData('meta');
+  journal.seal();
+  var rollbackDraft = completionPresetSyncDraftRows(name);
+  try {
+    await saveData('meta');
+  } catch (error) {
+    journal.rollback();
+    if (rollbackDraft) rollbackDraft();
+    throw error;
+  }
   return true;
 }
 async function renamePreset(oldName, newName) {
@@ -1471,9 +1625,11 @@ async function renamePreset(oldName, newName) {
     active = settings.activeChatCompletionPresetName === oldName;
   row.name = newName;
   if (active) settings.activeChatCompletionPresetName = newName;
+  completionPresetRenameDraft(oldName, newName);
   try {
     await saveData('meta');
   } catch (error) {
+    completionPresetRenameDraft(newName, oldName);
     row.name = oldName;
     if (active) settings.activeChatCompletionPresetName = oldName;
     throw error;
@@ -1567,37 +1723,54 @@ function presetApplyRole(messages, role) {
       return !!message.content;
     });
 }
+// The only in-chat depth injection, after SillyTavern populationInjectionPrompts: every source counts its depth in
+// chat messages, never in other injections, and rows sharing a depth, order and role become one message. Deeper rows
+// come first, then lower orders, then assistant, user, system. Within a message the preset's prompts lead and the
+// extension prompts follow by their SillyTavern extension key. A `separate` row (Risu) stays its own message.
+var PRESET_IN_CHAT_ROLE_RANK = { assistant: 0, user: 1, system: 2 };
 function presetInsertInChat(messages, rows) {
-  var output = messages.slice(),
-    floor = 0,
-    groups = {};
-  (rows || []).forEach(function (row, index) {
-    if (!row || !String(row.content || '')) return;
-    var depth = Math.max(0, Number(row.depth) || 0),
-      order = Number(row.order) || 0,
-      role = presetPromptRole(row.role),
-      key = depth + '\u0000' + order + '\u0000' + role;
-    (
-      groups[key] || (groups[key] = { depth: depth, order: order, role: role, index: index, contents: [] })
-    ).contents.push(String(row.content));
-  });
-  Object.keys(groups)
-    .map(function (key) {
-      return groups[key];
+  // What goes in front of each chat message, and after the last one.
+  var before = Array.from({ length: messages.length + 1 }, function () {
+      return [];
+    }),
+    groups = new Map();
+  (rows || [])
+    .filter(function (row) {
+      return row && String(row.content || '').trim();
+    })
+    .map(function (row) {
+      return { row: row, key: String(row.key || '') };
     })
     .sort(function (a, b) {
-      return (
-        b.depth - a.depth ||
-        a.order - b.order ||
-        { assistant: 0, user: 1, system: 2 }[a.role] - { assistant: 0, user: 1, system: 2 }[b.role] ||
-        a.index - b.index
-      );
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    })
+    .forEach(function (item, index) {
+      var row = item.row,
+        depth = Math.max(0, Math.floor(Number(row.depth) || 0)),
+        order = Number(row.order ?? 100) || 0,
+        role = presetPromptRole(row.role),
+        id = row.separate ? index : depth + '|' + order + '|' + role,
+        group = groups.get(id);
+      if (!group) {
+        group = { depth: depth, order: order, role: role, contents: [] };
+        group.rank = row.separate ? -1 : PRESET_IN_CHAT_ROLE_RANK[role];
+        groups.set(id, group);
+      }
+      group.contents.push(row.separate ? String(row.content) : String(row.content).trim());
+    });
+  Array.from(groups.values())
+    .sort(function (a, b) {
+      return b.depth - a.depth || a.order - b.order || a.rank - b.rank;
     })
     .forEach(function (group) {
-      var at = Math.max(floor, output.length - group.depth);
-      output.splice(at, 0, { role: group.role, content: group.contents.join('\n') });
+      before[Math.max(0, messages.length - group.depth)].push({
+        role: group.role,
+        content: group.contents.join('\n'),
+      });
     });
-  return output;
+  return before.flatMap(function (injected, index) {
+    return index < messages.length ? injected.concat(messages[index]) : injected;
+  });
 }
 function presetEstimateText(value) {
   value = String(value || '').replace(/\{\{\s*(?:setvar|setglobalvar)\s*(?:::|\s)[\s\S]*?\}\}/gi, '');
@@ -1935,6 +2108,19 @@ var presetAssembleMessages = (function () {
       controls.push({ role: 'system', content: String(raw.impersonation_prompt), identifier: 'impersonate' });
     return controls;
   }
+  function injectedHistory(chat, rows, continued, beforeUserText) {
+    chat = presetInsertInChat(continued ? chat.concat(continued) : chat, rows);
+    // The continued reply closes the request instead of the history.
+    if (continued) chat.splice(chat.indexOf(continued), 1);
+    // Entries placed before the user's message stay next to it whatever else is injected there.
+    var userAt = beforeUserText
+      ? chat.findLastIndex(function (row) {
+          return row.role === 'user' && row._yeyuConversation === true;
+        })
+      : -1;
+    if (userAt >= 0) chat.splice(userAt, 0, { role: 'system', content: beforeUserText });
+    return chat;
+  }
   return function presetAssembleMessages(sections, context) {
     context = context || {};
     var raw = Object.prototype.hasOwnProperty.call(context, 'completionPresetRaw')
@@ -1975,19 +2161,13 @@ var presetAssembleMessages = (function () {
         });
       });
     });
-    var chat = presetHistoryNames(sources.chatHistory, raw, context);
-    // The continued reply counts toward in-chat depths, then leaves the history to close the request.
-    if (chatMarkerActive && continuation && !raw.continue_prefill) {
-      continuation.identifier = 'continueTarget';
-      chat.push(continuation);
-    }
-    chat = presetInsertInChat(chat, inChat);
-    if (chatMarkerActive && continuation && !raw.continue_prefill) {
-      var targetIndex = chat.findIndex(function (row) {
-        return row.identifier === 'continueTarget';
-      });
-      if (targetIndex >= 0) continuation = chat.splice(targetIndex, 1)[0];
-    }
+    var chat = injectedHistory(
+      presetHistoryNames(sources.chatHistory, raw, context),
+      inChat.concat(context.depthPrompts || []),
+      // A prefilled continuation has already left the chat; a nudged one still counts toward in-chat depths.
+      chatMarkerActive && !raw.continue_prefill ? continuation : null,
+      context.beforeUserText
+    );
     var newChat = String(raw.new_chat_prompt || '');
     if (newChat) chat.unshift({ role: 'system', content: newChat, identifier: 'newMainChat' });
     if (chat.length && chat[chat.length - 1].role === 'assistant' && String(raw.send_if_empty || ''))
@@ -2035,6 +2215,8 @@ var _completionPresetDraftRows = null,
   _completionPresetPromptIndex = -1,
   _completionPresetPromptPending = null,
   _completionPresetDefaultRaw = null,
+  // The saved presets as the draft last saw them; helper writes merge into the draft against it.
+  _completionPresetDraftBase = null,
   _completionPresetNoteDraft = null,
   _completionPresetGlobalSettingsDraft = null,
   // 回复开头也可由 /start-reply-with 在页面打开期间改写；只有用户改过编辑框时保存才回写它。
@@ -2894,6 +3076,17 @@ function saveCompletionPresetPrompt() {
   closeModal('prompt-entry-modal');
   completionPresetRenderPrompts();
 }
+function completionPresetMarkDraftBase() {
+  var s = presetSettingsStore();
+  _completionPresetDraftBase = {
+    rows: cloneData(s.chatCompletionPresets || []),
+    unnamed: cloneData(
+      !_completionPresetDraftActive && s.chatCompletionPresetInUse
+        ? s.chatCompletionPresetInUse
+        : completionPresetDefaultRaw()
+    ),
+  };
+}
 function loadPromptManager() {
   var s = presetSettingsStore();
   _completionPresetDraftRows = cloneData(s.chatCompletionPresets);
@@ -2904,11 +3097,8 @@ function loadPromptManager() {
     })
       ? s.activeChatCompletionPresetName
       : '';
-  _completionPresetDefaultRaw = cloneData(
-    !_completionPresetDraftActive && s.chatCompletionPresetInUse
-      ? s.chatCompletionPresetInUse
-      : completionPresetDefaultRaw()
-  );
+  completionPresetMarkDraftBase();
+  _completionPresetDefaultRaw = cloneData(_completionPresetDraftBase.unnamed);
   _completionPresetNoteDraft = {
     authorsNote: String(s.authorsNote ?? DEFAULT_AUTHORS_NOTE),
     anDepth: Math.max(0, Number(s.anDepth) || 0),
@@ -2963,12 +3153,8 @@ function applyPromptManagerForm(targetSettings) {
   }
   return s;
 }
-async function completionPresetRefreshRuntime(name, transaction) {
-  var char = typeof getChar === 'function' ? getChar() : null,
-    sess = char && typeof getActiveSession === 'function' ? getActiveSession(char.id) : null;
+async function completionPresetRestartScripts(name, char, transaction) {
   if (typeof presetTaskCall === 'function') await presetTaskCall('onPresetChanged', name);
-  if (typeof invalidateRegexScriptRuntimeCache === 'function') invalidateRegexScriptRuntimeCache();
-  if (typeof invalidateCardScriptDisplayCache === 'function') invalidateCardScriptDisplayCache();
   if (typeof cardScriptLibraryDispose === 'function') cardScriptLibraryDispose();
   var live = completionPresetStartCardScripts(char, transaction);
   if (live && typeof cardScriptLibraryAwaitReady === 'function') await cardScriptLibraryAwaitReady(live);
@@ -2979,26 +3165,43 @@ async function completionPresetRefreshRuntime(name, transaction) {
     cardScriptLibrarySillyTavernEmit('oai_preset_changed_after', []);
     cardScriptLibrarySillyTavernEmit('preset_changed', [{ apiId: 'openai', name: name }]);
   }
-  if (char && sess && typeof prepareRegexScriptDisplayTexts === 'function')
-    await prepareRegexScriptDisplayTexts(char, sess.msgs || []);
+}
+async function completionPresetRefreshRuntime(name, transaction) {
+  var char = typeof getChar === 'function' ? getChar() : null,
+    scriptError = null;
+  if (typeof invalidateRegexScriptRuntimeCache === 'function') invalidateRegexScriptRuntimeCache();
+  if (typeof invalidateCardScriptDisplayCache === 'function') invalidateCardScriptDisplayCache();
+  try {
+    await completionPresetRestartScripts(name, char, transaction);
+  } catch (error) {
+    scriptError = error;
+  }
+  var current = typeof getChar === 'function' ? getChar() : null,
+    sess = current && typeof getActiveSession === 'function' ? getActiveSession(current.id) : null;
+  if (current && sess && typeof prepareRegexScriptDisplayTexts === 'function')
+    await prepareRegexScriptDisplayTexts(current, sess.msgs || []);
   if (typeof renderChat === 'function') renderChat();
-  if (char && typeof updateTokensBar === 'function') updateTokensBar(char);
+  if (current && typeof updateTokensBar === 'function') updateTokensBar(current);
+  // Another character opened meanwhile replaces the library that was starting, with this preset already in use.
+  if (scriptError && current === char) throw scriptError;
 }
 async function savePromptManager() {
   if (blockDuringGeneration('保存提示词预设')) return;
-  var beforeTab = _completionPresetTab,
-    name = _completionPresetDraftActive || YEYU_DEFAULT_PRESET_NAME,
+  var name = _completionPresetDraftActive || YEYU_DEFAULT_PRESET_NAME,
     patch;
   try {
     await completionPresetApplySettings(function () {
+      completionPresetSyncDraftRows();
       return (patch = applyPromptManagerForm({}));
     }, name);
   } catch (error) {
-    loadPromptManager();
-    switchCompletionPresetTab(beforeTab);
-    toast('提示词预设保存失败，原预设已恢复：' + error.message, 'err');
+    completionPresetNotifyDraftChanged();
+    toast('没保存成功，刚才的改动还在，可以再试一次：' + error.message, 'err');
     return;
   }
+  // A script may have saved presets of its own while this save announced the change.
+  completionPresetSyncDraftRows();
+  completionPresetMarkDraftBase();
   if (patch.styleAuditEnabled !== true && typeof clearStyleAuditStates === 'function') clearStyleAuditStates();
   completionPresetRenderTasks();
   completionPresetNotifyDraftChanged();

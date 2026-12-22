@@ -258,6 +258,7 @@ function rememberCharacterEditorBaseline() {
     id: $('edit-char-id').value,
     avatar: $('c-avatar-data').value,
     background: document.getElementById('temp-bg-data')?.value || '',
+    tags: $('c-tags').value,
     first: $('c-first-mes').value,
     alternates: JSON.stringify(readAlternateGreetingsEditor()),
   };
@@ -419,12 +420,7 @@ async function commitCharacterEditor() {
     mes_example: $('c-examples').value.trim(),
     system_prompt: $('c-system-prompt').value.trim(),
     post_history_instructions: $('c-post-history').value.trim(),
-    tags: $('c-tags')
-      .value.split(',')
-      .map(function (t) {
-        return t.trim();
-      })
-      .filter(Boolean),
+    tags: splitTagText($('c-tags').value),
     avatar_image: safeImage($('c-avatar-data').value, false),
     background_image: bgData,
   };
@@ -439,6 +435,7 @@ async function commitCharacterEditor() {
       editedIndex = idx;
       var baseline =
         _characterEditorBaseline && _characterEditorBaseline.id === editId ? _characterEditorBaseline : null;
+      if (baseline && baseline.tags === $('c-tags').value) delete char.tags;
       if (baseline && baseline.first === $('c-first-mes').value) delete char.first_mes;
       if (baseline && baseline.alternates === JSON.stringify(char.alternate_greetings)) delete char.alternate_greetings;
       char = Object.assign({}, old, char);
@@ -510,7 +507,7 @@ async function commitCharacterEditor() {
     toast('角色保存失败，原数据已恢复：' + saveError.message, 'err');
     return;
   }
-  await refreshCharacterData(char);
+  await refreshCharacterData(char, { keepGreeting: true });
   $('edit-char-id').value = char.id;
   $('create-title').textContent = '编辑角色';
   _characterAvatarClearRequested = false;
@@ -520,36 +517,49 @@ async function commitCharacterEditor() {
   toast(editId ? '角色已更新，可继续编辑' : '角色已创建，可继续编辑', 'ok');
 }
 
-async function refreshCharacterData(char) {
+// Puts the card's current greeting into the character's open chat and saves it; true when it changed.
+// An empty chat takes the first greeting. A chat holding only its greeting owns that text, so a card the
+// reader edits or replaces leaves it alone (`keepGreeting`); a card script that rewrites the greetings
+// gets the same choice refreshed, as SillyTavern does, unless the reader has edited the message.
+async function refreshOpeningGreeting(char, session, keepGreeting) {
+  if (!session || (session.tavernHelperMetadata && session.tavernHelperMetadata.tainted)) return false;
+  var before = session.msgs,
+    beforeSeq = session.nextMessageSeq,
+    first = before[0],
+    index = first ? openingMediaIndex(first.openingIndex) : 0,
+    greeting = getGreetings(char)[index];
+  if (!greeting) return false;
+  if (
+    first &&
+    (keepGreeting ||
+      before.length !== 1 ||
+      first.opening !== true ||
+      first.edited === true ||
+      greeting === String(first.original_content == null ? first.content : first.original_content))
+  )
+    return false;
+  session.msgs = [];
+  appendOpeningGreeting(char, session, greeting, index);
+  try {
+    await saveData('sessions');
+  } catch (error) {
+    session.msgs = before;
+    session.nextMessageSeq = beforeSeq;
+    throw error;
+  }
+  return true;
+}
+async function refreshCharacterData(char, options) {
   invalidateCardScriptStack(char);
-  if (typeof invalidateCacheContexts === 'function') invalidateCacheContexts(char.id, 0, true);
   if (typeof invalidateCardScriptDisplayCache === 'function') invalidateCardScriptDisplayCache(char);
   renderCharList();
   updateChatUI();
   if (D.currentCharId === char.id) {
-    var session = getActiveSession(char.id),
-      first = session && session.msgs[0],
-      greetingRebuilt = false;
-    if (
-      session &&
-      char.first_mes &&
-      (!first || (session.msgs.length === 1 && first.opening === true)) &&
-      !(session.tavernHelperMetadata && session.tavernHelperMetadata.tainted) &&
-      (!first || first.content !== char.first_mes)
-    ) {
-      var before = session.msgs,
-        beforeSeq = session.nextMessageSeq;
-      session.msgs = [];
-      appendOpeningGreeting(char, session, char.first_mes, 0);
-      try {
-        await saveData('sessions');
-      } catch (error) {
-        session.msgs = before;
-        session.nextMessageSeq = beforeSeq;
-        throw error;
-      }
-      greetingRebuilt = true;
-    }
+    var greetingRebuilt = await refreshOpeningGreeting(
+      char,
+      getActiveSession(char.id),
+      !!(options && options.keepGreeting)
+    );
     if (typeof syncCardScriptLibrary === 'function') syncCardScriptLibrary(char);
     if (greetingRebuilt && typeof cardFrontendRedrawGreeting === 'function') cardFrontendRedrawGreeting(renderChat);
     else renderChat();
@@ -651,15 +661,10 @@ async function deleteCharacterData(id, options) {
   var regexScriptsRemoved =
     typeof removeCharacterOwnedRegexScripts === 'function' && removeCharacterOwnedRegexScripts(id, journal);
   var ownedIds = deleteOwnedBooks
-      ? ownedBooks.map(function (cat) {
-          return cat.id;
-        })
-      : [],
-    worldBookChanged =
-      ownedIds.length > 0 ||
-      (D.worldBook.categories || []).some(function (cat) {
-        return worldBookCategoryBoundCharIds(cat).includes(id);
-      });
+    ? ownedBooks.map(function (cat) {
+        return cat.id;
+      })
+    : [];
   var categories = D.worldBook.categories || [];
   for (var categoryIndex = categories.length - 1; categoryIndex >= 0; categoryIndex--) {
     var category = categories[categoryIndex];
@@ -680,7 +685,6 @@ async function deleteCharacterData(id, options) {
     if (ownedIds.includes(globalCategoryIds[globalIndex])) journal.splice(globalCategoryIds, globalIndex, 1);
   journal.capture(D.worldBook, ['activeCategoryId'], true);
   if (ownedIds.includes(D.worldBook.activeCategoryId)) D.worldBook.activeCategoryId = categories[0]?.id || '';
-  if (worldBookChanged) invalidateCacheContexts();
   var personaBindingsChanged = (D.personas || []).some(function (persona) {
     return personaBoundCharIds(persona).includes(id);
   });
@@ -760,7 +764,7 @@ function renderCharList() {
       (c.tags || []).some(function (t) {
         return t.toLowerCase().includes(q);
       }) ||
-      (c.description || '').toLowerCase().includes(q)
+      cardFieldText(c.description).toLowerCase().includes(q)
     );
   });
   // Sort: favorites first, then by name
@@ -852,7 +856,7 @@ function renderCharList() {
       '</span>' +
       (version ? '<span class="char-version">' + esc(/^v/i.test(version) ? version : 'v' + version) + '</span>' : '') +
       '</div><div class="cmeta">' +
-      esc((c.description || c.personality || '').slice(0, 45)) +
+      esc(cardFieldText(c.description || c.personality).slice(0, 45)) +
       '</div></div></div>';
   });
   ct.innerHTML = h;
@@ -874,6 +878,28 @@ async function toggleFavorite(id) {
   toast(ch.favorite ? '已收藏' : '已取消收藏', 'info');
 }
 
+// Gives a duplicated character its own copies of the original's card books, each with the original's
+// current entries; one the original does not use stays unused. A book selected for every character
+// already reaches the copy.
+function copyCharacterBooks(original, copy, journal) {
+  var worldBook = D.worldBook,
+    globalIds = new Set(worldBook.globalCategoryIds || []),
+    primary = characterPrimaryBookName(original);
+  replacedCharacterBooks(worldBook, original).forEach(function (book) {
+    if (globalIds.has(book.id)) return;
+    var isPrimary = !!primary && primary === book.name,
+      inUse = isPrimary || worldBookCategoryBoundCharIds(book).includes(String(original.id));
+    var copied = Object.assign(copyJsonData(book), {
+      id: 'cat_' + uid(),
+      name: uniqueWorldBookCategoryName(worldBook, book.name + '（副本）'),
+      ownerCharId: copy.id,
+      boundCharIds: inUse ? [copy.id] : [],
+    });
+    if (copied.localizedName) copied.localizedName += '（副本）';
+    if (isPrimary && copy.extensions) copy.extensions.world = copied.name;
+    journal.splice(worldBook.categories, worldBook.categories.length, 0, [copied]);
+  });
+}
 async function duplicateCharacter(id) {
   if (blockDuringGeneration('复制角色')) return;
   const ch = D.characters.find((c) => c.id === id);
@@ -889,20 +915,22 @@ async function duplicateCharacter(id) {
   n.nameAliases = window.YeyuPure.uniqueTextList([n.name, n.localizedName].concat(ch.nameAliases || []), 40);
   n.creator = '复制';
   copyStoredMediaBlobs(ch, n, true, true);
-  D.characters.push(n);
+  const journal = createMutationJournal();
+  journal.splice(D.characters, D.characters.length, 0, [n]);
+  journal.capture(D.chats, [n.id], true);
   D.chats[n.id] = { sessions: [], activeSid: null };
-
+  copyCharacterBooks(ch, n, journal);
+  journal.seal();
   try {
-    await saveData(['characters', 'sessions']);
+    await saveData(['characters', 'sessions', 'worldbook']);
   } catch (error) {
-    D.characters = D.characters.filter(function (item) {
-      return item.id !== n.id;
-    });
-    delete D.chats[n.id];
+    journal.rollback();
     toast('角色复制保存失败：' + error.message, 'err');
     return;
   }
   renderCharList();
+  renderWBAll();
+  renderWBSidebar();
   toast('角色已复制', 'ok');
 }
 
@@ -945,6 +973,7 @@ async function selectCharacter(id) {
     clearTimeout(veil);
     D.currentCharId = previousCharId;
     if (typeof adoptChatViewportReading === 'function') adoptChatViewportReading('select-character-revert');
+    renderChat();
     await applyCharBackground(getChar());
     setThemeProgress(false);
     toast('角色切换保存失败：' + error.message, 'err');
@@ -1001,7 +1030,7 @@ async function selectCharacter(id) {
     if (firstSession) await showCreatorNotesBeforeChat(ch);
     if (D.currentCharId !== id) return;
     if (getGreetings(ch).length) {
-      var greet = await chooseGreeting(ch, sess.macroVars);
+      var greet = await chooseGreeting(ch, sess.stscriptVars);
       if (greet !== null && D.currentCharId === id) {
         var before = copyJsonData(sess);
         sess.greetingChosen = true;

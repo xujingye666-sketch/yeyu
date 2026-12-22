@@ -35,11 +35,31 @@ function Invoke-Checked {
     $timings.Add([pscustomobject]@{ step = $Label; seconds = [math]::Round($timer.Elapsed.TotalSeconds, 2) })
 }
 
-function Invoke-JavaScriptSyntax {
-    Get-ChildItem "app\src\main\assets\js" -Recurse -File -Filter *.js | ForEach-Object {
-        & node --check $_.FullName
-        if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax failed: $($_.FullName)" }
+# Independent read-only checks run side by side; every one finishes and reports before a failure stops the gate.
+function Invoke-StaticChecks {
+    $checks = @(
+        @{ Label = "Project and protected boundary checks"; Command = "python tools/qa/check_project.py" },
+        @{ Label = "HTML and assets"; Command = "python tools/qa/check_assets.py" },
+        @{ Label = "JavaScript syntax"; Command = "node tools/qa/check_syntax.js" },
+        @{ Label = "ESLint globals and declarations"; Command = "npm run lint" },
+        @{ Label = "TypeScript strict types"; Command = "npm run typecheck" }
+    )
+    if ($Gate -ne "Fast") { $checks += @{ Label = "HTML checker self-test"; Command = "python tools/qa/check_assets.py --self-test" } }
+    $results = @($checks | ForEach-Object -ThrottleLimit 6 -Parallel {
+        $timer = [System.Diagnostics.Stopwatch]::StartNew()
+        Set-Location $using:root
+        $program, [string[]]$arguments = $_.Command -split ' '
+        $output = & $program @arguments 2>&1 | Out-String
+        [pscustomobject]@{ Label = $_.Label; ExitCode = $LASTEXITCODE; Output = $output.Trim(); Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 2) }
+    })
+    foreach ($check in $checks) {
+        $result = $results | Where-Object Label -eq $check.Label
+        Write-Host "[$($result.Label)]"
+        Write-Host $result.Output
+        $timings.Add([pscustomobject]@{ step = $result.Label; seconds = $result.Seconds })
     }
+    $failed = @($results | Where-Object ExitCode -ne 0)
+    if ($failed.Count) { throw (($failed | ForEach-Object { "$($_.Label) failed with exit code $($_.ExitCode)" }) -join "; ") }
 }
 
 function Invoke-TestScheduler {
@@ -64,17 +84,10 @@ try {
     if ($Gate -eq "Release") {
         Invoke-Checked "Release source identity" { $script:releaseIdentity = Resolve-ReleaseIdentity -Root $root -SourceCommit $SourceCommit }
     }
-    Invoke-Checked "Project and protected boundary checks" { python tools\qa\check_project.py }
-    if ($Gate -ne "Fast") { Invoke-Checked "HTML checker self-test" { python tools\qa\check_assets.py --self-test } }
-    Invoke-Checked "HTML and assets" { python tools\qa\check_assets.py }
-    Invoke-Checked "JavaScript syntax" { Invoke-JavaScriptSyntax }
-    Invoke-Checked "ESLint globals and declarations" {
-        if (-not (Test-Path (Join-Path $root "node_modules\eslint\bin\eslint.js"))) {
-            throw "ESLint dependencies are missing. Run npm ci in the project root first; the gate does not install dependencies."
-        }
-        & npm run lint
+    if (-not (Test-Path (Join-Path $root "node_modules\eslint\bin\eslint.js"))) {
+        throw "ESLint dependencies are missing. Run npm ci in the project root first; the gate does not install dependencies."
     }
-    Invoke-Checked "TypeScript strict types" { & npm run typecheck }
+    Invoke-StaticChecks
     Invoke-Checked "Browser test runtime readiness" {
         & node -e "require('./tools/tests/source').loadPlaywright().chromium.launch().then(browser => browser.close(), error => { console.error(error); process.exit(1); })"
     }

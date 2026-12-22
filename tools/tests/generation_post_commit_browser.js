@@ -66,6 +66,57 @@ let server, browser;
     return {original: session.msgs[0].content === source};
   });
   assert.deepStrictEqual(result, {original: true}, '流式中停止不得改动首条活卡片前端消息');
+  // A card reads its message once, when it starts. One that started while the reply was still streaming, before
+  // the message existed, starts again on the committed message; so does one whose reply is swiped, although its
+  // own markup is the same for both candidates.
+  const reread = await page.evaluate(async () => {
+    async function until(predicate, label) {
+      const deadline = Date.now() + 8000;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(label);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
+    const char = getChar(), session = getActiveSession(char.id), index = session.msgs.length + 1;
+    char.regexScripts = [normalizeRegexScriptRecord({id: 'bar', scriptName: 'bar', findRegex: '<bar>', placement: [2],
+      markdownOnly: true, replaceString: '```html\n<html><body><p id="hp"></p><script>document.getElementById("hp").textContent=' +
+        '(getChatMessages(getCurrentMessageId())[0].message.match(/hp=(\\d+)/)||[])[1]||"none";<\/script></body></html>\n```'})];
+    invalidateRegexScriptRuntimeCache();
+    const live = () => Array.from(_cardFrontendLive.values()).find(row => row.owner.messageIndex === index);
+    const shown = () => live()?.frame.contentDocument?.getElementById('hp')?.textContent;
+    let early = '';
+    callDeepSeek = async (messages, target, options) => streamResponse(new Response(new ReadableStream({async start(controller) {
+      const send = text => controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({choices: [{delta: {content: text}}]}) + '\n\n'));
+      send('<bar>\nhp=42');
+      await until(shown, 'streaming frontend missing');
+      early = shown();
+      send(' 尾部');
+      controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+      controller.close();
+    }}), {headers: {'content-type': 'text/event-stream'}}), target, options);
+    await doSendMessage('打开状态栏');
+    await until(() => shown() === '42', 'the committed frontend must read its own message, shown ' + shown());
+    const message = session.msgs[index];
+    message.swipes = [message.content, '<bar>\nhp=7'];
+    message.swipeId = 0;
+    const node = live().node, heights = new Set();
+    let blank = 0, sampling = true;
+    (function sample() {
+      heights.add(Math.round(node.getBoundingClientRect().height));
+      if (!Array.from(node.querySelectorAll('iframe')).some(frame => getComputedStyle(frame.parentNode).opacity === '1' &&
+        frame.contentDocument?.getElementById('hp')?.textContent)) blank++;
+      if (sampling) requestAnimationFrame(sample);
+    })();
+    cardFrontendRebuildMessage(index, true);
+    await until(() => live() && !live().releaseHold && shown() === '42', 'rebuilt frontend missing');
+    sampling = false;
+    await switchMessageSwipe(index, 1);
+    await until(() => shown() === '7', 'the swiped frontend must read its candidate, shown ' + shown());
+    char.regexScripts = [];
+    invalidateRegexScriptRuntimeCache();
+    return {early, heights: heights.size, blank};
+  });
+  assert.deepStrictEqual(reread, {early: 'none', heights: 1, blank: 0}, '卡片前端重建时既不闪空也不改变高度');
   // A stream that stops sending (a half-open connection) is not cut off: after a minute without data the
   // status bar says so and points at the stop button, and new data takes the notice away again (#221).
   const stalled = await page.evaluate(async () => {

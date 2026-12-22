@@ -87,6 +87,19 @@ let server;
     openWheelSchemeManager();
     document.getElementById('wheel-assistant-prompt-wheelScheme-biography').value = 'CUSTOM_WHEEL_BIOGRAPHY';
     await saveWheelSchemeManager();
+    // Blank means the current default everywhere but the note that may be dropped on purpose.
+    const blankInput = document.createElement('div');
+    blankInput.innerHTML = '<textarea id="image-assistant-prompt-imageGeneration-summary"></textarea><textarea id="image-assistant-prompt-imageGeneration-desensitize"></textarea>';
+    const imagePrompts = document.getElementById('image-assistant-prompts');
+    imagePrompts.replaceChildren(blankInput);
+    const blankSettings = {};
+    captureAssistantPromptSettings(blankSettings, 'image-generation');
+    const blankPrompts = {
+      stored: blankSettings.assistantPromptOverrides,
+      summaryIsDefault: assistantPromptText('imageGeneration', 'summary', {assistantPromptOverrides: {imageGeneration: {summary: ''}}}) === DEFAULT_IMAGE_PROMPT_SUMMARY,
+      note: assistantPromptText('imageGeneration', 'desensitize', blankSettings),
+    };
+    imagePrompts.replaceChildren();
     saveData = originalSaveData;
 
     return {
@@ -100,6 +113,7 @@ let server;
       exportedFunctionCalling: exported.function_calling,
       exportedText: JSON.stringify(exported),
       biographyDefaultShown,
+      blankPrompts,
       expressionStored: assistantPromptText('expressions', 'classify'),
       biographyResetToDefault,
       biographyOverrideDroppedAfterReset,
@@ -122,6 +136,7 @@ let server;
   assert.strictEqual(result.biographyDefaultShown, true, '未覆盖时人物志提示词必须显示 00-defaults 的默认文本');
   assert.strictEqual(result.biographyResetToDefault, true, '“恢复这组默认”必须把人物志提示词还原为默认文本');
   assert.strictEqual(result.biographyOverrideDroppedAfterReset, true, '恢复默认后保存必须清除 assistantPromptOverrides.wheelScheme.biography');
+  assert.deepStrictEqual(result.blankPrompts, {stored: {imageGeneration: {desensitize: ''}}, summaryIsDefault: true, note: ''}, '清空的提示词按默认生效，去敏感化注意事项可主动清空');
   assert.strictEqual(result.characterExtensionKept, true, '提示词管理不得改写角色未知扩展');
   assert.deepStrictEqual(pageErrors, [], `页面错误：${pageErrors.join('\n')}`);
   assert.deepStrictEqual(consoleErrors, [], `控制台错误：${consoleErrors.join('\n')}`);

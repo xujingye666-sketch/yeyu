@@ -70,6 +70,34 @@ let browser, server;
     return results;
   });
   for(const row of proof)assert.ok(row.kept && row.edited && row.persisted && row.retry && row.doubleTap && row.lifecycle,JSON.stringify(row));
+  // Undoing returns oldest first lands on the state before both, and a deleted copy does not block an undo.
+  // With three returns, whichever is left as the latest must still accept the next return.
+  const undoOrder=await page.evaluate(async()=>{
+    const realRequest=requestStructuredJson;requestStructuredJson=async()=>({returnBrief:'摘要'});
+    try{
+      D=defaults();D.settings.useMemory=false;
+      const char={id:'branch-undo-order',name:'撤销顺序',extensions:{}},parent=createBlankSession('父对话','parent');
+      D.characters=[char];D.currentCharId=char.id;D.chats={[char.id]:{activeSid:parent.id,sessions:[parent]}};
+      await saveMsg('user','共同起点');await saveMsg('assistant','分支点');await createBranchAtMessage(1);
+      const branch=getActiveSession(char.id),start=branch.lastMergedSeq,ids=[];
+      const bringBack=async text=>{
+        if(getActiveSession(char.id)!==branch)await switchSession(branch.id);
+        await saveMsg('user',text+'问');await saveMsg('assistant',text+'答');
+        await prepareBranchMerge(branch.id);await chooseBranchReturnMode('continue_story');
+        const mergeId=_pendingBranchMerge && _pendingBranchMerge.mergeId;
+        if(mergeId){ids.push(mergeId);await confirmBranchMerge();}
+        return !!mergeId;
+      };
+      await bringBack('一');await bringBack('二');
+      parent.msgs.splice(parent.msgs.indexOf(branchReturnFindCopy(parent,ids[1])),1);
+      const undone=[await undoBranchReturn(ids[0]),await undoBranchReturn(ids[1])];
+      const restored=(Number(branch.lastMergedSeq)||0)===(Number(start)||branch.branchPointSeq),latest=branch.lastMergeId||'';
+      ids.length=0;for(const text of ['三','四','五'])await bringBack(text);
+      const interleaved=[await undoBranchReturn(ids[0]),await undoBranchReturn(ids[2]),branch.lastMergeId===ids[1],await bringBack('六')];
+      return {undone,restored,latest,interleaved};
+    } finally {requestStructuredJson=realRequest;}
+  });
+  assert.deepStrictEqual(undoOrder,{undone:[true,true],restored:true,latest:'',interleaved:[true,true,true,true]},JSON.stringify(undoOrder));
   // Branches and checkpoints start from the parent line's current Risu chat state (not the fork point's)
   // and own a separate copy of it afterwards.
   const risuCopies=await page.evaluate(async()=>{

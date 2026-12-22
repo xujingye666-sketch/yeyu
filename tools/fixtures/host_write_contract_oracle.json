@@ -1,6 +1,4 @@
 {
-  "referenceReviewedAt": "2026-10-22",
-  "referenceReview": "docs/SILLYTAVERN_REFERENCE.md",
   "recordedAt": "2026-08-25",
   "publicGroups": {
     "chatMessage": [
@@ -71,6 +69,7 @@
       "getScriptName",
       "getScriptInfo",
       "replaceScriptInfo",
+      "getScriptWorldbookName",
       "getAllEnabledScriptButtons",
       "getScriptTrees",
       "replaceScriptTrees",
@@ -100,7 +99,8 @@
       "appendInexistentScriptButtons",
       "getScriptName",
       "getScriptInfo",
-      "replaceScriptInfo"
+      "replaceScriptInfo",
+      "getScriptWorldbookName"
     ],
     "helperRequiredExceptDirectOnly": [
       "getChatMessages",

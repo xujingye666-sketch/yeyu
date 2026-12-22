@@ -144,7 +144,7 @@ let server, browser;
     const session = getActiveSession(char.id);
     session.greetingChosen = true;
     session.creatorNotesSeen = true;
-    session.macroVars = { flag: 'ST_UNCHANGED' };
+    session.stscriptVars = { flag: 'ST_UNCHANGED' };
     ensureProviderSettings(D.settings);
     Object.assign(activeProviderForSettings(D.settings), {
       apiUrl: apiOrigin + '/risu-options-model/v1',
@@ -224,7 +224,7 @@ let server, browser;
       raw: risuOfficialMessages(session).map((m) => m.content),
       effective: risuOfficialMessages(session).map(risuMessageText),
       runs: session.risu.scriptstate.$runs,
-      st: session.macroVars.flag,
+      st: session.stscriptVars.flag,
     };
   });
   assert.deepEqual(snapshot.raw, ['FIRST', 'RAW_1', 'SECOND', 'RAW_2']);
@@ -438,7 +438,7 @@ let server, browser;
         text: document.querySelector('[data-risu-toggle="text"]').value,
         toggles: Object.assign({}, session.risu && session.risu.globalVariables),
         scriptRuns: (session.risu && session.risu.scriptstate && session.risu.scriptstate.$runs) || '',
-        macroVars: session.macroVars || null,
+        stscriptVars: session.stscriptVars || null,
       };
     });
     await page.locator('#risu-options-modal .modal-ft button').click();
@@ -456,7 +456,7 @@ let server, browser;
   );
   assert.deepEqual(added.panel.toggles, previousToggles, '新对话带走当前对话的全部卡片选项');
   assert.equal(added.panel.scriptRuns, '', '卡片选项之外的 Risu 会话变量不得带过去');
-  assert.equal(added.panel.macroVars, null, '卡片选项之外的宿主会话变量不得带过去');
+  assert.equal(added.panel.stscriptVars, null, '卡片选项之外的宿主会话变量不得带过去');
   assert.deepEqual(
     { route: added.panel.route, flag: added.panel.flag, text: added.panel.text },
     { route: '1', flag: true, text: '旅人' },

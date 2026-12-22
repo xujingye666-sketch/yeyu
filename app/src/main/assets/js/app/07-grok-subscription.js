@@ -71,7 +71,9 @@ async function grokOAuthRequest(endpoint, fields, signal) {
     if (signal && signal.aborted) throw grokAbortError();
     if (error.oauthCode) throw error;
     // Authorization responses can contain credentials. Never expose their body or raw parsing errors.
-    throw new Error('无法连接 Grok 授权服务，请检查手机网络后重试。');
+    var unreachable = new Error('无法连接 Grok 授权服务，请检查手机网络后重试。');
+    unreachable.oauthUnreachable = true;
+    throw unreachable;
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', abort);
@@ -127,6 +129,16 @@ function cancelGrokSubscriptionLogin() {
   _grokLogin = null;
   renderGrokSubscription();
 }
+// Approving happens in the browser, so polls run while the app is in the background: a dropped or garbled
+// answer says nothing about the authorization, and the code stays valid until it expires.
+function noteGrokLoginPoll(unreachable) {
+  var status = unreachable
+    ? '暂时连不上 Grok 授权服务，网络恢复后会自动继续。'
+    : '在浏览器完成授权，返回后会自动登录。';
+  if (_grokAuthStatus === status) return;
+  _grokAuthStatus = status;
+  renderGrokSubscription();
+}
 async function loginGrokSubscription() {
   cancelGrokSubscriptionLogin();
   var login = { controller: new AbortController(), epoch: ++_grokAuthEpoch },
@@ -149,8 +161,7 @@ async function loginGrokSubscription() {
     login.code = String(device.user_code);
     login.url = verification.href;
     login.expiresAt = Date.now() + Number(device.expires_in) * 1000;
-    _grokAuthStatus = '在浏览器完成授权，返回后会自动登录。';
-    renderGrokSubscription();
+    noteGrokLoginPoll(false);
     var interval = Math.max(5, Number(device.interval) || 5) * 1000;
     while (Date.now() < login.expiresAt) {
       await grokWait(Math.min(interval, login.expiresAt - Date.now()), signal);
@@ -169,12 +180,9 @@ async function loginGrokSubscription() {
         _grokAuthStatus = '登录成功；供应商与模型设置需点击底部保存。';
         return;
       } catch (error) {
-        if (error.oauthCode === 'authorization_pending') continue;
-        if (error.oauthCode === 'slow_down') {
-          interval += 5000;
-          continue;
-        }
-        throw error;
+        if (error.oauthCode === 'slow_down') interval += 5000;
+        else if (error.oauthCode !== 'authorization_pending' && !error.oauthUnreachable) throw error;
+        noteGrokLoginPoll(error.oauthUnreachable === true);
       }
     }
     throw new Error('登录代码已过期，请重新登录。');
