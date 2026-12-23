@@ -65,7 +65,6 @@ function cardScriptTavernHelperRows(char) {
       data: objectRecord(value.data) || {},
       source: selected.source,
       index: index,
-      raw: cloneJsonValue(row),
     });
   });
   return rows;

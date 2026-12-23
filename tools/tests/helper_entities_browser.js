@@ -77,7 +77,7 @@ let browser, server;
     check(typeof h.formatAsDisplayedMessage('**strong**', {message_id: 'last'}) === 'string' && h.formatAsDisplayedMessage('**strong**').includes('tone-bold'), 'display formatter sync HTML using application markup');
     if (frame.jQuery) {
       const shown = h.retrieveDisplayedMessage(1);
-      check(!!shown.jquery && shown.length === 1 && shown[0] === document.querySelector('[data-msg-idx="1"] .msg-bubble'), 'display lookup returns real JQuery and DOM');
+      check(!!shown.jquery && shown.length === 1 && shown[0] === document.querySelector('[mesid="1"] .mes_text'), 'display lookup returns real JQuery and DOM');
       check(h.retrieveDisplayedMessage(100).length === 0, 'display missing returns empty JQuery');
     } else {
       let missingJquery = '';
@@ -87,7 +87,7 @@ let browser, server;
     let rendered = 0;
     h.eventOn(frame.tavern_events.CHARACTER_MESSAGE_RENDERED, () => rendered++);
     getActiveSession(nativeChar.id).msgs[1].content = '**refreshed**';
-    check(await h.refreshOneMessage(1) === undefined && document.querySelector('[data-msg-idx="1"] .msg-bubble .tone-bold')?.textContent === 'refreshed', 'refresh waits for real DOM');
+    check(await h.refreshOneMessage(1) === undefined && document.querySelector('[mesid="1"] .msg-bubble .tone-bold')?.textContent === 'refreshed', 'refresh waits for real DOM');
     check(rendered >= 1, 'refresh emits rendered event');
     getActiveSession(nativeChar.id).msgs[1].content = 'reply';
     await h.refreshOneMessage(1);
@@ -105,7 +105,7 @@ let browser, server;
     check(!JSON.stringify(D).includes('not materialized'), 'schema remains memory-only');
     getActiveSession(nativeChar.id).msgs[1].content = '<%= await Promise.resolve("DISPLAY_EJS") %>';
     await h.refreshOneMessage(1);
-    check(document.querySelector('[data-msg-idx="1"] .msg-bubble').textContent.includes('DISPLAY_EJS') && !document.querySelector('[data-msg-idx="1"] .msg-bubble').textContent.includes('<%'), 'refresh awaits asynchronous EJS snapshot');
+    check(document.querySelector('[mesid="1"] .msg-bubble').textContent.includes('DISPLAY_EJS') && !document.querySelector('[mesid="1"] .msg-bubble').textContent.includes('<%'), 'refresh awaits asynchronous EJS snapshot');
     getActiveSession(nativeChar.id).msgs[1].content = 'reply';
     check(frame.RawCharacter.findIndex('ENTITY-OWNER') === 0, 'RawCharacter resolves id');
     const raw = new frame.RawCharacter(h.getCharData('current'));

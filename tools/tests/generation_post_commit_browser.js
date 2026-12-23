@@ -66,8 +66,8 @@ let server, browser;
     return {original: session.msgs[0].content === source};
   });
   assert.deepStrictEqual(result, {original: true}, '流式中停止不得改动首条活卡片前端消息');
-  // A card reads its message once, when it starts. One that started while the reply was still streaming, before
-  // the message existed, starts again on the committed message; so does one whose reply is swiped, although its
+  // A card reads its message once, when it starts. One that started while the reply was still streaming read the
+  // text so far and starts again on the committed message; so does one whose reply is swiped, although its
   // own markup is the same for both candidates.
   const reread = await page.evaluate(async () => {
     async function until(predicate, label) {
@@ -80,7 +80,7 @@ let server, browser;
     const char = getChar(), session = getActiveSession(char.id), index = session.msgs.length + 1;
     char.regexScripts = [normalizeRegexScriptRecord({id: 'bar', scriptName: 'bar', findRegex: '<bar>', placement: [2],
       markdownOnly: true, replaceString: '```html\n<html><body><p id="hp"></p><script>document.getElementById("hp").textContent=' +
-        '(getChatMessages(getCurrentMessageId())[0].message.match(/hp=(\\d+)/)||[])[1]||"none";<\/script></body></html>\n```'})];
+        '(getChatMessages(getCurrentMessageId())[0].message.match(/hp=(\\d+(?: 尾部)?)/)||[])[1]||"none";<\/script></body></html>\n```'})];
     invalidateRegexScriptRuntimeCache();
     const live = () => Array.from(_cardFrontendLive.values()).find(row => row.owner.messageIndex === index);
     const shown = () => live()?.frame.contentDocument?.getElementById('hp')?.textContent;
@@ -95,7 +95,7 @@ let server, browser;
       controller.close();
     }}), {headers: {'content-type': 'text/event-stream'}}), target, options);
     await doSendMessage('打开状态栏');
-    await until(() => shown() === '42', 'the committed frontend must read its own message, shown ' + shown());
+    await until(() => shown() === '42 尾部', 'the committed frontend must read its own message, shown ' + shown());
     const message = session.msgs[index];
     message.swipes = [message.content, '<bar>\nhp=7'];
     message.swipeId = 0;
@@ -108,7 +108,7 @@ let server, browser;
       if (sampling) requestAnimationFrame(sample);
     })();
     cardFrontendRebuildMessage(index, true);
-    await until(() => live() && !live().releaseHold && shown() === '42', 'rebuilt frontend missing');
+    await until(() => live() && !live().releaseHold && shown() === '42 尾部', 'rebuilt frontend missing');
     sampling = false;
     await switchMessageSwipe(index, 1);
     await until(() => shown() === '7', 'the swiped frontend must read its candidate, shown ' + shown());
@@ -116,7 +116,71 @@ let server, browser;
     invalidateRegexScriptRuntimeCache();
     return {early, heights: heights.size, blank};
   });
-  assert.deepStrictEqual(reread, {early: 'none', heights: 1, blank: 0}, '卡片前端重建时既不闪空也不改变高度');
+  assert.deepStrictEqual(reread, {early: '42', heights: 1, blank: 0}, '卡片前端重建时既不闪空也不改变高度');
+  // A card script that writes its variables into the reply once it is received (as MVU does) costs the reply's frontend
+  // one start more, after which it reads what was written; frontends of other messages stay, and a reader at the end
+  // is still at the end when everything has settled.
+  const written = await page.evaluate(async () => {
+    async function until(predicate, label) {
+      const deadline = Date.now() + 8000;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(label);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
+    const char = getChar(), session = getActiveSession(char.id);
+    window.__starts = [];
+    char.regexScripts = [normalizeRegexScriptRecord({id: 'panel', scriptName: 'panel', findRegex: '<panel>', placement: [2],
+      markdownOnly: true, replaceString: '```html\n<html><body style="margin:0"><div id="v" style="height:900px"></div><script>' +
+        'const id=getCurrentMessageId();parent.__starts.push(id);document.getElementById("v").textContent=' +
+        'String(getVariables({type:"message",message_id:id}).written);<\/script></body></html>\n```'})];
+    invalidateRegexScriptRuntimeCache();
+    char.extensions.tavern_helper = {scripts: [{id: 'writer', name: '写变量', type: 'script', enabled: true, content:
+      'eventOn(tavern_events.MESSAGE_RECEIVED, async id => { const row = getChatMessages(id)[0]; await new Promise(r => setTimeout(r, 120));' +
+      'replaceVariables({written: 1}, {type: "message", message_id: id}); await setChatMessages([{message_id: id, message: row.message + "\\n\\n<done/>"}], {refresh: "affected"}); });'}]};
+    const rows = Array.from({length: 4}, (_, at) => [{role: 'user', content: '问' + at}, {role: 'assistant', content: '<panel>\n' + ('答' + at + '，一段正文。').repeat(60)}]).flat();
+    session.msgs = rows.map((row, at) => ({...row, seq: at + 1, time: 1}));
+    session.nextMessageSeq = rows.length + 1;
+    resumeCardScriptLibrary(char);
+    renderChat();
+    jumpChatToNewContent();
+    await until(() => _cardScriptLibraryLive && _cardScriptLibraryLive.state === 'ready', 'script library missing');
+    const quiet = async () => {
+      let seen = '', since = Date.now();
+      await until(() => {
+        const now = [$('chat').scrollHeight, _cardFrontendLive.size, _cardFrontendRetiring.size, _generationState, window.__starts.length].join();
+        if (now !== seen) { seen = now; since = Date.now(); }
+        return Date.now() - since > 700 && _generationState === 'idle';
+      }, 'chat did not settle');
+    };
+    await quiet();
+    const turns = [];
+    for (let turn = 0; turn < 3; turn++) {
+      window.__starts = [];
+      const index = session.msgs.length + 1;
+      callDeepSeek = async (messages, target, options) => streamResponse(new Response(new ReadableStream({async start(controller) {
+        const send = text => controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({choices: [{delta: {content: text}}]}) + '\n\n'));
+        send('<panel>\n新的回复。');
+        await until(() => window.__starts.length, 'streaming frontend missing');
+        send('接着写完。'.repeat(80));
+        controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+        controller.close();
+      }}), {headers: {'content-type': 'text/event-stream'}}), target, options);
+      await doSendMessage('再来');
+      await quiet();
+      const live = Array.from(_cardFrontendLive.values()).find(row => row.owner.messageIndex === index), chat = $('chat');
+      turns.push({
+        starts: window.__starts.filter(id => id === index).length, others: window.__starts.filter(id => id !== index).length,
+        shown: live.frame.contentDocument.getElementById('v').textContent, gap: Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight) <= 1,
+      });
+    }
+    char.regexScripts = [];
+    invalidateRegexScriptRuntimeCache();
+    stopCardScriptLibrary(char);
+    return turns;
+  });
+  assert.deepStrictEqual(written, Array(3).fill({starts: 2, others: 0, shown: '1', gap: true}),
+    '脚本写回只让新回复的前端多启动一次并读到写好的变量，别的不动，视口停在最新');
   // A stream that stops sending (a half-open connection) is not cut off: after a minute without data the
   // status bar says so and points at the stop button, and new data takes the notice away again (#221).
   const stalled = await page.evaluate(async () => {

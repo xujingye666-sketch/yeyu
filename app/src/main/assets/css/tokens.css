@@ -27,11 +27,13 @@
   /* Reading tones; 92-theme-ui.js rewrites them from the background. These equal its neutral output. */
   --tone-paren:#d8d8d8;--tone-quote:#d1d1d1;--tone-bold:#dbdbdb;--tone-bracket:#e1e1e1;--tone-bracket-bg:#4a4a4a;--tone-bracket-border:rgba(225,225,225,.42);--tone-narration:#dbdbdb;
   /* Immersive text on a picture (chat.css [data-background="image"]; Risu frames inherit it):
-     both themes use one black drop shadow. Its alpha also shades the sampled picture colours in
-     92-theme-ui.js before reading-tone contrast correction, keeping the colour backdrop in sync. */
+     in both themes the picture is only turned down (--immersive-brightness and --immersive-saturate, written
+     by 92-theme-ui.js for the picture on screen) and a tight dark halo along the strokes backs the text. At
+     blur 0 the picture stays as it is and one drop shadow does it (chat.css .immersive-bg-clear). */
+  --immersive-brightness:.8;--immersive-saturate:1;
   --immersive-text-shadow-alpha:.6;
-  --immersive-text-shadow:0 1px 2px rgba(0,0,0,var(--immersive-text-shadow-alpha));
-  --immersive-icon-shadow:drop-shadow(0 1px 2px rgba(0,0,0,var(--immersive-text-shadow-alpha)));
+  --immersive-text-shadow:0 0 1px rgba(0,0,0,.95),0 0 3px rgba(0,0,0,.85),0 0 8px rgba(0,0,0,.7);
+  --immersive-icon-shadow:drop-shadow(0 0 1px rgba(0,0,0,.95)) drop-shadow(0 0 3px rgba(0,0,0,.7));
   /* Reasoning card on a picture (components.css .think-block): a small share of the text shadow's black
      under a hairline of the plain ink. */
   --think-fill-image:rgba(0,0,0,calc(var(--immersive-text-shadow-alpha) * .3));
@@ -127,11 +129,9 @@
   --ambient-layers:radial-gradient(var(--ambient-1-geometry),var(--ambient-1),transparent var(--ambient-1-reach)),radial-gradient(var(--ambient-2-geometry),var(--ambient-2),transparent var(--ambient-2-reach)),radial-gradient(var(--ambient-3-geometry),var(--ambient-3),transparent var(--ambient-3-reach)),radial-gradient(var(--ambient-4-geometry),var(--ambient-4),transparent var(--ambient-4-reach));
   --bg-ambient:var(--ambient-layers),var(--bg-base);
   --panel-ambient:var(--ambient-layers),var(--bg-panel);
-  /* A light dim under the picture. Immersive text is pale ink on the picture in both themes, so it always
-     reads over this dim (chat.css). The light theme's bubbles sit over a brightened picture instead
-     (--overlay-image below). 92-theme-ui.js IMAGE_VEILS models both veils. */
-  --overlay-image-reading:linear-gradient(oklch(from var(--accent) .14 calc(c * .12) h / .12),oklch(from var(--accent) .14 calc(c * .12) h / .3));
-  --overlay-image:var(--overlay-image-reading);
+  /* A light dim over the picture behind bubbles; the light theme brightens it instead (--overlay-image below).
+     92-theme-ui.js IMAGE_VEILS models both. Immersive text has no veil (chat.css). */
+  --overlay-image:linear-gradient(oklch(from var(--accent) .14 calc(c * .12) h / .12),oklch(from var(--accent) .14 calc(c * .12) h / .3));
   /* Reasoning card tint and hairline on bubbles and the plain base (components.css .think-block). */
   --think-fill:var(--surface-soft);--think-line:var(--ui-line-bright);
 }

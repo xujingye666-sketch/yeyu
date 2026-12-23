@@ -6,7 +6,8 @@ var MESSAGE_PANEL_MAX_INPUT_CHARS = 1000000,
   STORY_OBJECTIVE_MAX_BLOCKS = 24,
   STORY_OBJECTIVE_MAX_ITEMS = 40;
 
-function messagePanelAssistantSource(value, char, message, displayOptions) {
+// The body after the card's display template and regexes, before any clean-up.
+function messagePanelDisplayText(value, char, message, displayOptions) {
   if (
     typeof isRisuCharacter === 'function' &&
     isRisuCharacter(char) &&
@@ -16,14 +17,15 @@ function messagePanelAssistantSource(value, char, message, displayOptions) {
   )
     value = assistantMessageParts(message).content;
   var template =
-      typeof promptTemplateDisplayText === 'function'
-        ? promptTemplateDisplayText(value, 'assistant', char, message, displayOptions)
-        : String(value || ''),
-    display =
-      typeof regexScriptDisplayText === 'function'
-        ? regexScriptDisplayText(template, 'assistant', char, message, displayOptions)
-        : template;
-  display = cleanDisplayText(display, 'assistant', displayOptions || {});
+    typeof promptTemplateDisplayText === 'function'
+      ? promptTemplateDisplayText(value, 'assistant', char, message, displayOptions)
+      : String(value || '');
+  return typeof regexScriptDisplayText === 'function'
+    ? regexScriptDisplayText(template, 'assistant', char, message, displayOptions)
+    : template;
+}
+function messagePanelCleanSource(value, message) {
+  var display = cleanDisplayText(value, 'assistant');
   if (message && message.continued && storyObjectiveMatches(display).length > 1) {
     var latest = StoryDirection.extractBlocks(display);
     display =
@@ -35,7 +37,10 @@ function messagePanelAssistantSource(value, char, message, displayOptions) {
 // same body the renderer and the display-regex prewarm start from (an opening's macros expanded), so a
 // back-scan hits the prewarmed transforms instead of queueing its own.
 function messagePanelMessageSource(char, message, depth) {
-  return messagePanelAssistantSource(messageDisplayParts(char, message).content, char, message, { depth: depth });
+  return messagePanelCleanSource(
+    messagePanelDisplayText(messageDisplayParts(char, message).content, char, message, { depth: depth }),
+    message
+  );
 }
 function storyObjectiveHeaderLine(value) {
   return /^\s*(?:\*\*\s*【剧情目标】\s*\*\*|【剧情目标】)\s*$/.test(String(value || ''));
@@ -892,12 +897,19 @@ function assistantStructuredDisplayHtml(
 ) {
   var options = displayOptions || {},
     marked = String(value || ''),
-    displaySource = messagePanelAssistantSource(marked, char, message, options),
+    markdown = markdownOptions || { role: 'assistant' },
+    display = messagePanelDisplayText(marked, char, message, options),
+    // Frontends that will run sit out the clean-up and the panel scan, so their code reaches md() untouched.
+    held = markdown.frontendOwner
+      ? cardFrontendHold(display, !!(markdown.frontendStreaming || markdown.frontendIncomplete))
+      : null,
+    displaySource = messagePanelCleanSource(held ? held.text : display, message),
+    bodyMarkdown = held ? Object.assign({}, markdown, { frontendHeld: held }) : markdown,
     objectives = storyObjectiveMatches(displaySource),
     panels = assistantPanelMatches(displaySource, objectives),
     html = renderMessagePanelText(
       displaySource,
-      markdownOptions || { role: 'assistant' },
+      bodyMarkdown,
       previousObjective,
       objectives,
       panels,

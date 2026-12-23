@@ -213,7 +213,7 @@ runStreamPage(async scenario => {
       renderChat();
       return session;
     };
-    const row = () => document.querySelector('#chat-messages [data-msg-seq="2"] .msg-bubble').textContent;
+    const row = () => document.querySelector('#chat [data-msg-seq="2"] .msg-bubble').textContent;
     const input = document.getElementById('user-input');
     const settle = async (check, message) => {
       for (let i = 0; i < 200 && !check(); i++) await wait(10);

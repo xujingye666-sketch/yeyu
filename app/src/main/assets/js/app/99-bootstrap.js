@@ -192,7 +192,7 @@ function keyboardEditableElement(element) {
 // card frontend inside a message. The sidebar, panels, dialogs and destination pages are laid over the
 // chat and keep their own inputs in view, so their keyboard must not lift the chat underneath.
 function keyboardBelongsToChat(element) {
-  return !!(element && element.closest && element.closest('#chat-input-wrap, #chat-messages'));
+  return !!(element && element.closest && element.closest('#chat-input-wrap, #chat'));
 }
 function keepFocusedInputVisible(open, viewportTop, viewportHeight) {
   if (!open) return;
@@ -328,9 +328,9 @@ window.handleNativeBack = function () {
 // A message toolbar opens inline under its message and survives presses elsewhere, so every floating
 // layer opened after it sits above it: back folds it only once those are closed.
 function closeOpenMessageActions() {
-  var row = document.querySelector('#chat-messages .msg.actions-open');
+  var row = document.querySelector('#chat .msg.actions-open');
   if (!row) return false;
-  toggleMessageActions(Number(row.dataset.msgIdx));
+  toggleMessageActions(Number(row.getAttribute('mesid')));
   return true;
 }
 // The first paint drew only the open conversation. Once it is on screen, the rest of the open character's

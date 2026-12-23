@@ -203,7 +203,7 @@ let browser, server;
     const session = getActiveSession(getChar().id), reply = session.msgs[4];
     return {shown: reply.content, swipeId: reply.swipeId, summary: session.memoryStore.historySummary.text,
       entries: session.memoryStore.longTermEntries.map(entry => entry.status),
-      visible: document.querySelector('#chat-messages [data-msg-seq="5"]').textContent.includes('阁楼还空着。')};
+      visible: document.querySelector('#chat [data-msg-seq="5"]').textContent.includes('阁楼还空着。')};
   }), {shown: '阁楼还空着。', swipeId: 0, summary: '旅人在暴雨夜到了灯塔，守夜人留他过夜。', entries: ['active'], visible: true},
   '启动保存草稿不得改变正在显示的回复、历史摘要或长期记忆');
   assert.deepStrictEqual(await open(), afterStaleDraft, '草稿保存后再次启动不得再写入');

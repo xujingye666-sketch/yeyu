@@ -236,6 +236,43 @@ function hostWriteMessageTargetIndex(value, length) {
   if (number < 0) number = length + number;
   return number >= 0 && number < length ? number : null;
 }
+// Message numbers a script passes count over the messages it reads (sessionMessagesShown), so the reply still being
+// written is the last of them. This is the one place that turns such a number into a place in session.msgs: null when
+// it names no message, HOST_WRITE_PENDING_MESSAGE for the reply being written, which only the readers know what to do
+// with. Everything else leaves that reply alone and never falls back to a saved message.
+var HOST_WRITE_PENDING_MESSAGE = -1;
+function hostWriteScriptMessageIndex(session, value) {
+  var index = hostWriteMessageTargetIndex(value, sessionMessagesShown(session).length);
+  return index != null && index >= session.msgs.length ? HOST_WRITE_PENDING_MESSAGE : index;
+}
+// The same for a place between messages; places after the saved ones all lie before the reply being written.
+function hostWriteScriptMessagePlace(session, value) {
+  var place = hostWriteNormalizeIndex(value, sessionMessagesShown(session).length, true);
+  return place == null ? null : Math.min(place, session.msgs.length);
+}
+// A variable option with its message number resolved; null for the reply being written, which has no variables yet.
+// One held over an asynchronous update names its message by seq, 0 for the reply being written.
+function hostWriteScriptVariableOption(live, option) {
+  if (!objectRecord(option) || option.type !== 'message' || option.message_id == null || option.message_id === 'latest')
+    return option;
+  var session = cardFrontendRequireCurrent(live).session;
+  if (hostWriteOwn(option, 'message_seq')) {
+    var held = session.msgs.findIndex(function (message) {
+      return Number(message.seq) === option.message_seq;
+    });
+    return held < 0 ? null : Object.assign({}, option, { message_id: held });
+  }
+  var index = hostWriteScriptMessageIndex(session, option.message_id);
+  if (index === HOST_WRITE_PENDING_MESSAGE) return null;
+  return index == null ? option : Object.assign({}, option, { message_id: index });
+}
+function hostWriteHeldVariableOption(live, option) {
+  var resolved = hostWriteScriptVariableOption(live, option);
+  if (resolved === null) return Object.assign({}, option, { message_seq: 0 });
+  if (resolved === option) return option;
+  var message = cardFrontendRequireCurrent(live).session.msgs[resolved.message_id];
+  return Object.assign(resolved, { message_seq: Number(message.seq) });
+}
 // TavernHelper string_to_range: only `n` or `a-b` (optionally negative) name messages; anything else,
 // including an empty string or a decimal, selects nothing.
 function hostWriteMessageIndexes(range, length) {
@@ -255,7 +292,7 @@ function hostWriteGetChatMessages(char, session, args) {
   var option = objectRecord(args && args.option) || {},
     role = String(option.role || 'all'),
     hide = String(option.hide_state || 'all'),
-    rows = session && Array.isArray(session.msgs) ? session.msgs : [];
+    rows = sessionMessagesShown(session);
   if (!['all', 'system', 'assistant', 'user'].includes(role) || !['all', 'hidden', 'unhidden'].includes(hide))
     return [];
   var range = args && args.range,
@@ -386,22 +423,28 @@ async function hostWriteMessageTransaction(live, start, refresh, mutate, lifecyc
   } catch (error) {
     console.warn('流式草稿失效标记失败', error);
   }
-  if (getChar() !== char || getActiveSession(char.id) !== session) return;
+  var shown = function () {
+    return getChar() === char && getActiveSession(char.id) === session;
+  };
+  if (!shown()) return;
   if (refresh !== 'none') {
-    releaseCardFrontendsForMessageRender(
-      char,
-      refresh === 'all' ? 0 : affected,
-      refresh === 'all' ? null : lifecycle && lifecycle.refreshMessageIndexes
-    );
+    // The text must not go through a frame without its display regexes: the frontends in it would be gone for that frame.
+    try {
+      await prepareRegexScriptDisplayTexts(char, session.msgs);
+    } catch (error) {
+      console.warn('消息显示预热失败', error);
+    }
+    if (!shown()) return;
     renderChat();
+    if (refresh === 'all') cardFrontendRebuildWritten(0, null, true);
+    else cardFrontendRebuildWritten(affected, lifecycle && lifecycle.refreshMessageIndexes, false);
   } else refreshCardScriptLibraryContext(char, session);
   updateTokensBar(char);
   if (lifecycle && typeof lifecycle.afterRender === 'function') await lifecycle.afterRender();
 }
 function hostWriteIsOpeningCandidateHandoff(session, args) {
-  var rows = (session && session.msgs) || [],
-    index = hostWriteMessageTargetIndex(args && args.messageId, rows.length),
-    message = index == null ? null : rows[index];
+  var index = session && hostWriteScriptMessageIndex(session, args && args.messageId),
+    message = index == null ? null : session.msgs[index];
   if (!message || message.opening !== true || typeof (args && args.message) !== 'string') return false;
   var option = objectRecord(args && args.option) || {},
     target = Number(option.swipe_id),
@@ -447,6 +490,19 @@ function hostWriteSyncOpeningSelection(session, message, selectionChanged, trans
   delete message.restored;
   messageForgetContinueBase(message);
 }
+// As TavernHelper does once a changed message is redrawn: what a script had put into its text is gone by then.
+async function hostWriteAnnounceRendered(session, messages) {
+  for (var message of messages) {
+    var index = session.msgs.indexOf(message);
+    if (index < 0) continue;
+    await cardFrontendAwaitBroadcastEvent(
+      message.role === 'user'
+        ? CARD_FRONTEND_TAVERN_EVENT_VALUES.USER_MESSAGE_RENDERED
+        : CARD_FRONTEND_TAVERN_EVENT_VALUES.CHARACTER_MESSAGE_RENDERED,
+      [index]
+    );
+  }
+}
 function hostWriteSetChatMessages(live, args) {
   var context = cardFrontendRequireCurrent(live),
     rows = context.session.msgs || [],
@@ -456,16 +512,20 @@ function hostWriteSetChatMessages(live, args) {
   updates.forEach(function (value) {
     var patch = objectRecord(value);
     if (!patch) return;
-    var index = hostWriteMessageTargetIndex(patch.message_id, rows.length);
+    var index = hostWriteScriptMessageIndex(context.session, patch.message_id);
     if (index == null || !rows[index]) return;
     merged[index] = Object.assign(merged[index] || {}, cloneData(patch));
     affected = Math.min(affected, index);
   });
   if (!Object.keys(merged).length) return Promise.resolve();
+  var refresh = String((args && args.option && args.option.refresh) || 'affected'),
+    changed = Object.keys(merged).map(function (index) {
+      return rows[Number(index)];
+    });
   return hostWriteMessageTransaction(
     live,
     affected,
-    String((args && args.option && args.option.refresh) || 'affected'),
+    refresh,
     function (char, session, mutation) {
       Object.keys(merged).forEach(function (index) {
         var row = session.msgs[Number(index)],
@@ -480,13 +540,16 @@ function hostWriteSetChatMessages(live, args) {
     },
     {
       refreshMessageIndexes: Object.keys(merged).map(Number),
+      afterRender: function () {
+        if (refresh !== 'none') return hostWriteAnnounceRendered(context.session, changed);
+      },
     }
   );
 }
 function hostWriteSetChatMessage(live, args) {
   var context = cardFrontendRequireCurrent(live),
     session = context.session,
-    index = hostWriteMessageTargetIndex(args && args.messageId, session.msgs.length),
+    index = hostWriteScriptMessageIndex(session, args && args.messageId),
     message = index == null ? null : session.msgs[index];
   if (!message) return Promise.resolve();
   var option = objectRecord(args && args.option) || {},
@@ -528,19 +591,23 @@ function hostWriteSetChatMessage(live, args) {
       if (active === swipe) message.content = swipes[swipe];
       hostWriteSyncOpeningSelection(session, message, selectionChanged, translation);
     },
-    { refreshMessageIndexes: [index] }
+    {
+      refreshMessageIndexes: [index],
+      afterRender: function () {
+        if (refresh !== 'none' && refresh !== 'display_current') return hostWriteAnnounceRendered(session, [message]);
+      },
+    }
   );
 }
 function hostWriteCreateChatMessages(live, args) {
   var context = cardFrontendRequireCurrent(live),
-    rows = context.session.msgs || [],
     option = objectRecord(args && args.option) || {},
     at = hostWriteOwn(option, 'insert_at')
       ? option.insert_at
       : hostWriteOwn(option, 'insert_before')
         ? option.insert_before
         : 'end',
-    index = hostWriteNormalizeIndex(at, rows.length, true),
+    index = hostWriteScriptMessagePlace(context.session, at),
     incoming = Array.isArray(args && args.messages) ? args.messages : [],
     refresh = String(option.refresh || 'affected'),
     createdEvents = [];
@@ -593,13 +660,12 @@ function hostWriteCreateChatMessages(live, args) {
 }
 function hostWriteDeleteChatMessages(live, args) {
   var context = cardFrontendRequireCurrent(live),
-    length = context.session.msgs.length,
     indexes = (Array.isArray(args && args.messageIds) ? args.messageIds : [])
       .map(function (value) {
-        return hostWriteMessageTargetIndex(value, length);
+        return hostWriteScriptMessageIndex(context.session, value);
       })
       .filter(function (value, at, all) {
-        return value != null && all.indexOf(value) === at;
+        return value != null && value !== HOST_WRITE_PENDING_MESSAGE && all.indexOf(value) === at;
       })
       .sort(function (a, b) {
         return a - b;
@@ -616,12 +682,12 @@ function hostWriteDeleteChatMessages(live, args) {
 }
 function hostWriteRotateChatMessages(live, args) {
   var context = cardFrontendRequireCurrent(live),
-    length = context.session.msgs.length,
-    begin = hostWriteNormalizeIndex(args && args.begin, length, true),
-    end = hostWriteNormalizeIndex(args && args.end, length, true);
+    session = context.session,
+    begin = hostWriteScriptMessagePlace(session, args && args.begin),
+    end = hostWriteScriptMessagePlace(session, args && args.end);
   begin = begin == null ? 0 : begin;
-  end = end == null ? length : end;
-  var middle = hostWriteNormalizeIndex(args && args.middle, length, true);
+  end = end == null ? session.msgs.length : end;
+  var middle = hostWriteScriptMessagePlace(session, args && args.middle);
   middle = Math.max(begin, Math.min(end, middle == null ? begin : middle));
   return hostWriteMessageTransaction(
     live,
@@ -804,7 +870,7 @@ function hostWriteGetAllVariables(live, option) {
     current =
       option && option.message_id == null
         ? Math.max(0, Number(live.owner && live.owner.messageIndex) || 0)
-        : hostWriteNormalizeIndex(option.message_id, session.msgs.length, false),
+        : hostWriteNormalizeIndex(option.message_id, sessionMessagesShown(session).length, false),
     out = {};
   [
     hostWriteGetVariables(live, { type: 'global' }),
@@ -1847,7 +1913,7 @@ function hostWriteNormalizeScriptNode(value) {
     row = hostWriteScriptPayload(outer) || {},
     wrapped = row !== outer,
     type = String(row.type || 'script') === 'folder' ? 'folder' : 'script',
-    result = cloneData(row);
+    result = copyRecordTree(row);
   result.type = type;
   result.id = String(result.id || uid());
   result.name = String(result.name || '');
@@ -1863,7 +1929,7 @@ function hostWriteNormalizeScriptNode(value) {
     result.export_with = objectRecord(result.export_with) ? result.export_with : { data: true, button: true };
   }
   if (!wrapped) return result;
-  var stored = cloneData(outer);
+  var stored = copyRecordTree(outer);
   stored.value = result;
   return stored;
 }
@@ -1894,14 +1960,13 @@ function cardFrontendAllScriptRows(char) {
       type: 'script',
       enabled: node.enabled === true && !record.folderOff,
       content: node.content,
-      data: cloneData(node.data),
-      button: cloneData(node.button),
+      data: node.data,
+      button: node.button,
       info: node.info,
       scope: scope,
       worldbook: record.worldbook || null,
       source: record.worldbook ? '世界书「' + record.worldbook + '」' : scope + '.tavern_helper.scripts',
       index: index,
-      raw: cloneData(record.stored),
     });
   });
   return rows;
@@ -2199,7 +2264,11 @@ function formatRegexedStringForContext(char, session, args) {
       reasoning: 'system',
     }[source],
     messageId =
-      depth === undefined ? undefined : (session && Array.isArray(session.msgs) ? session.msgs.length : 0) - depth - 1;
+      args && args.messageId != null
+        ? args.messageId
+        : depth === undefined
+          ? undefined
+          : (session && Array.isArray(session.msgs) ? session.msgs.length : 0) - depth - 1;
   return String(cardFrontendApplyMacroLikes(text, { role: role, message_id: messageId }));
 }
 function hostWriteFormatRegexedString(live, args) {
@@ -2363,9 +2432,16 @@ var HOST_WRITE_CALLS = {
   createChatMessages: (live, args) => hostWriteCreateChatMessages(live, args),
   deleteChatMessages: (live, args) => hostWriteDeleteChatMessages(live, args),
   rotateChatMessages: (live, args) => hostWriteRotateChatMessages(live, args),
-  getVariables: (live, args) => hostWriteGetVariables(live, args && args.option),
+  getVariables: (live, args) => {
+    var option = hostWriteScriptVariableOption(live, args && args.option);
+    return option === null && args && args.option ? {} : hostWriteGetVariables(live, option);
+  },
+  getVariableTarget: (live, args) => hostWriteHeldVariableOption(live, args && args.option),
   getAllVariables: (live, args) => hostWriteGetAllVariables(live, (args && args.option) || {}),
-  replaceVariables: (live, args) => hostWriteReplaceVariables(live, args && args.value, args && args.option),
+  replaceVariables: (live, args) => {
+    var option = hostWriteScriptVariableOption(live, args && args.option);
+    if (option !== null || !(args && args.option)) hostWriteReplaceVariables(live, args && args.value, option);
+  },
   getLorebookSettings: () => hostWriteLorebookSettings(),
   setLorebookSettings: (live, args) => hostWriteSetLorebookSettings(live, args && args.value),
   getLorebooks: () => hostWriteWorldbookNames(),
@@ -2429,7 +2505,16 @@ var HOST_WRITE_CALLS = {
   getTavernRegexes: (live, args) => hostWriteGetRegexes(live, args && args.option),
   isCharacterTavernRegexesEnabled: (live, args, context) => cardRegexesEnabled(context.char),
   replaceTavernRegexes: (live, args) => hostWriteReplaceRegexes(live, args && args.regexes, args && args.option),
-  formatAsTavernRegexedString: (live, args) => hostWriteFormatRegexedString(live, args),
+  // A script counts depth from the last message it reads.
+  formatAsTavernRegexedString: (live, args, context) => {
+    var depth = objectRecord(args && args.option) ? args.option.depth : undefined;
+    return hostWriteFormatRegexedString(
+      live,
+      Number.isFinite(depth)
+        ? Object.assign({}, args, { messageId: sessionMessagesShown(context.session).length - depth - 1 })
+        : args
+    );
+  },
 };
 function cardFrontendHostWriteCall(live, name, args) {
   if (typeof name === 'string' && hostWriteOwn(HOST_WRITE_FACADE_CALLS, name))

@@ -106,6 +106,19 @@ summary:focus-visible {
   background: var(--bg-overlay);
   overscroll-behavior: contain;
 }
+/* A card's popup is a native dialog for its place in the top layer; the overlay supplies the look. */
+dialog.modal-overlay {
+  width: auto;
+  max-width: none;
+  height: auto;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  color: inherit;
+}
+dialog.modal-overlay::backdrop {
+  background: none;
+}
 .modal-overlay.open {
   display: flex;
 }
@@ -237,6 +250,19 @@ body.generation-active :is(.chat-popover, .modal) {
   flex: 0 1 auto;
   padding: var(--space-3) var(--space-7) 0;
 }
+/* A card's popup carries its own heading, so its body starts where a title would. */
+.modal > .modal-body:first-child {
+  padding-top: var(--space-7);
+}
+.card-popup-content {
+  overflow-wrap: anywhere;
+}
+.card-popup-content:empty {
+  display: none;
+}
+.card-popup-content:not(:empty) ~ * {
+  margin-top: var(--space-5);
+}
 .prompt-dialog > .modal-ft {
   flex-wrap: nowrap;
   padding: var(--space-7);
@@ -247,12 +273,12 @@ body.generation-active :is(.chat-popover, .modal) {
   min-width: 0;
   --press-scale: var(--press-scale-wide);
 }
-/* 三个选项放不下一行：竖排成整行按钮，完成操作在最上、取消在最下。 */
-.prompt-dialog > .modal-ft:has(> #app-prompt-alt:not([hidden])) {
+/* 选项一行放不下：竖排成整行按钮，完成操作在最上、取消在最下。 */
+.prompt-dialog > .modal-ft:is(.is-stacked, :has(> #app-prompt-alt:not([hidden]))) {
   flex-direction: column-reverse;
   align-items: stretch;
 }
-.prompt-dialog > .modal-ft:has(> #app-prompt-alt:not([hidden])) .btn {
+.prompt-dialog > .modal-ft:is(.is-stacked, :has(> #app-prompt-alt:not([hidden]))) .btn {
   flex: 0 0 auto;
 }
 .app-prompt-message {

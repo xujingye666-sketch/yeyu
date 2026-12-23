@@ -1,5 +1,6 @@
-function hostDisplayIndex(session, value) {
-  var rows = session.msgs || [],
+// The message a display call names, among those a script reads; `pending` when it is the reply being written.
+function hostDisplayMessage(session, value) {
+  var rows = sessionMessagesShown(session),
     index;
   if (value == null || value === 'last') index = rows.length - 1;
   else if (value === 'last_user' || value === 'last_char')
@@ -8,19 +9,22 @@ function hostDisplayIndex(session, value) {
     });
   else if (typeof value === 'number' && Number.isInteger(value)) index = value < 0 ? rows.length + value : value;
   if (index == null || index < 0 || index >= rows.length) throw new Error('消息楼层不存在：' + String(value));
-  return index;
+  return { index: index, message: rows[index], pending: index >= session.msgs.length };
 }
 function hostDisplayFormat(live, text, option) {
   var context = cardFrontendRequireCurrent(live),
-    index = hostDisplayIndex(context.session, option && option.message_id),
-    message = context.session.msgs[index],
+    shown = hostDisplayMessage(context.session, option && option.message_id),
+    index = shown.index,
+    message = shown.message,
     role = message.role,
-    source = promptTemplateDisplayText(String(text), role, context.char, message),
+    // Display templates run on saved messages, whose variables they may write.
+    source = shown.pending ? String(text) : promptTemplateDisplayText(String(text), role, context.char, message),
     formatted = hostWriteFormatRegexedString(live, {
       text: source,
       source: role === 'user' ? 'user_input' : 'ai_output',
       destination: 'display',
-      option: { depth: regexScriptMessageDepths(context.session.msgs)[index] },
+      option: { depth: shown.pending ? 0 : regexScriptMessageDepths(context.session.msgs)[index] },
+      messageId: index,
     });
   var html = md(cleanDisplayText(formatted, role), {
     role: role,
@@ -28,13 +32,16 @@ function hostDisplayFormat(live, text, option) {
     mediaAssets: context.char.media_assets || [],
     mediaOwnerId: context.char.id,
   });
-  return promptTemplateDisplayHtml(html, String(text), role, context.char, message);
+  return shown.pending ? html : promptTemplateDisplayHtml(html, String(text), role, context.char, message);
 }
 async function hostDisplayRefresh(live, value) {
   var context = cardFrontendRequireCurrent(live),
-    index = hostDisplayIndex(context.session, value),
-    message = context.session.msgs[index],
-    depth = regexScriptMessageDepths(context.session.msgs)[index];
+    shown = hostDisplayMessage(context.session, value),
+    index = shown.index,
+    message = shown.message;
+  // The reply being written redraws itself as it grows and is announced once it is saved.
+  if (shown.pending) return;
+  var depth = regexScriptMessageDepths(context.session.msgs)[index];
   _promptTemplateRenderCache.delete(message);
   await promptTemplateAwaitRender(message, function () {
     return messageHtml(context.char, message, index, null, depth);
@@ -74,10 +81,11 @@ function hostDisplayCall(live, name, args) {
   if (name === 'refreshOneMessage') return { handled: true, value: hostDisplayRefresh(live, args.id) };
   if (name === 'retrieveDisplayedMessage') {
     cardFrontendRequireCurrent(live);
+    cardFrontendNoteHostAccess(live.token);
     var id = Number(args.id);
     return {
       handled: true,
-      value: Number.isInteger(id) ? document.querySelectorAll('[data-msg-idx="' + id + '"] .msg-bubble') : [],
+      value: Number.isInteger(id) ? document.querySelectorAll('#chat > .mes[mesid="' + id + '"] div.mes_text') : [],
     };
   }
   return null;

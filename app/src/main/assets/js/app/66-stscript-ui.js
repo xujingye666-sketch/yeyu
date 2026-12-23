@@ -400,7 +400,7 @@ stscriptAddCommand({
   namedArgumentList: [{ name: 'varname' }, { name: 'to' }],
   callback: function (args, value) {
     var selector = {
-      chat: '#chat-messages',
+      chat: '#chat',
       background: '.bg-layer',
       gallery: '.character-gallery',
       zoomedAvatar: '.avatar-preview',

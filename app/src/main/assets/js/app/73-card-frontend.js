@@ -20,6 +20,8 @@ var CARD_FRONTEND_MARK_OPEN = 'FRONT',
     wbr: 1,
   },
   CARD_FRONTEND_RAW_TEXT = { script: 1, style: 1, textarea: 1, title: 1 },
+  // Stands in for a hidden block while the code around it is located.
+  CARD_FRONTEND_VEIL = '\uE302',
   CARD_FRONTEND_IFRAME_EVENT_VALUES = {
     MESSAGE_IFRAME_RENDER_STARTED: 'message_iframe_render_started',
     MESSAGE_IFRAME_RENDER_ENDED: 'message_iframe_render_ended',
@@ -153,6 +155,9 @@ var CARD_FRONTEND_MARK_OPEN = 'FRONT',
   CARD_FRONTEND_MOUNT_STEP_MS = 400,
   // How long a rebuilt frontend may keep its predecessor on screen while it has not laid out yet.
   CARD_FRONTEND_REBUILD_HOLD_MS = 2000,
+  // How long a frontend that started on a streaming reply waits for the scripts that receive the saved reply, so that
+  // it is rebuilt once, on what they left. A script still busy by then no longer holds it.
+  CARD_FRONTEND_RECEIVE_HOLD_MS = 3000,
   // Remembered heights and "recently used" marks are keyed per content and would otherwise grow for
   // the whole session; both are kept as bounded LRUs.
   CARD_FRONTEND_KEY_MEMORY_LIMIT = 500,
@@ -323,11 +328,127 @@ function cardFrontendInstallLazyVendor() {
 }
 cardFrontendInstallLazyVendor();
 
-// Markdown fence rules: both delimiters start a line, and the closing run repeats the opening character at
-// least as many times. A card frontend template regularly contains ``` inside its own JavaScript, so a
-// mid-line run must not be read as the end of the block. Global: callers copy it with new RegExp().
-var CARD_FRONTEND_FENCE =
-  /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n(?:([\s\S]*?)\r?\n)?[ \t]{0,3}\1[`~]*[ \t]*(?=\r?\n|$)/gm;
+// The blocks a reader never sees: thinking, variable updates, leaked provider tags, author notes and comments.
+// Each rule tells how such a block opens and closes and what happens while it is open: `tail` hides the rest
+// of the text, otherwise an unclosed one is ordinary text. `thinking` belongs to the thinking split, `note`
+// also occurs in the code of a page, and `prose` rules leave ordinary code blocks alone and a space behind,
+// like the clean-up.
+// `fence` holds the Markdown fence rules: both delimiters start a line, and the closing run repeats the
+// opening character at least as many times. A card frontend template regularly contains ``` inside its own
+// JavaScript, so a mid-line run must not be read as the end of the block. `looseFence` also ends a block
+// where a hidden block follows the closing run on its line; see cardFrontendNextFence.
+function cardFrontendHiddenRules() {
+  var markers = reasoningDisplayMarkers(),
+    key = markers.prefix + '\u0000' + markers.suffix,
+    cached = cardFrontendHiddenRules.cache;
+  if (cached && cached.key === key) return cached;
+  var names = '(?:thinking|think|analysis|reasoning|thought)',
+    rules = [
+      { open: escapeRegexText(markers.prefix), close: escapeRegexText(markers.suffix), thinking: true },
+      { open: '<\\s*' + names + '\\b[^>]*>', end: cardFrontendThinkingEnd, thinking: true },
+      { open: '<\\|' + names + '\\|>', close: '<\\|end_' + names + '\\|>', thinking: true },
+      { open: '\\[' + names + '\\]', close: '\\[\\/' + names + '\\]', thinking: true },
+      { open: '<!--', close: '-->', note: true, comment: true },
+      { open: '<\\s*note\\b[^>]*>', close: '<\\s*\\/\\s*note\\s*>', note: true },
+      { open: '<\\s*UpdateVariable\\b[^>]*>', close: '<\\s*\\/\\s*UpdateVariable\\s*>', tail: true, update: true },
+    ];
+  generatedArtifactTagPatterns().forEach(function (tag) {
+    rules.push({ open: tag.open.source, close: tag.close.source, tail: true, prose: true });
+    rules.push({ open: tag.entityOpen.source, close: tag.entityClose.source, tail: true, prose: true });
+  });
+  var open = rules
+    .map(function (rule) {
+      rule.opens = new RegExp(rule.open, 'iy');
+      return rule.open;
+    })
+    .join('|');
+  var fence =
+    '^[ \\t]{0,3}(`{3,}|~{3,})([^\\r\\n]*)\\r?\\n(?:([\\s\\S]*?)\\r?\\n)?[ \\t]{0,3}\\1[`~]*[ \\t]*(?=\\r?\\n|$|' +
+    CARD_FRONTEND_VEIL;
+  cached = {
+    key: key,
+    rules: rules,
+    open: new RegExp(open, 'gi'),
+    fence: new RegExp(fence + ')', 'gim'),
+    looseFence: new RegExp(fence + '|' + open + ')', 'gim'),
+  };
+  cardFrontendHiddenRules.cache = cached;
+  return cached;
+}
+// The next complete code block from `from` on, or null. A closing run with a hidden block behind it on its line
+// ends the block too, but inside an unfinished page it is still the page's own text.
+function cardFrontendNextFence(text, from, rules) {
+  function find(pattern) {
+    pattern.lastIndex = from;
+    var match = pattern.exec(text);
+    if (!match) return null;
+    var end = match.index + match[0].length,
+      body = String(match[3] || ''),
+      bodyStart = match.index + match[0].indexOf('\n') + 1;
+    return {
+      start: match.index,
+      end: end,
+      bodyStart: bodyStart,
+      bodyEnd: bodyStart + body.length,
+      frontend: cardFrontendFence(body),
+      whole: /<\/(?:html|body)\s*>\s*$/i.test(body) || !(cardFrontendFence(body) || /^\s*html\b/i.test(match[2])),
+    };
+  }
+  var strict = find(rules.fence),
+    loose = find(rules.looseFence);
+  if (!strict || !loose) return strict || loose;
+  return loose.start < strict.start || (loose.end < strict.end && loose.whole) ? loose : strict;
+}
+// The same end the thinking split finds: an unclosed block runs up to a written-out final answer.
+function cardFrontendThinkingEnd(text, from, opener) {
+  var end = window.YeyuPure.reasoningBlockEnd(text, from, /[a-z]+/i.exec(opener)[0], true);
+  if (end >= 0) return { bodyEnd: text.lastIndexOf('<', end - 1), end: end };
+  var answer = window.YeyuPure.reasoningAnswerMarker(text.slice(from));
+  return answer ? { bodyEnd: from + answer.start, end: from + answer.end } : { bodyEnd: text.length, end: text.length };
+}
+function cardFrontendHiddenClose(text, from, rule) {
+  var close = new RegExp(rule.close, 'gi');
+  close.lastIndex = from;
+  var match = close.exec(text);
+  if (match) return { bodyEnd: match.index, end: close.lastIndex };
+  return rule.tail ? { bodyEnd: text.length, end: text.length } : null;
+}
+// Thinking that breaks into a written-out final answer has ended there when its closing tag only turns up in the
+// code of a frontend in that answer.
+function cardFrontendAnswerEnd(text, from, ends, walk) {
+  var answer = window.YeyuPure.reasoningAnswerMarker(text.slice(from, ends.bodyEnd));
+  if (!answer) return ends;
+  var start = from + answer.end,
+    code = cardFrontendCodeEnd(cardFrontendWalk(text.slice(start), walk.unfinished, walk.rules), ends.bodyEnd - start);
+  return code >= 0 ? { bodyEnd: from + answer.start, end: start } : ends;
+}
+// The hidden block that opens at `at`, or null.
+function cardFrontendHiddenBlock(text, at, walk) {
+  var rules = walk.rules.rules;
+  for (var i = 0; i < rules.length; i++) {
+    var rule = rules[i];
+    if (rule.prose && walk.inCodeBlock) continue;
+    rule.opens.lastIndex = at;
+    var opener = rule.opens.exec(text);
+    if (!opener) continue;
+    var from = at + opener[0].length,
+      ends = rule.end ? rule.end(text, from, opener[0]) : cardFrontendHiddenClose(text, from, rule);
+    if (ends && rule.thinking) ends = cardFrontendAnswerEnd(text, from, ends, walk);
+    if (ends)
+      return {
+        start: at,
+        bodyStart: from,
+        bodyEnd: ends.bodyEnd,
+        end: ends.end,
+        thinking: !!rule.thinking,
+        note: !!rule.note,
+        comment: !!rule.comment,
+        update: !!rule.update,
+        gap: rule.prose ? ' ' : '',
+      };
+  }
+  return null;
+}
 function cardFrontendTagEnd(source, from) {
   var quote = '';
   for (var i = from; i < source.length; i++) {
@@ -470,23 +591,34 @@ function cardFrontendGestureGeometry(payload, metrics, slot) {
     distance: Math.max(1, (Number(payload && payload.distance) || 1) * scale),
   };
 }
+// A frontend stands inside its message's .mes_text, whose text scripts read as the message. The words Yeyu puts
+// around the frontend are therefore drawn from data-label by CSS and are no text of the page.
+function cardFrontendLabel(text) {
+  return ' data-label="' + escAttr(text) + '"';
+}
 function cardFrontendFullscreenActionsHtml(key) {
   if (!key) return '';
   var safe = escAttr(key);
   return (
-    '<div class="msg-more yeyu-card-frontend-fullscreen-menu"><button type="button" class="btn sm msg-more-toggle yeyu-card-frontend-fullscreen-toggle" aria-expanded="false" title="选择卡片全屏方式">' +
+    '<div class="msg-more yeyu-card-frontend-fullscreen-menu"><button type="button" class="btn sm msg-more-toggle yeyu-card-frontend-fullscreen-toggle" aria-expanded="false" title="选择卡片全屏方式"' +
+    cardFrontendLabel('全屏') +
+    '>' +
     uiIcon('expand') +
-    '全屏</button><div class="msg-more-menu">' +
+    '</button><div class="msg-more-menu">' +
     '<button type="button" class="btn sm yeyu-card-frontend-fullscreen-action" data-frontend-key="' +
     safe +
-    '" data-frontend-mode="phone" title="按当前卡片的手机布局全屏打开">' +
+    '" data-frontend-mode="phone" title="按当前卡片的手机布局全屏打开"' +
+    cardFrontendLabel('手机版全屏') +
+    '>' +
     uiIcon('expand') +
-    '手机版全屏</button>' +
+    '</button>' +
     '<button type="button" class="btn sm yeyu-card-frontend-fullscreen-action" data-frontend-key="' +
     safe +
-    '" data-frontend-mode="desktop" title="只把当前卡片按电脑版排版全屏打开">' +
+    '" data-frontend-mode="desktop" title="只把当前卡片按电脑版排版全屏打开"' +
+    cardFrontendLabel('电脑版全屏') +
+    '>' +
     uiIcon('monitor') +
-    '电脑版全屏</button></div></div>'
+    '</button></div></div>'
   );
 }
 // Top level nodes of one text chunk. Prose separates runs; whitespace and comments do not.
@@ -541,59 +673,179 @@ function cardFrontendRuns(source) {
   flush();
   return runs;
 }
-function cardFrontendSegments(source) {
-  var text = String(source || ''),
+function cardFrontendWalk(text, unfinished, rules) {
+  return {
+    text: text,
+    unfinished: unfinished,
+    rules: rules,
+    fence: undefined,
+    fenceFrom: 0,
+    tagFrom: 0,
+    inCodeBlock: false,
+  };
+}
+// Where the frontend code around `at` ends, or -1 when `at` lies outside any. `walk` moves on through the text
+// with every call, so a whole scan reads it once.
+function cardFrontendCodeEnd(walk, at) {
+  var fence;
+  while ((fence = cardFrontendWalkFence(walk)) && fence.end <= at) {
+    walk.fenceFrom = fence.end;
+    walk.tagFrom = Math.max(walk.tagFrom, fence.end);
+    walk.fence = undefined;
+  }
+  walk.inCodeBlock = !!fence && fence.start < at;
+  if (walk.inCodeBlock) return fence.frontend ? fence.end : -1;
+  // Fences come first, so markup never reaches past the next one.
+  var text = fence ? walk.text.slice(0, fence.start) : walk.text,
+    token;
+  while ((token = cardFrontendNextTag(text, walk.tagFrom)) && token.start < at) {
+    var raw = cardFrontendRawCodeEnd(text, token, walk.unfinished);
+    if (raw > at) return raw;
+    if (raw < 0 && token.end > at && token.kind !== 'comment') return cardFrontendQuotedEnd(text, token, at);
+    walk.tagFrom = Math.max(raw, token.end);
+  }
+  return -1;
+}
+// Where the raw text element opened by `token` ends, or -1 when it opens none. An unclosed script, and in a
+// text that may break off an unclosed style, takes the rest; other unclosed ones are only mentioned.
+function cardFrontendRawCodeEnd(text, token, unfinished) {
+  if (token.kind !== 'open' || !CARD_FRONTEND_RAW_TEXT[token.name] || cardFrontendSelfClosed(text, token)) return -1;
+  var end = cardFrontendRawTextEnd(text, token);
+  if (end >= 0) return end;
+  return token.name === 'script' || (unfinished && token.name === 'style') ? text.length : token.end;
+}
+// Inside a tag only a quoted attribute value is code; anything else is prose with a stray '<'.
+function cardFrontendQuotedEnd(text, token, at) {
+  var quoted = !/^(?:[^"']|"[^"]*"|'[^']*')*$/.test(text.slice(token.start, at));
+  return quoted && text.charAt(token.end - 1) === '>' ? token.end : -1;
+}
+// The next code block that is complete, or, in a text that may break off, the frontend it breaks off in.
+function cardFrontendWalkFence(walk) {
+  if (walk.fence !== undefined) return walk.fence;
+  walk.fence = cardFrontendNextFence(walk.text, walk.fenceFrom, walk.rules);
+  var open = !walk.fence && walk.unfinished ? cardFrontendOpenFence(walk.text, walk.fenceFrom) : null;
+  if (open && open.frontend) walk.fence = { start: open.start, end: walk.text.length, frontend: true };
+  return walk.fence;
+}
+function cardFrontendVeil(walk, start, end, veil) {
+  // What follows a block that began its line is at the start of that line once the block is gone.
+  var line = walk.text.slice(walk.text.lastIndexOf('\n', start - 1) + 1, start);
+  walk.text =
+    walk.text.slice(0, start) + veil.repeat(end - start - 1) + (line.trim() ? veil : '\n') + walk.text.slice(end);
+  walk.tagFrom = Math.max(walk.tagFrom, end);
+  if (!walk.fence || walk.fence.start < end) walk.fence = undefined;
+}
+// The text with every hidden block that begins outside frontend code veiled, and where those blocks are.
+// Whichever begins first runs to its own end: a page mentioned inside thinking is no page, and a thinking
+// tag inside a script is code. Offsets stay those of the source.
+function cardFrontendVeilHidden(source, unfinished, rules) {
+  var opener = new RegExp(rules.open),
+    walk = cardFrontendWalk(source, unfinished, rules),
+    hidden = [],
+    match;
+  while ((match = opener.exec(source))) {
+    var at = match.index,
+      code = cardFrontendCodeEnd(walk, at),
+      block = code > at ? null : cardFrontendHiddenBlock(source, at, walk);
+    opener.lastIndex = block ? block.end : Math.max(code, at + 1);
+    if (block) hidden.push(block);
+    // The markup scan passes over a comment by itself; only a code block sign in or right behind it matters.
+    var comment = match[0] === '<!--';
+    if (block && comment && !/`{3}|~{3}/.test(source.slice(at, block.end + 6)))
+      walk.tagFrom = Math.max(walk.tagFrom, block.end);
+    else if (block) cardFrontendVeil(walk, at, block.end, comment ? ' ' : CARD_FRONTEND_VEIL);
+    // The tag of a block that never closes is text, not an element around what follows.
+    else if (code < 0 && !comment) cardFrontendVeil(walk, at, at + match[0].length, CARD_FRONTEND_VEIL);
+  }
+  return { text: walk.text, hidden: hidden };
+}
+// Every frontend in a text, in order, and the hidden blocks outside their code. `unfinished` says the text
+// may break off inside a frontend, which then is the last segment. One repaint asks about the same text at every
+// step, so the latest answers are kept; callers only read them.
+var _cardFrontendLocated = new Map(),
+  CARD_FRONTEND_LOCATED_LIMIT = 16;
+function cardFrontendLocate(value, unfinished) {
+  var source = String(value == null ? '' : value),
+    rules = cardFrontendHiddenRules(),
+    known = _cardFrontendLocated.get(source);
+  if (known && known.rules === rules && known.unfinished === !!unfinished) return known.located;
+  var located = cardFrontendLocateIn(source, unfinished, rules);
+  _cardFrontendLocated.delete(source);
+  _cardFrontendLocated.set(source, { rules: rules, unfinished: !!unfinished, located: located });
+  if (_cardFrontendLocated.size > CARD_FRONTEND_LOCATED_LIMIT)
+    _cardFrontendLocated.delete(_cardFrontendLocated.keys().next().value);
+  return located;
+}
+function cardFrontendLocateIn(source, unfinished, rules) {
+  var veiled = cardFrontendVeilHidden(source, unfinished === true, rules),
+    tail = unfinished ? cardFrontendOpenTail(veiled.text, rules) : -1,
+    text = tail >= 0 ? veiled.text.slice(0, tail) : veiled.text,
     segments = [],
     plain = [],
     cursor = 0,
-    fence = new RegExp(CARD_FRONTEND_FENCE),
-    match;
-  while ((match = fence.exec(text))) {
-    if (match.index > cursor) plain.push({ start: cursor, end: match.index });
-    if (cardFrontendFence(match[2]))
-      segments.push({ start: match.index, end: match.index + match[0].length, html: String(match[2] || '') });
-    cursor = match.index + match[0].length;
+    fence;
+  while ((fence = cardFrontendNextFence(text, cursor, rules))) {
+    if (fence.start > cursor) plain.push({ start: cursor, end: fence.start });
+    if (fence.frontend)
+      segments.push({
+        start: fence.start,
+        end: fence.end,
+        html: source.slice(fence.bodyStart, fence.bodyEnd),
+        fenced: true,
+      });
+    cursor = fence.end;
   }
   if (cursor < text.length) plain.push({ start: cursor, end: text.length });
   plain.forEach(function (part) {
     var chunk = text.slice(part.start, part.end);
     if (!cardFrontendExecutable(chunk)) return;
     cardFrontendRuns(chunk).forEach(function (run) {
-      segments.push({
-        start: part.start + run.start,
-        end: part.start + run.end,
-        html: chunk.slice(run.start, run.end),
-      });
+      var start = part.start + run.start,
+        end = part.start + run.end;
+      segments.push({ start: start, end: end, html: source.slice(start, end) });
     });
   });
-  return segments.sort(function (left, right) {
+  segments.sort(function (left, right) {
     return left.start - right.start;
   });
+  if (tail >= 0)
+    segments.push({
+      start: tail,
+      end: source.length,
+      fenced: /^[ \t]{0,3}(?:`{3}|~{3})/.test(source.slice(tail)),
+      html: source.slice(tail),
+      unfinished: true,
+    });
+  return { segments: segments, hidden: veiled.hidden };
+}
+function cardFrontendSegments(source) {
+  return cardFrontendLocate(source).segments;
+}
+// The code block still open at the end of a text whose complete ones all end before `from`, or null. An
+// unfinished ordinary code block stays an ordinary code block; only one that already reads as a card
+// frontend, or that announced itself as html, is a frontend.
+function cardFrontendOpenFence(text, from) {
+  var tail = text.slice(from),
+    opener = /(?:^|\n)[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)/.exec(tail);
+  if (!opener) return null;
+  return {
+    start: from + opener.index + (opener[0].charAt(0) === '\n' ? 1 : 0),
+    frontend: cardFrontendFence(tail.slice(opener.index + opener[0].length)) || /^\s*html\b/i.test(opener[2]),
+  };
 }
 // A reply that is still arriving, and a reply an interruption cut short, can end in the middle of a
 // frontend: the fence never closed, or the outermost element never got its closing tag. Such a tail
 // is not display markup. Showing it as prose leaks the card's source, and extracting it as a segment
 // would hand every fragment a different content hash, so the key would change and the sandbox would
 // be torn down and rebuilt on every repaint. This answers where that unfinished block starts, or -1
-// when the text ends on finished content.
-function cardFrontendOpenTailStart(source) {
-  var text = String(source || ''),
-    fence = new RegExp(CARD_FRONTEND_FENCE),
-    tailOffset = 0,
+// when the text ends on finished content. Hidden blocks are veiled already.
+function cardFrontendOpenTail(text, rules) {
+  var tailOffset = 0,
     closed;
-  while ((closed = fence.exec(text))) tailOffset = closed.index + closed[0].length;
+  while ((closed = cardFrontendNextFence(text, tailOffset, rules))) tailOffset = closed.end;
   var tail = text.slice(tailOffset),
-    // Every complete fence is behind us, so a fence delimiter still in the tail opened a block that
-    // never closed.
-    opener = /(?:^|\n)[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r?\n|$)/.exec(tail);
-  if (opener) {
-    var lead = opener[0].charAt(0) === '\n' ? 1 : 0,
-      body = tail.slice(opener.index + opener[0].length);
-    // An unfinished ordinary code block stays an ordinary code block; only one that already reads as
-    // a card frontend, or that announced itself as html, becomes the placeholder.
-    if (!cardFrontendFence(body) && !/^\s*html\b/i.test(opener[2])) return -1;
-    return tailOffset + opener.index + lead;
-  }
+    openFence = cardFrontendOpenFence(text, tailOffset);
+  if (openFence) return openFence.frontend ? openFence.start : -1;
   var open = [],
     cursor = 0,
     token;
@@ -627,62 +879,152 @@ function cardFrontendOpenTailStart(source) {
   if (!cardFrontendExecutable(partial) && !/<\s*(?:script|style)\b/i.test(partial)) return -1;
   return tailOffset + open[0].start;
 }
-function cardFrontendStripMarkers(value) {
-  var open = CARD_FRONTEND_MARK_OPEN,
-    close = CARD_FRONTEND_MARK_CLOSE,
-    source = String(value == null ? '' : value),
+function cardFrontendOpenTailStart(source) {
+  var last = cardFrontendLocate(source, true).segments.at(-1);
+  return last && last.unfinished ? last.start : -1;
+}
+// The text without its hidden blocks; `keepUpdates` leaves variable updates. Tags spelled in frontend code are
+// code and stay.
+function cardFrontendDropHidden(value, keepUpdates) {
+  return cardFrontendCut(
+    value,
+    cardFrontendLocate(value).hidden.filter(function (block) {
+      return !(keepUpdates && block.update);
+    })
+  );
+}
+// The text without the given ranges, in order and not overlapping: `filler`, or else the range's own gap, takes
+// the place of each.
+function cardFrontendCut(text, ranges, filler) {
+  var output = '',
+    cursor = 0;
+  ranges.forEach(function (range) {
+    output += text.slice(cursor, range.start) + (filler === undefined ? range.gap : filler);
+    cursor = range.end;
+  });
+  return output + text.slice(cursor);
+}
+// The parts of a frontend that are interface code: everything except thinking and variable blocks written
+// between the elements of bare markup.
+function cardFrontendCodeRanges(segment, hidden) {
+  var ranges = [],
+    from = segment.start;
+  function push(until) {
+    if (until > from) ranges.push({ start: from, end: until });
+  }
+  hidden.forEach(function (block) {
+    if (block.note || block.start < segment.start || block.start >= segment.end) return;
+    push(block.start);
+    from = block.end;
+  });
+  push(segment.end);
+  return ranges;
+}
+// Rules written for prose must not rewrite card code, so frontends leave the text before such a rule
+// runs: `text` carries short marks in their place. Afterwards restore() puts the exact code back, or take()
+// hands each frontend over with the borders it had in the source. `unfinished` also holds a frontend the
+// text breaks off in. `forThinking` holds what stands in hidden blocks too, so tags mentioned there neither
+// open nor close any thinking.
+function cardFrontendHold(value, unfinished, forThinking) {
+  var source = String(value == null ? '' : value),
+    located = cardFrontendLocate(source, unfinished),
+    segments = located.segments,
+    prefix = '\uE300',
+    ranges = [],
+    held = [],
     output = '',
     cursor = 0;
-  while (true) {
-    var at = source.indexOf(open, cursor);
-    if (at < 0) break;
-    var end = source.indexOf(close, at + open.length),
-      digits = end < 0 ? '' : source.slice(at + open.length, end);
-    output += source.slice(cursor, at);
-    cursor = end >= 0 && /^\d+$/.test(digits) ? end + close.length : at + open.length;
+  while (source.indexOf(prefix) >= 0) prefix += '\uE300';
+  segments.forEach(function (segment, index) {
+    cardFrontendCodeRanges(segment, located.hidden).forEach(function (range) {
+      ranges.push({ start: range.start, end: range.end, segment: index });
+    });
+  });
+  if (forThinking)
+    located.hidden.forEach(function (block) {
+      var start = block.thinking ? block.bodyStart : block.start,
+        end = block.thinking ? block.bodyEnd : block.end,
+        inCode = ranges.some(function (range) {
+          return range.segment >= 0 && block.start >= range.start && block.start < range.end;
+        });
+      if (!inCode && source.slice(start, end).trim()) ranges.push({ start: start, end: end, segment: -1 });
+    });
+  ranges.sort(function (left, right) {
+    return left.start - right.start;
+  });
+  ranges.forEach(function (range) {
+    output += source.slice(cursor, range.start) + prefix + held.length + '\uE301';
+    held.push({ code: source.slice(range.start, range.end), segment: range.segment });
+    cursor = range.end;
+  });
+  var mark = new RegExp(prefix + '(\\d+)\uE301', 'g');
+  function restore(text) {
+    if (!held.length) return text;
+    return String(text).replace(mark, function (_, index) {
+      return held[Number(index)].code;
+    });
   }
-  return (output + source.slice(cursor)).split(open).join('').split(close).join('');
+  // place({ html, unfinished }, index) returns what stands for the frontend; index is its place in the source.
+  function take(text, place) {
+    var found = Array.from(String(text).matchAll(mark)),
+      result = '',
+      from = 0;
+    for (var i = 0; i < found.length; i++) {
+      var index = held[Number(found[i][1])].segment,
+        start = found[i].index;
+      while (found[i + 1] && held[Number(found[i + 1][1])].segment === index) i++;
+      var end = found[i].index + found[i][0].length,
+        segment = segments[index],
+        html = segment.fenced ? segment.html : restore(text.slice(start, end));
+      result += text.slice(from, start) + place({ html: html, unfinished: segment.unfinished === true }, index);
+      from = end;
+    }
+    return result + text.slice(from);
+  }
+  return { text: output + source.slice(cursor), restore: restore, take: take };
+}
+// Only whole placeholders go: card code may use the same private characters as icon glyphs.
+function cardFrontendStripMarkers(value) {
+  var source = String(value == null ? '' : value),
+    mark = new RegExp(CARD_FRONTEND_MARK_OPEN + '\\d+' + CARD_FRONTEND_MARK_CLOSE, 'g'),
+    before;
+  do {
+    before = source;
+    source = source.replace(mark, '');
+  } while (source !== before);
+  return source;
 }
 // md() calls this before the sanitiser runs, and only when a caller passed a frontendOwner; every
 // other md() consumer keeps the exact display behaviour it had before this module existed.
+// options.frontendHeld is the hold the text's clean-up already ran under.
 function cardFrontendExtract(text, options) {
-  // A message that already contains the private use placeholder characters would otherwise produce a
-  // second node with the same key, so any pre-existing marker is removed before new ones are made.
-  var source = cardFrontendStripMarkers(text),
-    owner = objectRecord(options && options.frontendOwner);
-  if (!owner || !source || isRisuCharacter(cardFrontendCharacter(owner))) return { text: source, frames: [] };
   // Only the two callers that know the text may break off mid frontend ask for the unfinished tail to
   // be held back: the live stream, and a message an interruption left incomplete.
   var pending =
       options && options.frontendStreaming ? 'streaming' : options && options.frontendIncomplete ? 'incomplete' : '',
-    pendingStart = pending ? cardFrontendOpenTailStart(source) : -1,
-    segments = cardFrontendSegments(pendingStart >= 0 ? source.slice(0, pendingStart) : source);
-  if (!segments.length && pendingStart < 0) return { text: source, frames: [] };
-  var frames = [],
-    output = '',
-    cursor = 0;
-  segments.forEach(function (segment) {
-    if (segment.start < cursor) return;
-    var index = frames.length,
-      key = [
+    held = (options && options.frontendHeld) || cardFrontendHold(text, !!pending),
+    // A message that already contains the private use placeholder characters would otherwise produce a
+    // second node with the same key, so any pre-existing marker is removed before new ones are made.
+    source = cardFrontendStripMarkers(options && options.frontendHeld ? text : held.text),
+    owner = objectRecord(options && options.frontendOwner),
+    frames = [];
+  if (!owner || isRisuCharacter(cardFrontendCharacter(owner))) return { text: held.restore(source), frames: frames };
+  var output = held.take(source, function (segment, index) {
+    if (segment.unfinished) frames.push({ index: index, pending: pending, source: segment.html });
+    else {
+      var key = [
         String(owner.charId || ''),
         String(owner.sessionId || ''),
         owner.messageSeq ? 'seq:' + owner.messageSeq : 'index:' + owner.messageIndex,
         String(index),
         cardFrontendHash(segment.html),
       ].join('|');
-    _cardFrontendSource.set(key, { html: segment.html, owner: owner });
-    frames.push({ key: key, index: index });
-    output += source.slice(cursor, segment.start) + CARD_FRONTEND_MARK_OPEN + index + CARD_FRONTEND_MARK_CLOSE;
-    cursor = segment.end;
+      _cardFrontendSource.set(key, { html: segment.html, owner: owner });
+      frames.push({ key: key, index: index });
+    }
+    return CARD_FRONTEND_MARK_OPEN + (frames.length - 1) + CARD_FRONTEND_MARK_CLOSE;
   });
-  if (pendingStart >= 0) {
-    var pendingIndex = frames.length;
-    frames.push({ index: pendingIndex, pending: pending, source: source.slice(pendingStart) });
-    output += source.slice(cursor, pendingStart) + CARD_FRONTEND_MARK_OPEN + pendingIndex + CARD_FRONTEND_MARK_CLOSE;
-    cursor = source.length;
-  }
-  return { text: output + source.slice(cursor), frames: frames };
+  return { text: output, frames: frames };
 }
 // Whether a card may run its frontends, and which session it is in, is the same answer for every
 // message of one render. The renderer already threads a per-render context object through
@@ -713,6 +1055,10 @@ function cardFrontendOwner(char, messageIndex, renderContext) {
     messageSeq: Number(message && message.seq) || null,
   };
 }
+// The sequence number the session gives its next message.
+function cardFrontendNextMessageSeq(session) {
+  return heldMessageSeq(session) || ensureMessageSequences(session).nextMessageSeq;
+}
 // A new reply has no row in the session yet, so its owner is the slot it is about to take: the index
 // after the last message, and the sequence number the session would allocate next. Predicting both
 // makes the placeholder key identical before and after the commit, so the sandbox mounted while the
@@ -721,21 +1067,23 @@ function cardFrontendStreamOwner(char) {
   if (!char || !cardFrontendReady(char)) return null;
   var session = cardFrontendSession(char);
   if (!session || !Array.isArray(session.msgs)) return null;
-  ensureMessageSequences(session);
   return {
     charId: String(char.id || ''),
     sessionId: String(session.id || ''),
     messageIndex: session.msgs.length,
-    messageSeq: Math.max(1, Math.floor(Number(session.nextMessageSeq)) || 1),
+    messageSeq: cardFrontendNextMessageSeq(session),
     // That sequence number is a prediction until the reply commits; see cardFrontendRequireCurrent.
     pendingCommit: true,
   };
 }
 function cardFrontendPendingHtml(frame) {
   var source = String((frame && frame.source) || '');
-  if (frame.pending === 'streaming') return '<div class="yeyu-card-frontend-streaming" role="status">界面生成中…</div>';
+  if (frame.pending === 'streaming')
+    return '<div class="yeyu-card-frontend-streaming" role="status"' + cardFrontendLabel('界面生成中…') + '></div>';
   return (
-    '<details class="yeyu-card-frontend-truncated"><summary>未完成的界面代码</summary><pre><code>' +
+    '<details class="yeyu-card-frontend-truncated"><summary' +
+    cardFrontendLabel('未完成的界面代码') +
+    '></summary><pre><code>' +
     esc(source) +
     '</code></pre></details>'
   );
@@ -747,10 +1095,15 @@ function cardFrontendPlaceholderHtml(frame) {
     '<div class="yeyu-card-frontend" data-frontend-key="' +
     escAttr(frame.key) +
     '">' +
-    '<div class="yeyu-card-frontend-bar"><span class="yeyu-card-frontend-label">卡片前端</span>' +
+    '<div class="yeyu-card-frontend-bar"><span class="yeyu-card-frontend-label"' +
+    cardFrontendLabel('卡片前端') +
+    '></span>' +
     cardFrontendFullscreenActionsHtml(frame.key) +
-    '<button type="button" class="btn sm yeyu-card-frontend-stop">停止</button>' +
-    '<button type="button" class="btn sm yeyu-card-frontend-reload" hidden>重新载入</button></div>' +
+    '<button type="button" class="btn sm yeyu-card-frontend-stop"' +
+    cardFrontendLabel('停止') +
+    '></button><button type="button" class="btn sm yeyu-card-frontend-reload" hidden' +
+    cardFrontendLabel('重新载入') +
+    '></button></div>' +
     '<div class="yeyu-card-frontend-slot"></div>' +
     '<p class="yeyu-card-frontend-note" hidden></p></div>'
   );
@@ -869,6 +1222,23 @@ function cardScriptLibraryModuleAddresses(content) {
   while ((match = pattern.exec(String(content || '')))) if (found.indexOf(match[2]) < 0) found.push(match[2]);
   return found;
 }
+// What a script's source says about it. The library is looked over at every render, so the reading is kept per
+// source text.
+var _cardScriptLibraryTraits = new Map();
+function cardScriptLibraryTraits(content) {
+  var traits = _cardScriptLibraryTraits.get(content);
+  if (!traits) {
+    traits = {
+      remotes: cardScriptLibraryAddresses(content),
+      modules: cardScriptLibraryModuleAddresses(content),
+      missing: cardFrontendMissingApis(content),
+      hash: cardFrontendHash(content),
+    };
+    if (_cardScriptLibraryTraits.size >= 256) _cardScriptLibraryTraits.clear();
+    _cardScriptLibraryTraits.set(content, traits);
+  }
+  return traits;
+}
 function cardScriptLibraryScan(char) {
   if (isRisuCharacter(char)) return cardFrontendEmptyScan();
   var rows = cardFrontendAllScriptRows(char),
@@ -880,13 +1250,8 @@ function cardScriptLibraryScan(char) {
       unsupported.push(row);
       return;
     }
-    scripts.push(
-      Object.assign({}, row, {
-        remotes: cardScriptLibraryAddresses(row.content),
-        modules: cardScriptLibraryModuleAddresses(row.content),
-        missing: cardFrontendMissingApis(row.content),
-      })
-    );
+    var traits = cardScriptLibraryTraits(row.content);
+    scripts.push(Object.assign({}, row, { remotes: traits.remotes, modules: traits.modules, missing: traits.missing }));
   });
   scripts.sort(function (left, right) {
     var a = String(left.id || ''),
@@ -923,7 +1288,9 @@ function cardScriptLibrarySignature(char) {
   return cardFrontendHash(
     JSON.stringify(
       scan.scripts.map(function (row) {
-        return [row.id, row.name, row.type, row.enabled, row.content].concat(row.worldbook || []);
+        return [row.id, row.name, row.type, row.enabled, cardScriptLibraryTraits(row.content).hash].concat(
+          row.worldbook || []
+        );
       })
     )
   );
@@ -1150,19 +1517,15 @@ function cardFrontendScriptOwnedKey(key) {
 }
 // `shared` leaves the stored values uncopied, for a receiver that copies the whole view itself.
 function cardFrontendSillyTavernMessage(char, message, shared) {
-  var role = String((message && message.role) || 'assistant'),
-    row = {};
+  var row = {};
   Object.keys(message || {})
     .filter(cardFrontendScriptOwnedKey)
     .forEach(function (key) {
       row[key] = shared ? message[key] : cardFrontendCopy(message[key]);
     });
-  row.name = role === 'user' ? displayName('user') : canonicalCharacterName(char);
-  row.is_user = role === 'user';
-  row.is_system = role === 'system';
+  Object.assign(row, messageTavernIdentity(char, message));
   row.mes = String((message && message.content) || '');
   row.send_date = Number(message && message.time) || 0;
-  row.swipe_id = messageActiveSwipeIndex(message || {});
   row.swipes = Array.isArray(message && message.swipes) ? message.swipes.map(String) : [row.mes];
   row.__yeyu_seq = cardFrontendWholeNumber(message && message.seq);
   if (message) {
@@ -1178,22 +1541,11 @@ function cardFrontendSillyTavernContext(char, session, shared) {
   hostVariableSchemaSync();
   return {
     sillyTavernChat: (session && Array.isArray(session.msgs) ? session.msgs : []).map(function (message) {
+      cardFrontendNoteSentVariables(message);
       return cardFrontendSillyTavernMessage(char, message, shared);
     }),
     sillyTavernChatId: String((session && session.id) || ''),
   };
-}
-function cardFrontendTavernRegexes(char) {
-  var rows = [];
-  cardFrontendRegexRows(char).forEach(function (value) {
-    var row = objectRecord(value);
-    if (!row) return;
-    var copy = cardFrontendCopy(row);
-    copy.script_name = String(copy.script_name || copy.scriptName || copy.name || copy.comment || '');
-    copy.enabled = copy.enabled !== false && copy.disabled !== true;
-    rows.push(copy);
-  });
-  return rows;
 }
 function cardFrontendOwnedSession(live) {
   return cardFrontendFindSession(
@@ -1243,6 +1595,8 @@ function cardFrontendRequireCurrent(live) {
     // puts the sequence number in place and the ordinary check takes over from there.
     if (index < 0) {
       if (live.owner.pendingCommit !== true) throw cardFrontendStaleError('卡片运行实例所属消息已经删除');
+      // Messages added while the reply is written go before it.
+      live.owner.messageIndex = session.msgs.length;
     } else {
       live.owner.messageIndex = index;
       if (live.owner.pendingCommit === true) delete live.owner.pendingCommit;
@@ -1253,7 +1607,7 @@ function cardFrontendRequireCurrent(live) {
 // The script library reads the live chat and the SillyTavern globals; a message frame reads its own slot.
 function cardFrontendConfig(char, session, owner, token, library) {
   var index = cardFrontendWholeNumber(owner && owner.messageIndex),
-    rows = session && Array.isArray(session.msgs) ? session.msgs : [],
+    rows = sessionMessagesShown(session),
     result = {
       token: token,
       liveContext: library === true,
@@ -1262,7 +1616,6 @@ function cardFrontendConfig(char, session, owner, token, library) {
       events: CARD_FRONTEND_EVENTS.slice(),
       iframeEventValues: cardFrontendCopy(CARD_FRONTEND_IFRAME_EVENT_VALUES),
       tavernEventValues: cardFrontendCopy(CARD_FRONTEND_TAVERN_EVENT_VALUES),
-      tavernRegexes: cardFrontendTavernRegexes(char),
       viewportHeight: cardFrontendViewportHeight(),
     };
   if (library === true)
@@ -1309,9 +1662,22 @@ function cardFrontendDirectConfig(token, source) {
   if (library) config.scripts = live.scripts || [];
   return config;
 }
+// Rows of SillyTavern.chat: all of them, or for a frame that keeps the saved ones itself only the reply still
+// being written, when there is one on the page.
+function cardFrontendDirectChatRows(token, source, pendingOnly) {
+  var live = cardFrontendActiveLive(token, source);
+  if (!live || !cardFrontendLiveIsCurrent(live)) return [];
+  var context = cardFrontendRequireCurrent(live);
+  return sessionMessagesShown(context.session)
+    .slice(pendingOnly ? context.session.msgs.length : 0)
+    .map(function (message) {
+      return cardFrontendSillyTavernMessage(context.char, message, true);
+    });
+}
 // A frame asking whether it may still reach the host page needs the ownership verdict of a config
 // read, not the config: for the script library that config carries the whole chat.
 function cardFrontendDirectAlive(token, source) {
+  if (_cardFrontendLeaving && _cardFrontendLeaving === token) return true;
   var live = cardFrontendActiveLive(token, source);
   if (!live) return false;
   try {
@@ -1348,6 +1714,7 @@ function cardFrontendSeenState(live) {
   return message
     ? cardFrontendHash(
         JSON.stringify([
+          live.owner.messageIndex,
           message.content,
           messageActiveSwipeIndex(message),
           hostWriteMessageDataView(message, null, cardFrontendCharacter(live)),
@@ -2085,7 +2452,7 @@ function cardScriptLibraryDocument(token) {
 function cardFrontendNote(node, text, kind) {
   var note = node && node.querySelector('.yeyu-card-frontend-note');
   if (!note) return;
-  note.textContent = String(text || '');
+  note.setAttribute('data-label', String(text || ''));
   note.hidden = !text;
   note.setAttribute('data-frontend-note', String(kind || 'info'));
 }
@@ -2115,6 +2482,8 @@ function cardFrontendFinalizeRetire(live, force) {
   if (!retiring || !frame) return;
   var remove = function () {
     clearTimeout(retiring.timer);
+    // Whatever a late callback added since the exit.
+    cardFrontendForgetHostInstance(live);
     _cardFrontendRetiring.delete(live.token);
     if (live.kind === 'library') hostWriteReleaseScriptSettings(live.token, force === true);
     try {
@@ -2134,6 +2503,8 @@ function cardFrontendFinalizeRetire(live, force) {
     remove();
   }
 }
+// The instance whose exit handlers are running now: it may still look up nodes on the host page.
+var _cardFrontendLeaving = '';
 function cardFrontendRetireFrame(live, container) {
   if (live) live.state = 'disposed';
   var frame = live && live.frame;
@@ -2147,7 +2518,13 @@ function cardFrontendRetireFrame(live, container) {
       cardFrontendFinalizeRetire(live, true);
     }, 2000),
   });
-  if (!cardFrontendSend(live, 'shutdown', {})) cardFrontendFinalizeRetire(live);
+  // The script's own exit handlers run first and still find what they added; the rest is taken back after them. A
+  // replaced frame's successor is on the page already, so that frame no longer looks at it.
+  _cardFrontendLeaving = _cardFrontendReplaced.has(live) ? '' : live.token;
+  var sent = cardFrontendSend(live, 'shutdown', {});
+  _cardFrontendLeaving = '';
+  cardFrontendReleaseHostNodes(live.token);
+  if (!sent) cardFrontendFinalizeRetire(live);
 }
 function cardFrontendHtmlHash(key) {
   var record = _cardFrontendSource.get(key);
@@ -2397,9 +2774,11 @@ function cardFrontendRestoreInteraction(live) {
   if (state.timer) clearTimeout(state.timer);
   state.frameId = 0;
   cardFrontendApplyHostContainerStyles(live, false);
-  var current = state.anchorNode.getBoundingClientRect(),
+  // At the bottom the follow decides what stays put.
+  var following = chatBottomFollowRepin(),
+    current = state.anchorNode.getBoundingClientRect(),
     delta = Number(current && current.top) - state.top;
-  if (Number.isFinite(delta) && Math.abs(delta) > 0.5)
+  if (!following && Number.isFinite(delta) && Math.abs(delta) > 0.5)
     writeOwnedChatScrollTop(
       state.host,
       cardFrontendClamp(
@@ -2450,9 +2829,19 @@ function cardFrontendBeginInteraction(live) {
     });
   }
   var anchorNode = node.querySelector('.yeyu-card-frontend-bar') || node,
-    anchor = captureChatReadingAnchor(true),
     rect = anchorNode.getBoundingClientRect();
-  adoptChatViewportReading('card-frontend-interaction', anchor);
+  if (!chatBottomFollowing()) adoptChatViewportReading('card-frontend-interaction', captureChatReadingAnchor(true));
+  // A frontend that has yet to report its height is still growing by itself.
+  else if (live.heightReady)
+    noteChatTouch(
+      anchorNode,
+      function () {
+        return anchorNode.getBoundingClientRect().top;
+      },
+      function () {
+        return live.appliedHeight;
+      }
+    );
   live.interactionViewport = {
     host: host,
     anchorNode: anchorNode,
@@ -2469,6 +2858,7 @@ function cardFrontendNotifyLayout(live) {
   var host = cardFrontendChatHost();
   if (!host) return;
   if (live && live.interactionViewport && cardFrontendRestoreInteraction(live)) return;
+  if (holdChatTouch()) return;
   // With a live bottom follow the correction is one repin, skipped when the list is already there,
   // instead of the unconditional follow-mode write below (the snapshots would defer to it anyway).
   if (chatBottomFollowRepin()) return;
@@ -2482,21 +2872,6 @@ function cardFrontendNotifyLayout(live) {
     live.layoutViewport = null;
     live.layoutGrowth = null;
   }
-}
-function cardFrontendScrollChat(live, delta) {
-  var host = cardFrontendChatHost(),
-    amount = Number(delta) || 0;
-  if (!host || !amount) return false;
-  cardFrontendClearInteraction(live);
-  var before = Number(host.scrollTop) || 0,
-    next = cardFrontendClamp(before + amount, 0, Math.max(0, host.scrollHeight - host.clientHeight));
-  if (Math.abs(next - before) < 0.5) return false;
-  writeOwnedChatScrollTop(host, next);
-  var changed = Math.abs((Number(host.scrollTop) || 0) - before) >= 0.5;
-  if (changed && _generationState !== 'idle' && isNearChatBottom(host))
-    adoptChatViewportFollow('card-frontend-scroll-bottom');
-  else if (changed) adoptChatViewportGesture('card-frontend-scroll', true);
-  return changed;
 }
 function cardFrontendFullscreenElement() {
   return document.fullscreenElement || document.webkitFullscreenElement || null;
@@ -2761,6 +3136,11 @@ function cardFrontendFullscreenGesture(live, payload) {
 function cardFrontendRestoreFullscreenHostScroll(live, finish) {
   if (!live || live.fullscreenHostScrollTop == null || !cardFrontendChatHost()) return false;
   if (!Number.isFinite(Number(live.fullscreenHostScrollTop))) return false;
+  // Fullscreen is no scroll of the chat: what was followed before it is followed after it, unless the reader or a
+  // navigation has taken the viewport since.
+  var owner = getChatViewportState();
+  if (live.fullscreenFollowed === owner.contextId && owner.reason === 'card-fullscreen') resumeChatBottomFollow();
+  live.fullscreenFollowed = 0;
   var apply = function () {
     restoreChatViewportLayout(live.fullscreenViewport);
   };
@@ -2874,6 +3254,7 @@ function openCardFrontendFullscreen(key, mode) {
   var host = cardFrontendChatHost(),
     requestId = (Number(live.fullscreenRequestId) || 0) + 1;
   live.fullscreenHostScrollTop = Number(host && host.scrollTop) || 0;
+  live.fullscreenFollowed = chatBottomFollowing() ? getChatViewportState().contextId : 0;
   adoptChatViewportReading('card-fullscreen', captureChatReadingAnchor(true));
   live.fullscreenViewport = captureChatViewportLayout();
   live.fullscreenRequestId = requestId;
@@ -2904,6 +3285,7 @@ function cardFrontendDispose(key, keepFrame) {
   if (!live) return false;
   _cardFrontendLive.delete(key);
   if (live.releaseHold) live.releaseHold();
+  clearTimeout(live.receiveTimer);
   if (live.fullscreenHostScrollTimer) clearTimeout(live.fullscreenHostScrollTimer);
   cardFrontendClearInteraction(live);
   if (_cardFrontendLayoutObserver && live.node)
@@ -2914,6 +3296,7 @@ function cardFrontendDispose(key, keepFrame) {
     }
   cardFrontendCloseFullscreen(live);
   cardFrontendClearToasts(live);
+  cardHostPopupDropFor(live);
   stopCardFrontendGenerationsForLive(live, false);
   cardFrontendClearOwnerRegistrations(live);
   cardFrontendFlushHeightWaiters(live);
@@ -2938,6 +3321,7 @@ function cardScriptLibraryDispose() {
   });
   cardScriptSendInterceptDispose(live);
   cardFrontendClearToasts(live);
+  cardHostPopupDropFor(live);
   cardFrontendFlushExtensionSettings(live).catch(cardFrontendSettingsSaveFailed);
   stopCardFrontendGenerationsForLive(live, false);
   cardFrontendClearOwnerRegistrations(live);
@@ -3622,7 +4006,7 @@ function cardScriptLibraryStatus(char) {
 // Only the frontends around the reading position run. Everything else keeps an equal-height
 // placeholder that starts on its own once the reader scrolls near it.
 function cardFrontendChatHost() {
-  return document.getElementById('chat-messages');
+  return document.getElementById('chat');
 }
 function cardFrontendMarkUsed(key) {
   var id = String(key || '');
@@ -3636,7 +4020,7 @@ function cardFrontendMarkUsed(key) {
 // The message row closest to the middle of the chat viewport, found by bisection so a long chat
 // costs a handful of geometry reads instead of one per placeholder.
 function cardFrontendCenterMessageIndex(host) {
-  var rows = host ? host.querySelectorAll('.msg[data-msg-idx]') : null;
+  var rows = host ? host.querySelectorAll('.msg[mesid]') : null;
   if (!rows || !rows.length) return null;
   var hostRect = host.getBoundingClientRect(),
     center = hostRect.top + hostRect.height / 2,
@@ -3651,7 +4035,7 @@ function cardFrontendCenterMessageIndex(host) {
     else if (center > rect.bottom) low = middle + 1;
     else break;
   }
-  return cardFrontendWholeNumber(rows[best].getAttribute('data-msg-idx'));
+  return cardFrontendWholeNumber(rows[best].getAttribute('mesid'));
 }
 function cardFrontendCandidates(host) {
   var center = cardFrontendCenterMessageIndex(host),
@@ -3661,13 +4045,8 @@ function cardFrontendCandidates(host) {
     var key = String(node.getAttribute('data-frontend-key') || '');
     // A frontend the reader stopped by hand stays stopped and is never picked up by the scheduler.
     if (!key || _cardFrontendStopped[key]) return;
-    var row = node.closest('[data-msg-idx]'),
-      source = _cardFrontendSource.get(key),
-      // The streaming draft has no row index yet; its owner already names the slot it will take, so
-      // the reply being written ranks as the newest message and stays pinned while it grows.
-      index = row
-        ? cardFrontendWholeNumber(row.getAttribute('data-msg-idx'))
-        : cardFrontendWholeNumber(source && source.owner && source.owner.messageIndex),
+    var row = node.closest('.mes'),
+      index = cardFrontendWholeNumber(row && row.getAttribute('mesid')),
       live = _cardFrontendLive.get(key);
     rows.push({
       key: key,
@@ -3762,7 +4141,7 @@ function cardFrontendShowPending(node, key, hostWidth) {
   if (!hint) {
     hint = document.createElement('p');
     hint.className = 'yeyu-card-frontend-pending';
-    hint.textContent = '卡片内容 · 滚动到此处时自动加载';
+    hint.setAttribute('data-label', '卡片内容 · 滚动到此处时自动加载');
     slot.replaceChildren(hint);
   }
   var measured = hostWidth === undefined ? cardFrontendHostWidth() : cardFrontendWholeNumber(hostWidth),
@@ -3777,12 +4156,13 @@ function cardFrontendShowPending(node, key, hostWidth) {
 function cardFrontendRetire(row) {
   var live = row && row.live;
   if (!live) return false;
-  // The whole block is what the rows below sit on, not just the frame box: a running frontend also
-  // carries its note line, which the placeholder does not. Comparing frame heights alone let that
-  // difference move the chat with no compensation at all.
-  var before = row.node && row.node.isConnected ? row.node.getBoundingClientRect().height : 0,
+  // The whole message is what the rows below sit on, not just the frame box: a running frontend also
+  // carries its note line and whatever it put on its message, which the placeholder does not. Comparing
+  // frame heights alone let that difference move the chat with no compensation at all.
+  var block = (row.node && row.node.closest('.mes')) || row.node,
+    before = block && block.isConnected ? block.getBoundingClientRect().height : 0,
     layout = before > 0 ? captureChatViewportLayout() : null,
-    growth = captureChatViewportBlock(row.node);
+    growth = captureChatViewportBlock(block);
   // Only a height the frame actually reported is worth remembering; the box a frame that never
   // laid out was holding is the placeholder estimate, not its content.
   if (live.heightReady)
@@ -3790,14 +4170,16 @@ function cardFrontendRetire(row) {
   cardFrontendDispose(row.key);
   if (_cardFrontendMountingKey === row.key) cardFrontendReleaseMountGate(false);
   cardFrontendShowPending(row.node, row.key);
-  var after = row.node && row.node.isConnected ? row.node.getBoundingClientRect().height : 0;
+  var after = block && block.isConnected ? block.getBoundingClientRect().height : 0;
   if (layout && Math.abs(after - before) >= 1 && !compensateChatViewportGrowth(growth))
     restoreChatViewportLayout(layout);
   return true;
 }
 function cardFrontendStart(char, row) {
   if (!row || !row.node || !row.node.isConnected) return false;
-  cardFrontendMount(char, row.node, row.key);
+  holdChatReading(function () {
+    cardFrontendMount(char, row.node, row.key);
+  });
   var live = _cardFrontendLive.get(row.key);
   if (!live) return false;
   cardFrontendMarkUsed(row.key);
@@ -3878,7 +4260,8 @@ function cardFrontendRunScheduler(char, pinnedOnly) {
 // Runs a message's frontends again in place, as TavernHelper does whenever their message is rendered, updated or
 // swiped: a card reads its message once, at start, and the frame survives every repaint of an unchanged block.
 // `force` is for an explicit request; otherwise only a frontend whose message has changed since it started is
-// rebuilt. One that has not started yet will read the current state by itself.
+// rebuilt, and one waiting for its reply to be received not before that. One that has not started yet will read the
+// current state by itself.
 function cardFrontendRebuildMessage(messageIndex, force) {
   var char = getChar(),
     session = char && cardFrontendSession(char);
@@ -3888,20 +4271,47 @@ function cardFrontendRebuildMessage(messageIndex, force) {
       live.seenState === undefined ||
       live.owner.messageIndex !== messageIndex ||
       !cardFrontendLiveOwns(live, char.id, session.id) ||
-      (!force && live.seenState === cardFrontendSeenState(live))
+      (!force && (live.receiveTimer || live.seenState === cardFrontendSeenState(live)))
     )
       return;
     cardFrontendRebuild(char, live);
   });
 }
+// A frontend that started while its reply was still streaming read a message that was not in the chat yet, so it starts
+// again on the saved one. The scripts that hear MESSAGE_RECEIVED usually write to that message first (MVU its
+// variables), so it waits for them.
+function cardFrontendAwaitReceive(live) {
+  if (live.receiveTimer) return;
+  live.receiveTimer = setTimeout(function () {
+    live.receiveTimer = 0;
+    var char = getChar();
+    if (_cardFrontendLive.get(live.key) === live && cardFrontendLiveIsCurrent(live)) cardFrontendRebuild(char, live);
+  }, CARD_FRONTEND_RECEIVE_HOLD_MS);
+}
+// Every script has received the reply; the render announced next rebuilds what waited.
+function cardFrontendReplyReceived(messageIndex) {
+  _cardFrontendLive.forEach(function (live) {
+    if (!live.receiveTimer || live.owner.messageIndex !== messageIndex) return;
+    clearTimeout(live.receiveTimer);
+    live.receiveTimer = 0;
+  });
+}
 // The old frame stays on screen, inert, above its successor until that has laid out, so neither an empty box nor
 // a jump shows in between.
 function cardFrontendRebuild(char, live) {
-  var key = live.key;
   if (!live.node.isConnected || !cardFrontendReady(char)) return;
+  holdChatReading(function () {
+    cardFrontendReplaceInstance(char, live);
+  });
+}
+function cardFrontendReplaceInstance(char, live) {
+  var key = live.key;
   if (live.heightReady)
     cardFrontendRememberHeight(key, live.contentHeight, live.normalGeometry && live.normalGeometry.width);
   cardFrontendDispose(key, true);
+  // The old frame unloads only after its successor has started, which must not find what the old one left.
+  _cardFrontendReplaced.add(live);
+  cardFrontendReleaseHostNodes(live.token);
   [
     ['position', 'absolute'],
     ['inset', '0'],
@@ -3968,7 +4378,9 @@ function cardFrontendMount(char, node, key, held) {
     token: token,
     owner: record.owner,
     charId: String((char && char.id) || ''),
+    // Whether a height to lay it out by is known, remembered ones included, and whether it has shown its content.
     heightReady: false,
+    drawn: false,
     contentHeight: 0,
     appliedHeight: 1,
     normalGeometry: null,
@@ -3982,6 +4394,7 @@ function cardFrontendMount(char, node, key, held) {
     fullscreenHostScrollTimer: 0,
     fullscreenRequestId: 0,
     fullscreenRequestPending: false,
+    receiveTimer: 0,
   };
   _cardFrontendLive.set(key, mounted);
   cardFrontendApplyHostContainerStyles(mounted, false);
@@ -4052,13 +4465,14 @@ function syncCardFrontendSlots(char) {
     if (live && live.node === node && live.frame && live.frame.isConnected) {
       var source = _cardFrontendSource.get(key);
       if (source) live.owner = source.owner;
+      if (live.owner.pendingCommit === true) live.owner.messageIndex = session.msgs.length;
       live.frame.id = live.frame.name = live.frame.id.replace(
         /^TH-message--\d+--/,
         'TH-message--' + live.owner.messageIndex + '--'
       );
       // Started on a reply that was still streaming, which has now become this message.
-      if (live.seenState === '' && live.owner.pendingCommit !== true) cardFrontendRebuild(target, live);
-      else cardFrontendSend(live, 'context', cardFrontendConfig(target, session, live.owner, live.token));
+      if (live.seenState === '' && live.owner.pendingCommit !== true) cardFrontendAwaitReceive(live);
+      cardFrontendSend(live, 'context', cardFrontendConfig(target, session, live.owner, live.token));
       return;
     }
     if (live) cardFrontendDispose(key);
@@ -4092,22 +4506,15 @@ function syncCardFrontendSlots(char) {
   cardFrontendScheduleFrames();
   return true;
 }
-function releaseCardFrontendsForMessageRender(char, start, messageIndexes) {
-  var target = char || getChar(),
-    session = target && cardFrontendSession(target),
-    charId = String((target && target.id) || ''),
-    sessionId = String((session && session.id) || ''),
-    first = cardFrontendWholeNumber(start),
-    exact = Array.isArray(messageIndexes) ? new Set(messageIndexes.map(cardFrontendWholeNumber)) : null,
-    released = 0;
-  if (!charId || !sessionId) return released;
-  Array.from(_cardFrontendLive.keys()).forEach(function (key) {
-    var live = _cardFrontendLive.get(key),
-      index = cardFrontendWholeNumber(live && live.owner && live.owner.messageIndex);
-    if (!cardFrontendLiveOwns(live, charId, sessionId) || (exact ? !exact.has(index) : index < first)) return;
-    if (cardFrontendDispose(key)) released++;
+// After messages from `start` on, or only `messageIndexes`, were written and drawn again: a frontend whose own message
+// reads differently now is rebuilt in place, the others run on. `force` rebuilds them all.
+function cardFrontendRebuildWritten(start, messageIndexes, force) {
+  var indexes = Array.from(_cardFrontendLive.values(), function (live) {
+    return live.owner.messageIndex;
   });
-  return released;
+  new Set(indexes).forEach(function (index) {
+    if (messageIndexes ? messageIndexes.includes(index) : index >= start) cardFrontendRebuildMessage(index, force);
+  });
 }
 function cardFrontendShowStopped(node) {
   cardFrontendClearPending(node);
@@ -4428,7 +4835,10 @@ async function cardFrontendInvokeEventListener(row, args, options) {
   var run = options.stscriptRun,
     frame = row.live && row.live.frame && row.live.frame.contentWindow,
     invoke = frame && frame.__yeyuInvokeEventListener;
-  if (!run || typeof invoke !== 'function') return row.handler.apply(null, args);
+  if (!run || typeof invoke !== 'function')
+    return cardFrontendRunFor(row.live, function () {
+      return row.handler.apply(null, args);
+    });
   var source = 'e' + ++_cardFrontendEventRunSeq,
     signal = options.signal;
   if (signal.aborted) throw cardFrontendAbortError('事件监听器');
@@ -4438,7 +4848,9 @@ async function cardFrontendInvokeEventListener(row, args, options) {
   };
   signal.addEventListener('abort', release, { once: true });
   try {
-    return await invoke(row.handler, args, source, true, signal);
+    return await cardFrontendRunFor(row.live, function () {
+      return invoke(row.handler, args, source, true, signal);
+    });
   } finally {
     signal.removeEventListener('abort', release);
     release();
@@ -4565,7 +4977,9 @@ function cardFrontendDispatchSyncEvent(name, args, options) {
         });
         return;
       }
-      row.handler.apply(null, normalized.args);
+      cardFrontendRunFor(row.live, function () {
+        row.handler.apply(null, normalized.args);
+      });
     } catch (error) {
       cardFrontendReportEventError(row.live, error, normalized.key);
     }
@@ -4830,6 +5244,40 @@ function cardFrontendCharacter(live) {
     }) || null
   );
 }
+// chat[].variables shows each candidate's own data, so what a script changed there goes back to that candidate. The
+// script works on the copy it was last sent: a candidate the host has written to or replaced since keeps the host's.
+var _cardFrontendSentVariables = new WeakMap();
+function cardFrontendVariableMarks(message) {
+  var candidates = hostWriteMessageCandidates(message, null, false);
+  return (Array.isArray(message.swipes) ? message.swipes : ['']).map(function (text, index) {
+    var candidate = objectRecord(candidates[index]) || {};
+    return [text, candidate.state, candidate.variables];
+  });
+}
+function cardFrontendNoteSentVariables(message) {
+  _cardFrontendSentVariables.set(message, cardFrontendVariableMarks(message));
+}
+function cardFrontendSaveRowVariables(char, message, source, journal) {
+  var sent = _cardFrontendSentVariables.get(message) || [],
+    changed = false;
+  cardFrontendVariableMarks(message).forEach(function (mark, index) {
+    var next = Array.isArray(source.variables) ? objectRecord(source.variables[index]) : null,
+      known = sent[index];
+    if (
+      !next ||
+      !known ||
+      mark.some(function (value, at) {
+        return value !== known[at];
+      }) ||
+      JSON.stringify(next) === JSON.stringify(hostWriteMessageDataView(message, index, char))
+    )
+      return;
+    journal.capture(message, ['yeyuMvu'], true);
+    hostWriteSetMessageData(message, index, next, char);
+    changed = true;
+  });
+  if (changed) cardFrontendNoteSentVariables(message);
+}
 async function cardFrontendSaveSillyTavernChat(live, args) {
   if (!live || live.kind !== 'library') throw new Error('SillyTavern.saveChat 只提供给常驻脚本库');
   var char = cardFrontendCharacter(live),
@@ -4861,12 +5309,14 @@ async function cardFrontendSaveSillyTavernChat(live, args) {
         });
       // chat[] 视图里投影进 extra.media 的夜欲图片不随 saveChat 写回。
       if (objectRecord(message.extra)) hostWriteWithoutImageMedia(message.extra, previousExtra);
+      cardFrontendSaveRowVariables(char, message, source, journal);
     });
     journal.seal();
     await refreshMvuAfterMutation(char, session, { mutation: journal });
     await saveData('sessions', { urgent: true });
   } catch (error) {
     journal.rollback();
+    session.msgs.forEach(cardFrontendNoteSentVariables);
     clearMvuSessionRuntime(char.id, session.id);
     throw new Error('脚本消息字段保存失败，原对话已恢复：' + String((error && error.message) || error));
   }
@@ -4874,9 +5324,9 @@ async function cardFrontendSaveSillyTavernChat(live, args) {
   return true;
 }
 function cardFrontendSelectOpeningMessage(live, args) {
-  var rows = cardFrontendRequireCurrent(live).session.msgs || [],
-    index = hostWriteMessageTargetIndex(args && args.messageId, rows.length),
-    message = index == null ? null : rows[index],
+  var session = cardFrontendRequireCurrent(live).session,
+    index = hostWriteScriptMessageIndex(session, args && args.messageId),
+    message = index == null ? null : session.msgs[index],
     option = (args && args.option) || {},
     target = Math.floor(Number(option.swipe_id)),
     swipes = message && Array.isArray(message.swipes) ? message.swipes : [];
@@ -5282,6 +5732,12 @@ function cardFrontendDirectToast(token, source, level, message, title, options, 
     options: options,
   });
 }
+// Resolves with the reader's answer; stays pending when the instance goes first.
+function cardFrontendDirectPopup(token, source, request) {
+  var live = cardFrontendDirectLive(token, source);
+  if (cardFrontendInDryRun(live)) return null;
+  return cardHostPopupOpen(live, request.content, request.type, request.value, request.options).promise;
+}
 function cardFrontendDirectToastClear(token, source, id, eventSource) {
   var live = cardFrontendLiveForToken(token, source);
   if (live) cardFrontendEventSourceOptions(live, eventSource);
@@ -5321,7 +5777,7 @@ function cardFrontendEventReceipt(live, payload, retiring) {
   cardScriptSendInterceptResult(live, payload);
 }
 // What a current frame reports, by type. The frame reads `false` as "not delivered", so a handler returns
-// nothing unless its answer is part of the protocol (normalScroll says whether the chat moved).
+// nothing unless its answer is part of the protocol.
 var CARD_FRONTEND_NOTICES = {
   globalWait: function (live, payload) {
     var globalName = String(payload.name || '脚本组件'),
@@ -5394,7 +5850,7 @@ var CARD_FRONTEND_NOTICES = {
     if (height <= 0) return;
     var normal = cardFrontendApplyNormalGeometry(live, height, true),
       following = normal.layoutChanged && chatBottomFollowing();
-    live.heightReady = true;
+    live.heightReady = live.drawn = true;
     cardFrontendRememberHeight(live.key, height, live.normalGeometry && live.normalGeometry.width);
     if (normal.layoutChanged && !following) cardFrontendNotifyLayout(live);
     // Whoever was waiting for this frame's height — the render that opened the chat, a generation
@@ -5405,6 +5861,8 @@ var CARD_FRONTEND_NOTICES = {
     // them; going last writes the newest message once and skips the write when it is already there.
     if (following) cardFrontendNotifyLayout(live);
     if (live.releaseHold) live.releaseHold();
+    // Its text is back, whatever the height: a reader who was in it gets their place again.
+    if (lostChatReading()) applyChatReadingAnchor(lostChatReading());
     // The frontend that was holding the start queue has laid out; the next one may begin.
     if (_cardFrontendMountingKey === live.key) cardFrontendReleaseMountGate(true);
   },
@@ -5414,8 +5872,11 @@ var CARD_FRONTEND_NOTICES = {
     (live.canvas || live.slot).scrollTop += delta;
     cardFrontendSyncFullscreenViewport(live);
   },
-  normalScroll: function (live, payload) {
-    return cardFrontendScrollChat(live, payload.delta);
+  // A finger scrolls from inside the frame: the same as one on the chat itself, whose touches the host hears.
+  scrollGesture: function (live, payload) {
+    if (live.kind === 'library' || live.fullscreenActive) return;
+    cardFrontendClearInteraction(live);
+    noteChatViewportUserIntent({ type: 'touchmove', pull: Number(payload.pull) || 0 });
   },
   fullscreenContentSize: function (live, payload) {
     var contentSize = {
@@ -5535,7 +5996,7 @@ function cardFrontendBind() {
     'scroll',
     function (event) {
       var node = event && event.target;
-      if (node && node.id === 'chat-messages') cardFrontendNoteChatScroll();
+      if (node && node.id === 'chat') cardFrontendNoteChatScroll();
     },
     true
   );

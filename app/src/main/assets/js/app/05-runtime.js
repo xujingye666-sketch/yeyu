@@ -2507,6 +2507,7 @@ function ensureMessageSequences(sess) {
     max = 0,
     next = Number(sess.nextMessageSeq);
   if (!Number.isInteger(next) || next < 1) next = 1;
+  reserved[heldMessageSeq(sess)] = 1;
   sess.msgs.forEach(function (msg) {
     var seq = Number(msg && msg.seq);
     if (Number.isInteger(seq) && seq > 0) {
@@ -2533,8 +2534,30 @@ function ensureMessageSequences(sess) {
 }
 function allocateMessageSeq(sess) {
   ensureMessageSequences(sess);
-  var seq = Math.max(1, Number(sess.nextMessageSeq) || 1);
+  var seq = sess.nextMessageSeq;
+  if (seq === heldMessageSeq(sess)) seq++;
   sess.nextMessageSeq = seq + 1;
+  return seq;
+}
+// The number the reply now being written will be saved under. Messages added meanwhile are numbered past it, so
+// its row, and the interfaces running in it, are the same ones before and after the save.
+var _heldMessageSeq = { session: null, seq: 0 };
+function heldMessageSeq(sess) {
+  return _heldMessageSeq.session === sess ? _heldMessageSeq.seq : 0;
+}
+function holdMessageSeq(sess) {
+  if (!heldMessageSeq(sess)) _heldMessageSeq = { session: sess, seq: ensureMessageSequences(sess).nextMessageSeq };
+  return _heldMessageSeq.seq;
+}
+function releaseHeldMessageSeq() {
+  _heldMessageSeq = { session: null, seq: 0 };
+}
+// The held number for the message that is saved now, or the next free one when none is held.
+function takeHeldMessageSeq(sess) {
+  var seq = heldMessageSeq(sess);
+  releaseHeldMessageSeq();
+  if (!seq) return allocateMessageSeq(sess);
+  sess.nextMessageSeq = Math.max(ensureMessageSequences(sess).nextMessageSeq, seq + 1);
   return seq;
 }
 // Conversations are read per character on demand (ensureChatBoxes); a character whose stored

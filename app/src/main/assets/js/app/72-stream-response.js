@@ -19,7 +19,7 @@ function streamPendingIndicatorHtml(char) {
   );
 }
 function syncStreamPendingIndicator() {
-  var ct = $('chat-messages'),
+  var ct = $('chat'),
     existing = ct ? ct.querySelector('#stream-pending-indicator') : null,
     owner = _streamPendingIndicatorOwner,
     char = generationTargetCharacter(owner);
@@ -62,7 +62,7 @@ function noteGenerationStateForStreamIndicator(state) {
 }
 // 聊天里已经能看出这一轮在生成：底部有指示行，或者有气泡正在吐字。
 function chatShowsGenerationInline() {
-  var ct = typeof $ === 'function' ? $('chat-messages') : null;
+  var ct = typeof $ === 'function' ? $('chat') : null;
   return !!(ct && (ct.querySelector('#stream-pending-indicator') || ct.querySelector('.stream-active-bubble')));
 }
 function clearStreamPendingIndicator() {
@@ -77,24 +77,10 @@ function removeStreamCursor(root) {
     node.remove();
   });
 }
-function isStreamMediaNode(node) {
-  return !!(
-    node &&
-    node.nodeType === 1 &&
-    node.classList &&
-    (node.classList.contains('message-attachment') || node.classList.contains('message-image-slot'))
-  );
-}
 function placeStreamCursor(slot) {
   if (!slot) return;
-  var trailingMedia = null,
-    cursorTarget = slot.lastElementChild;
-  while (isStreamMediaNode(cursorTarget)) {
-    trailingMedia = cursorTarget;
-    cursorTarget = cursorTarget.previousElementSibling;
-  }
   var host = slot;
-  for (var depth = 0, last = cursorTarget; depth < 32; depth++, last = host.lastElementChild) {
+  for (var depth = 0, last = slot.lastElementChild; depth < 32; depth++, last = host.lastElementChild) {
     if (
       !last ||
       !STREAM_CURSOR_INLINE_HOSTS.test(last.tagName) ||
@@ -108,8 +94,7 @@ function placeStreamCursor(slot) {
   var cursor = document.createElement('span');
   cursor.className = 'stream-cursor';
   cursor.setAttribute('aria-hidden', 'true');
-  if (host === slot && trailingMedia) slot.insertBefore(cursor, trailingMedia);
-  else host.appendChild(cursor);
+  host.appendChild(cursor);
 }
 function completionReasoningSignature(message) {
   var details = Array.isArray(message.reasoning_details) ? message.reasoning_details : [],
@@ -357,10 +342,31 @@ function sameStreamRisuSlot(current, next) {
     return current.getAttribute(name) === next.getAttribute(name);
   });
 }
+// Takes a node off a message whose new content is on the page already. A running card frontend the new content has as
+// well, only at another depth, as when a block finished below wraps the whole message, moves there and runs on:
+// moveBefore is the one move that does not reload its frame. A WebView without it starts the frontend anew.
+function dropStreamNode(node) {
+  var moved = false,
+    row = node.nodeType === 1 && node.parentElement && (node.closest('.mes_text') || node.parentElement);
+  if (row && typeof row.moveBefore === 'function')
+    row.querySelectorAll('.yeyu-card-frontend:has(iframe)').forEach(function (frontend) {
+      if (!node.contains(frontend)) return;
+      var key = frontend.getAttribute('data-frontend-key'),
+        place = Array.from(row.querySelectorAll('.yeyu-card-frontend:not(:has(iframe))')).find(function (other) {
+          return !node.contains(other) && other.getAttribute('data-frontend-key') === key;
+        });
+      if (!place) return;
+      place.parentNode.moveBefore(frontend, place);
+      place.remove();
+      if (frontend === node) moved = true;
+    });
+  if (!moved) node.remove();
+}
 var reconcileStreamNode = (function () {
   function replaceStreamNode(current, next) {
     var replacement = next.cloneNode(true);
-    current.replaceWith(replacement);
+    current.before(replacement);
+    dropStreamNode(current);
     return replacement;
   }
   // A ready Risu placeholder owns its iframe and interactive state. Reusing an
@@ -396,7 +402,9 @@ var reconcileStreamNode = (function () {
       streamNodeHasClass(current, 'message-image-track') &&
       streamNodeHasClass(next, 'message-image-track');
     Array.from(current.attributes || []).forEach(function (attribute) {
-      if (!next.hasAttribute(attribute.name)) current.removeAttribute(attribute.name);
+      // How a card's colours were matched to the picture stays until they are read again.
+      if (!next.hasAttribute(attribute.name) && !CARD_INK_ATTRIBUTES.includes(attribute.name))
+        current.removeAttribute(attribute.name);
     });
     Array.from(next.attributes || []).forEach(function (attribute) {
       if (keepTrackScroll && attribute.name === 'data-image-index') return;
@@ -433,10 +441,6 @@ var reconcileStreamNode = (function () {
 var streamNodesCompatible = (function () {
   // Identity by role, for elements whose role decides it; null when the role says nothing.
   function streamRoleIdentity(current, next) {
-    // Message shells have fixed roles. Their time label and action text may change
-    // while the embedded document stays identical; text similarity is not their identity.
-    if (current.matches('.msg-body, .msg-bubble, .msg-live-text, .stream-reasoning-slot, .stream-content-slot'))
-      return true;
     if (current.classList.contains('message-image-slot'))
       return current.getAttribute('data-message-image-seq') === next.getAttribute('data-message-image-seq');
     if (current.classList.contains('message-images'))
@@ -522,54 +526,215 @@ function reconcileStreamChildren(parent, nextChildren) {
       reconcileStreamChildren(shell, desired[i].childNodes);
     } else parent.insertBefore(desired[i].cloneNode(true), existing || null);
   }
-  while (parent.childNodes.length > desired.length) parent.removeChild(parent.lastChild);
+  Array.from(parent.childNodes).slice(desired.length).forEach(dropStreamNode);
   return parent;
+}
+// ---- message rows: what the app draws around .mes_text, and what card scripts put there ----
+// The parts of a row are found by role, so a class a script adds neither hides a part nor doubles it.
+var MESSAGE_ROW_PARTS = [
+    'mes_block',
+    'msg-bubble',
+    'msg-live-text',
+    'stream-reasoning-slot',
+    'mes_text',
+    'mes_media_wrapper',
+    'msg-bubble-meta',
+    'mes_buttons',
+    'msg-more',
+    'extraMesButtons',
+    'msg-immersive-head',
+    'msg-immersive-avatar',
+    'ch_name',
+    'msg-avatar',
+  ],
+  // Everything markup writes on those parts. Any other attribute or class there is a script's and stays, as does
+  // last_mes, which follows the row's place on the page (syncLastMessageRow) and not its markup.
+  MESSAGE_ROW_ATTRIBUTES =
+    /^(?:id|title|onclick|role|inert|hidden|aria-[a-z]+|mesid|swipeid|ch_name|is_user|is_system|type|data-(?:msg-seq|stream-[a-z-]+))$/,
+  MESSAGE_ROW_CLASSES =
+    /^(?:mes|user|char|open|actions-open|anchor-hit|reverted|ui-leaving|ch_name|has-media|branch-return-card|(?:msg|meta|stream)-[a-z-]+|msg)$/;
+function messageRowPart(node) {
+  if (!node || node.nodeType !== 1) return '';
+  if (node.classList.contains('stream-live-text')) return 'msg-live-text';
+  return (
+    MESSAGE_ROW_PARTS.find(function (name) {
+      return node.classList.contains(name);
+    }) || ''
+  );
+}
+// What a script left in one attribute of a row part: the attribute itself, or for class each '.name' of its own.
+function scriptRowMarks(part, attribute) {
+  if (attribute === 'class')
+    return Array.from(part.classList)
+      .filter(function (name) {
+        return name !== 'last_mes' && name !== messageRowPart(part) && !MESSAGE_ROW_CLASSES.test(name);
+      })
+      .map(function (name) {
+        return '.' + name;
+      });
+  return part.hasAttribute(attribute) && !MESSAGE_ROW_ATTRIBUTES.test(attribute) ? [attribute] : [];
+}
+function isScriptRowNode(node) {
+  return node.nodeType === 1 && node.hasAttribute('data-yeyu-frontend-owner');
+}
+function reconcileRowAttributes(current, next) {
+  var classes = Array.from(next.classList).concat(
+    Array.from(current.classList).filter(function (name) {
+      return !MESSAGE_ROW_CLASSES.test(name) && !next.classList.contains(name);
+    })
+  );
+  Array.from(current.attributes).forEach(function (attribute) {
+    if (!next.hasAttribute(attribute.name) && MESSAGE_ROW_ATTRIBUTES.test(attribute.name))
+      current.removeAttribute(attribute.name);
+  });
+  Array.from(next.attributes).forEach(function (attribute) {
+    if (attribute.name !== 'class' && current.getAttribute(attribute.name) !== attribute.value)
+      current.setAttribute(attribute.name, attribute.value);
+  });
+  if (current.className !== classes.join(' ')) current.className = classes.join(' ');
+}
+// The parts of a row inside a node, the outermost ones, script nodes on the way there passed through.
+function rowPartsWithin(node) {
+  return Array.from(node.children).flatMap(function (child) {
+    return messageRowPart(child) && !isScriptRowNode(child) ? [child] : rowPartsWithin(child);
+  });
+}
+// A part a script has wrapped in a node of its own is still the one such part of the row.
+function wrappedRowPart(current, name) {
+  for (var wrapper of Array.from(current.children).filter(isScriptRowNode)) {
+    var part = rowPartsWithin(wrapper).find(function (node) {
+      return messageRowPart(node) === name;
+    });
+    if (part) return { wrapper: wrapper, part: part };
+  }
+  return null;
+}
+// Brings one part of a row, or the row itself, to its new markup. As when SillyTavern refreshes a message,
+// .mes_text is replaced as a whole while the nodes scripts put anywhere around it stay where they are.
+function reconcileRowPart(current, next) {
+  if (current.isEqualNode(next)) return current;
+  reconcileRowAttributes(current, next);
+  if (messageRowPart(next) === 'mes_text') {
+    reconcileStreamChildren(current, next.childNodes);
+    return current;
+  }
+  var own = Array.from(current.childNodes).filter(function (node) {
+      return !isScriptRowNode(node);
+    }),
+    last = null;
+  Array.from(next.childNodes).forEach(function (wanted) {
+    var part = messageRowPart(wanted),
+      at = own.findIndex(function (node) {
+        return part ? messageRowPart(node) === part : !messageRowPart(node) && streamNodesCompatible(node, wanted);
+      }),
+      node;
+    if (at >= 0) {
+      own.splice(0, at).forEach(function (gone) {
+        gone.remove();
+      });
+      node = own.shift();
+      node = part ? reconcileRowPart(node, wanted) : reconcileStreamNode(node, wanted);
+    } else {
+      var wrapped = part && wrappedRowPart(current, part);
+      if (wrapped) reconcileRowPart(wrapped.part, wanted);
+      node = wrapped ? wrapped.wrapper : wanted.cloneNode(true);
+      if (!wrapped && last) last.after(node);
+      else if (!wrapped) current.prepend(node);
+    }
+    last = node;
+  });
+  own.forEach(function (gone) {
+    gone.remove();
+  });
+  return current;
+}
+// New content for one part around .mes_text, the part itself unchanged.
+function reconcileRowContent(part, html) {
+  var next = part.cloneNode(false);
+  next.innerHTML = String(html || '');
+  return writeChatRows(function () {
+    return reconcileRowPart(part, next);
+  });
+}
+// The one way a row that is already on the page takes new markup, whole or one part of it.
+function reconcileMessageRow(node, html) {
+  var template = document.createElement('template');
+  template.innerHTML = String(html || '').trim();
+  var next = template.content.firstElementChild;
+  if (!node || !next) return node;
+  return writeChatRows(function () {
+    return reconcileRowPart(node, next);
+  });
 }
 function reconcileStreamHtml(parent, html) {
   var template = document.createElement('template');
   template.innerHTML = String(html || '');
   return reconcileStreamChildren(parent, template.content.childNodes);
 }
-function reconcileStreamElement(element, html) {
-  var template = document.createElement('template');
-  template.innerHTML = String(html || '').trim();
-  var desired = template.content.firstElementChild;
-  if (!element || !desired) return element;
-  return reconcileStreamNode(element, desired);
+// Where a stream writes into a reply's row; the row counts as streaming until its next markup.
+function streamContentSlots(bubble) {
+  var live = bubble.querySelector('.msg-live-text, .stream-live-text');
+  live.classList.replace('msg-live-text', 'stream-live-text');
+  return {
+    live: live,
+    reasoning: live.querySelector('.stream-reasoning-slot'),
+    content: live.querySelector('.mes_text'),
+    media: live.querySelector('.mes_media_wrapper'),
+  };
 }
-function ensureStreamContentSlots(bubble) {
-  var live = bubble.querySelector(':scope > .stream-live-text') || bubble.querySelector(':scope > .msg-live-text');
-  if (!live) {
-    live = document.createElement('div');
-    live.className = 'stream-live-text';
-    var meta = bubble.querySelector(':scope > .msg-bubble-meta'),
-      cursor = bubble.querySelector(':scope > .stream-cursor'),
-      reasoning = document.createElement('div'),
-      content = document.createElement('div');
-    reasoning.className = 'stream-reasoning-slot';
-    content.className = 'stream-content-slot';
-    Array.from(bubble.childNodes).forEach(function (node) {
-      if (node === meta || node === cursor) return;
-      if (node.nodeType === 1 && node.classList.contains('think-block')) reasoning.appendChild(node);
-      else content.appendChild(node);
-    });
-    live.appendChild(reasoning);
-    live.appendChild(content);
-    bubble.insertBefore(live, meta || cursor || null);
-  } else live.className = 'stream-live-text';
-  var reasoningSlot = live.querySelector(':scope > .stream-reasoning-slot'),
-    contentSlot = live.querySelector(':scope > .stream-content-slot');
-  if (!reasoningSlot) {
-    reasoningSlot = document.createElement('div');
-    reasoningSlot.className = 'stream-reasoning-slot';
-    live.insertBefore(reasoningSlot, live.firstChild);
+// ---- the row of a new reply ----
+// It takes the place and identity the reply is about to have, so scripts read a right mesid from its first paint
+// on and the saved reply carries on in the same element, with everything scripts put on it.
+var _streamReply = null;
+function openStreamReply(session) {
+  if (!_streamReply || _streamReply.session !== session || _streamReply.saved) {
+    _streamReply = {
+      session: session,
+      message: { role: 'assistant', content: '', time: Date.now(), seq: holdMessageSeq(session) },
+      saved: false,
+    };
   }
-  if (!contentSlot) {
-    contentSlot = document.createElement('div');
-    contentSlot.className = 'stream-content-slot';
-    live.appendChild(contentSlot);
-  }
-  return { live: live, reasoning: reasoningSlot, content: contentSlot };
+}
+function closeStreamReply() {
+  _streamReply = null;
+  releaseHeldMessageSeq();
+}
+function liveStreamRow(host) {
+  return _generationState === 'idle' ? null : host.querySelector(':scope > #stream-msg');
+}
+// Called by the commit as soon as the reply is in the session, before anything can redraw the chat.
+function noteStreamReplySaved(reply) {
+  if (!_streamReply) return;
+  _streamReply.message = reply;
+  _streamReply.saved = true;
+}
+// The conversation as scripts find it on the page: its messages, and after them the reply whose row is still being
+// written, with the text so far. SillyTavern keeps such a reply in its chat from the start; here it is only shown
+// to scripts, never stored or sent.
+function sessionMessagesShown(session) {
+  var messages = session && Array.isArray(session.msgs) ? session.msgs : [],
+    host = _streamReply && !_streamReply.saved && _streamReply.session === session ? $('chat') : null,
+    row = host && liveStreamRow(host);
+  return row && row.classList.contains('mes') ? messages.concat(_streamReply.message) : messages;
+}
+// Keeps the row on the slot after the last message; null once the reply has a message, whose own row it then is.
+function labelStreamRow(host, char, session) {
+  var row = liveStreamRow(host);
+  if (!row || !session) return null;
+  if (!row.classList.contains('mes') || !_streamReply || _streamReply.session !== session) return row;
+  var saved = session.msgs.indexOf(_streamReply.message),
+    attributes = messageRowAttributes(char, _streamReply.message, saved < 0 ? session.msgs.length : saved);
+  Object.keys(attributes).forEach(function (name) {
+    if (row.getAttribute(name) !== attributes[name]) row.setAttribute(name, attributes[name]);
+  });
+  return saved < 0 ? row : null;
+}
+function removeStreamRow() {
+  var row = document.getElementById('stream-msg');
+  if (!row) return;
+  var host = row.parentNode;
+  row.remove();
+  syncLastMessageRow(host);
 }
 // Reads one main-chat reply and hands back its result for the caller to commit (deferCommit); there is no
 // committing reader, so a call without deferCommit is a programming error, not a request to save. The
@@ -657,6 +822,7 @@ var streamResponse = (function () {
       continuedBase: isContinuation && targetMessage ? messageUntranslatedContent(targetMessage) : '',
       streamPreviousObjective: isContinuation ? previousStoryObjectiveParsed(char, targetMessage) : null,
     });
+    if (!isContinuation && !isRegeneration && !isImpersonate) openStreamReply(sess);
     // A continued or regenerated message may already host a mounted in-message sandbox frontend.
     // Passing its owner keeps the placeholder key stable so stream paints never tear the iframe down.
     run.streamMarkdownOptions = {
@@ -681,7 +847,7 @@ var streamResponse = (function () {
   function wholeBodyResult(run, direct) {
     var directRaw = assistantResponseWithPrefix(run.options.responsePrefix, direct.content),
       directVisible = cleanDisplayText(directRaw, 'assistant'),
-      directReasoning = joinReasoningText(direct.reasoning, splitAssistantResponseText(directRaw).reasoning);
+      directReasoning = joinReasoningText(direct.reasoning, splitAssistantDisplayText(directRaw).reasoning);
     if (isGenerationCancelled()) throw new Error('已取消');
     if (!directRaw.trim()) throw emptyReplyError(direct.finishReason, direct.sawAntiFilterToolCall);
     return {
@@ -717,12 +883,14 @@ var streamResponse = (function () {
       activeDraft: null,
     });
     run.streamDraftIdentity = streamDraftTargetIdentity(target, sess);
+    // The message being continued broke off inside a card frontend, so the reply starts as its code.
+    run.continuesFrontend = !!run.continuedBase && cardFrontendOpenTailStart(run.continuedBase) >= 0;
     // The preview is the display phase, so it takes the display depth of the row it rewrites.
     var streamReplyDepth =
       (run.isContinuation || run.isRegeneration) && Number.isInteger(target.messageIndex)
         ? regexScriptMessageDepths(sess.msgs)[target.messageIndex]
         : 0;
-    run.spO = { preservePlaceholders: true, preserveImages: true, streamPreview: true, depth: streamReplyDepth };
+    run.spO = { preserveImages: true, streamPreview: true, depth: streamReplyDepth };
     run.streamDisplayState = {
       active: true,
       inputKey: '',
@@ -762,7 +930,7 @@ var streamResponse = (function () {
       acceptStreamDisplay(run, result);
     };
     publishActiveStream(run);
-    run.viewportState = ensureViewportState(target, chatViewportTargetVisible(target) ? $('chat-messages') : null);
+    run.viewportState = ensureViewportState(target, chatViewportTargetVisible(target) ? $('chat') : null);
     // 气泡等到第一次真的有东西可画时才进列表，等待期由底部的「生成中」指示占位。
     run.bubbleArrived = false;
     run.toolCallStreams = Object.create(null);
@@ -782,7 +950,8 @@ var streamResponse = (function () {
       charId: run.target.charId,
       sessionId: run.target.sessionId,
     };
-    // A redraw of the list drops the live reply with the old rows, so it asks for the paint at once.
+    // A redraw keeps the row of a new reply but restores a rewritten one to its saved text, so it asks for the
+    // paint at once.
     _activeStreamRepaint = function (immediate) {
       if (run.paintEpoch !== _streamPaintEpoch || run.streamPaintDone || !chatViewportTargetVisible(run.target))
         return false;
@@ -794,14 +963,19 @@ var streamResponse = (function () {
       return true;
     };
   }
-  function createStreamBubble(char) {
-    var bubble = document.createElement('div');
-    bubble.className = 'msg char';
-    bubble.id = 'stream-msg';
-    var streamAvatar = displayImageSrc(char, 'avatar_image'),
-      avatarHtml = streamAvatar ? `<img src="${escAttr(streamAvatar)}" alt="">` : '';
-    bubble.innerHTML = `<div class="msg-avatar">${avatarHtml}</div>${immersiveMessageHeadHtml(char, 'assistant', avatarHtml)}<div class="msg-body"><div class="msg-bubble stream-active-bubble"></div></div>`;
-    return bubble;
+  // Text written for the user goes to the composer and never becomes a message, so its row is no .mes.
+  function createStreamRow(run) {
+    var row = document.createElement('div'),
+      avatar = displayImageSrc(run.char, 'avatar_image'),
+      avatarHtml = avatar ? `<img src="${escAttr(avatar)}" alt="">` : '';
+    row.className = run.isImpersonate ? 'msg char' : 'mes msg char';
+    row.id = 'stream-msg';
+    row.innerHTML =
+      `<div class="msg-avatar">${avatarHtml}</div>${immersiveMessageHeadHtml(run.char, 'assistant', avatarHtml)}` +
+      '<div class="msg-body mes_block"><div class="msg-bubble stream-active-bubble"><div class="stream-live-text">' +
+      '<div class="stream-reasoning-slot"></div><div class="mes_text"></div><div class="mes_media_wrapper"></div>' +
+      '</div></div><div class="mes_buttons"><div class="msg-more"><div class="msg-more-menu extraMesButtons"></div></div></div></div>';
+    return row;
   }
 
   // ---- media and display transforms for the preview
@@ -948,6 +1122,10 @@ var streamResponse = (function () {
   function receivedText(run) {
     return assistantResponseWithPrefix(run.options.responsePrefix, run.full);
   }
+  // What stands in the message before the text now arriving.
+  function streamContextText(run) {
+    return String(run.continuedBase || '') + String(run.autoContinueBase || '');
+  }
   function roundDraftText(run) {
     var received = receivedText(run);
     if (!run.autoContinueBase) return received;
@@ -969,7 +1147,7 @@ var streamResponse = (function () {
   // interruption carries alike.
   function streamedResult(run) {
     var content = receivedText(run),
-      reasoning = joinReasoningText(run.reasoningFull, splitAssistantResponseText(content).reasoning);
+      reasoning = joinReasoningText(run.reasoningFull, continuationReasoning(streamContextText(run), content, true));
     return {
       content: content,
       providerContent: run.full,
@@ -1056,7 +1234,7 @@ var streamResponse = (function () {
     if (run.paintEpoch !== _streamPaintEpoch || (run.streamPaintDone && !finalPaint)) return;
     run.lastPaint = performance.now();
     var paintStartedAt = run.lastPaint,
-      streamed = splitAssistantResponseText(receivedText(run));
+      streamedReasoning = continuationReasoning(streamContextText(run), receivedText(run), true);
     if (run.full.length) run.firstContentHandled = true;
     if (!finalPaint && document.visibilityState === 'hidden') return;
     if (!finalPaint && !run.isContinuation && !run.isRegeneration && !streamHasVisibleOutput(run)) return;
@@ -1071,7 +1249,7 @@ var streamResponse = (function () {
     // 用户手动折叠或展开思考块的选择由 DOM 持有，重绘按它回写，标题换词不会把块重新弹开。
     run.reasoningTimer.readOpen(el.querySelector('.stream-reasoning-slot > details.think-block'));
     removeStreamCursor(el);
-    var frame = streamPaintFrame(run, el, streamed);
+    var frame = streamPaintFrame(run, el, streamedReasoning);
     if (frame.key !== run.lastLiveText) repaintStreamSlots(run, frame);
     // 光标只在正文开始吐字后出现；思考阶段和等待阶段气泡里没有它。
     if (!finalPaint && run.streamDisplayState.paintedContent && frame.combined.trim())
@@ -1081,13 +1259,19 @@ var streamResponse = (function () {
   }
   // What one paint shows: the draft, its merge with a continued reply, and the live reasoning. A new
   // input moves the display revision on.
-  function streamPaintFrame(run, el, streamed) {
+  function streamPaintFrame(run, el, streamedReasoning) {
     var state = run.streamDisplayState,
-      draft = cleanDisplayText(roundDraftText(run), 'assistant'),
-      combined = run.isContinuation ? mergeContinuationContent(run.continuedBase, draft, run.char) : draft,
+      // The raw body, as the committed message starts from: display regexes run before any clean-up.
+      draft = splitAssistantDisplayText(roundDraftText(run), true).content,
+      combined = run.continuesFrontend
+        ? // The same text the commit saves: a break inside code is no place for a paragraph.
+          splitAssistantDisplayText(run.continuedBase + roundDraftText(run), true).content
+        : run.isContinuation
+          ? mergeContinuationContent(run.continuedBase, draft, run.char)
+          : draft,
       liveReasoning = joinReasoningText(
         run.isContinuation && run.targetMessage ? run.targetMessage.reasoning : '',
-        joinReasoningText(run.autoContinueReasoning, joinReasoningText(run.reasoningFull, streamed.reasoning))
+        joinReasoningText(run.autoContinueReasoning, joinReasoningText(run.reasoningFull, streamedReasoning))
       ),
       previewMessage = run.targetMessage,
       key = liveReasoning + '\u0000' + combined;
@@ -1107,7 +1291,7 @@ var streamResponse = (function () {
     };
   }
   function streamFrameSlots(frame) {
-    if (!frame.slots) frame.slots = ensureStreamContentSlots(frame.el);
+    if (!frame.slots) frame.slots = streamContentSlots(frame.el);
     return frame.slots;
   }
   function repaintStreamSlots(run, frame) {
@@ -1125,13 +1309,23 @@ var streamResponse = (function () {
         return state.used[name];
       }),
       preserveCommitted = (run.isContinuation || run.isRegeneration) && !state.paintedContent && !used.length;
-    if (!preserveCommitted) paintStreamSlots(run, frame, structured, used);
+    if (!preserveCommitted) {
+      var paint = function () {
+        paintStreamSlots(run, frame, structured, used);
+      };
+      // The browser holds the place of what it still finds; text that moves into another document is found by us.
+      if (!chatBottomFollowing() && streamFrontendsChange(streamFrameSlots(frame).content, structured))
+        holdChatReading(paint);
+      else paint();
+    }
+    if (_streamReply && !_streamReply.saved && !run.targetMessage) _streamReply.message.content = frame.combined;
     run.lastLiveText = frame.key;
     settleViewportAfterMedia(frame.slots ? frame.slots.live : frame.el, run.viewportState);
   }
   function streamFrameStructuredHtml(run, frame) {
     if (
       !run.isContinuation ||
+      run.continuesFrontend ||
       typeof StoryDirection !== 'object' ||
       !StoryDirection ||
       typeof StoryDirection.extractBlocks !== 'function'
@@ -1149,14 +1343,32 @@ var streamResponse = (function () {
       structured += '<br><br>' + streamStructuredHtml(run, objectiveSource, null, 'objective', frame.displayRevision);
     return structured;
   }
+  // The frontends below `root` and how each is wrapped.
+  function streamFrontendPlaces(root) {
+    return Array.from(root.querySelectorAll('.yeyu-card-frontend[data-frontend-key]'), function (node) {
+      var place = node.getAttribute('data-frontend-key');
+      for (var at = node.parentElement; at && at !== root; at = at.parentElement) place += ' ' + at.tagName;
+      return place;
+    }).join('\n');
+  }
+  // Whether a paint brings a frontend, takes one away or wraps it otherwise, which starts it anew in a WebView
+  // without moveBefore (dropStreamNode). The text inside goes with it.
+  function streamFrontendsChange(content, structured) {
+    var shown = streamFrontendPlaces(content),
+      next = document.createElement('template');
+    if (!shown && structured.indexOf('yeyu-card-frontend') < 0) return false;
+    next.innerHTML = structured;
+    return streamFrontendPlaces(next.content) !== shown;
+  }
   function paintStreamSlots(run, frame, structured, used) {
     run.streamDisplayState.paintedContent = true;
     var paintSlots = streamFrameSlots(frame);
-    reconcileStreamHtml(
+    reconcileRowContent(
       paintSlots.reasoning,
       reasoningBlockHtml(frame.liveReasoning, null, run.reasoningTimer.state())
     );
-    reconcileStreamHtml(paintSlots.content, structured + streamMediaHtml(run));
+    reconcileStreamHtml(paintSlots.content, structured);
+    reconcileRowContent(paintSlots.media, streamMediaHtml(run));
     syncRisuStreamFrames(run, paintSlots.content, frame.combined);
     // A closed fence became a placeholder in this paint; mounting it here is what lets the
     // interface appear while the rest of the reply is still arriving. Only the slots: the
@@ -1181,7 +1393,7 @@ var streamResponse = (function () {
       : 'snapshot';
   }
   function ensureStreamingBubble(run) {
-    var ct = chatViewportTargetVisible(run.target) ? $('chat-messages') : null;
+    var ct = chatViewportTargetVisible(run.target) ? $('chat') : null;
     if (!ct) return null;
     // Leaving the conversation released the viewport state, and a reply started out of sight never had one.
     if (!run.viewportState.ct || run.viewportState.released) run.viewportState = ensureViewportState(run.target, ct);
@@ -1204,9 +1416,11 @@ var streamResponse = (function () {
     var row = document.getElementById('stream-msg');
     if (!row) {
       var end = $('chat-end-sentinel');
-      row = createStreamBubble(run.char);
+      row = createStreamRow(run);
       if (end && end.parentNode === ct) ct.insertBefore(row, end);
       else ct.appendChild(row);
+      labelStreamRow(ct, run.char, run.sess);
+      syncLastMessageRow(ct);
       run.lastLiveText = '';
       if (!run.bubbleArrived) playChatArrival(row);
       run.bubbleArrived = true;

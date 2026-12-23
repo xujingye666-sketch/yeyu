@@ -24,13 +24,9 @@ function mvuHash(value) {
 }
 function mvuScriptRows(char) {
   if (isRisuCharacter(char)) return [];
-  return cardScriptTavernHelperRows(char)
-    .map(function (row) {
-      return { id: row.id, name: row.name, enabled: row.enabled, content: row.content, data: row.data, raw: row.raw };
-    })
-    .filter(function (row) {
-      return row.enabled;
-    });
+  return cardScriptTavernHelperRows(char).filter(function (row) {
+    return row.enabled;
+  });
 }
 function mvuRemoteImportAddresses(source) {
   var rows = [],
@@ -65,13 +61,18 @@ function mvuScriptTraits(content) {
     traits = {
       bundle: mvuRemoteImportAddresses(content).some(mvuBundleAddress),
       schema: mvuHasSchemaRegistration(content),
+      hash: '',
     };
-    if (_mvuScriptTraits.size >= 64) _mvuScriptTraits.clear();
+    if (_mvuScriptTraits.size >= 256) _mvuScriptTraits.clear();
     _mvuScriptTraits.set(content, traits);
   }
   return traits;
 }
-// Both script sets and the owner from one pass: mvuScriptRows() copies the card's whole script library.
+function mvuScriptHash(content) {
+  var traits = mvuScriptTraits(content);
+  return traits.hash || (traits.hash = mvuHash(content));
+}
+// Both script sets and the owner from one pass over the card's script library.
 function mvuScriptSets(char) {
   var rows = mvuScriptRows(char),
     bundle = rows.filter(function (row) {
@@ -108,7 +109,7 @@ function mvuSchemaScriptSignature(char) {
     sets.bundle
       .concat(sets.declared)
       .map(function (row) {
-        return row.id + ':' + mvuHash(row.content);
+        return row.id + ':' + mvuScriptHash(row.content);
       })
       .join('|')
   );
@@ -343,7 +344,7 @@ function mvuEraseSupportedTypescript(source) {
 }
 function mvuResidentScriptSource(char, row) {
   var source = String((row && row.content) || '');
-  return mvuRuntimeOwner(char) === 'bundle' && mvuHasSchemaRegistration(source)
+  return mvuRuntimeOwner(char) === 'bundle' && mvuScriptTraits(source).schema
     ? mvuEraseSupportedTypescript(source)
     : source;
 }

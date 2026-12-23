@@ -489,12 +489,12 @@ var finishGeneration = (function () {
     ++_streamPaintEpoch;
     var o = _activeStreamTarget || target;
     _activeStreamRepaint = null;
+    closeStreamReply();
     _activeStreamTarget = null;
     abortController = null;
     if (live) {
       clearStreamCursors();
-      var pending = document.getElementById('stream-msg');
-      if (pending) pending.remove();
+      removeStreamRow();
     }
     releaseViewportState(_activeViewportState);
     _activeViewportState = null;

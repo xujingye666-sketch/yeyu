@@ -19,7 +19,7 @@ async function captureChatData() {
   if (typeof D !== 'object' || !D) throw new Error('应用尚未加载');
   const char = D.characters.find(row => row.id === D.currentCharId);
   const box = char && D.chats[char.id], session = box?.sessions?.find(row => row.id === box.activeSid);
-  const host = document.getElementById('chat-messages');
+  const host = document.getElementById('chat');
   if (!session || !host || !session.msgs.length) throw new Error('请先打开待测会话');
   const digest = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
     .map(byte => byte.toString(16).padStart(2,'0')).join('');
@@ -58,7 +58,7 @@ async function captureChatData() {
   await Promise.all(Object.entries(mainSources).map(async ([key,value]) => { main[key+'Sha256']=await digest(value); }));
   await Promise.all(records);
   return {main,derived,
-    counts:{messages:session.msgs.length,renderedMessages:host.querySelectorAll('[data-msg-idx]').length,
+    counts:{messages:session.msgs.length,renderedMessages:host.querySelectorAll('[mesid]').length,
       iframes:document.querySelectorAll('iframe').length,risuFrames:host.querySelectorAll('.risu-display-frame').length,
       cardFrames:host.querySelectorAll('.yeyu-card-frontend iframe').length},
     environment:{userAgent:navigator.userAgent,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio}}};
@@ -68,7 +68,7 @@ async function captureChatData() {
 // window.__yeyuIdleSnapshot and used by the initial gate, every timed sample and the expand scenario,
 // so the three never drift apart. Risu display frames and ST card frontends both have to settle.
 function idleSnapshot() {
-  const host = document.getElementById('chat-messages');
+  const host = document.getElementById('chat');
   const char = typeof getChar === 'function' ? getChar() : null;
   const session = char && typeof getActiveSession === 'function' ? getActiveSession(char.id) : null;
   const msgs = (session && session.msgs) || [];
@@ -82,7 +82,7 @@ function idleSnapshot() {
   const state = {
     messages: msgs.length,
     historyStart: start,
-    renderedMessages: host ? host.querySelectorAll('[data-msg-idx]').length : 0,
+    renderedMessages: host ? host.querySelectorAll('[mesid]').length : 0,
     iframes: document.querySelectorAll('iframe').length,
     risuFrames: host ? host.querySelectorAll('.risu-display-frame').length : 0,
     risuHosts: host ? host.querySelectorAll('.risu-display-host').length : 0,
@@ -149,7 +149,7 @@ function statistics(values) {
 async function measureChat({instrument, readyTimeoutMs}) {
   const char = D.characters.find(row => row.id === D.currentCharId);
   const box = char && D.chats[char.id], session = box?.sessions?.find(row => row.id === box.activeSid);
-  const host = document.getElementById('chat-messages');
+  const host = document.getElementById('chat');
   if (!char || !session || !host || !session.msgs.length) throw new Error('请先打开待测会话');
   if (document.visibilityState !== 'visible' || !host.getBoundingClientRect().height) throw new Error('待测聊天须在前台可见');
   if (_generationState !== 'idle' || _risuExecutions.size) throw new Error('会话仍有动作执行，未开始测量');
@@ -239,7 +239,7 @@ async function measureChat({instrument, readyTimeoutMs}) {
 async function measureExpandAll({readyTimeoutMs}) {
   const char = D.characters.find(row => row.id === D.currentCharId);
   const box = char && D.chats[char.id], session = box?.sessions?.find(row => row.id === box.activeSid);
-  const host = document.getElementById('chat-messages');
+  const host = document.getElementById('chat');
   if (!char || !session || !session.msgs.length || !host) throw new Error('请先打开待测会话');
   const productEntry = typeof jumpToConversationStart === 'function';
   const before = window.__yeyuIdleSnapshot();
@@ -259,7 +259,7 @@ async function measureExpandAll({readyTimeoutMs}) {
   const startedAt = performance.now();
   // The first row is "in place" once it is rendered and actually intersects the chat viewport.
   const firstInView = () => {
-    const node = host.querySelector('[data-msg-idx="0"]');
+    const node = host.querySelector('[mesid="0"]');
     if (!node) return false;
     const hostRect = host.getBoundingClientRect(), rect = node.getBoundingClientRect();
     return rect.bottom > hostRect.top && rect.top < hostRect.bottom;
@@ -304,7 +304,7 @@ async function measureExpandAll({readyTimeoutMs}) {
 // whether the rows around it hold still while that happens. Cold = never mounted at this width; warm
 // = mounted before, retired, and remounted with a remembered height.
 async function measureCardRemount({readyTimeoutMs, samples}) {
-  const host = document.getElementById('chat-messages');
+  const host = document.getElementById('chat');
   if (!host) throw new Error('请先打开待测会话');
   if (typeof _cardFrontendLive === 'undefined') throw new Error('当前代码没有卡片前端懒挂载，无法测重挂');
   const peak = {frames: 0, placeholders: 0};
@@ -333,9 +333,9 @@ async function measureCardRemount({readyTimeoutMs, samples}) {
     return stable >= 2;
   };
   const slots = () => Array.prototype.map.call(host.querySelectorAll('.yeyu-card-frontend[data-frontend-key]'), node => {
-    const row = node.closest('[data-msg-idx]');
+    const row = node.closest('[mesid]');
     return {key: String(node.getAttribute('data-frontend-key') || ''), node, row,
-      index: row ? Math.floor(Number(row.getAttribute('data-msg-idx')) || 0) : 0};
+      index: row ? Math.floor(Number(row.getAttribute('mesid')) || 0) : 0};
   }).filter(row => row.key && row.row);
   const offsetOf = row => Math.round(row.row.getBoundingClientRect().top - host.getBoundingClientRect().top);
   // One visit: centre the slot with a programmatic scroll, then time from that scroll to the frame's
@@ -677,7 +677,7 @@ async function buildDesktopSession(page, messages, userText) {
     switchAppPage('chat');
     updateChatUI();
     renderChat();
-    const host = document.getElementById('chat-messages');
+    const host = document.getElementById('chat');
     const gapAfterRender = host ? Math.round(host.scrollHeight - host.clientHeight - host.scrollTop) : null;
     // Every product path that opens a chat — start-up, entering a character, switching session —
     // follows renderChat() with this. Without it the fixture would sit at the top of the log, where
@@ -693,7 +693,7 @@ async function buildDesktopSession(page, messages, userText) {
       bottomGapAfterScroll:host ? Math.round(host.scrollHeight - host.clientHeight - host.scrollTop) : null,
       // Whether simply opening the chat already pulled an extra batch of older messages in.
       historyStartAfterOpen:getHistoryRenderStart(session, session.msgs),
-      renderedAfterOpen:host ? host.querySelectorAll('[data-msg-idx]').length : null,
+      renderedAfterOpen:host ? host.querySelectorAll('[mesid]').length : null,
       description:'1 条原卡开场白加交替的合成用户短文本与原卡首个非空开场白；不设置 _historyLoadedBySession，' +
         '默认只渲染最近 200 条；渲染后按产品入口滚到底；外网关闭，首次加载不计入热重渲染。'};
   }, {messages, userText});

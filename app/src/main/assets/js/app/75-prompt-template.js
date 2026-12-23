@@ -587,6 +587,8 @@ function promptTemplateCreateTransaction(char, session, messageId, env, swipeId)
     inactiveWaiters: [],
     savePromise: null,
     stscriptRunToken: null,
+    scriptNumbers: false,
+    messagePending: false,
     closed: false,
   };
 }
@@ -707,11 +709,11 @@ function promptTemplateMessageFilter(transaction, filter, getter) {
   var rows = transaction.session && Array.isArray(transaction.session.msgs) ? transaction.session.msgs : [],
     index;
   if (filter.id !== undefined) {
-    index = Number(filter.id);
-    if (index < 0) index = rows.length + index;
+    index = transaction.scriptNumbers ? hostWriteScriptMessageIndex(transaction.session, filter.id) : Number(filter.id);
+    if (!transaction.scriptNumbers && index < 0) index = rows.length + index;
   } else if (filter.role !== undefined || getter)
     index = promptTemplateLastMessageWith(transaction, rows, filter, getter);
-  else index = transaction.messageId;
+  else index = transaction.messagePending ? null : transaction.messageId;
   if (!Number.isInteger(index) || index < 0 || index >= rows.length) return null;
   var message = rows[index] || {},
     swipe = filter.swipe_id == null ? messageActiveSwipeIndex(message) : Math.floor(Number(filter.swipe_id) || 0),
@@ -1072,7 +1074,10 @@ async function promptTemplateFlush(transaction, close) {
     }
     return;
   }
-  var dirty = Array.from(transaction.dirty),
+  // The reply being written holds no variables; what was set for it goes nowhere.
+  var dirty = Array.from(transaction.dirty).filter(function (scope) {
+      return scope !== 'message' || !transaction.messagePending;
+    }),
     dirtyTargets = Array.from(transaction.messageTargets.values()).filter(function (row) {
       return row.dirty;
     }),
@@ -2195,7 +2200,9 @@ function promptTemplateScopedEjsTemplate(transaction) {
       next.preview = true;
       next.previewNotes = transaction.env.previewNotes;
     }
-    return promptTemplatePrepareContextFor(transaction.char, transaction.session, next, messageId);
+    return promptTemplatePrepareContextFor(transaction.char, transaction.session, next, messageId, {
+      scriptNumbers: transaction.scriptNumbers,
+    });
   };
   facade.evalTemplate = async function (content, data, options) {
     if (transaction.cancelled) throw cardFrontendAbortError('EJS 模板');
@@ -3562,13 +3569,27 @@ function promptTemplateSetFeatures(value) {
   });
   return promptTemplateFeatureSnapshot();
 }
-async function promptTemplatePrepareContextFor(char, session, env, messageId, stscriptRunToken) {
+// `origin.scriptNumbers`: the message numbers given are a card script's, which count the reply being written;
+// `origin.stscriptRunToken`: the STScript run the context belongs to.
+async function promptTemplatePrepareContextFor(char, session, env, messageId, origin) {
   env = objectRecord(env) || {};
   if (!char || !session) throw new Error('当前没有可用对话');
   if (isRisuCharacter(char)) throw new Error('Risu 卡片不运行 ST Prompt Template / EJS');
-  var transaction = promptTemplateCreateTransaction(char, session, messageId, env),
+  var scriptNumbers = !!(origin && origin.scriptNumbers),
+    pending =
+      scriptNumbers &&
+      messageId != null &&
+      hostWriteScriptMessageIndex(session, messageId) === HOST_WRITE_PENDING_MESSAGE,
+    transaction = promptTemplateCreateTransaction(
+      char,
+      session,
+      scriptNumbers ? promptTemplateScriptMessageId(session, messageId) : messageId,
+      env
+    ),
     initial = promptTemplateOwnerInitial(char, session, true);
-  transaction.stscriptRunToken = stscriptRunToken || null;
+  transaction.scriptNumbers = scriptNumbers;
+  transaction.messagePending = pending;
+  transaction.stscriptRunToken = (origin && origin.stscriptRunToken) || null;
   promptTemplateBindSignal(transaction, env.signal);
   if (initial) transaction.initial = cloneData(initial);
   else {
@@ -3580,6 +3601,11 @@ async function promptTemplatePrepareContextFor(char, session, env, messageId, st
   _promptTemplatePublicTransactions.set(context, transaction);
   return context;
 }
+// A place counted from the end counts the reply being written, as every other message number a script passes; the
+// variables up to that reply are those up to the last saved message.
+function promptTemplateScriptMessageId(session, messageId) {
+  return Number(messageId) < 0 ? sessionMessagesShown(session).length + Number(messageId) : messageId;
+}
 var EjsTemplate = {
   evalTemplate: async function (content, data, options) {
     if (data == null) data = await EjsTemplate.prepareContext();
@@ -3590,14 +3616,17 @@ var EjsTemplate = {
   },
   prepareContext: async function (env, messageId) {
     var current = promptTemplateCurrent();
-    return promptTemplatePrepareContextFor(current.char, current.session, env, messageId);
+    return promptTemplatePrepareContextFor(current.char, current.session, env, messageId, {
+      scriptNumbers: true,
+    });
   },
   getSyntaxErrorInfo: promptTemplateSyntaxErrorInfo,
   setFeatures: promptTemplateSetFeatures,
   allVariables: function (messageId, swipeId) {
     var current = promptTemplateCurrent();
     if (!current.char || !current.session) return {};
-    var transaction = promptTemplateCreateTransaction(current.char, current.session, messageId, {}, swipeId);
+    var end = promptTemplateScriptMessageId(current.session, messageId),
+      transaction = promptTemplateCreateTransaction(current.char, current.session, end, {}, swipeId);
     transaction.initial = cloneData(promptTemplateOwnerInitial(current.char, current.session) || {});
     return promptTemplateVariablesView(transaction);
   },
@@ -3651,7 +3680,7 @@ if (typeof stscriptAddCommand === 'function') {
           session,
           Object.assign({ runType: 'command' }, extra),
           undefined,
-          typeof _qrTop === 'object' ? _qrTop : null
+          { stscriptRunToken: typeof _qrTop === 'object' ? _qrTop : null }
         ),
         source = Array.isArray(value) ? value.join(' ') : String(value || '');
       if (args && args.block) source = '<%= ' + source + ' %>';

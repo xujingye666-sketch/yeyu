@@ -126,7 +126,7 @@ let server;
     delete reply.incomplete;
     Object.assign(reply, {content: '完整的第一版回复。', swipes: ['完整的第一版回复。', '完整的第二版回复。', reply.content], swipeId: 0});
     renderChat();
-    const bubbleMeta = () => document.querySelectorAll('[data-msg-idx="1"] .generation-meta').length;
+    const bubbleMeta = () => document.querySelectorAll('[mesid="1"] .generation-meta').length;
     const earlier = {badges: bubbleMeta(), incomplete: messageIsIncomplete(reply), ordinary: memoryV5IsOrdinaryMessage(reply)};
     reply.swipeId = 2;
     reply.content = reply.swipes[2];

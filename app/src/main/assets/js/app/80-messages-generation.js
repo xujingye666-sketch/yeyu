@@ -39,14 +39,9 @@ function generationMetaHtml(meta) {
   return rows.join('');
 }
 // Write meta layout with the row; :has() would restyle every bubble on each streaming redraw.
-function messageMetaLayoutClass(time, generationHtml) {
-  return generationHtml ? '' : time ? 'meta-time-only' : 'meta-empty';
-}
-function syncMessageMetaLayout(bubble, time, generationHtml) {
-  if (!bubble) return;
-  bubble.classList.remove('meta-time-only', 'meta-empty');
-  var name = messageMetaLayoutClass(time, generationHtml);
-  if (name) bubble.classList.add(name);
+// has-media says whether the time tucks in after the text or after the media below it.
+function messageMetaLayoutClass(time, generationHtml, mediaHtml) {
+  return (generationHtml ? '' : time ? 'meta-time-only' : 'meta-empty') + (mediaHtml ? ' has-media' : '');
 }
 var _memoryRetrievalViewByMessage = typeof WeakMap === 'function' ? new WeakMap() : null;
 function messageObservabilityHtml(message) {
@@ -227,6 +222,12 @@ function closeMessageMore(except) {
     }
   });
 }
+// The toolbar of a row, wherever a script may have wrapped it.
+function messageRowButtons(row) {
+  return Array.from(row.querySelectorAll('.mes_buttons')).find(function (node) {
+    return !node.closest('.mes_text');
+  });
+}
 function toggleMessageMore(i, event) {
   if (event) {
     event.preventDefault();
@@ -234,7 +235,10 @@ function toggleMessageMore(i, event) {
   }
   var trigger = event && (event.currentTarget || event.target),
     root = trigger && trigger.closest ? trigger.closest('.msg-more') : null;
-  if (!root) root = document.querySelector('[data-msg-idx="' + i + '"] .msg-actions > .msg-more');
+  if (!root) {
+    var row = document.querySelector('#chat > [mesid="' + i + '"]');
+    root = row && messageRowButtons(row).querySelector('.msg-more');
+  }
   if (!root) return;
   var open = !root.classList.contains('open');
   closeMessageMore(root);
@@ -244,18 +248,23 @@ function toggleMessageMore(i, event) {
   var btn = root.querySelector('.msg-more-toggle');
   if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
+// What a card script put on a row answers taps itself; what it only wrapped is still the message.
+function messageTapIsControl(target) {
+  if (!target || !target.closest) return false;
+  var added = target.closest('[data-yeyu-frontend-owner]');
+  return !!target.closest(MESSAGE_TAP_CONTROL_SELECTOR) || (!!added && !rowPartsWithin(added).length);
+}
 function toggleMessageActions(i, event) {
-  var target = event && event.target;
-  if (target && target.closest && target.closest(MESSAGE_TAP_CONTROL_SELECTOR)) return;
-  var row = document.querySelector('.msg[data-msg-idx="' + i + '"]');
+  if (messageTapIsControl(event && event.target)) return;
+  var row = document.querySelector('.msg[mesid="' + i + '"]');
   if (!row) return;
   // Measure around every layout change; the viewport anchor can be inside a closing toolbar.
-  var host = $('chat-messages'),
+  var host = $('chat'),
     rowTop = row.getBoundingClientRect().top,
-    bar = row.querySelector('.msg-actions');
+    bar = messageRowButtons(row);
   var open = !row.classList.contains('actions-open');
   finishUiMotions(document, function (node) {
-    return node !== bar && node.matches('.msg-actions');
+    return node !== bar && node.matches('.mes_buttons');
   });
   document.querySelectorAll('.msg.actions-open').forEach(function (message) {
     if (message !== row) message.classList.remove('actions-open');
@@ -390,12 +399,13 @@ function messageActionsHtml(char, m, i) {
   var branch = messageBranchAction(char, i);
   if (branch) more.push(branch);
   return (
-    '<div class="msg-actions">' +
+    '<div class="mes_buttons">' +
     swipe +
     translate +
     (imageMessage
       ? ''
-      : '<button class="btn sm" data-speech-index="' +
+      : // Written in the state speech leaves it in, so its refresh does not make every row look changed.
+        '<button class="btn sm" data-speech-active="false" data-speech-index="' +
         i +
         '" onclick="speakMessage(' +
         i +
@@ -408,7 +418,7 @@ function messageActionsHtml(char, m, i) {
     i +
     ',event)" title="更多消息操作">' +
     uiIcon('more') +
-    ' 更多</button><div class="msg-more-menu">' +
+    ' 更多</button><div class="msg-more-menu extraMesButtons">' +
     (imageMessage ? '' : translate + del) +
     more.join('') +
     '</div></div></div>'
@@ -419,7 +429,7 @@ function messageActionsHtml(char, m, i) {
 function refreshManualImageEntrypoints(char, session) {
   refreshComposerImageButton();
   if (!char || !session || getChar() !== char || getActiveSession(char.id) !== session) return;
-  var host = $('chat-messages');
+  var host = $('chat');
   if (!host || !Array.isArray(session.msgs)) return;
   var refreshed = 0;
   for (var i = session.msgs.length - 1; i >= 0 && refreshed < 2; i--) {
@@ -427,20 +437,85 @@ function refreshManualImageEntrypoints(char, session) {
     if (!message || message.role !== 'assistant' || !messageCanHaveImages(message)) continue;
     refreshed++;
     var row = host.querySelector('[data-msg-seq="' + Number(message.seq) + '"]');
-    var actions = row && row.querySelector('.msg-body > .msg-actions');
-    if (actions) reconcileStreamElement(actions, messageActionsHtml(char, message, i));
+    var actions = row && messageRowButtons(row);
+    if (actions) reconcileMessageRow(actions, messageActionsHtml(char, message, i));
   }
 }
-function branchReturnRevertCardHtml(m, i) {
+// Who a message is from and which candidate it shows, as SillyTavern.chat reports them and its row carries them.
+function messageTavernIdentity(char, message) {
+  var role = String((message && message.role) || 'assistant');
+  return {
+    name:
+      String((message && message.name) || '') || (role === 'user' ? displayName('user') : canonicalCharacterName(char)),
+    is_user: role === 'user',
+    is_system: role === 'system',
+    swipe_id: messageActiveSwipeIndex(message || {}),
+  };
+}
+// The attributes SillyTavern puts on a message row, under its names. mesid is the message's place in the whole
+// conversation and the only index on the row; data-msg-seq is its lasting identity across moved places.
+function messageRowAttributes(char, message, index) {
+  var identity = messageTavernIdentity(char, message),
+    extra = objectRecord(message && message.extra),
+    seq = Number(message && message.seq),
+    attributes = {
+      mesid: String(index),
+      swipeid: String(identity.swipe_id),
+      ch_name: identity.name,
+      is_user: String(identity.is_user),
+      is_system: String(identity.is_system),
+      type: String((extra && extra.type) || ''),
+    };
+  if (seq > 0) attributes['data-msg-seq'] = String(seq);
+  return attributes;
+}
+function messageRowOpenHtml(char, message, index, className) {
+  var attributes = messageRowAttributes(char, message, index),
+    html = '<div class="mes ' + className + '"';
+  for (var name in attributes) html += ' ' + name + '="' + escAttr(attributes[name]) + '"';
+  return html + '>';
+}
+// A row without a toolbar of its own: `body` around its .mes_text, and the empty place scripts put message buttons.
+function messagePlainRowHtml(char, message, index, className, body) {
   return (
-    '<div class="msg-system branch-return-card reverted" data-msg-idx="' +
-    i +
-    '">' +
-    branchReturnEyebrowHtml('undo', '支线回归已撤销') +
-    '<p>' +
-    esc(m.content || '') +
-    '</p></div>'
+    messageRowOpenHtml(char, message, index, className) +
+    '<div class="ch_name" hidden>' +
+    messageNameTextHtml(messageTavernIdentity(char, message).name) +
+    '</div><div class="mes_block">' +
+    body +
+    '<div class="mes_buttons"></div></div></div>'
   );
+}
+// The newest row on the page is .last_mes, a reply still being written included.
+function syncLastMessageRow(host) {
+  var rows = host.querySelectorAll(':scope > .mes'),
+    last = rows[rows.length - 1];
+  host.querySelectorAll(':scope > .last_mes').forEach(function (row) {
+    if (row !== last) row.classList.remove('last_mes');
+  });
+  if (last && !last.classList.contains('last_mes')) last.classList.add('last_mes');
+}
+function branchReturnRevertCardHtml(char, m, i) {
+  return messagePlainRowHtml(
+    char,
+    m,
+    i,
+    'msg-system branch-return-card reverted',
+    branchReturnEyebrowHtml('undo', '支线回归已撤销') +
+      '<div class="mes_text"><p>' +
+      esc(m.content || '') +
+      '</p></div>'
+  );
+}
+// The speaker as scripts read it, .ch_name .name_text, always what the row's ch_name says: the name on the page where
+// that is the same, otherwise a hidden text beside it.
+function messageNameTextHtml(name, shown) {
+  return shown === name
+    ? '<strong class="name_text">' + esc(name) + '</strong>'
+    : (shown == null ? '' : '<strong>' + esc(shown) + '</strong>') +
+        '<span class="name_text" hidden>' +
+        esc(name) +
+        '</span>';
 }
 function immersiveMessageHeadHtml(char, role, avatarHtml, message) {
   var persona = role === 'user' ? getActivePersona(char && char.id) : null,
@@ -451,11 +526,11 @@ function immersiveMessageHeadHtml(char, role, avatarHtml, message) {
           ? String((persona && persona.name) || '你')
           : canonicalCharacterName(char);
   return (
-    '<div class="msg-immersive-head"><span class="msg-immersive-avatar">' +
+    '<div class="msg-immersive-head ch_name"><span class="msg-immersive-avatar">' +
     String(avatarHtml || '') +
-    '</span><strong>' +
-    esc(name) +
-    '</strong></div>'
+    '</span>' +
+    messageNameTextHtml(messageTavernIdentity(char, message || { role: role }).name, name) +
+    '</div>'
   );
 }
 // depth is the distance back from the newest message, the value engine.js compares
@@ -505,17 +580,16 @@ function messageDisplayParts(char, message, options) {
 }
 function messageHtml(char, m, i, messagePanelContext, depth, templateRenderContext) {
   var timeStr = m.time ? relativeTime(m.time) : '',
-    displayOptions = { depth: depth, index: i, templateRenderContext: templateRenderContext },
-    seqAttr = Number(m.seq) > 0 ? ' data-msg-seq="' + Number(m.seq) + '"' : '';
+    displayOptions = { depth: depth, index: i, templateRenderContext: templateRenderContext };
   if (isBranchReturnMessage(m)) return branchReturnCardHtml(char, m, i);
-  if (isBranchReturnRevertMessage(m)) return branchReturnRevertCardHtml(m, i);
-  if (isGeneratedImageMessage(m)) return generatedImageMessageHtml(char, m, i, seqAttr, timeStr);
+  if (isBranchReturnRevertMessage(m)) return branchReturnRevertCardHtml(char, m, i);
+  if (isGeneratedImageMessage(m)) return generatedImageMessageHtml(char, m, i, timeStr);
   if (m.role === 'system') {
     var systemSource = messageDisplayParts(char, m, displayOptions).content,
       systemDisplay = promptTemplateDisplayText(systemSource, 'system', char, m, displayOptions);
     var systemHtml = esc(systemDisplay);
     systemHtml = promptTemplateDisplayHtml(systemHtml, m.content, 'system', char, m, { depth: depth });
-    return '<div class="msg-system" data-msg-idx="' + i + '"' + seqAttr + '>' + systemHtml + '</div>';
+    return messagePlainRowHtml(char, m, i, 'msg-system', '<div class="mes_text">' + systemHtml + '</div>');
   }
   if (m.role === 'user') {
     var userSource = messageDisplayParts(char, m, displayOptions).content,
@@ -527,35 +601,31 @@ function messageHtml(char, m, i, messagePanelContext, depth, templateRenderConte
           ? risuDisplayPlaceholderHtml(userDisplay, i, 'user')
           : md(cleanDisplayText(userDisplay, 'user'), { role: 'user' });
     userBody = promptTemplateDisplayHtml(userBody, m.content, 'user', char, m, { depth: depth });
+    var userMedia = messageMediaHtml(m);
     return (
-      '<div class="msg user" data-msg-idx="' +
-      i +
-      '"' +
-      seqAttr +
-      '><div class="msg-avatar">' +
+      messageRowOpenHtml(char, m, i, 'msg user') +
+      '<div class="msg-avatar">' +
       userAvatar +
       '</div>' +
       immersiveMessageHeadHtml(char, 'user', userAvatar, m) +
-      '<div class="msg-body"><div class="msg-bubble ' +
-      messageMetaLayoutClass(m.time, '') +
+      '<div class="msg-body mes_block"><div class="msg-bubble ' +
+      messageMetaLayoutClass(m.time, '', userMedia) +
       '" title="' +
       timeStr +
       '" onclick="toggleMessageActions(' +
       i +
-      ',event)">' +
+      ',event)"><div class="mes_text">' +
       userBody +
-      messageMediaHtml(m) +
-      '<div class="msg-bubble-meta">' +
+      '</div><div class="mes_media_wrapper">' +
+      userMedia +
+      '</div><div class="msg-bubble-meta">' +
       messageTimeHtml(m.time) +
       '</div></div>' +
       messageActionsHtml(char, m, i) +
       '</div></div>'
     );
   }
-  var speaker = char,
-    avatarSrc = displayImageSrc(speaker, 'avatar_image'),
-    av = avatarSrc ? '<img src="' + escAttr(avatarSrc) + '" alt="">' : '',
-    rich = !!m.opening,
+  var rich = !!m.opening,
     parts = messageDisplayParts(char, m, displayOptions);
   if (rich) displayOptions.preserveImages = true;
   var markdownOptions = {
@@ -576,28 +646,34 @@ function messageHtml(char, m, i, messagePanelContext, depth, templateRenderConte
       messagePanelContext,
       i
     );
-  var generationHtml = generationMetaHtml(messageActiveGenerationMeta(m));
+  return assistantRowHtml(char, m, i, parts.reasoning, assistantBody);
+}
+// A reply's row around its rendered body, for the chat render and for the commit of a streamed reply.
+function assistantRowHtml(char, m, i, reasoning, assistantBody) {
+  var avatarSrc = displayImageSrc(char, 'avatar_image'),
+    av = avatarSrc ? '<img src="' + escAttr(avatarSrc) + '" alt="">' : '',
+    timeStr = m.time ? relativeTime(m.time) : '',
+    generationHtml = generationMetaHtml(messageActiveGenerationMeta(m)),
+    mediaHtml = assistantMessageMediaHtml(char, m, i);
   return (
-    '<div class="msg char" data-msg-idx="' +
-    i +
-    '"' +
-    seqAttr +
-    '><div class="msg-avatar">' +
+    messageRowOpenHtml(char, m, i, 'msg char') +
+    '<div class="msg-avatar">' +
     av +
     '</div>' +
-    immersiveMessageHeadHtml(speaker, 'assistant', av, m) +
-    '<div class="msg-body"><div class="msg-bubble ' +
-    messageMetaLayoutClass(m.time, generationHtml) +
+    immersiveMessageHeadHtml(char, 'assistant', av, m) +
+    '<div class="msg-body mes_block"><div class="msg-bubble ' +
+    messageMetaLayoutClass(m.time, generationHtml, mediaHtml) +
     '" title="' +
     timeStr +
     '" onclick="toggleMessageActions(' +
     i +
     ',event)">' +
     '<div class="msg-live-text"><div class="stream-reasoning-slot">' +
-    reasoningBlockHtml(parts.reasoning, m) +
-    '</div><div class="stream-content-slot">' +
+    reasoningBlockHtml(reasoning, m) +
+    '</div><div class="mes_text">' +
     assistantBody +
-    assistantMessageMediaHtml(char, m, i) +
+    '</div><div class="mes_media_wrapper">' +
+    mediaHtml +
     '</div></div>' +
     '<div class="msg-bubble-meta">' +
     messageTimeHtml(m.time) +
@@ -608,29 +684,26 @@ function messageHtml(char, m, i, messagePanelContext, depth, templateRenderConte
   );
 }
 // /imagine 的系统图片消息：以角色身份显示图片条，说明文字（ST 消息模板展开结果）弱化在图下。
-function generatedImageMessageHtml(char, m, i, seqAttr, timeStr) {
+function generatedImageMessageHtml(char, m, i, timeStr) {
   var avatarSrc = displayImageSrc(char, 'avatar_image'),
     av = avatarSrc ? '<img src="' + escAttr(avatarSrc) + '" alt="">' : '';
   return (
-    '<div class="msg char msg-generated-image" data-msg-idx="' +
-    i +
-    '"' +
-    seqAttr +
-    '><div class="msg-avatar">' +
+    messageRowOpenHtml(char, m, i, 'msg char msg-generated-image') +
+    '<div class="msg-avatar">' +
     av +
     '</div>' +
     immersiveMessageHeadHtml(char, 'assistant', av, m) +
-    '<div class="msg-body"><div class="msg-bubble ' +
+    '<div class="msg-body mes_block"><div class="msg-bubble ' +
     messageMetaLayoutClass(m.time, '') +
     '" title="' +
     timeStr +
     '" onclick="toggleMessageActions(' +
     i +
-    ',event)">' +
+    ',event)"><div class="mes_media_wrapper">' +
     messageImagesHtml(char, m, i) +
-    '<p class="generated-image-caption">' +
+    '</div><div class="mes_text"><p class="generated-image-caption">' +
     esc(m.content || '') +
-    '</p><div class="msg-bubble-meta">' +
+    '</p></div><div class="msg-bubble-meta">' +
     messageTimeHtml(m.time) +
     '</div></div>' +
     messageActionsHtml(char, m, i) +
@@ -691,29 +764,33 @@ function playChatArrival(row) {
   );
 }
 function appendMessageDom(char, msg, idx) {
-  var ct = $('chat-messages'),
+  var ct = $('chat'),
     end = $('chat-end-sentinel');
   if (!ct || !end || ct.querySelector('.empty')) {
     renderChat();
     return;
   }
+  // The message is in the conversation before it is saved, so a redraw during the save has shown it already.
+  if (ct.querySelector(':scope > [data-msg-seq="' + msg.seq + '"]')) return;
   var owner = getChatViewportState(),
     follow = owner.mode === 'follow',
     anchor = follow ? null : captureChatReadingAnchor(true),
     top = ct.scrollTop,
     task = captureChatViewportTask(ct),
     msgs = getActiveSession(char.id).msgs,
-    // 底部的「生成中」指示行占着下一条回复的位置，新消息插在它前面。
-    tail = ct.querySelector(':scope > #stream-pending-indicator') || end;
+    // 底部的「生成中」指示行或正在写的回复占着下一条回复的位置，新消息插在它前面。
+    tail = ct.querySelector(':scope > #stream-pending-indicator') || liveStreamRow(ct) || end;
   tail.insertAdjacentHTML(
     'beforebegin',
     chatDayDividerHtml(msgs, idx) + messageHtml(char, msg, idx, null, regexScriptMessageDepths(msgs)[idx])
   );
   // The reply that was last no longer takes a new candidate.
   var previousTail = replyTailIndex(msgs.slice(0, idx)),
-    previousActions = ct.querySelector('[data-msg-idx="' + previousTail + '"] > .msg-body > .msg-actions');
-  if (previousActions)
-    reconcileStreamElement(previousActions, messageActionsHtml(char, msgs[previousTail], previousTail));
+    previousRow = ct.querySelector(':scope > [mesid="' + previousTail + '"]'),
+    previousActions = previousRow && messageRowButtons(previousRow);
+  if (previousActions) reconcileMessageRow(previousActions, messageActionsHtml(char, msgs[previousTail], previousTail));
+  labelStreamRow(ct, char, getActiveSession(char.id));
+  syncLastMessageRow(ct);
   if (_chatArrivalMark.page === ct.getAttribute('data-chat-reconcile'))
     _chatArrivalMark.seq = Math.max(_chatArrivalMark.seq, Number(msg.seq) || 0);
   playChatArrival(tail.previousElementSibling);
@@ -794,7 +871,7 @@ function getHistoryRenderStart(sess, msgs) {
   return Math.max(0, parseInt(saved) || 0);
 }
 function setHistoryRenderStart(sess, start, reason) {
-  var ct = $('chat-messages');
+  var ct = $('chat');
   if (!sess || !ct) return false;
   var next = Math.max(0, Math.min((sess.msgs || []).length, Math.floor(start)));
   if (next === getHistoryRenderStart(sess, sess.msgs || [])) return false;
@@ -865,7 +942,7 @@ function historyAutoLoadArmed() {
 // Observer samples can be stale after prepending or restoring a position. Use the cached flag
 // only to decide whether to measure; live rectangles must satisfy the same root/margin before loading.
 function historyAutoLoadHintNear() {
-  var ct = $('chat-messages'),
+  var ct = $('chat'),
     hint = _historyAutoLoadNode || (ct ? ct.querySelector('#history-earlier-hint') : null);
   if (!ct || !hint) return false;
   var cr = ct.getBoundingClientRect(),
@@ -886,7 +963,7 @@ var _historyAutoLoadScroll = function () {
   tryAutoLoadOlderHistory();
 };
 function autoLoadOlderHistory() {
-  var ct = $('chat-messages');
+  var ct = $('chat');
   if (_historyAutoLoadBusy || !ct) return;
   // Generation owns the viewport while following the bottom; never steal it to prepend history.
   if (getChatViewportState().mode === 'follow') return;
@@ -910,7 +987,7 @@ function autoLoadOlderHistory() {
     throw error;
   }
   // Wait for this render to settle and remeasure before another batch, preventing a whole-log cascade.
-  var host = $('chat-messages');
+  var host = $('chat');
   if (host)
     settleChatThroughMedia(host, host, function () {
       requestAnimationFrame(release);
@@ -918,7 +995,7 @@ function autoLoadOlderHistory() {
   else requestAnimationFrame(release);
 }
 function syncHistoryAutoLoad() {
-  var ct = $('chat-messages'),
+  var ct = $('chat'),
     hint = ct ? ct.querySelector('#history-earlier-hint') : null;
   if (!hint || typeof IntersectionObserver !== 'function') {
     if (_historyAutoLoadObserver) _historyAutoLoadObserver.disconnect();
@@ -967,7 +1044,8 @@ var writeOwnedChatScrollTop = function (ct, top) {
 var _chatRowMarkup = new WeakMap(),
   _chatRowObserver = null,
   _chatRowObservedHost = null;
-function chatRowTouched(host, record) {
+function chatRowTouched(host, record, own) {
+  if (/^data-yeyu-(?:card-block|ink|mono)/.test(record.attributeName || '')) return;
   var node = record.target,
     element = node.nodeType === 1 ? node : node.parentElement,
     frontend = element && element.closest('.yeyu-card-frontend');
@@ -980,8 +1058,100 @@ function chatRowTouched(host, record) {
     )
       return;
   }
+  if (!own) claimScriptRowChange(record);
   while (node && node.parentNode !== host) node = node.parentNode;
   if (node) _chatRowMarkup.delete(node);
+}
+// The app adds to its own rows only inside writeChatRows, so an element found new on a row part, outside
+// .mes_text, came from a card script. It is marked as that script's: redraws then keep it, and the script's
+// exit removes it. Nodes whose script cannot be told stay unmarked and go with the next redraw.
+function claimScriptRowChange(record) {
+  var part = record.target;
+  if (part.nodeType !== 1 || !(messageRowPart(part) || part.classList.contains('mes'))) return;
+  var row = part.closest('.mes');
+  if (!row || (part !== row && part.parentElement.closest('.mes_text'))) return;
+  if (record.type === 'attributes') noteScriptRowMarks(row, part, record.attributeName);
+  else if (!part.classList.contains('mes_text'))
+    record.addedNodes.forEach(function (node) {
+      // A part of the row a script moved stays the app's.
+      if (node.parentNode !== part || isScriptRowNode(node) || messageRowPart(node)) return;
+      if (node.nodeType === 3 && !node.data.trim()) return;
+      var owner = cardFrontendHostNodeOwner(row);
+      if (!owner || (node.nodeType !== 1 && node.nodeType !== 3)) return;
+      var holder = node;
+      if (node.nodeType === 3) {
+        // Bare text cannot carry a mark, so it gets an element that draws nothing of its own.
+        holder = document.createElement('span');
+        holder.style.display = 'contents';
+        node.replaceWith(holder);
+        holder.append(node);
+      }
+      cardHostOwn(holder, owner);
+    });
+}
+// The attributes and classes scripts leave on row parts, often to remember that a row has its button already:
+// which script set each, so that they last exactly as long as that script's nodes.
+var _scriptRowMarks = new WeakMap();
+function noteScriptRowMarks(row, part, attribute) {
+  var marks = _scriptRowMarks.get(part),
+    present = scriptRowMarks(part, attribute);
+  if (!marks && !present.length) return;
+  marks = marks || {};
+  present.forEach(function (mark) {
+    if (!marks[mark]) marks[mark] = cardFrontendHostNodeOwner(row);
+  });
+  Object.keys(marks).forEach(function (mark) {
+    if ((mark[0] === '.' ? 'class' : mark) === attribute && !present.includes(mark)) delete marks[mark];
+  });
+  _scriptRowMarks.set(part, marks);
+}
+// Draws one message again in the row it has.
+function redrawMessageRow(row) {
+  var char = getChar(),
+    session = char && getActiveSession(char.id),
+    seq = row ? Number(row.getAttribute('data-msg-seq')) : 0,
+    index = session
+      ? session.msgs.findIndex(function (message) {
+          return Number(message.seq) === seq;
+        })
+      : -1;
+  if (index < 0 || !row.isConnected || row.id === 'stream-msg') return;
+  var depth = regexScriptMessageDepths(session.msgs)[index];
+  reconcileMessageRow(row, messageHtml(char, session.msgs[index], index, null, depth));
+  syncCardFrontends(char);
+}
+// Takes back the marks one script left on the message rows.
+function dropScriptRowMarks(owner) {
+  document.querySelectorAll('.mes, .stream-live-text, .' + MESSAGE_ROW_PARTS.join(', .')).forEach(function (part) {
+    var marks = _scriptRowMarks.get(part);
+    if (!marks) return;
+    Object.keys(marks).forEach(function (mark) {
+      if (marks[mark] !== owner) return;
+      delete marks[mark];
+      if (mark[0] === '.') part.classList.remove(mark.slice(1));
+      else part.removeAttribute(mark);
+    });
+  });
+}
+// Settles whose the changes seen so far are; nothing to settle while the app itself is writing.
+var _chatRowsWriting = 0;
+function claimChatRowChanges() {
+  if (_chatRowObservedHost && !_chatRowsWriting) noteChatRowChanges(_chatRowObservedHost);
+}
+// Runs a change the app itself makes to rows on the page.
+function writeChatRows(write) {
+  var host = $('chat');
+  if (host && !_chatRowsWriting) noteChatRowChanges(host);
+  _chatRowsWriting++;
+  try {
+    return write();
+  } finally {
+    _chatRowsWriting--;
+    if (host && _chatRowObservedHost === host)
+      _chatRowObserver.takeRecords().forEach(function (record) {
+        chatRowTouched(host, record, true);
+      });
+  }
 }
 function noteChatRowChanges(host) {
   if (typeof MutationObserver !== 'function') return false;
@@ -1010,10 +1180,18 @@ function parseChatRow(markup) {
 }
 function reconcileChatHost(host, html) {
   if (!host) return;
-  var rows = Array.isArray(html) ? html : [String(html || '')];
-
-  var watching = noteChatRowChanges(host),
-    unchanged = new Map(),
+  var watching = noteChatRowChanges(host);
+  _chatRowsWriting++;
+  try {
+    return reconcileChatRows(host, Array.isArray(html) ? html : [String(html || '')], watching);
+  } finally {
+    _chatRowsWriting--;
+    // What changed above is this markup itself, not something to invalidate it.
+    if (_chatRowObservedHost === host) _chatRowObserver.takeRecords();
+  }
+}
+function reconcileChatRows(host, rows, watching) {
+  var unchanged = new Map(),
     inserted = [];
   if (watching)
     Array.prototype.forEach.call(host.children, function (node) {
@@ -1025,7 +1203,7 @@ function reconcileChatHost(host, html) {
     // seq survives index shifts (deleting an earlier message), so an untouched row keeps its DOM
     // node and the browser's native scroll anchoring keeps the reading position without any write.
     if (node.getAttribute('data-msg-seq')) return 'seq:' + node.getAttribute('data-msg-seq');
-    if (node.hasAttribute('data-msg-idx')) return 'msg:' + node.getAttribute('data-msg-idx');
+    if (node.hasAttribute('mesid')) return 'msg:' + node.getAttribute('mesid');
     if (node.id) return 'id:' + node.id;
     if (node.classList && node.classList.contains('empty')) return 'empty';
     return '';
@@ -1033,6 +1211,11 @@ function reconcileChatHost(host, html) {
   // Unchanged rows are not parsed at all; every other row is parsed on its own, as a patch does.
   var desired = [];
   rows.forEach(function (markup) {
+    // A row handed over as the element itself, the reply still being written, stays as it is.
+    if (typeof markup !== 'string') {
+      desired.push({ node: markup, key: nodeKey(markup), markup: null });
+      return;
+    }
     var kept = unchanged.get(markup);
     if (kept) {
       unchanged.delete(markup);
@@ -1071,7 +1254,7 @@ function reconcileChatHost(host, html) {
     if (match) {
       used[key] = true;
       if (match !== cursor) host.insertBefore(match, cursor || null);
-      if (match !== node) reconcileStreamNode(match, node);
+      if (match !== node) (match.classList.contains('mes') ? reconcileRowPart : reconcileStreamNode)(match, node);
       remember(match, entry.markup);
       cursor = match.nextSibling;
       return;
@@ -1087,8 +1270,6 @@ function reconcileChatHost(host, html) {
     cursor.remove();
     cursor = after;
   }
-  // What changed above is this markup itself, not something to invalidate it.
-  if (_chatRowObservedHost === host) _chatRowObserver.takeRecords();
   return inserted;
 }
 function assistantMediaScanRow(message, index, depths) {
@@ -1107,7 +1288,7 @@ function chatPageKey(charId, sessionId) {
 function patchRegexDisplayMessages(targets) {
   var char = getChar(),
     sess = char && getActiveSession(char.id),
-    host = $('chat-messages');
+    host = $('chat');
   if (
     !char ||
     !sess ||
@@ -1125,7 +1306,7 @@ function patchRegexDisplayMessages(targets) {
       sess.msgs[target.index] !== target.message
     )
       return false;
-    var row = host.querySelector('[data-msg-idx="' + target.index + '"]');
+    var row = host.querySelector('[mesid="' + target.index + '"]');
     if (!row) return false;
     rows.set(target.index, row);
   }
@@ -1134,10 +1315,9 @@ function patchRegexDisplayMessages(targets) {
     anchor = follow ? null : captureChatReadingAnchor(true),
     depths = regexScriptMessageDepths(sess.msgs);
   rows.forEach(function (row, index) {
-    var template = document.createElement('template');
-    template.innerHTML = messageHtml(char, sess.msgs[index], index, null, depths[index]);
-    reconcileStreamNode(row, template.content.firstElementChild);
+    reconcileMessageRow(row, messageHtml(char, sess.msgs[index], index, null, depths[index]));
   });
+  syncLastMessageRow(host);
   updateChatAnchors();
   syncTavernAudioSession();
   syncCardAssetObjectUrlLifecycle(char);
@@ -1169,7 +1349,7 @@ function currentChatReadingPosition(host) {
   return host && isNearChatBottom(host) ? { bottom: true } : captureChatReadingAnchor(true);
 }
 function rememberCurrentChatPosition() {
-  var host = $('chat-messages'),
+  var host = $('chat'),
     key = host && host.getAttribute('data-chat-reconcile');
   if (!key) return;
   _chatReadingPositions.set(key, currentChatReadingPosition(host));
@@ -1178,7 +1358,7 @@ function rememberCurrentChatPosition() {
 function renderChat(risuDisplayCompleted) {
   if (risuDisplayCompleted !== true) _risuDisplayClockEpoch++;
   syncExpressions();
-  var host = $('chat-messages'),
+  var host = $('chat'),
     stateChar = getChar(),
     stateSession = stateChar ? getActiveSession(stateChar.id) : null,
     owner = getChatViewportState(),
@@ -1208,8 +1388,9 @@ function renderChat(risuDisplayCompleted) {
     _risuDisplayRenderEnvironment = chatSearchEnvironment(stateChar, stateSession);
     _risuDisplayRenderEnvironment.scriptDisplayKey = null;
   }
+  var earlierShown;
   try {
-    withRegexScriptDisplayScope(stateChar, renderChatContent);
+    earlierShown = withRegexScriptDisplayScope(stateChar, renderChatContent);
   } finally {
     _risuDisplayRenderEnvironment = previousRisuEnvironment;
   }
@@ -1220,11 +1401,49 @@ function renderChat(risuDisplayCompleted) {
     settleChatThroughMedia(host, host, function () {
       applyChatReadingAnchor(anchor);
     });
+  // As in ST, once the earlier rows are in place; scripts add to the new rows from here.
+  if (earlierShown) cardFrontendBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MORE_MESSAGES_LOADED, []);
+}
+// Puts the rendered rows on the page; returns whether messages before the ones shown so far appeared with them.
+function showChatRows(ct, char, sess, rows) {
+  var pageKey = chatPageKey(char.id, sess && sess.id),
+    samePage = ct.getAttribute('data-chat-reconcile') === pageKey,
+    shownBefore = samePage ? Array.from(ct.querySelectorAll(':scope > .mes')) : [],
+    streamRow = samePage && labelStreamRow(ct, char, sess),
+    // Opening a page is not an arrival; on the same page only rows past the newest one shown before are.
+    arrivalFloor = _chatArrivalMark.page === pageKey ? _chatArrivalMark.seq : Infinity,
+    earlierShown = false;
+  if (streamRow) rows.push(streamRow);
+  rows.push('<div id="chat-end-sentinel" class="chat-end-sentinel" aria-hidden="true"></div>');
+  _chatArrivalMark = {
+    page: pageKey,
+    seq: (sess ? sess.msgs : []).reduce(function (max, msg) {
+      return Math.max(max, Number(msg && msg.seq) || 0);
+    }, 0),
+  };
+  if (samePage) {
+    var inserted = reconcileChatHost(ct, rows) || [],
+      firstKept = shownBefore.find(function (row) {
+        return row.parentNode === ct;
+      });
+    inserted.forEach(function (row) {
+      if (Number(row.getAttribute('data-msg-seq')) > arrivalFloor) playChatArrival(row);
+      // By place: a message inserted into an old part of the conversation has a new number.
+      if (firstKept && row.classList.contains('mes') && row.compareDocumentPosition(firstKept) & 4) earlierShown = true;
+    });
+  } else {
+    ct.setAttribute('data-chat-reconcile', pageKey);
+    ct.innerHTML = rows.join('');
+  }
+  // Watched from the first draw on, so a script's additions are known before the next one.
+  noteChatRowChanges(ct);
+  syncLastMessageRow(ct);
+  return earlierShown;
 }
 function renderChatContent() {
   syncRisuExecutionSessions();
   const char = getChar(),
-    ct = $('chat-messages'),
+    ct = $('chat'),
     sess = char ? getActiveSession(char.id) : null;
   refreshComposerImageButton();
   if (ct) {
@@ -1245,14 +1464,13 @@ function renderChatContent() {
     return;
   }
   const msgs = sess ? sess.msgs : [];
-  var pageKey = chatPageKey(char.id, sess && sess.id);
   if (!msgs.length) {
-    _chatArrivalMark = { page: pageKey, seq: 0 };
-    ct.setAttribute('data-chat-reconcile', pageKey);
-    ct.innerHTML =
+    // Through the same way as a list, so a first reply being written keeps its row.
+    showChatRows(ct, char, sess, [
       '<div class="empty" id="chat-empty"><h3>还没有消息</h3><p>在下方写下第一句话，和 ' +
-      esc(canonicalCharacterName(char)) +
-      ' 开始这段对话。</p></div><div id="chat-end-sentinel" class="chat-end-sentinel"></div>';
+        esc(canonicalCharacterName(char)) +
+        ' 开始这段对话。</p></div>',
+    ]);
     updateChatAnchors();
     syncHistoryAutoLoad();
     syncTavernAudioSession();
@@ -1284,23 +1502,7 @@ function renderChatContent() {
     if (dayDivider) rows.push(dayDivider);
     rows.push(messageHtml(char, msgs[i], i, messagePanelContext, depths[i], templateRenderContext));
   }
-  rows.push('<div id="chat-end-sentinel" class="chat-end-sentinel" aria-hidden="true"></div>');
-  // Opening a page is not an arrival; on the same page only rows past the newest one shown before are.
-  var arrivalFloor = _chatArrivalMark.page === pageKey ? _chatArrivalMark.seq : Infinity;
-  _chatArrivalMark = {
-    page: pageKey,
-    seq: msgs.reduce(function (max, msg) {
-      return Math.max(max, Number(msg && msg.seq) || 0);
-    }, 0),
-  };
-  if (ct.getAttribute('data-chat-reconcile') === pageKey)
-    (reconcileChatHost(ct, rows) || []).forEach(function (row) {
-      if (Number(row.getAttribute('data-msg-seq')) > arrivalFloor) playChatArrival(row);
-    });
-  else {
-    ct.setAttribute('data-chat-reconcile', pageKey);
-    ct.innerHTML = rows.join('');
-  }
+  var earlierShown = showChatRows(ct, char, sess, rows);
   updateChatAnchors();
   syncHistoryAutoLoad();
   syncStreamPendingIndicator();
@@ -1331,6 +1533,7 @@ function renderChatContent() {
         console.warn('对话素材读取失败', error);
       });
   }
+  return earlierShown;
 }
 // Message search covers the whole conversation, not just the rendered window, and reads a derived
 // readable view of each message: it never writes back to content and is never persisted.
@@ -1421,9 +1624,7 @@ function chatSearchReadableText(char, sess, msg, env, evaluated) {
       if (evaluated === undefined) throw new Error('Risu 搜索正文尚未完成计算');
       body = risuStripAssetMacros(evaluated);
     }
-    var segments = cardFrontendSegments(body);
-    for (var at = segments.length - 1; at >= 0; at--)
-      body = body.slice(0, segments[at].start) + '\n' + body.slice(segments[at].end);
+    body = cardFrontendCut(body, cardFrontendSegments(body), '\n');
     body = cleanDisplayText(body, msg.role, { char: char });
     body = window.YeyuPure.decodeAttrText(window.YeyuPure.readableMessageText(body));
   }
@@ -1714,17 +1915,17 @@ function toggleAnchorPanel(force) {
   });
 }
 function getVisibleMessageIndex() {
-  var ct = $('chat-messages');
+  var ct = $('chat');
   if (!ct) return -1;
   var base = ct.getBoundingClientRect().top + ct.clientHeight * 0.48,
     best = -1,
     dist = Infinity;
-  ct.querySelectorAll('[data-msg-idx]').forEach(function (el) {
+  ct.querySelectorAll('[mesid]').forEach(function (el) {
     var r = el.getBoundingClientRect(),
       d = Math.abs(r.top + r.height / 2 - base);
     if (d < dist) {
       dist = d;
-      best = Number(el.getAttribute('data-msg-idx'));
+      best = Number(el.getAttribute('mesid'));
     }
   });
   return best;
@@ -1751,16 +1952,81 @@ function chatReadingNodePath(node, root) {
   }
   return node === root ? path : null;
 }
+// The place of a text that could not be found again, because the frontend holding it is being rebuilt or the list is
+// too short for it just now. Until the reader moves on it stays the reading position, so that whatever settles next
+// goes back to it instead of to the spot the list was left at meanwhile.
+var _lostChatReading = null;
+function lostChatReading() {
+  var lost = _lostChatReading;
+  if (!lost) return null;
+  var candidate = chatReadingCandidate(lost.anchor);
+  // A reply still being written is no message yet and takes its candidate once it is saved.
+  if (lost.candidate === null) lost.candidate = candidate;
+  if (lost.contextId !== _chatViewportOwner.contextId || lost.candidate !== candidate) _lostChatReading = null;
+  return _lostChatReading && lost.anchor;
+}
+// Which candidate of its message an anchor belongs to: another one, or a deleted message, has no such text to wait for.
+function chatReadingCandidate(anchor) {
+  var message =
+    anchor.seq &&
+    getMsgs(D.currentCharId).find(function (msg) {
+      return Number(msg.seq) === anchor.seq;
+    });
+  return message ? Number(message.swipeId) || 0 : null;
+}
+function forgetLostChatReading() {
+  _lostChatReading = null;
+}
+// Whether part of a message has yet to be drawn.
+function chatRowUnfinished(row) {
+  if (row.querySelector('.risu-display-host:not([data-risu-ready])')) return true;
+  var drawn = new Set();
+  _cardFrontendLive.forEach(function (live) {
+    if (live.drawn) drawn.add(live.node);
+  });
+  return Array.from(row.querySelectorAll('.yeyu-card-frontend')).some(function (node) {
+    return !drawn.has(node);
+  });
+}
+// The text of an anchor wherever it is in the message now. Paragraphs may begin alike, so of several the one
+// nearest to its old place in the message is taken. One that only begins the same is the text rewritten, unless the
+// message is still being drawn and its own may yet come.
+function findChatReadingText(msg, anchor, finished) {
+  var top = msg.getBoundingClientRect().top,
+    place = anchor.offset - anchor.rowOffset,
+    best = null;
+  var look = function (root, frame) {
+    var shift = frame ? frame.getBoundingClientRect().top : 0;
+    root.querySelectorAll(chatReadingSelector).forEach(function (node) {
+      var text = readingAnchorNodeText(node),
+        exact = text === anchor.text;
+      if (!exact && !(finished && text.indexOf(anchor.text.slice(0, 16)) === 0)) return;
+      var away = Math.abs(node.getBoundingClientRect().top + shift - top - place);
+      if (best && (best.exact !== exact ? best.exact : best.away <= away)) return;
+      best = { node: node, frame: frame, exact: exact, away: away };
+    });
+  };
+  look(msg, null);
+  msg.querySelectorAll('iframe').forEach(function (frame) {
+    try {
+      if (frame.contentDocument && frame.contentDocument.body) look(frame.contentDocument.body, frame);
+    } catch {
+      // Cross-origin or torn-down frame: skip its contents.
+    }
+  });
+  return best;
+}
 // Sample only frame boxes during gestures to avoid forcing animated card layouts every frame.
 // Restoration samples again inside the frames.
 function captureChatReadingAnchor(forceVisual, outsideFrames) {
-  var ct = $('chat-messages');
+  var ct = $('chat');
   if (!ct) return null;
   var owner = getChatViewportState();
   if (!forceVisual && owner.mode === 'follow') return { bottom: true };
+  if (lostChatReading()) return lostChatReading();
   var cr = ct.getBoundingClientRect(),
     chosen = null;
-  ct.querySelectorAll('[data-msg-idx]').forEach(function (el) {
+  ct.querySelectorAll('[mesid]').forEach(function (el) {
     if (chosen) return;
     var r = el.getBoundingClientRect();
     if (r.bottom <= cr.top) return;
@@ -1779,7 +2045,7 @@ function captureChatReadingAnchor(forceVisual, outsideFrames) {
     };
     // Toolbars are not restored by redraws, so their transient buttons cannot be reading anchors.
     el.querySelectorAll(outsideFrames ? chatReadingSelector + ',iframe' : chatReadingSelector).forEach(function (node) {
-      if (!node.closest('.msg-actions')) consider(node, el, null, null);
+      if (!node.closest('.mes_buttons')) consider(node, el, null, null);
     });
     if (!outsideFrames)
       el.querySelectorAll('iframe').forEach(function (frame, index) {
@@ -1795,9 +2061,10 @@ function captureChatReadingAnchor(forceVisual, outsideFrames) {
       });
     if (inner) {
       chosen = {
-        idx: Number(el.getAttribute('data-msg-idx')),
+        idx: Number(el.getAttribute('mesid')),
         seq: Number(el.getAttribute('data-msg-seq')) || null,
         offset: inner.top - cr.top,
+        rowOffset: r.top - cr.top,
         text: readingAnchorNodeText(inner.node),
         tag: inner.node.tagName,
         path: chatReadingNodePath(inner.node, inner.root),
@@ -1805,7 +2072,7 @@ function captureChatReadingAnchor(forceVisual, outsideFrames) {
       };
     } else
       chosen = {
-        idx: Number(el.getAttribute('data-msg-idx')),
+        idx: Number(el.getAttribute('mesid')),
         seq: Number(el.getAttribute('data-msg-seq')) || null,
         offset: r.top - cr.top,
         text: readingAnchorNodeText(el),
@@ -1813,9 +2080,10 @@ function captureChatReadingAnchor(forceVisual, outsideFrames) {
   });
   return chosen || { scrollTop: ct.scrollTop };
 }
+// While the chat follows its newest message, a place sampled before a redraw is no longer where the reader is.
 function applyChatReadingAnchor(anchor) {
-  var ct = $('chat-messages');
-  if (!ct || !anchor) return;
+  var ct = $('chat');
+  if (!ct || !anchor || chatBottomFollowRepin()) return;
   var write = function (top) {
     if (Math.abs(top - ct.scrollTop) > 1) writeOwnedChatScrollTop(ct, top);
   };
@@ -1826,22 +2094,24 @@ function applyChatReadingAnchor(anchor) {
   var msg = anchor.seq
     ? ct.querySelector('[data-msg-seq="' + anchor.seq + '"]')
     : Number.isFinite(anchor.idx)
-      ? ct.querySelector('[data-msg-idx="' + anchor.idx + '"]')
+      ? ct.querySelector('[mesid="' + anchor.idx + '"]')
       : null;
+  var removed = !msg;
   // If the row was removed, keep the nearest surviving row at the same offset rather than jump to an edge.
   if (!msg && Number.isFinite(anchor.idx)) {
-    var rows = ct.querySelectorAll('[data-msg-idx]'),
+    var rows = ct.querySelectorAll('[mesid]'),
       bestDist = Infinity;
     rows.forEach(function (el) {
-      var dist = Math.abs(Number(el.getAttribute('data-msg-idx')) - anchor.idx);
+      var dist = Math.abs(Number(el.getAttribute('mesid')) - anchor.idx);
       if (dist < bestDist) {
         bestDist = dist;
         msg = el;
       }
     });
-    if (msg) anchor = Object.assign({}, anchor, { text: '', path: null, frameIndex: null, offset: 0 });
+    if (msg) anchor = Object.assign({}, anchor, { text: '', tag: '', path: null, frameIndex: null, offset: 0 });
   }
   if (!msg) {
+    forgetLostChatReading();
     if (Number.isFinite(anchor.scrollTop)) write(anchor.scrollTop);
     return;
   }
@@ -1864,24 +2134,35 @@ function applyChatReadingAnchor(anchor) {
     if (candidate && candidate.tagName === anchor.tag && readingAnchorNodeText(candidate) === anchor.text)
       target = candidate;
   }
-  if (target === msg && anchor.text) {
-    var nodes = root.querySelectorAll(chatReadingSelector + ',.msg-bubble');
-    for (var i = 0; i < nodes.length; i++) {
-      var text = readingAnchorNodeText(nodes[i]);
-      if (text === anchor.text || text.indexOf(String(anchor.text).slice(0, 16)) === 0) {
-        target = nodes[i];
-        break;
-      }
-    }
+  var finished = target !== msg || !chatRowUnfinished(msg),
+    found = target === msg && anchor.tag && anchor.text ? findChatReadingText(msg, anchor, finished) : null;
+  if (found) {
+    target = found.node;
+    frame = found.frame;
   }
   var cr = ct.getBoundingClientRect(),
     r = target.getBoundingClientRect(),
     shift = frame && target.ownerDocument === frame.contentDocument ? frame.getBoundingClientRect().top : 0,
-    next = ct.scrollTop + (r.top + shift - cr.top - (Number.isFinite(anchor.offset) ? anchor.offset : 0));
+    missing = target === msg && !!anchor.tag,
+    offset = Number.isFinite(anchor.offset) ? anchor.offset : 0;
+  // Without its text the message stays where it was, or ends where the text stood once it has become too short.
+  if (missing) offset = Math.max(anchor.rowOffset, offset - r.height);
+  var next = ct.scrollTop + (r.top + shift - cr.top - offset);
   write(next);
+  _lostChatReading =
+    !removed && ((missing && !finished) || next - ct.scrollTop > 1)
+      ? { anchor: anchor, contextId: _chatViewportOwner.contextId, candidate: chatReadingCandidate(anchor) }
+      : null;
+}
+// Runs a change that takes text off the page or lets a box collapse for a moment, during which the browser moves the
+// list by itself, and puts what is being read back to its place.
+function holdChatReading(change) {
+  var reading = chatBottomFollowing() ? null : captureChatReadingAnchor(true);
+  change();
+  if (reading) applyChatReadingAnchor(reading);
 }
 function setChatScrollBoundary(toEnd) {
-  const ct = $('chat-messages');
+  const ct = $('chat');
   if (!ct) return;
   noteChatViewportUserIntent();
   if (toEnd && _generationState === 'idle') {
@@ -1898,9 +2179,9 @@ function setChatScrollBoundary(toEnd) {
     if (_generationState !== 'idle') adoptChatViewportFollow('jump-bottom');
     else adoptChatViewportReading('jump-bottom');
   } else {
-    var first = ct.querySelector('[data-msg-idx]'),
+    var first = ct.querySelector('[mesid]'),
       anchor = first
-        ? { idx: Number(first.getAttribute('data-msg-idx')), offset: 0, text: readingAnchorNodeText(first) }
+        ? { idx: Number(first.getAttribute('mesid')), offset: 0, text: readingAnchorNodeText(first) }
         : { scrollTop: 0 };
     adoptChatViewportReading('jump-top', anchor);
   }
@@ -1955,7 +2236,7 @@ async function jumpToConversationStart() {
     if (!now || now.id !== charId || !nowSess || nowSess.id !== sessionId) return;
     noteChatViewportUserIntent();
     setHistoryRenderStart(nowSess, 0, 'jump-conversation-start');
-    var ct = $('chat-messages');
+    var ct = $('chat');
     if (!ct) return;
     var task = captureChatViewportTask(ct);
     await nextFrame();
@@ -1981,7 +2262,7 @@ function jumpRelativeMessage(step) {
   jumpToMessage(i);
 }
 function scrollChatToBottomAfterRender() {
-  var ct = $('chat-messages');
+  var ct = $('chat');
   if (!ct) return;
   var task = captureChatViewportTask(ct);
   requestAnimationFrame(function () {
@@ -1990,11 +2271,11 @@ function scrollChatToBottomAfterRender() {
 }
 function jumpToMessage(idx) {
   hideChatNavigation();
-  var ct = $('chat-messages'),
-    el = ct ? ct.querySelector('[data-msg-idx="' + idx + '"]') : null;
+  var ct = $('chat'),
+    el = ct ? ct.querySelector('[mesid="' + idx + '"]') : null;
   if (!el && expandHistoryWindowTo(idx)) {
-    ct = $('chat-messages');
-    el = ct ? ct.querySelector('[data-msg-idx="' + idx + '"]') : null;
+    ct = $('chat');
+    el = ct ? ct.querySelector('[mesid="' + idx + '"]') : null;
   }
   if (!el) return;
   noteChatViewportUserIntent();

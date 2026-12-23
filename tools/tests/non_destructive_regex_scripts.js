@@ -288,7 +288,7 @@ let server;
     host.innerHTML = messageHtml(char, {role: 'assistant', content: candidates[2], opening: true}, 0, null, 0);
     const result = {
       text: list(),
-      chatBody: host.querySelector('.stream-content-slot').textContent,
+      chatBody: host.querySelector('.mes_text').textContent,
       vars: JSON.parse(JSON.stringify(active.stscriptVars))
     };
     resolveGreetingChoice(null);
@@ -304,12 +304,12 @@ let server;
   // Display regex runs in the terminable worker, so the chat fills in as the worker answers.
   // The bodies must never pass through a frame showing the untransformed text.
   await page.waitForFunction(() => {
-    const bubble = document.querySelector('#chat-messages .msg.char .msg-bubble');
+    const bubble = document.querySelector('#chat .msg.char .msg-bubble');
     return !!bubble && bubble.textContent.includes('AI显示');
   }, null, {timeout: 20000});
   const display = {
-    user: await page.locator('#chat-messages .msg.user .msg-bubble').textContent(),
-    assistant: await page.locator('#chat-messages .msg.char .msg-bubble').textContent()
+    user: await page.locator('#chat .msg.user .msg-bubble').textContent(),
+    assistant: await page.locator('#chat .msg.char .msg-bubble').textContent()
   };
   assert(display.user.includes('用户显示') && display.user.includes('USER_SEND') && display.user.includes('用户两处'), '用户消息显示必须区分仅显示、仅发送与两者');
   assert(!display.user.includes('USER_DISPLAY') && !display.user.includes('USER_BOTH'));

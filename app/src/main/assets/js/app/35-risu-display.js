@@ -294,7 +294,7 @@ function risuDisplayObjectUrlsInUse(char) {
       if (entry && /^blob:/i.test(String(entry.url || '')) && !urls.includes(entry.url)) urls.push(entry.url);
     });
   if (typeof document === 'object')
-    Array.from(document.querySelectorAll('#chat-messages iframe.risu-display-frame, iframe.risu-background-frame')).forEach(function (frame) {
+    Array.from(document.querySelectorAll('#chat iframe.risu-display-frame, iframe.risu-background-frame')).forEach(function (frame) {
       var doc = frame.contentDocument,
         host = frame.closest('.risu-display-host'),
         ready = host ? host.hasAttribute('data-risu-ready') : frame._risuReady === true;
@@ -696,7 +696,7 @@ async function risuSyncEmotionStage(char, session, isCurrent, imageAssets) {
         existing.id = 'risu-emotion-stage';
         existing.setAttribute('aria-hidden', 'true');
         existing.innerHTML = '<img alt="">';
-        main.insertBefore(existing, document.getElementById('chat-messages'));
+        main.insertBefore(existing, document.getElementById('chat'));
       }
       existing.setAttribute('data-risu-screen', screen);
       existing.querySelector('img').src = image.url;
@@ -810,6 +810,8 @@ function risuFrameAppearance(target, role) {
     toneNarration: tone('--tone-narration', '#d7b8ff'),
     toneInvalid: tone('--tone-invalid', '#ff9aa8'),
     toneInvalidBackground: tone('--tone-invalid-bg', 'rgba(255,120,140,.14)'),
+    // Set on a picture in immersive mode only.
+    toneLink: tone('--tone-link'),
   };
 }
 function risuFrameHostStyle(appearance, background) {
@@ -856,8 +858,10 @@ function risuFrameHostStyle(appearance, background) {
         ? ':where(em,.tone-narration' +
           (appearance.role === 'assistant' ? ',.tone-plain' : '') +
           '){font-style:italic}' +
-          ':where(.tone-quote,.tone-paren,.tone-bold,.tone-bracket,.tone-invalid-directive,code,pre){font-style:normal}'
-        : '');
+          ':where(.tone-quote,.tone-paren,.tone-bold,.tone-bracket,.tone-invalid-directive,code,pre){font-style:normal}' +
+          ':where(pre,code,kbd,samp,tt,[data-yeyu-mono]){font-weight:400}'
+        : '') +
+      (appearance.toneLink ? ':where(a){color:' + appearance.toneLink + '}' : '');
   return (
     'html,body{box-sizing:border-box;margin:0;padding:0;width:100%;min-width:0;background:transparent;overflow:hidden}' +
     'html{color-scheme:' +
@@ -965,7 +969,7 @@ function risuSyncFrameAppearance() {
     var doc = frame.contentDocument,
       style = doc.querySelector('style[data-risu-host-appearance]'),
       background = frame.classList.contains('risu-background-frame'),
-      target = background ? document.getElementById('chat-messages') : frame.closest('.msg-bubble') || frame,
+      target = background ? document.getElementById('chat') : frame.closest('.msg-bubble') || frame,
       host = background ? null : frame.closest('.risu-display-host'),
       appearance = risuFrameAppearance(target, host && host.getAttribute('data-risu-role')),
       meta = doc.querySelector('meta[name="color-scheme"]');
@@ -973,6 +977,7 @@ function risuSyncFrameAppearance() {
     style.textContent = risuFrameHostStyle(appearance, background);
     if (meta) meta.setAttribute('content', appearance.scheme);
     if (!background) {
+      syncCardInkFrame(frame);
       risuResizeFrame(frame);
       requestAnimationFrame(function () {
         risuResizeFrame(frame);
@@ -1350,7 +1355,7 @@ function risuResizeFrame(frame) {
     ),
     oldHeight = frame.clientHeight;
   if (height === oldHeight) return;
-  var chat = document.getElementById('chat-messages'),
+  var chat = document.getElementById('chat'),
     interaction = frame._risuInteractionLayout,
     layout = interaction && chatViewportTaskMatches(interaction.task) ? interaction : null,
     owner = chat ? getChatViewportState() : null,
@@ -1580,9 +1585,9 @@ async function deleteRisuInlayImage(target) {
 var RISU_FRAME_INTERACTIVE_SELECTOR = MESSAGE_TAP_CONTROL_SELECTOR + ',[risu-trigger],[risu-btn]';
 function risuForwardBubbleTap(frame, event) {
   if (event.target && event.target.closest && event.target.closest(RISU_FRAME_INTERACTIVE_SELECTOR)) return;
-  var row = frame.closest('.msg[data-msg-idx]');
+  var row = frame.closest('.msg[mesid]');
   if (!row) return;
-  toggleMessageActions(Number(row.dataset.msgIdx));
+  toggleMessageActions(Number(row.getAttribute('mesid')));
 }
 function risuBindFrame(frame) {
   var doc = frame.contentDocument,
@@ -1613,10 +1618,10 @@ function risuBindFrame(frame) {
         // is unchanged, but its internal reading content moves. Follow this finite
         // layout transition only; the next user gesture invalidates its task.
         requestAnimationFrame(function settleInteraction() {
-          if (!frame.isConnected || frame._risuInteractionLayout !== layout || !chatViewportTaskMatches(layout.task))
-            return;
+          if (!frame.isConnected || frame._risuInteractionLayout !== layout) return;
+          if (!chatViewportTaskMatches(layout.task) && !holdChatTouch()) return;
           risuResizeFrame(frame);
-          restoreChatViewportLayout(layout);
+          if (!holdChatTouch() && !chatBottomFollowRepin()) applyChatReadingAnchor(layout.anchor);
           var transitioning =
             doc.getAnimations &&
             doc.getAnimations().some(function (animation) {
@@ -1737,6 +1742,7 @@ function risuMountFrame(host, body, role, logicalKey, markdownEnvironment) {
       if (state && state.key === logicalKey) risuRestoreFrameState(frame, state);
       // The frame stays 1px tall behind the readable fallback until ready, so text never shows unshared.
       risuShareFrameFonts(frame);
+      syncCardInkFrame(frame);
       risuBindFrame(frame);
       host.setAttribute('data-risu-ready', '');
     } catch (error) {
@@ -1766,7 +1772,7 @@ function risuShowDisplayFallback(host, error) {
   risuScriptError(error);
 }
 function risuSyncBackgroundGeometry() {
-  var chat = document.getElementById('chat-messages'),
+  var chat = document.getElementById('chat'),
     main = document.getElementById('main');
   if (!chat || !main) return;
   if (!_risuDisplayResizeObserver && typeof ResizeObserver === 'function') {
@@ -1853,7 +1859,7 @@ async function risuApplyBackground(char, session, current, imageAssets) {
       this._risuReady = true;
       risuBindFrameImages(this);
     });
-    document.getElementById('main').insertBefore(_risuBackgroundFrame, document.getElementById('chat-messages'));
+    document.getElementById('main').insertBefore(_risuBackgroundFrame, document.getElementById('chat'));
   }
   var frameSource = risuPrepareFrameHtml(resolved.text, 'assistant'),
     assetSignature = resolved.context.assets
@@ -1869,7 +1875,7 @@ async function risuApplyBackground(char, session, current, imageAssets) {
     _risuBackgroundFrame.srcdoc = risuFrameDocument(
       frameSource,
       true,
-      risuFrameAppearance(document.getElementById('chat-messages'))
+      risuFrameAppearance(document.getElementById('chat'))
     );
   }
   risuSyncBackgroundGeometry();

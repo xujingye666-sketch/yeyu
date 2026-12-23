@@ -169,16 +169,16 @@ let server;
   await display.locator('summary').click();
   // A finger on the card's plain content inside the isolated frame opens and closes the message toolbar, like a
   // tap on the bubble; the card's own media controls keep their meaning and leave the toolbar alone.
-  const toolbarOpen = () => page.evaluate(() => document.querySelector('.msg[data-msg-idx="0"]').classList.contains('actions-open'));
+  const toolbarOpen = () => page.evaluate(() => document.querySelector('.msg[mesid="0"]').classList.contains('actions-open'));
   assert.strictEqual(await toolbarOpen(), false);
   await display.locator('#mixed-inline').tap();
-  await page.waitForFunction(() => document.querySelector('.msg[data-msg-idx="0"]').classList.contains('actions-open'));
+  await page.waitForFunction(() => document.querySelector('.msg[mesid="0"]').classList.contains('actions-open'));
   // Android WebView delivers a tap on media controls as a click on the element; desktop Chromium's controls
   // swallow it, so the click the phone sends is dispatched directly.
   await display.locator('#card-audio').dispatchEvent('click');
   assert.strictEqual(await toolbarOpen(), true, '轻点卡片的媒体控件不得同时切换消息操作条');
   await display.locator('#mixed-inline').tap();
-  await page.waitForFunction(() => !document.querySelector('.msg[data-msg-idx="0"]').classList.contains('actions-open'));
+  await page.waitForFunction(() => !document.querySelector('.msg[mesid="0"]').classList.contains('actions-open'));
   const proof = await page.evaluate(() => {
     const frame = document.querySelector('.risu-display-frame');
     const doc = frame.contentDocument;
@@ -387,7 +387,7 @@ let server;
     window.__risuStreamPush(null);
     await window.__risuStreamSend;
     const session = getActiveSession(getChar().id), reply = session.msgs.at(-1);
-    const row = document.querySelector(`[data-msg-idx="${session.msgs.length - 1}"]`);
+    const row = document.querySelector(`[mesid="${session.msgs.length - 1}"]`);
     await new Promise(resolve => setTimeout(resolve, 200));
     const frame = row.querySelector('iframe.risu-display-frame');
     return {
@@ -474,14 +474,14 @@ let server;
     return stage?.getAttribute('data-risu-screen') === 'imggen' && /^blob:/.test(stage.querySelector('img')?.src || '');
   });
   await page.waitForFunction(() => {
-    const frame = document.querySelector('#chat-messages iframe.risu-display-frame'),
+    const frame = document.querySelector('#chat iframe.risu-display-frame'),
       images = frame?.contentDocument?.querySelectorAll('img') || [];
     return !!frame && Array.from(images).some(image => image.naturalWidth > 0);
   });
   // An inlay token is recognized as upstream writes it, a lowercase name and an id on one line, in every place the
   // app reads one; other spellings stay text. Other asset macros keep matching their names in any case.
   const inlaySpelling = await page.evaluate(() => {
-    const doc = document.querySelector('#chat-messages iframe.risu-display-frame').contentDocument;
+    const doc = document.querySelector('#chat iframe.risu-display-frame').contentDocument;
     const text = '{{inlay::a}}{{Inlay::b}}{{inlayed::c\nd}}{{Img::scene.png}}';
     return {
       images: doc.querySelectorAll('img').length,
@@ -512,7 +512,7 @@ let server;
   await page.waitForFunction(() => {
     const ids = window.__risuLifecycleIds, inlay = _storedImageDisplays.get(ids.inlayKey),
       screen = _storedImageDisplays.get(ids.screenKey);
-    return getActiveSession(ids.charId).id !== ids.emptySid && !document.querySelector('#chat-messages iframe.risu-display-frame')
+    return getActiveSession(ids.charId).id !== ids.emptySid && !document.querySelector('#chat iframe.risu-display-frame')
       && !(inlay && inlay.objectUrl) && !!(screen && screen.objectUrl);
   });
   const beforeSwitch = await page.evaluate(() => {

@@ -428,6 +428,10 @@
 .msg-bubble :where(p:last-child) {
   margin-bottom: 0;
 }
+/* A paragraph ending the text keeps its gap to the media or the time that follows the text. */
+:is(.msg.user .msg-bubble, .msg-bubble.has-media) :where(.mes_text > p:last-child) {
+  margin-bottom: 0.7em;
+}
 .msg-bubble :where(h1, h2, h3, h4, h5, h6) {
   margin: 1.1em 0 0.35em;
   color: var(--t-bright);

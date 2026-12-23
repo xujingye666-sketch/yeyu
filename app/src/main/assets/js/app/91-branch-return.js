@@ -978,7 +978,7 @@ var confirmBranchMerge = (function () {
   }
   // Brings the new return card into view once the parent has rendered, unless the reader moved on meanwhile.
   function revealReturnCard(pending, result) {
-    var viewportTask = captureChatViewportTask($('chat-messages'));
+    var viewportTask = captureChatViewportTask($('chat'));
     setTimeout(function () {
       if (!chatViewportTaskMatches(viewportTask)) return;
       var parent = findSession(pending.charId, pending.parentSessionId),
@@ -1130,32 +1130,31 @@ var branchReturnCardHtml = (function () {
           '</button>'
         : '',
       sourceHtml = sourceListHtml(char, view);
-    return (
-      '<div class="msg-system branch-return-card' +
-      (m.reverted ? ' reverted' : '') +
-      '" data-msg-idx="' +
-      i +
-      '">' +
+    return messagePlainRowHtml(
+      char,
+      m,
+      i,
+      'msg-system branch-return-card' + (m.reverted ? ' reverted' : ''),
       branchReturnEyebrowHtml(
         'merge',
         (mode === 'completed_side_story' ? '已完结支线' : '支线回归') + ' · ' + esc(sourceName)
       ) +
-      '<p>' +
-      esc(branchReturnDisplayBrief(m)) +
-      '</p>' +
-      sourceHtml +
-      undo.status +
-      '<div class="branch-return-actions"><span>' +
-      count +
-      ' 条摘要来源消息</span>' +
-      toggle +
-      '<button type="button" class="branch-return-action danger"' +
-      undo.attrs +
-      ' onclick="undoBranchReturn(' +
-      jsArg(m.mergeId) +
-      ')">' +
-      undo.label +
-      '</button></div></div>'
+        '<div class="mes_text"><p>' +
+        esc(branchReturnDisplayBrief(m)) +
+        '</p></div>' +
+        sourceHtml +
+        undo.status +
+        '<div class="branch-return-actions"><span>' +
+        count +
+        ' 条摘要来源消息</span>' +
+        toggle +
+        '<button type="button" class="branch-return-action danger"' +
+        undo.attrs +
+        ' onclick="undoBranchReturn(' +
+        jsArg(m.mergeId) +
+        ')">' +
+        undo.label +
+        '</button></div>'
     );
   };
 })();

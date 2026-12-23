@@ -23,15 +23,10 @@
  * @property {HTMLElement} [ct]
  * @property {boolean} [followBottom]
  * @property {number} [scrollTop]
- * @property {number} [writtenTop]
- * @property {boolean} [userIntent]
- * @property {number} [userScrolls]
  * @property {number} [epoch]
  * @property {string} [charId]
  * @property {string} [sessionId]
  * @property {boolean} [released]
- * @property {(() => void) | null} [onScroll]
- * @property {((event: Event) => void) | null} [onIntent]
  */
 /** @typedef {{ charId: string, sessionId: string }} GenerationStreamTarget */
 
@@ -315,8 +310,7 @@ function setGenerationState(state, options) {
   if (active && !_generationStatusLabel) _generationStatusLabel = '正在生成';
   if (!active) _generationStatusLabel = '';
   if (previous === 'idle' && active) _generationActiveSince = Date.now();
-  if (previous === 'idle' && active && isNearChatBottom($('chat-messages')))
-    adoptChatViewportFollow('generation-start');
+  if (previous === 'idle' && active && isNearChatBottom($('chat'))) adoptChatViewportFollow('generation-start');
   if (!active && previous !== 'idle' && getChatViewportState().mode === 'follow')
     adoptChatViewportReading('generation-end', captureChatReadingAnchor(true));
   if (previous === 'idle' && _generationState === 'preparing') abortController = new AbortController();
@@ -464,7 +458,6 @@ function stopGeneration() {
     session = target && char && char.id === target.charId ? generationSessionForTarget(target) : null;
   if (!session && char) session = getActiveSession(char.id);
   if (char) stopMvuRuntime(char, session);
+  // The row of a new reply stays: what arrived is saved into it, or finishGeneration takes it away.
   clearStreamCursors();
-  const el = document.getElementById('stream-msg');
-  if (el) el.remove();
 }

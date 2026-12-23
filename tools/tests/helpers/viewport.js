@@ -3,7 +3,7 @@
 function createViewportReadingHelpers(page, origin) {
   async function locateReadingAt(label, offset) {
     const placed = await page.evaluate(({label, offset}) => {
-      const ct = document.getElementById("chat-messages");
+      const ct = document.getElementById("chat");
       const walker = document.createTreeWalker(ct, NodeFilter.SHOW_TEXT);
       let node = null;
       while ((node = walker.nextNode())) {

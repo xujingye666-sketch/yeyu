@@ -198,7 +198,7 @@
       <img id="expression-image" alt="">
       <div class="expression-stage-tools"><button type="button" class="btn sm" onclick="openExpressionManager()" id="expression-label">立绘</button><button type="button" class="btn sm" onclick="expressionUiVn(false)" id="expression-exit-vn">退出视觉小说</button><button type="button" class="btn sm" onclick="expressionUiVisibility(true)">隐藏</button></div>
     </section>
-    <div id="chat-messages"></div>
+    <div id="chat"></div>
     <div id="chat-nav-tools" class="chat-nav-tools chat-popover" aria-label="对话导航"><button type="button" onclick="toggleAnchorPanel()" title="搜索对话与选择楼层" aria-label="搜索对话与选择楼层" id="chat-anchor-toggle" aria-controls="chat-anchor-panel" aria-expanded="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-search" xlink:href="#i-search"></use></svg></button><div class="chat-nav-divider" role="separator"></div><button type="button" onclick="confirmJumpConversationStart()" title="跳转到对话开始（二次确认）" aria-label="跳转到对话开始（二次确认）"><svg class="ui-icon" aria-hidden="true"><use href="#i-up-double" xlink:href="#i-up-double"></use></svg></button><button type="button" onclick="jumpRelativeMessage(-1)" title="上一条对话" aria-label="上一条对话"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-up" xlink:href="#i-arrow-up"></use></svg></button><button type="button" onclick="jumpRelativeMessage(1)" title="下一条对话" aria-label="下一条对话"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-down" xlink:href="#i-arrow-down"></use></svg></button><button type="button" onclick="confirmJumpConversationEnd()" title="跳转到对话底部（二次确认）" aria-label="跳转到对话底部（二次确认）"><svg class="ui-icon" aria-hidden="true"><use href="#i-down-double" xlink:href="#i-down-double"></use></svg></button></div><div id="chat-anchor-panel" class="chat-anchor-panel chat-popover"></div>
     <button type="button" id="chat-new-content" class="chat-new-content" hidden onclick="jumpChatToNewContent()" title="回到最新内容" aria-label="回到最新内容"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-down" xlink:href="#i-arrow-down"></use></svg></button>
     <div id="typing"><div class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></div><span id="generation-status-text">正在生成</span></div>
@@ -1229,6 +1229,9 @@
 <script defer src="js/app/72-stream-response.js"></script>
 <script defer src="js/app/73-card-frontend-body.js"></script>
 <script defer src="js/app/73-card-frontend.js"></script>
+<script defer src="js/app/73-card-host-nodes.js"></script>
+<script defer src="js/app/73-card-host-surfaces.js"></script>
+<script defer src="js/app/73-card-host-popup.js"></script>
 <script defer src="js/app/74-host-write-contract.js"></script>
 <script defer src="js/app/74-host-entities.js"></script>
 <script defer src="js/app/74-host-imports.js"></script>
@@ -1251,6 +1254,7 @@
 <script defer src="js/app/86-image-generation.js"></script>
 <script defer src="js/app/90-session-chat-ui.js"></script>
 <script defer src="js/app/92-theme-ui.js"></script>
+<script defer src="js/app/92-immersive-card-ink.js"></script>
 <script defer src="js/app/91-branch-return.js"></script>
 <script defer src="js/app/95-chat-io-mobile.js"></script>
 <script defer src="js/app/96-mobile-interactions.js"></script>

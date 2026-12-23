@@ -84,7 +84,7 @@ const {openStreamPage} = require('./helpers/stream-page');
         await page.evaluate(value => document.body.classList.toggle('message-style-immersive', value), immersive);
         for (let index = 0; index < 4; index++) {
           await page.evaluate(i => toggleMessageActions(i), index);
-          const toolbar = page.locator(`[data-msg-idx="${index}"] .msg-actions`);
+          const toolbar = page.locator(`[mesid="${index}"] .mes_buttons`);
           for (const speaking of [false, true]) {
             await page.evaluate(({i, active}) => {
               _speechRun = active ? {message: getMsgs(D.currentCharId)[i]} : null;

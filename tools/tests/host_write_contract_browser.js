@@ -658,7 +658,7 @@ let server;
         const scanned = cardFrontendAllScriptRows(__hostContractHostChar).find(row => row.scope === 'character' && row.id === 'host-contract-wrapped-script');
         check(discovered && discovered.source === source && discovered.data.writeback === source, `${source} must discover the written nested value payload`);
         check(scanned && scanned.data.writeback === source, `${source} must expose the written nested value payload to the host write scanner`);
-        check(discovered.raw.wrapper_unknown.preserve === true && scanned.raw.value.id === 'host-contract-wrapped-script', `${source} must preserve the outer wrapper`);
+        check(containerAfterWrite.rows.some(row => row.value?.id === 'host-contract-wrapped-script' && row.wrapper_unknown?.preserve === true), `${source} must preserve the outer wrapper`);
       });
     } finally { __hostContractHostChar.extensions = originalCharacterExtensions; }
     const buttonEvent = scriptApi.getButtonEvent('contract-button');
@@ -964,6 +964,98 @@ let server;
     } finally { await restoreStorage(); }
   });
   assert.deepStrictEqual(failedSaveChat, {rejected: true, identities: true, ownedRestored: true, concurrentKept: true});
+  // chat[].variables is the candidate's own data: saveChat stores a script's change there, and a change nobody
+  // saved outlives a redelivered chat and is stored with the next message.
+  const savedVariables = await page.evaluate(async () => {
+    const char = getChar(), session = getActiveSession(char.id), tavern = _cardScriptLibraryLive.frame.contentWindow.SillyTavern;
+    const stored = index => hostWriteMessageDataView(session.msgs[index], 0, char);
+    const ids = {charId: char.id, sessionId: session.id};
+    session.msgs = [1, 2, 3].map(seq => ({seq, role: 'assistant', content: 'V' + seq, swipes: ['V' + seq], swipeId: 0}));
+    session.nextMessageSeq = 4;
+    session.msgs.forEach(message => hostWriteSetMessageData(message, 0, {stat_data: {hp: message.seq}, note: 'n'}, char));
+    refreshCardScriptLibraryContext(char, session);
+    tavern.chat[0].variables = [{note: 'n'}];
+    await tavern.saveChat();
+    const saved = [stored(0), stored(1)];
+    tavern.chat[1].variables[0].ignore = true;
+    refreshCardScriptLibraryContext(char, session);
+    const carried = [tavern.chat[1].variables[0].ignore, stored(1).ignore];
+    session.msgs.push({seq: 4, role: 'user', content: 'NEXT'});
+    session.nextMessageSeq = 5;
+    refreshCardScriptLibraryContext(char, session);
+    for (let i = 0; i < 100 && !stored(1).ignore; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    // What the host has written meanwhile, or a candidate that moved into another's place, is not overwritten.
+    tavern.chat[2].variables[0].note = 'script';
+    hostWriteSetMessageData(session.msgs[2], 0, {stat_data: {hp: 3}, note: 'host'}, char);
+    await tavern.saveChat();
+    const newer = [stored(2).note, tavern.chat[2].variables[0].note];
+    tavern.chat[0].variables[0].note = 'gone';
+    session.msgs[0].swipes = [session.msgs[0].content = 'other'];
+    refreshCardScriptLibraryContext(char, session);
+    newer.push(tavern.chat[0].variables[0].note);
+    await flushPendingSave();
+    return {saved, carried, newer, later: stored(1), same: getChar().id === ids.charId && getActiveSession(char.id).id === ids.sessionId};
+  });
+  assert.deepStrictEqual(savedVariables, {
+    saved: [{note: 'n'}, {note: 'n', stat_data: {hp: 2}}], carried: [true, undefined], newer: ['host', 'host', 'n'],
+    later: {note: 'n', stat_data: {hp: 2}, ignore: true}, same: true,
+  }, '脚本改的楼层变量要存得下来');
+
+  // callGenericPopup asks on the host page, above everything, and answers what the reader chose.
+  const popup = async (content, type, value, options, act) => {
+    await page.evaluate(([content, type, value, options]) => {
+      const tavern = _cardScriptLibraryLive.frame.contentWindow.SillyTavern;
+      window.__answer = undefined;
+      window.__asked = tavern.callGenericPopup(content, tavern.POPUP_TYPE[type], value, options).then(answer => { window.__answer = [answer]; });
+    }, [content, type, value, options]);
+    const dialog = page.locator('dialog.modal-overlay[open]');
+    await dialog.waitFor();
+    assert.ok(await dialog.evaluate(node => {
+      const box = node.querySelector('.modal').getBoundingClientRect();
+      return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    }), '弹窗显示在最上层');
+    const buttons = await dialog.getByRole('button').allTextContents();
+    await act(dialog);
+    await page.waitForFunction(() => window.__answer);
+    assert.strictEqual(await dialog.count(), 0, '答完弹窗消失');
+    return [buttons, (await page.evaluate(() => window.__answer))[0]];
+  };
+  const press = name => dialog => dialog.getByRole('button', {name, exact: true}).click();
+  const back = () => page.evaluate(() => window.handleNativeBack());
+  const cleanup = {okButton: '仅清理', cancelButton: '不再提醒', customButtons: ['备份并清理', {text: '以后', result: 1002}]};
+  const labels = ['不再提醒', '备份并清理', '以后', '仅清理'];
+  // A fullscreen-like dialog the card opened itself must not cover the question.
+  await page.evaluate(() => {
+    const own = document.createElement('dialog');
+    own.id = 'card-own-dialog';
+    document.body.append(own);
+    own.showModal();
+  });
+  assert.deepStrictEqual(await popup('清理？', 'CONFIRM', '', cleanup, press('仅清理')), [labels, 1]);
+  await page.evaluate(() => document.getElementById('card-own-dialog').remove());
+  assert.deepStrictEqual(await popup('清理？', 'CONFIRM', '', cleanup, press('不再提醒')), [labels, 0]);
+  assert.deepStrictEqual(await popup('清理？', 'CONFIRM', '', cleanup, press('备份并清理')), [labels, 2]);
+  assert.deepStrictEqual(await popup('清理？', 'CONFIRM', '', cleanup, press('以后')), [labels, 1002]);
+  assert.deepStrictEqual(await popup('清理？', 'CONFIRM', '', {}, back), [['否', '是'], null]);
+  assert.deepStrictEqual(await popup('<b>说明</b>', 'TEXT', '', {}, press('确定')), [['确定'], 1]);
+  assert.deepStrictEqual(await popup('楼层', 'INPUT', '10', {}, async dialog => {
+    assert.strictEqual(await dialog.getByRole('textbox').inputValue(), '10');
+    await dialog.getByRole('textbox').fill('12');
+    await press('保存')(dialog);
+  }), [['取消', '保存'], '12']);
+  assert.deepStrictEqual(await popup('楼层', 'INPUT', '10', {}, press('取消')), [['取消', '保存'], false]);
+  assert.deepStrictEqual(await popup('楼层', 'INPUT', '10', {}, back), [['取消', '保存'], null]);
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const {POPUP_RESULT} = _cardScriptLibraryLive.frame.contentWindow.SillyTavern.getContext();
+    return [POPUP_RESULT.AFFIRMATIVE, POPUP_RESULT.NEGATIVE, POPUP_RESULT.CANCELLED, POPUP_RESULT.CUSTOM1];
+  }), [1, 0, null, 1001]);
+  // A card that goes takes its question along.
+  await page.evaluate(() => {
+    const tavern = _cardScriptLibraryLive.frame.contentWindow.SillyTavern;
+    tavern.callGenericPopup('还在吗', tavern.POPUP_TYPE.CONFIRM);
+    cardHostPopupDropFor(_cardScriptLibraryLive);
+  });
+  assert.strictEqual(await page.locator('dialog.modal-overlay').count(), 0);
   const failedWorldWrites = await page.evaluate(async () => {
     const char=getChar(),session=getActiveSession(char.id),box=D.chats[char.id];
     await flushPendingSave();

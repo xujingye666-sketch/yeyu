@@ -74,11 +74,11 @@ let server;
   assert(persisted.content.includes('第二段续写。'));
   assert.deepStrictEqual(persisted.marker, {keep: true});
 
-  assert.strictEqual(await page.locator('[data-msg-idx="0"] .msg-more-menu').getByText('撤销续写', {exact: true}).count(), 0, '用户消息不得显示撤销续写入口');
-  await page.locator('[data-msg-idx="1"] .stream-content-slot').click();
-  const assistantMore = page.locator('[data-msg-idx="1"] .msg-more-toggle');
+  assert.strictEqual(await page.locator('[mesid="0"] .msg-more-menu').getByText('撤销续写', {exact: true}).count(), 0, '用户消息不得显示撤销续写入口');
+  await page.locator('[mesid="1"] .mes_text').click();
+  const assistantMore = page.locator('[mesid="1"] .msg-more-toggle');
   await assistantMore.click();
-  const undoButton = page.locator('[data-msg-idx="1"] .msg-more-menu').getByRole('button', {name: '撤销续写', exact: true});
+  const undoButton = page.locator('[mesid="1"] .msg-more-menu').getByRole('button', {name: '撤销续写', exact: true});
   assert.strictEqual(await undoButton.count(), 1, '有有效续写快照的助手消息必须显示撤销入口');
   assert.strictEqual(await undoButton.isVisible(), true, '展开更多菜单后撤销入口必须可点击');
   const beforeUndo = await page.evaluate(() => {
@@ -88,7 +88,7 @@ let server;
   await undoButton.click();
   await page.waitForFunction(() => {
     const message = getActiveSession(D.currentCharId).msgs[1];
-    const bubble = document.querySelector('[data-msg-idx="1"] .msg-bubble');
+    const bubble = document.querySelector('[mesid="1"] .msg-bubble');
     return !Object.prototype.hasOwnProperty.call(message, 'continueBase') && bubble && !bubble.textContent.includes('第二段续写。');
   });
   const afterUndo = await page.evaluate(() => {
@@ -106,7 +106,7 @@ let server;
   assert.strictEqual(afterUndo.hasBase, false, '撤销后必须清除单级快照');
   assert.deepStrictEqual([afterUndo.reasoning, afterUndo.incomplete, afterUndo.hasState], [setup.firstReasoning, true, false], '撤销续写必须一起还原思考与没写完标记');
   assert.deepStrictEqual(afterUndo.other, beforeUndo, '撤销续写不得改动消息其他部分');
-  assert.strictEqual(await page.locator('[data-msg-idx="1"] .msg-bubble').textContent().then(text => text.includes('第二段续写。')), false, '气泡必须立即移除最近续写内容');
+  assert.strictEqual(await page.locator('[mesid="1"] .msg-bubble').textContent().then(text => text.includes('第二段续写。')), false, '气泡必须立即移除最近续写内容');
   assert.strictEqual(await page.getByRole('button', {name: '撤销续写', exact: true}).count(), 0, '撤销后入口必须立即消失');
 
   const oneLevel = await page.evaluate(async () => {

@@ -69,7 +69,7 @@ function chatTargetSelected(target) {
 // A switch selects its conversation before the list is redrawn, and until then the rows on the page, which
 // may carry the same seq, still belong to the other one.
 var chatViewportTargetVisible = function (target) {
-  var ct = document.getElementById('chat-messages');
+  var ct = document.getElementById('chat');
   return (
     chatTargetSelected(target) &&
     !!ct &&
@@ -80,10 +80,15 @@ var chatViewportTargetVisible = function (target) {
 function chatReplyBeingWritten() {
   return (_generationState === 'preparing' || _generationState === 'streaming') && chatTargetSelected(generationTarget);
 }
+// Whether a generation is at work in the selected conversation; one left running in another does not count.
+function chatGenerationHere() {
+  return _generationState !== 'idle' && chatTargetSelected(generationTarget);
+}
 var syncChatViewportOwnerIdentity = function () {
   var id = currentChatViewportIdentity();
   if (_chatViewportOwner.charId !== id.charId || _chatViewportOwner.sessionId !== id.sessionId) {
     _chatViewportOwner.contextId++;
+    _chatReaderScroll.upAt = -Infinity;
     // Unread content belongs to the conversation it arrived in.
     clearChatNewContentMark();
   }
@@ -109,24 +114,25 @@ var chatViewportTaskMatches = function (task) {
     task.renderId === _chatViewportOwner.renderId &&
     task.charId === id.charId &&
     task.sessionId === id.sessionId &&
-    (!task.ct || task.ct === document.getElementById('chat-messages'))
+    (!task.ct || task.ct === document.getElementById('chat'))
   );
 };
-var _chatViewportWrittenTop = null;
+var _chatViewportWrittenTop = null,
+  // Where the list last stood, which tells the direction of the next scroll, and where its end was then.
+  _chatViewportLastTop = 0,
+  _chatViewportLastMax = 0;
 // The chat is following its bottom for as long as this holds a session; see the bottom-follow block
 // below `settleViewportAfterMedia`.
 var _chatBottomFollow = null;
 var writeChatViewportTop = function (ct, top) {
   if (!ct) return;
-  if (_activeViewportState && _activeViewportState.ct === ct) _activeViewportState.writtenTop = top;
   ct.scrollTop = top;
-  _chatViewportWrittenTop = ct.scrollTop;
+  _chatViewportWrittenTop = _chatViewportLastTop = ct.scrollTop;
   // Every scroll this application performs on the chat goes through here, which is what lets the
   // bottom follow tell its own corrections apart from the reader moving the list.
   chatBottomFollowNotePosition(_chatBottomFollow, ct);
 };
 var syncActiveViewportOwner = function () {
-  _boundChatViewportIntent = false;
   if (!_activeViewportState || _activeViewportState.released) return;
   if (
     _activeViewportState.charId !== _chatViewportOwner.charId ||
@@ -138,7 +144,6 @@ var syncActiveViewportOwner = function () {
   }
   _activeViewportState.followBottom = _chatViewportOwner.mode === 'follow';
   _activeViewportState.epoch = _chatViewportOwner.epoch;
-  _activeViewportState.writtenTop = -1;
 };
 function getChatViewportState() {
   return {
@@ -170,6 +175,7 @@ var rememberChatViewportAnchor = function (anchor) {
 function adoptChatViewportFollow(reason) {
   // Following the bottom means nothing below can stay unread.
   clearChatNewContentMark();
+  endChatReaderScroll();
   _chatViewportOwner.epoch += 1;
   _chatViewportOwner.renderId += 1;
   if (_chatViewportOwner.mode !== 'follow') {
@@ -179,6 +185,7 @@ function adoptChatViewportFollow(reason) {
   _chatViewportOwner.anchor = null;
   syncChatViewportOwnerIdentity();
   syncActiveViewportOwner();
+  startChatBottomFollow(document.getElementById('chat'));
   return _chatViewportOwner.epoch;
 }
 function adoptChatViewportReading(reason, anchor) {
@@ -187,6 +194,7 @@ function adoptChatViewportReading(reason, anchor) {
   // it finishes: the reply is committed but the card frontends under it are still being started one
   // by one, and staying on the newest message through that is the whole point of the follow.
   if (CHAT_BOTTOM_FOLLOW_KEEP_REASONS.indexOf(reason) < 0) stopChatBottomFollow();
+  endChatReaderScroll();
   _chatViewportOwner.epoch += 1;
   _chatViewportOwner.renderId += 1;
   if (_chatViewportOwner.mode !== 'reading') {
@@ -200,7 +208,7 @@ function adoptChatViewportReading(reason, anchor) {
   // position adopts. Holding it is the same job as following the bottom after a reply, so the same
   // state takes it: otherwise entering a long chat from the session or character list would be left
   // to each card frontend's own compensation, which is what drifted 5294px in the first place.
-  if (anchor && anchor.bottom === true) startChatBottomFollow(document.getElementById('chat-messages'));
+  if (anchor && anchor.bottom === true) startChatBottomFollow(document.getElementById('chat'));
   return _chatViewportOwner.epoch;
 }
 // A drag fires scroll and touchmove many times between two paints, and every anchor sample measures the
@@ -225,14 +233,23 @@ function sampleChatViewportAnchorLater(moving) {
   else sample();
 }
 function adoptChatViewportGesture(reason, moving) {
+  // Any other claim ends the reader's scroll; this one is made by it.
+  var scrolledAt = _chatReaderScroll.at,
+    wavers = _chatReaderScroll.wavers;
   adoptChatViewportReading(reason, null);
+  _chatReaderScroll.at = scrolledAt;
+  _chatReaderScroll.wavers = wavers;
   sampleChatViewportAnchorLater(moving);
 }
-// Reader gestures sample in the next frame; the programmatic entries that pass no event keep their
-// immediate, exact sample.
-function adoptChatViewportIntent(event) {
-  if (event) adoptChatViewportGesture('user-intent', isChatViewportScrollIntent(event));
-  else adoptChatViewportReading('user-intent', captureChatReadingAnchor(true));
+function adoptChatViewportScroll() {
+  forgetLostChatReading();
+  adoptChatViewportGesture('user-scroll', true);
+}
+// Back at the bottom by the reader's own scroll: the newest message is held again, whether a reply is being
+// written, has just been, or nothing is going on.
+function resumeChatBottomFollow() {
+  if (chatGenerationHere()) adoptChatViewportFollow('user-scroll-bottom');
+  else adoptChatViewportReading('user-scroll-bottom', { bottom: true });
 }
 function ensureViewportState(target, ct) {
   var state = {};
@@ -241,79 +258,121 @@ function ensureViewportState(target, ct) {
   state.ct = ct;
   state.followBottom = _chatViewportOwner.mode === 'follow';
   state.scrollTop = ct.scrollTop;
-  state.writtenTop = -1;
-  state.userIntent = false;
-  state.userScrolls = 0;
   state.epoch = _chatViewportOwner.epoch;
   state.charId = (target && target.charId) || id.charId;
   state.sessionId = (target && target.sessionId) || id.sessionId;
   _activeViewportState = state;
-  state.onScroll = function () {
-    if (state.released || _activeViewportState !== state) return;
-    var top = ct.scrollTop;
-    state.scrollTop = top;
-    if (state.writtenTop >= 0 && Math.abs(top - state.writtenTop) <= 1) return;
-    state.writtenTop = -1;
-    if (!state.userIntent) return;
-    state.userScrolls++;
-    if (_generationState !== 'idle' && isNearChatBottom(ct)) {
-      if (_chatViewportOwner.mode !== 'follow') adoptChatViewportFollow('user-scroll-bottom');
-      state.followBottom = true;
-      return;
-    }
-    adoptChatViewportGesture('user-scroll', true);
-    state.followBottom = false;
-  };
-  state.onIntent = function (event) {
-    state.userIntent = isChatViewportScrollIntent(event);
-    state.writtenTop = -1;
-    adoptChatViewportIntent(event);
-    state.followBottom = false;
-  };
-  ct.addEventListener('scroll', state.onScroll, { passive: true });
-  VIEWPORT_INTENT_EVENTS.forEach(function (name) {
-    ct.addEventListener(name, state.onIntent, { passive: true });
-  });
   return state;
 }
 var _boundChatViewportHost = null,
-  _boundChatViewportIntent = false,
   // Counts gestures that actually move this list: a wheel, a finger drag or a navigation key. The
   // programmatic entries that call noteChatViewportUserIntent() with no event are not gestures, so
   // features that must wait for the reader (loading earlier history) can tell the two apart.
-  _chatViewportUserScrolls = 0;
+  _chatViewportUserScrolls = 0,
+  // The reader's own scrolling: when it was last seen, when it last pulled towards earlier messages, where the
+  // finger is, and whether it has left the bottom by no more than a waver. A scroll that follows within the time
+  // below is the reader's, a fling's later steps included.
+  _chatReaderScroll = { at: -Infinity, upAt: -Infinity, y: null, wavers: false };
+const CHAT_READER_SCROLL_MS = 600;
+const CHAT_READER_PULL_MS = 250;
+// How close to the end counts as being there for a reader who scrolls.
+const CHAT_BOTTOM_REACH_PX = 8;
+// A claim on the viewport ends the reader's scroll; a redraw of the same rows does not, a fling goes on through it.
+function endChatReaderScroll() {
+  _chatReaderScroll.at = -Infinity;
+  _chatReaderScroll.wavers = false;
+}
+function chatReaderPulls() {
+  return performance.now() - _chatReaderScroll.upAt <= CHAT_READER_PULL_MS;
+}
 function chatViewportUserScrollCount() {
   return _chatViewportUserScrolls;
 }
+// Which way a gesture pulls the list: -1 towards earlier messages, 1 towards the end, 0 neither. A finger is read on
+// the screen, as a frame it is on moves along; a card frontend reports its own as `pull`.
+function chatGesturePull(event) {
+  if (event.type === 'wheel') return Math.sign(event.deltaY);
+  if (event.type === 'keydown') {
+    if (/^(ArrowUp|PageUp|Home)$/.test(event.key || '')) return -1;
+    if (/^(ArrowDown|PageDown|End)$/.test(event.key || '')) return 1;
+    return event.key === ' ' ? (event.shiftKey ? -1 : 1) : 0;
+  }
+  if (Number.isFinite(event.pull)) return event.pull;
+  if (event.type !== 'touchstart' && event.type !== 'touchmove') return 0;
+  var touch = event.touches && event.touches[0],
+    y = touch ? touch.screenY : null,
+    before = _chatReaderScroll.y;
+  _chatReaderScroll.y = y;
+  return event.type === 'touchmove' && y !== null && before !== null ? Math.sign(before - y) : 0;
+}
+// A gesture says who moves the list next, not that it has moved. While the newest message is held, only the list
+// really leaving the bottom ends that (chatBottomFollowHandleScroll): a tap, a long press or a finger rubbing along
+// the end changes nothing. Elsewhere the reader takes the viewport at once, so nothing older puts a position back
+// under the finger. Without an event it is a navigation the reader asked for, which claims the viewport outright.
 var onBoundChatViewportIntent = function (event) {
-  // Every reader gesture and every explicit navigation entry comes through here, and each of them
-  // takes the viewport back at once — the ones that still want the bottom re-arm it right after.
-  stopChatBottomFollow();
-  if (isChatViewportScrollIntent(event)) _chatViewportUserScrolls++;
-  if (_activeViewportState && _activeViewportState.onIntent) _activeViewportState.onIntent(event);
-  else adoptChatViewportIntent(event);
-  _boundChatViewportIntent = isChatViewportScrollIntent(event);
+  if (!event) {
+    forgetLostChatReading();
+    adoptChatViewportReading('user-intent', captureChatReadingAnchor(true));
+    return;
+  }
+  var now = performance.now(),
+    scrolls = isChatViewportScrollIntent(event),
+    pull = chatGesturePull(event),
+    ct = _boundChatViewportHost;
+  if (pull < 0) _chatReaderScroll.upAt = now;
+  if (scrolls) {
+    _chatViewportUserScrolls++;
+    _chatReaderScroll.at = now;
+    _chatTouch = null;
+  }
+  // A list that is at its end already, as when it has just become shorter, does not move under the pull.
+  if (
+    !chatBottomFollowing() &&
+    pull > 0 &&
+    ct &&
+    ct.scrollHeight - ct.clientHeight - ct.scrollTop <= CHAT_BOTTOM_REACH_PX
+  )
+    resumeChatBottomFollow();
+  if (ct) _chatViewportLastMax = ct.scrollHeight - ct.clientHeight;
+  if (!chatBottomFollowing()) adoptChatViewportGesture('user-intent', scrolls);
+  else if (!scrolls) noteChatTouchEvent(event);
 };
 var onBoundChatViewportScroll = function () {
   var ct = _boundChatViewportHost;
   if (!ct) return;
-  if (_activeViewportState && !_activeViewportState.released) return;
-  if (_chatViewportWrittenTop !== null && Math.abs(ct.scrollTop - _chatViewportWrittenTop) < 1) {
-    _chatViewportWrittenTop = null;
+  var top = ct.scrollTop,
+    max = ct.scrollHeight - ct.clientHeight,
+    gap = max - top,
+    // The end as it was a moment ago counts too: a reply grows while the reader arrives there.
+    reached = top >= Math.min(max, _chatViewportLastMax) - CHAT_BOTTOM_REACH_PX,
+    moved = top - _chatViewportLastTop,
+    written = _chatViewportWrittenTop !== null && Math.abs(top - _chatViewportWrittenTop) < 1,
+    now = performance.now();
+  _chatViewportLastTop = top;
+  _chatViewportLastMax = max;
+  _chatViewportWrittenTop = null;
+  if (chatBottomFollowing()) {
+    chatBottomFollowHandleScroll(_chatBottomFollow);
+    return;
+  }
+  // Moved up and still at the very end: the list became shorter or its box taller, as when the keyboard closes.
+  if (written || (moved < 0 && gap <= 1)) {
     sampleChatViewportAnchorLater(true);
     return;
   }
-  _chatViewportWrittenTop = null;
-  if (!_boundChatViewportIntent) return;
-  if (_boundChatViewportIntent && _generationState !== 'idle' && isNearChatBottom(ct)) {
-    adoptChatViewportFollow('user-scroll-bottom');
-    followChatBottomThroughMedia(ct, ct);
-    return;
-  }
-  adoptChatViewportGesture('user-scroll', true);
+  if (now - _chatReaderScroll.at > CHAT_READER_SCROLL_MS) return;
+  _chatReaderScroll.at = now;
+  if (gap > CHAT_BOTTOM_REACH_PX) _chatReaderScroll.wavers = false;
+  if (moved > 0 && reached) resumeChatBottomFollow();
+  else adoptChatViewportScroll();
 };
-// The handler above stands down whenever a generation owns the viewport, which is exactly when the
-// badge is on screen, so reaching the bottom again is watched separately.
+// A finger that wavered by a few pixels along the bottom and lets go there never meant to leave it.
+var onBoundChatViewportScrollEnd = function () {
+  var ct = _boundChatViewportHost;
+  if (!ct || !_chatReaderScroll.wavers || chatBottomFollowing()) return;
+  if (ct.scrollHeight - ct.clientHeight - ct.scrollTop <= CHAT_BOTTOM_REACH_PX) resumeChatBottomFollow();
+};
+// However the bottom is reached again, nothing below is unread any more.
 var onChatNewContentScroll = function () {
   var ct = _boundChatViewportHost;
   if (!ct) return;
@@ -324,15 +383,18 @@ var bindChatViewportHost = function (ct) {
   if (!ct || _boundChatViewportHost === ct) return;
   if (_boundChatViewportHost) {
     _boundChatViewportHost.removeEventListener('scroll', onBoundChatViewportScroll);
+    _boundChatViewportHost.removeEventListener('scrollend', onBoundChatViewportScrollEnd);
     _boundChatViewportHost.removeEventListener('scroll', onChatNewContentScroll);
     VIEWPORT_INTENT_EVENTS.forEach(function (name) {
       _boundChatViewportHost.removeEventListener(name, onBoundChatViewportIntent);
     });
   }
   _boundChatViewportHost = ct;
-  _boundChatViewportIntent = false;
+  _chatViewportLastTop = ct.scrollTop;
+  _chatViewportLastMax = ct.scrollHeight - ct.clientHeight;
   ct.addEventListener('scroll', onChatNewContentScroll, { passive: true });
   ct.addEventListener('scroll', onBoundChatViewportScroll, { passive: true });
+  ct.addEventListener('scrollend', onBoundChatViewportScrollEnd, { passive: true });
   VIEWPORT_INTENT_EVENTS.forEach(function (name) {
     ct.addEventListener(name, onBoundChatViewportIntent, { passive: true });
   });
@@ -344,7 +406,7 @@ function noteChatViewportUserIntent(event) {
 // the top of the screen instead and let a card that grows underneath push the newest message out of
 // sight, which is what "opened the chat and it is not at the bottom" looks like.
 function captureChatViewportLayout() {
-  var ct = document.getElementById('chat-messages');
+  var ct = document.getElementById('chat');
   if (!ct) return null;
   return {
     task: captureChatViewportTask(ct),
@@ -357,7 +419,7 @@ function captureChatViewportLayout() {
 // Where a block stands in the visible list, sampled before it changes height. `top` says whether the
 // reader can see where the block begins; `bottom` is what everything under the block sits on.
 function captureChatViewportBlock(node) {
-  var ct = document.getElementById('chat-messages');
+  var ct = document.getElementById('chat');
   if (!ct || !node || !node.isConnected || !node.getBoundingClientRect) return null;
   var host = ct.getBoundingClientRect(),
     box = node.getBoundingClientRect();
@@ -378,6 +440,8 @@ function compensateChatViewportGrowth(before) {
   if (chatBottomFollowRepin()) return true;
   if (!before || !Number.isFinite(before.top) || before.top >= 0) return false;
   if (!chatViewportTaskMatches(before.task)) return false;
+  // The text being read is waited for: its own place says more than the edge of the block it went missing from.
+  if (lostChatReading()) return false;
   var after = captureChatViewportBlock(before.node);
   if (!after) return false;
   var moved = Math.round(after.bottom - before.bottom);
@@ -407,10 +471,7 @@ function settleViewport(state) {
     return;
   }
   var bottom = Math.max(0, ct.scrollHeight - ct.clientHeight);
-  if (Math.abs(ct.scrollTop - bottom) > 1) {
-    state.writtenTop = bottom;
-    ct.scrollTop = bottom;
-  }
+  if (Math.abs(ct.scrollTop - bottom) > 1) writeChatViewportTop(ct, bottom);
   state.scrollTop = ct.scrollTop;
 }
 function settleViewportAfterMedia(root, state) {
@@ -527,9 +588,7 @@ function stopChatBottomFollow() {
   _chatBottomFollow = null;
   if (!session) return false;
   if (session.observer) session.observer.disconnect();
-  if (session.ct && session.onScroll) session.ct.removeEventListener('scroll', session.onScroll);
   session.observer = null;
-  session.onScroll = null;
   session.pinFrame = 0;
   return true;
 }
@@ -541,30 +600,25 @@ function chatBottomFollowNotePosition(session, ct) {
   session.expectedTop = ct.scrollTop;
   session.expectedMax = Math.max(0, ct.scrollHeight - ct.clientHeight);
 }
-// A finger dragging on a running card frontend never reaches this page: the touch belongs to the
-// iframe, and the host only ever sees the scroll it chains into. That blind spot was harmless while
-// following the bottom ended with one settle, but a state that lasts would keep pulling such a
-// reader back, so the scroll itself has to be readable as "somebody else moved this".
-// Two things separate the reader from the application: every scroll the application performs goes
-// through `writeChatViewportTop`, which records the position it wrote, and content that grows or
-// shrinks changes how far the list can be scrolled — the browser keeping an anchor in place across
-// that change is not a gesture either. What is left is a move backwards through unchanged content.
+// Whether the reader has pulled the list away from its bottom. Content that shrinks and grows again moves it as well,
+// so the list has to be off its end, back from where the application left it, and by a pull the page has just seen.
+// A finger on a card frontend is heard of a message later, or not at all from one that reports nothing: there a move
+// back through content that has not changed its height is the reader's.
 function chatBottomFollowHandleScroll(session) {
   if (!chatBottomFollowLive(session)) return;
   var ct = session.ct,
     top = ct.scrollTop,
-    max = Math.max(0, ct.scrollHeight - ct.clientHeight);
-  if (
-    session.expectedTop == null ||
-    max !== session.expectedMax ||
-    Math.abs(top - session.expectedTop) <= 2 ||
-    top > session.expectedTop
-  ) {
-    chatBottomFollowNotePosition(session, ct);
+    max = Math.max(0, ct.scrollHeight - ct.clientHeight),
+    back = session.expectedTop == null ? 0 : session.expectedTop - top,
+    pulled = chatReaderPulls();
+  if (max - top <= 1 || back <= 1 || !(pulled || (max === session.expectedMax && back > 2))) {
+    // A slow pull comes a pixel at a time and is added up from where the application left the list.
+    if (!pulled || back <= 0) chatBottomFollowNotePosition(session, ct);
     return;
   }
-  stopChatBottomFollow();
-  adoptChatViewportGesture('user-scroll', true);
+  _chatReaderScroll.at = performance.now();
+  _chatReaderScroll.wavers = max - top <= CHAT_BOTTOM_REACH_PX;
+  adoptChatViewportScroll();
 }
 function chatBottomFollowLive(session) {
   if (!session || _chatBottomFollow !== session) return false;
@@ -573,7 +627,7 @@ function chatBottomFollowLive(session) {
   if (
     !ct ||
     !ct.isConnected ||
-    ct !== document.getElementById('chat-messages') ||
+    ct !== document.getElementById('chat') ||
     session.charId !== id.charId ||
     session.sessionId !== id.sessionId ||
     session.contextId !== _chatViewportOwner.contextId
@@ -590,22 +644,103 @@ function chatBottomFollowPin(session) {
   // A chat page switched away reports an empty box, and "the bottom" of an empty box is the top.
   // The reading position is restored when the page comes back, so nothing is written meanwhile.
   if (!ct.clientHeight || !ct.scrollHeight) return false;
+  if (holdChatTouch()) return true;
   // Writing an unchanged value fires no scroll event, but a changed one restarts the scheduler's own
   // quiet window, so only a gap the reader would actually see is corrected.
-  if (Math.abs(ct.scrollTop - bottom) <= 1) {
-    chatBottomFollowNotePosition(session, ct);
+  var moves = Math.abs(ct.scrollTop - bottom) > 1;
+  if (moves) writeChatViewportTop(ct, bottom);
+  // A pull that has only just begun is not taken for the place the list was left at.
+  else if (!chatReaderPulls()) chatBottomFollowNotePosition(session, ct);
+  if (_chatTouch) _chatTouch.top = _chatTouch.at();
+  return moves;
+}
+// ---- What the reader opens at the bottom ----
+// With nothing being written, a tap that unfolds something is a wish to read it there: what was tapped keeps its
+// place and the end moves out of sight, which ends the follow. Only a change in the tapped block itself counts;
+// anything else that grows meanwhile, a frontend still starting above all, goes on being followed.
+var _chatTouch = null;
+const CHAT_TOUCH_MS = 1200;
+// `at` tells where the tapped place is on the screen, `extent` changes with the size of its block.
+function noteChatTouch(node, at, extent) {
+  if (chatGenerationHere() || !chatBottomFollowing()) return;
+  var until = performance.now() + CHAT_TOUCH_MS;
+  // One tap is several events, and what it opens may come between two of them.
+  if (_chatTouch && _chatTouch.node === node && performance.now() <= _chatTouch.until) _chatTouch.until = until;
+  else _chatTouch = { node: node, at: at, extent: extent, top: at(), was: extent(), until: until, task: null };
+}
+function noteChatTouchEvent(event) {
+  var node = event.target,
+    ct = document.getElementById('chat');
+  if (!ct || !node || node.nodeType !== 1) return;
+  var frame = node.ownerDocument === document ? null : node.ownerDocument.defaultView.frameElement,
+    inFrame = function () {
+      return node.getBoundingClientRect().top;
+    };
+  if (frame) {
+    noteChatTouch(
+      node,
+      function () {
+        return frame.getBoundingClientRect().top + inFrame();
+      },
+      function () {
+        return frame.clientHeight + ':' + Math.round(inFrame());
+      }
+    );
+    return;
+  }
+  var row = Array.from(ct.children).find(function (child) {
+    return child.contains(node);
+  });
+  // A tap on the prose of the newest message opens nothing but its toolbar.
+  if (!row || (row.classList.contains('last_mes') && !messageTapIsControl(node))) return;
+  noteChatTouch(node, inFrame, function () {
+    // Card frames change by themselves, and the toolbar of the newest message opens at the very end, where the
+    // follow brings it into view.
+    var others = Array.from(row.querySelectorAll('.yeyu-card-frontend, .risu-display-host'));
+    if (row.classList.contains('last_mes')) others = others.concat(messageRowButtons(row) || []);
+    return Math.round(
+      others.reduce(function (height, other) {
+        return height - other.getBoundingClientRect().height;
+      }, row.getBoundingClientRect().height)
+    );
+  });
+}
+// Keeps the tapped place where it is once its block has changed; returns whether it did.
+function holdChatTouch() {
+  var touch = _chatTouch;
+  if (!touch) return false;
+  if (
+    performance.now() > touch.until ||
+    chatGenerationHere() ||
+    !touch.node.isConnected ||
+    !(touch.task ? chatViewportTaskMatches(touch.task) : chatBottomFollowing())
+  ) {
+    _chatTouch = null;
     return false;
   }
-  writeChatViewportTop(ct, bottom);
+  var extent = touch.extent(),
+    ct = document.getElementById('chat');
+  if (extent === touch.was && !touch.task) return false;
+  touch.was = extent;
+  var moved = touch.at() - touch.top;
+  if (Math.abs(moved) > 0.5) writeChatViewportTop(ct, Math.max(0, ct.scrollTop + moved));
+  if (touch.task) return true;
+  if (ct.scrollHeight - ct.clientHeight - ct.scrollTop <= 1) {
+    chatBottomFollowNotePosition(_chatBottomFollow, ct);
+    touch.top = touch.at();
+    return true;
+  }
+  adoptChatViewportReading('reader-opened', captureChatReadingAnchor(true));
+  touch.task = captureChatViewportTask(ct);
   return true;
 }
-// Content height changes are what the follow reacts to, and the blocks that change late are the card
-// frontend slots: each one is measured whether it holds a placeholder or a frame, so a frame started
-// after the settle is caught the moment it lays out. The chat host's own box is deliberately not
-// watched — the composer and the keyboard resize it, and those keep the reading position instead.
+// Content height changes are what the follow reacts to: a card frontend started after the settle, an image that
+// arrives late, a block a script adds to a message. Every row is watched, whatever changes in it. The chat host's
+// own box is deliberately not watched — the composer and the keyboard resize it, and those keep the reading
+// position instead.
 function chatBottomFollowObserve(session) {
   if (!session.observer || !session.ct) return;
-  session.ct.querySelectorAll('.yeyu-card-frontend[data-frontend-key]').forEach(function (node) {
+  Array.from(session.ct.children).forEach(function (node) {
     // Re-observing an already observed target delivers another initial observation, which inside the
     // callback would be a loop; the set is what keeps each target registered exactly once.
     if (!node || session.observed.has(node)) return;
@@ -652,6 +787,7 @@ function startChatBottomFollow(ct) {
     return session;
   }
   stopChatBottomFollow();
+  forgetLostChatReading();
   var id = currentChatViewportIdentity();
   session = {
     ct: ct,
@@ -660,7 +796,6 @@ function startChatBottomFollow(ct) {
     contextId: _chatViewportOwner.contextId,
     observed: new WeakSet(),
     observer: null,
-    onScroll: null,
     pinFrame: 0,
     expectedTop: null,
     expectedMax: null,
@@ -671,13 +806,9 @@ function startChatBottomFollow(ct) {
     chatBottomFollowPin(session);
     chatBottomFollowSchedulePin(session);
   });
-  session.onScroll = function () {
-    chatBottomFollowHandleScroll(session);
-  };
   _chatBottomFollow = session;
   chatBottomFollowObserve(session);
   chatBottomFollowNotePosition(session, ct);
-  ct.addEventListener('scroll', session.onScroll, { passive: true });
   return session;
 }
 function followChatBottomThroughMedia(root, ct) {
@@ -690,7 +821,7 @@ function followChatBottomThroughMedia(root, ct) {
 // goes to its bottom and stays there, so the message just sent and the waiting indicator under it are
 // both on screen before the first token; scrolling up afterwards hands the viewport back as usual.
 function followChatBottomForSend() {
-  var ct = document.getElementById('chat-messages');
+  var ct = document.getElementById('chat');
   clearChatNewContentMark();
   adoptChatViewportFollow('send');
   collapseExpandedHistory();
@@ -707,7 +838,7 @@ function chatNewContentBadgeElement() {
 function renderChatNewContentBadge() {
   var badge = chatNewContentBadgeElement();
   if (!badge) return;
-  var ct = document.getElementById('chat-messages');
+  var ct = document.getElementById('chat');
   badge.hidden = !(_chatNewContentPending && ct && _chatViewportOwner.mode !== 'follow' && !isNearChatBottom(ct));
 }
 function clearChatNewContentMark() {
@@ -716,7 +847,7 @@ function clearChatNewContentMark() {
   renderChatNewContentBadge();
 }
 function noteChatContentBelowReader() {
-  var ct = document.getElementById('chat-messages');
+  var ct = document.getElementById('chat');
   if (!ct || _chatViewportOwner.mode === 'follow' || isNearChatBottom(ct)) {
     clearChatNewContentMark();
     return;
@@ -725,7 +856,7 @@ function noteChatContentBelowReader() {
   renderChatNewContentBadge();
 }
 function jumpChatToNewContent() {
-  var ct = document.getElementById('chat-messages');
+  var ct = document.getElementById('chat');
   clearChatNewContentMark();
   adoptChatViewportFollow('new-content');
   if (ct) followChatBottomThroughMedia(ct, ct);
@@ -733,15 +864,6 @@ function jumpChatToNewContent() {
 function releaseViewportState(state) {
   if (!state) return;
   state.released = true;
-  if (state.ct) {
-    if (state.onScroll) state.ct.removeEventListener('scroll', state.onScroll);
-    if (state.onIntent)
-      VIEWPORT_INTENT_EVENTS.forEach(function (name) {
-        state.ct.removeEventListener(name, state.onIntent);
-      });
-  }
-  state.onScroll = null;
-  state.onIntent = null;
 }
 function clearStreamCursors(root) {
   var host = root || document;
@@ -762,7 +884,7 @@ function restoreTargetBubble(target) {
     char = generationTargetCharacter(target);
   if (row && message && char) {
     var depth = regexScriptMessageDepths(session.msgs)[target.messageIndex];
-    reconcileStreamElement(row, messageHtml(char, message, target.messageIndex, null, depth));
+    reconcileMessageRow(row, messageHtml(char, message, target.messageIndex, null, depth));
     syncCardFrontends(char);
     // The row keeps its Risu frames through the stream; they go back to the committed display here.
     Promise.resolve(syncRisuDisplays(char, session, session.msgs, 0)).catch(function (error) {
@@ -1024,6 +1146,10 @@ function queueGenerationPostCommit(target, char, sess, reply, options, afterEven
 // appendSwipe：正文存成目标回复的一个未显示候选。显示内容和活动候选不变，所以不回滚记忆、不失效缓存，
 // 也不跑只作用于显示候选的整理（宏效果、Risu 输出、MVU、正则显示、故事方向）和卡片接收事件；
 // 用户切到它时由候选切换按正常流程整理。草稿基础 hash 不含候选，同对话的其他草稿也不因此失效。
+// Whether the text being committed is a reply that broke off.
+function generationMetaIncomplete(meta) {
+  return !!(meta && meta.generationMeta && meta.generationMeta.incomplete);
+}
 async function commitHiddenSwipeCandidate(target, full, meta) {
   var char = generationTargetCharacter(target),
     sess = generationSessionForTarget(target);
@@ -1037,7 +1163,7 @@ async function commitHiddenSwipeCandidate(target, full, meta) {
       message,
       text,
       streamDraftSourceMeta(meta.generationMeta, meta.streamDraftId),
-      joinReasoningText(meta.reasoning || '', splitAssistantResponseText(text).reasoning)
+      joinReasoningText(meta.reasoning || '', splitAssistantDisplayText(text, generationMetaIncomplete(meta)).reasoning)
     );
     mutation.seal();
     await saveStreamDraftHandoff(meta.streamDraftId, { content: text, seq: message.seq }, 'sessions');
@@ -1078,8 +1204,6 @@ async function commitGeneratedResponse(target, full, meta) {
     mutation = null,
     committed = false;
   try {
-    var responseParts = splitAssistantResponseText(full),
-      incomingReasoning = joinReasoningText(meta.reasoning || '', responseParts.reasoning);
     full = String(full == null ? '' : full);
     assertGenerationTargetOwnership(target, sess);
     const directionBefore =
@@ -1095,6 +1219,11 @@ async function commitGeneratedResponse(target, full, meta) {
           : 0;
     var targetMessage = target.mode === 'new' ? null : resolveGenerationTargetMessage(target, sess),
       idx = target.messageIndex,
+      reasoningBase = target.mode === 'continue' ? String(meta.continuedBase || targetMessage.content || '') : '',
+      incomingReasoning = joinReasoningText(
+        meta.reasoning || '',
+        continuationReasoning(reasoningBase, full, generationMetaIncomplete(meta))
+      ),
       reply;
     mutation = beginMessageMutation(char, sess, targetMessage);
     if (target.mode === 'continue') {
@@ -1166,12 +1295,13 @@ async function commitGeneratedResponse(target, full, meta) {
         swipes: [full],
         swipeId: 0,
         time: Date.now(),
-        seq: allocateMessageSeq(sess),
+        seq: takeHeldMessageSeq(sess),
       };
       if (incomingReasoning) reply.reasoning = incomingReasoning;
       mutation.splice(sess.msgs, sess.msgs.length, 0, [reply]);
       idx = sess.msgs.length - 1;
       target.messageIndex = idx;
+      noteStreamReplySaved(reply);
     }
     markMessageMacroEffects(char, reply, target.mode === 'continue' ? String(old || '').length : 0);
     // 思考用时与读者当时的折叠选择随消息保存，提交和重载都不会让思考块跳回另一个样子。
@@ -1334,7 +1464,7 @@ async function commitGeneratedResponse(target, full, meta) {
           (row.message !== reply && row.content !== row.message.content)
         );
       });
-    var ct = chatViewportTargetVisible(target) ? $('chat-messages') : null;
+    var ct = chatViewportTargetVisible(target) ? $('chat') : null;
     // A display reload the reply's output asked for repaints the whole chat once the reply is saved.
     if (ct && (outputMessageOrderChanged || risuDisplayReload)) renderChat();
     else if (idx >= 0 && ct) {
@@ -1344,21 +1474,14 @@ async function commitGeneratedResponse(target, full, meta) {
           target.mode === 'new'
             ? document.getElementById('stream-msg') ||
               ct.querySelector('[data-msg-seq="' + (Number(reply.seq) || '') + '"]') ||
-              ct.querySelector('[data-msg-idx="' + idx + '"]')
-            : ct.querySelector('[data-msg-idx="' + idx + '"]');
+              ct.querySelector('[mesid="' + idx + '"]')
+            : ct.querySelector('[mesid="' + idx + '"]');
       retainChatViewportRender();
       if (!follow) rememberChatViewportAnchor(readingAnchor);
       ct.classList.add('chat-anchor-lock');
       if (el) {
         clearStreamCursors(el);
-        el.id = '';
-        el.className = 'msg char';
-        el.setAttribute('data-msg-idx', idx);
-        if (Number(reply.seq) > 0) el.setAttribute('data-msg-seq', String(Number(reply.seq)));
-        var timeStr = relativeTime(reply.time),
-          body = el.querySelector('.msg-body'),
-          bubble = body && body.querySelector(':scope > .msg-bubble'),
-          replyParts = assistantMessageParts(reply),
+        var replyParts = assistantMessageParts(reply),
           displayOptions = { preserveImages: true, depth: replyDepth };
         // On Risu cards this opens the reply's display entry with these options before the render reuses it.
         regexScriptDisplayText(replyParts.content, 'assistant', char, reply, displayOptions);
@@ -1379,36 +1502,16 @@ async function commitGeneratedResponse(target, full, meta) {
             null,
             idx
           );
-        if (body && bubble) {
-          var slots = ensureStreamContentSlots(bubble);
-          bubble.setAttribute('title', timeStr);
-          bubble.setAttribute('onclick', 'toggleMessageActions(' + idx + ',event)');
-          reconcileStreamHtml(slots.reasoning, reasoningBlockHtml(replyParts.reasoning, reply));
-          reconcileStreamHtml(slots.content, displayBody + assistantMessageMediaHtml(char, reply, idx));
-          var generationHtml = generationMetaHtml(reply.generationMeta),
-            metaHtml = '<div class="msg-bubble-meta">' + messageTimeHtml(reply.time) + generationHtml + '</div>',
-            metaNode = bubble.querySelector(':scope > .msg-bubble-meta');
-          if (metaNode) reconcileStreamElement(metaNode, metaHtml);
-          else reconcileStreamHtml(bubble, bubble.innerHTML + metaHtml);
-          syncMessageMetaLayout(bubble, reply.time, generationHtml);
-          slots.live.className = 'msg-live-text';
-          var actionsHtml = messageActionsHtml(char, reply, idx),
-            actions = body.querySelector(':scope > .msg-actions');
-          if (actions) reconcileStreamElement(actions, actionsHtml);
-          else {
-            var actionsTemplate = document.createElement('template');
-            actionsTemplate.innerHTML = actionsHtml;
-            if (actionsTemplate.content.firstElementChild) body.appendChild(actionsTemplate.content.firstElementChild);
-          }
-        }
-        clearStreamCursors(el);
+        // The same row the chat draws, so nothing but this one element changes when the reply is saved.
+        reconcileMessageRow(el, assistantRowHtml(char, reply, idx, replyParts.reasoning, displayBody));
+        syncLastMessageRow(ct);
         updateChatAnchors();
         syncTavernAudioSession();
         syncCardAssetObjectUrlLifecycle(char);
         syncCardFrontends(char);
         // The streamed Risu frame takes the committed display in place before the full display sync,
         // which then finds it current instead of remounting it.
-        Promise.resolve(slots ? syncRisuStreamDisplays(char, sess, slots.content, sess.msgs) : false)
+        Promise.resolve(syncRisuStreamDisplays(char, sess, el.querySelector('.mes_text'), sess.msgs))
           .then(function (synced) {
             if (!synced) return syncRisuDisplays(char, sess, sess.msgs, 0);
           })
@@ -1419,6 +1522,7 @@ async function commitGeneratedResponse(target, full, meta) {
         if (isRisuCharacter(char)) risuRepaintDisplays();
       } else if (target.mode === 'new') appendMessageDom(char, reply, idx);
       if (follow) followChatBottomThroughMedia(el || ct, ct);
+      else applyChatReadingAnchor(readingAnchor);
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
           ct.classList.remove('chat-anchor-lock');
@@ -1447,6 +1551,7 @@ async function commitGeneratedResponse(target, full, meta) {
       // rendered reply right after executeOnAi.
       var renderedIndex = sess.msgs.indexOf(reply);
       if (renderedIndex >= 0) {
+        cardFrontendReplyReceived(renderedIndex);
         try {
           await cardFrontendAwaitBroadcastEvent(
             CARD_FRONTEND_TAVERN_EVENT_VALUES.CHARACTER_MESSAGE_RENDERED,

@@ -107,7 +107,7 @@ const TOTAL = 320,
     const sessionState = () =>
       page.evaluate(() => {
         const sess = getActiveSession(getChar().id),
-          ct = $('chat-messages'),
+          ct = $('chat'),
           hint = ct.querySelector('#history-earlier-hint'),
           divider = ct.querySelector('#history-compress-divider');
         return {
@@ -115,9 +115,9 @@ const TOTAL = 320,
           compressed: getSessionCompressedUntil(sess, sess.msgs),
           hintText: hint ? hint.textContent : '',
           hintCount: hint ? Number(hint.dataset.earlier) : -1,
-          dividerBefore: divider && divider.nextElementSibling ? divider.nextElementSibling.dataset.msgIdx : '',
-          dividerAfter: divider && divider.previousElementSibling ? divider.previousElementSibling.dataset.msgIdx : '',
-          rendered: ct.querySelectorAll('[data-msg-idx]').length,
+          dividerBefore: divider && divider.nextElementSibling ? divider.nextElementSibling.getAttribute('mesid') : '',
+          dividerAfter: divider && divider.previousElementSibling ? divider.previousElementSibling.getAttribute('mesid') : '',
+          rendered: ct.querySelectorAll('[mesid]').length,
         };
       });
 
@@ -127,12 +127,12 @@ const TOTAL = 320,
     assert.strictEqual(opened.compressed, COMPRESSED_THROUGH_SEQ, '摘要边界应覆盖前 ' + COMPRESSED_THROUGH_SEQ + ' 条');
     assert.strictEqual(opened.start, DEFAULT_START, '默认窗口只由性能决定，取最近 30 条');
     assert.strictEqual(
-      await page.locator('[data-msg-idx="' + DEFAULT_START + '"]').count(),
+      await page.locator('[mesid="' + DEFAULT_START + '"]').count(),
       1,
       '窗口第一条必须渲染'
     );
     assert.strictEqual(
-      await page.locator('[data-msg-idx="' + (DEFAULT_START + 10) + '"]').count(),
+      await page.locator('[mesid="' + (DEFAULT_START + 10) + '"]').count(),
       1,
       '被摘要覆盖的消息照常显示'
     );
@@ -146,15 +146,15 @@ const TOTAL = 320,
     assert.strictEqual((await sessionState()).start, DEFAULT_START, '打开会话本身不得触发自动加载');
     // ⑦ …and it lands on the newest message, however late the card frame reports its real height.
     assert.strictEqual(await page.evaluate(() => {
-      const row = document.querySelector('#chat-messages [data-msg-idx="319"]');
-      const container = document.getElementById('chat-messages');
+      const row = document.querySelector('#chat [mesid="319"]');
+      const container = document.getElementById('chat');
       const rect = row.getBoundingClientRect(), bounds = container.getBoundingClientRect();
       return rect.bottom > bounds.top && rect.top < bounds.bottom;
     }), true, '打开会话后最新消息应可见');
 
     // ② The reader's own upward scroll loads one more batch and leaves the reading position untouched.
     const beforeAuto = await page.evaluate(() => {
-      const ct = $('chat-messages');
+      const ct = $('chat');
       ct.dispatchEvent(new WheelEvent('wheel', { deltaY: -600, bubbles: true }));
       ct.scrollTop = 0;
       ct.dispatchEvent(new Event('scroll', { bubbles: true }));
@@ -192,15 +192,15 @@ const TOTAL = 320,
       jumpRelativeMessage(-1);
       return {
         start: getHistoryRenderStart(getActiveSession(getChar().id), getMsgs(getChar().id)),
-        rendered: !!document.querySelector('[data-msg-idx="' + idx + '"]'),
+        rendered: !!document.querySelector('[mesid="' + idx + '"]'),
       };
     }, TALL_INDEX - 1);
     assert.strictEqual(previousWindow.start, TALL_INDEX - 1 - 5, '「上一条」按目标加载，只留少量上文');
     assert.ok(previousWindow.rendered, '「上一条」必须把目标加载出来');
     await page.waitForTimeout(400);
     const previousJump = await page.evaluate((idx) => {
-      const ct = $('chat-messages'),
-        el = ct.querySelector('[data-msg-idx="' + idx + '"]'),
+      const ct = $('chat'),
+        el = ct.querySelector('[mesid="' + idx + '"]'),
         cr = ct.getBoundingClientRect(),
         r = el.getBoundingClientRect();
       return { visible: r.bottom > cr.top && r.top < cr.bottom };
@@ -224,15 +224,15 @@ const TOTAL = 320,
       jumpToMessage(20);
       return {
         start: getHistoryRenderStart(getActiveSession(getChar().id), getMsgs(getChar().id)),
-        rendered: !!document.querySelector('[data-msg-idx="20"]'),
+        rendered: !!document.querySelector('[mesid="20"]'),
       };
     });
     assert.strictEqual(floorWindow.start, 15, '跳到未显示楼层先加载到目标之前');
     assert.ok(floorWindow.rendered, '跳到未显示楼层必须先把它渲染出来');
     await page.waitForTimeout(400);
     const floorJump = await page.evaluate(() => {
-      const ct = $('chat-messages'),
-        el = ct.querySelector('[data-msg-idx="20"]'),
+      const ct = $('chat'),
+        el = ct.querySelector('[mesid="20"]'),
         cr = ct.getBoundingClientRect(),
         r = el.getBoundingClientRect();
       return { visible: r.bottom > cr.top && r.top < cr.bottom };
@@ -253,11 +253,11 @@ const TOTAL = 320,
     await page.evaluate(() =>
       executeStscript('/chat-jump 40', { handleParserErrors: false, handleExecutionErrors: false })
     );
-    await page.waitForFunction(() => document.querySelector('[data-msg-idx="40"]'));
+    await page.waitForFunction(() => document.querySelector('[mesid="40"]'));
     await page.waitForTimeout(300);
     const scriptJump = await page.evaluate(() => {
-      const ct = $('chat-messages'),
-        el = ct.querySelector('[data-msg-idx="40"]'),
+      const ct = $('chat'),
+        el = ct.querySelector('[mesid="40"]'),
         cr = ct.getBoundingClientRect(),
         r = el.getBoundingClientRect();
       return { visible: r.bottom > cr.top && r.top < cr.bottom };
@@ -281,11 +281,11 @@ const TOTAL = 320,
       void confirmJumpConversationStart();
     });
     await page.locator('#app-prompt-ok').click();
-    await page.waitForFunction(() => document.querySelector('[data-msg-idx="0"]'));
+    await page.waitForFunction(() => document.querySelector('[mesid="0"]'));
     await page.waitForTimeout(500);
     const start = await page.evaluate(() => {
-      const ct = $('chat-messages'),
-        el = ct.querySelector('[data-msg-idx="0"]'),
+      const ct = $('chat'),
+        el = ct.querySelector('[mesid="0"]'),
         cr = ct.getBoundingClientRect(),
         r = el.getBoundingClientRect(),
         loader = document.getElementById('script-loader-surface');
@@ -315,7 +315,7 @@ const TOTAL = 320,
     await page.waitForTimeout(600);
     const backAtEnd = await sessionState();
     const endGap = await page.evaluate(() => {
-      const ct = $('chat-messages');
+      const ct = $('chat');
       return Math.round(ct.scrollHeight - ct.clientHeight - ct.scrollTop);
     });
     assert.strictEqual(backAtEnd.start, DEFAULT_START, '回到对话末尾后窗口回到默认的最近 30 条');
@@ -351,7 +351,7 @@ const TOTAL = 320,
     const live = await page.evaluate(async () => {
       const char = getChar(),
         sess = getActiveSession(char.id),
-        ct = $('chat-messages'),
+        ct = $('chat'),
         realFetch = window.fetch,
         realRoute = resolveApiRoute,
         encoder = new TextEncoder(),

@@ -81,7 +81,7 @@ let server;
         });
       }
       return {
-        historyDisplayed: $('chat-messages').textContent.includes('已显示'),
+        historyDisplayed: $('chat').textContent.includes('已显示'),
         historySent: sentMessages.some(message => message.role === 'assistant'
           && message.content.includes('已发送') && !message.content.includes('SEND')),
         rawPreserved: reply.content === 'DISPLAY SEND',
@@ -167,7 +167,7 @@ let server;
     invalidateCardScriptDisplayCache(char);
     await prepareRegexScriptDisplayTexts(char, session.msgs);
     renderChat();
-    const shown = $('chat-messages').textContent;
+    const shown = $('chat').textContent;
     let sent = [];
     const originalTransport = callDeepSeek;
     callDeepSeek = async (messages) => {
@@ -404,7 +404,7 @@ let server;
     const realBroadcast = cardFrontendAwaitBroadcastEvent;
     renderChat = function () {
       const rendered = realRenderChat.apply(this, arguments);
-      const slotNode = document.querySelector('#chat-messages [data-msg-idx="0"] .stream-content-slot');
+      const slotNode = document.querySelector('#chat [mesid="0"] .mes_text');
       firstPaintTrace.push({
         pendingAfterRender: _cardScriptTextPending.size,
         slotTextAtFirstPaint: slotNode ? slotNode.textContent.trim() : '',
@@ -496,7 +496,7 @@ let server;
     renderChat = function () {
       const rendered = realRenderChat.apply(this, arguments);
       paints.push({pending: _cardScriptTextPending.size,
-        text: [...document.querySelectorAll('#chat-messages .msg')].map(node => node.textContent.includes('ENTRY_SECRET')).filter(Boolean).length});
+        text: [...document.querySelectorAll('#chat .msg')].map(node => node.textContent.includes('ENTRY_SECRET')).filter(Boolean).length});
       return rendered;
     };
     try {
@@ -506,7 +506,7 @@ let server;
       paints.length = 0;
       await switchSession(second.id);
       const switched = paints.shift();
-      const ownText = document.querySelector('#chat-messages').textContent.includes('乙');
+      const ownText = document.querySelector('#chat').textContent.includes('乙');
       // A late warm for a character no longer shown keeps the shown session's results.
       await prepareRegexScriptDisplayTexts(plain, D.chats[plain.id].sessions[0].msgs);
       paints.length = 0;
@@ -550,7 +550,7 @@ let server;
     invalidateRegexScriptRuntimeCache();
     invalidateCardScriptDisplayCache(char);
     const paint = () => {
-      const slotNode = document.querySelector('#chat-messages [data-msg-idx="0"] .stream-content-slot');
+      const slotNode = document.querySelector('#chat [mesid="0"] .mes_text');
       const body = messageDisplayParts(char, sess.msgs[0]).content;
       return {
         bodyPending: [..._cardScriptTextPending.keys()].some(key => key.includes(body)),

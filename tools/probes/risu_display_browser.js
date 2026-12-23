@@ -325,7 +325,7 @@ async function probeCard(page, file) {
   if (inventory.backgroundVisible) {
     await page.waitForFunction(() => {
       const frame = document.querySelector('.risu-background-frame'),
-        chat = document.querySelector('#chat-messages');
+        chat = document.querySelector('#chat');
       return frame && Math.abs(frame.getBoundingClientRect().height - chat.getBoundingClientRect().height) < 1;
     });
     const background = await page.evaluate(() => {
@@ -432,7 +432,7 @@ async function probeCard(page, file) {
   if (htmlScript) {
     await page.waitForFunction(
       ({ index, kind }) => {
-        const frame = document.querySelector('.msg[data-msg-idx="' + index + '"] iframe.risu-display-frame'),
+        const frame = document.querySelector('.msg[mesid="' + index + '"] iframe.risu-display-frame'),
           doc = frame && frame.contentDocument;
         if (!doc || doc.readyState !== 'complete') return false;
         if (kind === 'adelheid') return !!doc.querySelector('.hist-wrap input[type="checkbox"]');
@@ -442,7 +442,7 @@ async function probeCard(page, file) {
       { index: generatedIndex, kind: probeKind }
     );
     await page.waitForFunction(async (index) => {
-      const selector = '.msg[data-msg-idx="' + index + '"] iframe.risu-display-frame',
+      const selector = '.msg[mesid="' + index + '"] iframe.risu-display-frame',
         frame = document.querySelector(selector);
       if (!frame || frame.getBoundingClientRect().height < 1) return false;
       await new Promise((resolve) => setTimeout(resolve, 600));
@@ -451,7 +451,7 @@ async function probeCard(page, file) {
       );
     }, generatedIndex);
     htmlEvidence = await page.evaluate(async (index) => {
-      const row = document.querySelector('.msg[data-msg-idx="' + index + '"]'),
+      const row = document.querySelector('.msg[mesid="' + index + '"]'),
         frame = row.querySelector('iframe.risu-display-frame'),
         doc = frame.contentDocument,
         details = doc.querySelector('details'),
@@ -531,7 +531,7 @@ async function probeCard(page, file) {
       }
       panelChanged = controlEvidence.length > 0 && controlEvidence.every((row) => row.changed);
       panelRestored = controlEvidence.length > 0 && controlEvidence.every((row) => row.restored);
-      const chat = document.querySelector('#chat-messages');
+      const chat = document.querySelector('#chat');
       chat.scrollTop = chat.scrollHeight;
       const scrollContainers = [...doc.querySelectorAll('*')].filter(
         (node) =>
@@ -615,7 +615,7 @@ async function probeCard(page, file) {
       );
     if (probeKind === 'asset') {
       semanticEvidence = await page.evaluate(async (index) => {
-        const frame = document.querySelector('.msg[data-msg-idx="' + index + '"] iframe.risu-display-frame'),
+        const frame = document.querySelector('.msg[mesid="' + index + '"] iframe.risu-display-frame'),
           doc = frame.contentDocument,
           quote = doc.querySelector('.tone-quote'),
           narration = doc.querySelector('em');
@@ -681,7 +681,7 @@ async function probeCard(page, file) {
     await page.reload();
     await page.waitForFunction(
       (index) => {
-        const frame = document.querySelector('.msg[data-msg-idx="' + index + '"] iframe.risu-display-frame'),
+        const frame = document.querySelector('.msg[mesid="' + index + '"] iframe.risu-display-frame'),
           doc = frame && frame.contentDocument,
           image = doc && doc.querySelector('img');
         return !!(
@@ -696,7 +696,7 @@ async function probeCard(page, file) {
       generatedIndex
     );
     reloadEvidence = await page.evaluate((index) => {
-      const frame = document.querySelector('.msg[data-msg-idx="' + index + '"] iframe.risu-display-frame'),
+      const frame = document.querySelector('.msg[mesid="' + index + '"] iframe.risu-display-frame'),
         doc = frame.contentDocument,
         quote = doc.querySelector('.tone-quote');
       return {
@@ -719,7 +719,7 @@ async function probeCard(page, file) {
   };
   let screenshot = '';
   if (screenshotNames[path.basename(file)] && generatedIndex >= 0) {
-    const row = page.locator('.msg[data-msg-idx="' + generatedIndex + '"]'),
+    const row = page.locator('.msg[mesid="' + generatedIndex + '"]'),
       frame = row.locator('iframe.risu-display-frame');
     await frame.evaluate((node, kind) => {
       const doc = node.contentDocument,
@@ -731,7 +731,7 @@ async function probeCard(page, file) {
     await page.waitForTimeout(300);
     screenshot = path.join(screenshotDir, screenshotNames[path.basename(file)]);
     await row.evaluate((node) => {
-      const chat = document.getElementById('chat-messages');
+      const chat = document.getElementById('chat');
       chat.scrollTop += node.getBoundingClientRect().top - chat.getBoundingClientRect().top;
     });
     if (probeKind === 'sign')
@@ -745,7 +745,7 @@ async function probeCard(page, file) {
             node.contentWindow.getComputedStyle(el).backgroundImage.includes('blob:')
           );
         if (target) {
-          const chat = document.getElementById('chat-messages');
+          const chat = document.getElementById('chat');
           chat.scrollTop +=
             node.getBoundingClientRect().top + target.getBoundingClientRect().top - chat.getBoundingClientRect().top;
         }

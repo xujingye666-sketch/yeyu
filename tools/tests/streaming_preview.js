@@ -12,12 +12,12 @@ runStreamPage(async scenario => {
     D.personas = [{id: 'p1', name: '测试用户', desc: ''}];
     D.activePersonaId = 'p1';
     const slotText = () => {
-      const slot = document.querySelector('#chat-messages .stream-active-bubble .stream-content-slot');
+      const slot = document.querySelector('#chat .stream-active-bubble .mes_text');
       return slot ? slot.textContent : null;
     };
     // 每次内容槽文字变化记一笔，等价于逐次可见的刷新。
     const seen = [];
-    const root = document.getElementById('chat-messages');
+    const root = document.getElementById('chat');
     const observer = new MutationObserver(() => {
       const text = slotText();
       if (text !== null && seen[seen.length - 1] !== text) seen.push(text);
@@ -49,7 +49,7 @@ runStreamPage(async scenario => {
 
   await scenario('思考计时', `
     D.settings.showThinking = true;
-    const card = () => document.querySelector('#chat-messages .stream-active-bubble .stream-reasoning-slot > details.think-block');
+    const card = () => document.querySelector('#chat .stream-active-bubble .stream-reasoning-slot > details.think-block');
     const head = () => { const block = card(); return block ? block.querySelector('.think-head').textContent : null; };
     const reason = text => sse({choices: [{delta: {reasoning_content: text}}]});
     const seen = [];
@@ -114,24 +114,23 @@ runStreamPage(async scenario => {
     assert.strictEqual(session.msgs[1].content, '纯正文', 'reasoning_content 不得混入正文');
     assert.strictEqual(session.msgs[1].reasoning, '内部分析', 'reasoning_content 必须存入思考字段');
     assert.strictEqual(session.msgs.length, 2, '三次写回都落在同一条消息上');
-    assert.ok(document.querySelector('#chat-messages [data-msg-seq="2"] .msg-bubble').textContent.includes('纯正文'), '提交后聊天里显示的是最终正文');
+    assert.ok(document.querySelector('#chat [data-msg-seq="2"] .msg-bubble').textContent.includes('纯正文'), '提交后聊天里显示的是最终正文');
   `);
   // The message keeps its media throughout: a continuation keeps attachments and images, a regeneration the
   // attachments on the whole message.
   await scenario('流式与提交期间保留消息媒体', `
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
     const counts = () => {
-      const row = document.querySelector('#chat-messages [data-msg-seq="2"]');
+      const row = document.querySelector('#chat [data-msg-seq="2"]');
       return row ? [row.querySelectorAll('.message-attachment').length, row.querySelectorAll('.message-image').length] : null;
     };
     const cursorState = () => {
-      const slot = document.querySelector('#chat-messages [data-msg-seq="2"] .stream-content-slot');
+      const text = document.querySelector('#chat [data-msg-seq="2"] .mes_text');
+      const slot = text && text.parentElement;
       const cursor = slot && slot.querySelector('.stream-cursor');
       const media = slot && slot.querySelector('.message-attachment, .message-image-slot');
-      const bodyBlocks = slot ? Array.from(slot.children).filter(node => !node.matches('.message-attachment, .message-image-slot')) : [];
-      const lastBodyBlock = bodyBlocks[bodyBlocks.length - 1] || null;
       return {
-        inLastBodyBlock: !!(cursor && lastBodyBlock && lastBodyBlock.contains(cursor)),
+        inLastBodyBlock: !!(cursor && text.lastElementChild.contains(cursor)),
         insideMedia: !!(cursor && cursor.closest('.message-image-slot')),
         beforeMedia: !!(cursor && media && (cursor.compareDocumentPosition(media) & Node.DOCUMENT_POSITION_FOLLOWING)),
         hasEmptyImageSlot: !!(slot && Array.from(slot.querySelectorAll('.message-image-slot')).some(node => !node.querySelector('.message-images, .message-image-status'))),
@@ -193,22 +192,22 @@ runStreamPage(async scenario => {
     updateChatUI();
     renderChat();
     await wait(100);
-    const trackBefore = document.querySelector('#chat-messages [data-msg-seq="2"] .message-image-track');
+    const trackBefore = document.querySelector('#chat [data-msg-seq="2"] .message-image-track');
     const slideWidth = trackBefore.clientWidth;
     assert.ok(slideWidth > 0, '配图轨道应有可见宽度');
     let midStreamSlide = null;
     window.fetch = async () => body([
       chunk('第一段。'), {delay: 200},
-      () => { document.querySelector('#chat-messages [data-msg-seq="2"] .message-image-next').click(); },
+      () => { document.querySelector('#chat [data-msg-seq="2"] .message-image-next').click(); },
       {delay: 30}, chunk('\\n\\n第二段。'), {delay: 200}, chunk('\\n\\n第三段。'), {delay: 400},
       () => {
-        const track = document.querySelector('#chat-messages [data-msg-seq="2"] .message-image-track');
+        const track = document.querySelector('#chat [data-msg-seq="2"] .message-image-track');
         midStreamSlide = {
           sameNode: track === trackBefore,
           scrollLeft: Math.round(track.scrollLeft),
           expected: slideWidth * 2,
           slide: _messageImageSlides.get(slideKey),
-          count: document.querySelector('#chat-messages [data-msg-seq="2"] .message-image-count')?.textContent,
+          count: document.querySelector('#chat [data-msg-seq="2"] .message-image-count')?.textContent,
         };
       },
       done,

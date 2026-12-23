@@ -15,39 +15,61 @@ function hostEntityCharacter(name, current) {
     }) || null
   );
 }
+var HOST_ENTITY_CARD_FIELDS = [
+  'name',
+  'description',
+  'personality',
+  'scenario',
+  'first_mes',
+  'mes_example',
+  'system_prompt',
+  'post_history_instructions',
+  'creator',
+  'creator_notes',
+  'character_version',
+  'alternate_greetings',
+  'tags',
+  'nickname',
+  'source',
+  'assets',
+  'creation_date',
+  'creator_notes_multilingual',
+  'character_book',
+];
+function hostEntityImportedCard(char) {
+  return (char.importMeta && char.importMeta.rawCard) || {};
+}
+// The card data of a character: what it was imported with, under the values it has now.
+function hostEntityCardData(char) {
+  var card = hostEntityImportedCard(char),
+    data = { ...(objectRecord(card.data) || card) };
+  HOST_ENTITY_CARD_FIELDS.forEach(function (key) {
+    if (hostWriteOwn(char, key)) data[key] = char[key];
+  });
+  data.extensions = { ...char.extensions, regex_scripts: null };
+  data = copyRecordTree(data);
+  data.extensions.regex_scripts = (char.regexScripts || []).map(hostWriteRegexStoredRaw);
+  return data;
+}
+// A character in SillyTavern's shape, as the reader's own copy. Scripts list characters far more often than they
+// read a card, so everything but the plain texts is copied when it is read.
 function hostEntityRawCharacter(char) {
   if (!char) return null;
-  var raw = cloneData((char.importMeta && char.importMeta.rawCard) || {}),
-    data = objectRecord(raw.data) || cloneData(raw);
-  [
-    'name',
-    'description',
-    'personality',
-    'scenario',
-    'first_mes',
-    'mes_example',
-    'system_prompt',
-    'post_history_instructions',
-    'creator',
-    'creator_notes',
-    'character_version',
-    'alternate_greetings',
-    'tags',
-    'nickname',
-    'source',
-    'assets',
-    'creation_date',
-    'creator_notes_multilingual',
-    'character_book',
-  ].forEach(function (key) {
-    if (hostWriteOwn(char, key)) data[key] = cloneData(char[key]);
+  var card = hostEntityImportedCard(char),
+    raw = {};
+  Object.keys(card).forEach(function (key) {
+    if (objectRecord(card[key]) || Array.isArray(card[key]))
+      deferProperty(raw, key, function () {
+        return copyRecordTree(card[key]);
+      });
+    else raw[key] = card[key];
   });
-  data.extensions = cloneData(char.extensions || {});
-  data.extensions.regex_scripts = (char.regexScripts || []).map(hostWriteRegexStoredRaw);
-  Object.assign(raw, {
-    name: String(char.name || ''),
-    avatar: String(char.id),
-    data: data,
+  raw.name = String(char.name || '');
+  raw.avatar = String(char.id);
+  deferProperty(raw, 'data', function () {
+    return hostEntityCardData(char);
+  });
+  return Object.assign(raw, {
     description: String(char.description || ''),
     first_mes: String(char.first_mes || ''),
     personality: String(char.personality || ''),
@@ -56,11 +78,9 @@ function hostEntityRawCharacter(char) {
     creatorcomment: String(char.creator_notes || ''),
     chat: String((D.chats[char.id] || {}).activeSid || YeyuRepository.storedActiveSessionId(char.id) || ''),
   });
-  return raw;
 }
 function hostEntityCharacterView(char) {
-  var raw = hostEntityRawCharacter(char),
-    ext = raw.data.extensions;
+  var ext = copyRecordTree({ ...char.extensions, regex_scripts: null });
   ext.regex_scripts = (char.regexScripts || []).map(hostWriteRegexOfficial);
   if (Array.isArray(ext.tavern_helper)) ext.tavern_helper = Object.fromEntries(ext.tavern_helper);
   [

@@ -173,7 +173,7 @@ let browser, server;
   await page.evaluate(() => selectGreetingChoice(1));
   await page.locator('#greeting-modal .modal-ft button.primary').click();
   await page.evaluate(() => window.__greetingFixture.flow);
-  await page.waitForFunction(() => document.querySelector('#chat-messages').textContent.includes('SHOWNB LUA'));
+  await page.waitForFunction(() => document.querySelector('#chat').textContent.includes('SHOWNB LUA'));
   await page.waitForFunction(() => getActiveSession('risu-greeting-preview').risu?.scriptstate?.$shown === 'GREETB');
   const greetingShown = await page.evaluate(async () => {
     const box = D.chats['risu-greeting-preview'], [old, opened] = box.sessions;
@@ -192,7 +192,7 @@ let browser, server;
   await page.locator('#user-input').fill('INPUT');
   await page.locator('#composer-action-btn').click();
   await page.waitForFunction(() => _generationState === 'idle' && getMsgs(getChar().id).some(message=>message.role==='assistant'));
-  await page.waitForFunction(() => document.querySelector('#chat-messages').textContent.includes('DISPLAY_ONLY'));
+  await page.waitForFunction(() => document.querySelector('#chat').textContent.includes('DISPLAY_ONLY'));
   const outbound=requests[0].messages.map(message=>message.content).join('\n');
   assert(outbound.includes('INPUT_REQUEST')&&!outbound.includes('ST_LEAK'));
   const requestRows=requests[0].messages.map(message=>message.content), inputAt=requestRows.indexOf('INPUT_REQUEST');
@@ -235,7 +235,7 @@ let browser, server;
   });
   await page.locator('#user-input').fill('LUA_SEND');await page.locator('#composer-action-btn').click();
   await page.waitForFunction(()=>_generationState==='idle'&&getActiveSession(getChar().id).risu.scriptstate.$luaCBS==='LUA');
-  await page.waitForFunction(()=>document.querySelector('#chat-messages').textContent.includes('LUA_OUTPUT LUA_DISPLAY'));
+  await page.waitForFunction(()=>document.querySelector('#chat').textContent.includes('LUA_OUTPUT LUA_DISPLAY'));
   const luaResult=await page.evaluate(async()=>{
     await runRisuManualTrigger('manualLua');
     await runRisuManualTrigger('constructor');
@@ -350,7 +350,7 @@ let browser, server;
   await page.waitForFunction(()=>_generationState==='idle'&&getActiveSession(getChar().id).risu.scriptstate.$historyCount==='101');
   assert.equal(await page.evaluate(()=>runRisuManualTrigger('tweakHistory')),true);
   await page.evaluate(()=>{const char=getChar(),session=getActiveSession(char.id);char.nickname='AFTER';session.risu.scriptstate.$historyValue='AFTER';renderChat();});
-  await page.waitForFunction(()=>document.querySelector('#chat-messages').textContent.includes('PREFIX Name=AFTER value=AFTER SCRIPT'));
+  await page.waitForFunction(()=>document.querySelector('#chat').textContent.includes('PREFIX Name=AFTER value=AFTER SCRIPT'));
   modelReply=' TAIL {{addvar::historyCount::10}}{{getvar::historyCount}}';
   await page.evaluate(()=>continueGeneration());
   await page.waitForFunction(()=>_generationState==='idle');
@@ -372,7 +372,7 @@ let browser, server;
   assert.equal(historyState.count,'111');assert.equal(historyState.raw,historyRaw);assert(historyState.template.includes('{{char}}'));assert(historyState.template.endsWith('SCRIPT LUA_HISTORY'));
   await page.reload();await waitForAppReady(page);
   await page.evaluate(()=>{switchAppPage('chat');updateChatUI();renderChat();});
-  await page.waitForFunction(()=>document.querySelector('#chat-messages').textContent.includes('PREFIX Name=AFTER value=AFTER SCRIPT'));
+  await page.waitForFunction(()=>document.querySelector('#chat').textContent.includes('PREFIX Name=AFTER value=AFTER SCRIPT'));
   assert.equal(await page.evaluate(()=>getActiveSession(getChar().id).risu.scriptstate.$historyCount),'111');
   // A card whose scripts fail in every stage still sends and keeps the reply: each failure takes back only its own
   // script's writes. A status block becoming a page of HTML is a rewrite too long to align, and the session's other

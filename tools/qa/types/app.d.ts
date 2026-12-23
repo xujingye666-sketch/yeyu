@@ -137,6 +137,7 @@ declare function applyThinkingForRoute(
 // 72-stream-response.js
 declare var completionFromJsonResponse: (json: unknown) => { content: string };
 declare function noteGenerationStateForStreamIndicator(state: GenerationState): void;
+declare function removeStreamRow(): void;
 declare function chatShowsGenerationInline(): boolean;
 // 73-card-frontend.js
 declare var CARD_FRONTEND_TAVERN_EVENT_VALUES: {

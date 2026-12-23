@@ -57,9 +57,9 @@ function installStartupClock() {
     try {
       const loaded = typeof D === 'object' && D !== null && Array.isArray(D.characters);
       if (loaded && clock.firstPaint === null) {
-        const host = document.getElementById('chat-messages');
+        const host = document.querySelector('#chat, #chat-messages');
         const hasChar = D.currentCharId && D.characters.some(row => row && row.id === D.currentCharId);
-        if (!hasChar || (host && host.querySelector('[data-msg-idx]'))) clock.firstPaint = performance.now();
+        if (!hasChar || (host && host.querySelector('[data-msg-seq]'))) clock.firstPaint = performance.now();
       }
       if (loaded && clock.ready === null && typeof _streamDraftsLoaded !== 'undefined' && _streamDraftsLoaded === true)
         clock.ready = performance.now();
@@ -72,7 +72,7 @@ function installStartupClock() {
 // Same readiness notion as the chat render probe: nothing left to mount, transform or execute for the open chat.
 async function awaitIdle(timeoutMs) {
   const snapshot = () => {
-    const host = document.getElementById('chat-messages');
+    const host = document.querySelector('#chat, #chat-messages');
     const frames = typeof _cardFrontendLive === 'undefined' ? [] : [..._cardFrontendLive.values()].filter(row => row && row.frame && row.frame.isConnected);
     const lazy = typeof _cardFrontendMountingKey !== 'undefined';
     const busy = lazy && ((!!_cardFrontendMountingKey && _cardFrontendLive.has(_cardFrontendMountingKey)) || !!_cardFrontendScheduleQueued || !!_cardFrontendScrolling);

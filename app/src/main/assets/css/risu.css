@@ -43,7 +43,7 @@
   object-fit: contain;
   object-position: center bottom;
 }
-body.risu-character #chat-messages {
+body.risu-character #chat {
   background: transparent;
 }
 #risu-options-modal > .modal {

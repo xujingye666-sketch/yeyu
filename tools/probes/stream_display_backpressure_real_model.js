@@ -116,7 +116,7 @@ assert(cardPath && credentialFile, '用法：--card <角色卡.png> --credential
       switchAppPage('chat');
       updateChatUI();
       renderChat();
-      const chatHost = document.getElementById('chat-messages');
+      const chatHost = document.getElementById('chat');
       const bottomGapAfterRender = chatHost ? Math.round(chatHost.scrollHeight - chatHost.clientHeight - chatHost.scrollTop) : null;
       // Every product path that opens a chat follows renderChat() with this; without it the probe
       // would send from the top of the log instead of from where a reader actually sends.
@@ -154,7 +154,7 @@ assert(cardPath && credentialFile, '用法：--card <角色卡.png> --credential
         stable = !_cardScriptTextPending.size && !frames.heightPending && !frames.documentPending &&
           !frames.schedulerBusy && libraryReady ? stable + 1 : 0;
       }
-      const host = document.getElementById('chat-messages');
+      const host = document.getElementById('chat');
       return {
         name: canonicalCharacterName(char).length,
         displayScripts: regexTransformOps(char, 'assistant', 'display', 0).length,
@@ -168,7 +168,7 @@ assert(cardPath && credentialFile, '用法：--card <角色卡.png> --credential
         pendingTransformsBeforeSend: _cardScriptTextPending.size,
         bottomGapAfterRender,
         bottomGapBeforeSend: host ? Math.round(host.scrollHeight - host.clientHeight - host.scrollTop) : null,
-        domMessagesBeforeSend: host ? host.querySelectorAll('[data-msg-idx]').length : -1,
+        domMessagesBeforeSend: host ? host.querySelectorAll('[mesid]').length : -1,
         cardIframesBeforeSend: document.querySelectorAll('.yeyu-card-frontend iframe').length,
         cardPlaceholdersBeforeSend: document.querySelectorAll('.yeyu-card-frontend[data-frontend-key]').length,
       };
@@ -282,7 +282,7 @@ assert(cardPath && credentialFile, '用法：--card <角色卡.png> --credential
         pendingTransforms: _cardScriptTextPending.size,
         streamLanes: typeof _cardScriptStreamTransforms === 'undefined' ? -1 : _cardScriptStreamTransforms.size,
         archivedMessages: session.msgs.length,
-        domMessagesAfterIdle: document.querySelectorAll('#chat-messages [data-msg-idx]').length,
+        domMessagesAfterIdle: document.querySelectorAll('#chat [mesid]').length,
         cardIframesAfterIdle: document.querySelectorAll('.yeyu-card-frontend iframe').length,
         cardPlaceholdersAfterIdle: document.querySelectorAll('.yeyu-card-frontend[data-frontend-key]').length,
       };

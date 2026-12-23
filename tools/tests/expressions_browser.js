@@ -143,7 +143,7 @@ let remoteHits = 0;
     const sharedConsumer = document.createElement('img');
     sharedConsumer.id = 'expression-shared-consumer';
     sharedConsumer.src = displayedSource;
-    $('chat-messages').appendChild(sharedConsumer);
+    $('chat').appendChild(sharedConsumer);
     check(await readableImage(displayedSource), '保存失败复现前的立绘 Blob URL 不可读');
     const originalIdentitySave = saveData;
     saveData = async function() { throw new Error('synthetic expression identity failure'); };

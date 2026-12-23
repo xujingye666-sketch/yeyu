@@ -96,7 +96,7 @@ const {waitForAppReady} = require('./helpers/app-ready');
       const context = await assembleGenerationContext(char, session, session.msgs.at(-1), new AbortController().signal);
       return {
         users: stored.msgs.filter(message => message.role === 'user').map(message => message.content),
-        visible: $('chat-messages').textContent.includes('OLD_A'), editor,
+        visible: $('chat').textContent.includes('OLD_A'), editor,
         auxiliaryRetainsParameters: context.some(message => String(message.content).includes('OLD_A')),
       };
     });

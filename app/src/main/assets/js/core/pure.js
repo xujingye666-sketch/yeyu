@@ -54,7 +54,8 @@
 /** @typedef {{ original: string, cleaned: string, removed: string[], changed: boolean }} PureCleanedNotes */
 /**
  * Alpha-weighted averages over the visible pixels; null when no pixel is visible.
- * @typedef {{ luminance: number | null, tone: number | null, lightRatio: number }} PureImageMetrics
+ * `peak` is the brightest spot about one character wide, null when the picture's width is unknown.
+ * @typedef {{ luminance: number | null, tone: number | null, lightRatio: number, peak?: string | null }} PureImageMetrics
  */
 /** @typedef {Pick<PureImageMetrics, 'tone' | 'lightRatio'>} PureThemeMetrics */
 /** @typedef {'light' | 'dark'} PureThemeMode */
@@ -198,6 +199,7 @@
  * @property {(hex: unknown) => number | null} colorHue
  * @property {(value: unknown) => PureReasoningSplit} splitReasoningContent
  * @property {(text: string, from: number, name: string, anyName?: boolean) => number} reasoningBlockEnd
+ * @property {(text: string) => { start: number, end: number } | null} reasoningAnswerMarker
  * @property {(r: number, g: number, b: number) => PureOklch} rgbToOklch
  * @property {(L: number, C: number, H: number) => string} oklchToHex
  * @property {(foreground: string, background: string) => number} contrastRatio
@@ -686,6 +688,44 @@
   function safeColor(value) {
     var s = String(value || '').trim();
     return /^#[0-9a-f]{6}$/i.test(s) ? s : '#6366f1';
+  }
+  /**
+   * The mean colour of the brightest 3×3 pixels; in the analysis size that is about one character on the screen.
+   * Transparent parts count as black, the night base shows through them.
+   * @param {ArrayLike<number>} data
+   * @param {number} width
+   * @returns {string | null}
+   */
+  function brightestSpot(data, width) {
+    var height = width > 2 ? Math.floor(data.length / 4 / width) : 0,
+      best = -1,
+      /** @type {number[]} */ colour = [];
+    for (var y = 1; y < height - 1; y++)
+      for (var x = 1; x < width - 1; x++) {
+        var sum = [0, 0, 0];
+        for (var dy = -1; dy <= 1; dy++)
+          for (var dx = -1; dx <= 1; dx++) {
+            var at = ((y + dy) * width + x + dx) * 4,
+              share = data[at + 3] / 255 / 9;
+            sum[0] += data[at] * share;
+            sum[1] += data[at + 1] * share;
+            sum[2] += data[at + 2] * share;
+          }
+        var light = 0.2126 * srgbLinear(sum[0]) + 0.7152 * srgbLinear(sum[1]) + 0.0722 * srgbLinear(sum[2]);
+        if (light > best) {
+          best = light;
+          colour = sum;
+        }
+      }
+    if (best < 0) return null;
+    return (
+      '#' +
+      colour
+        .map(function (v) {
+          return Math.round(v).toString(16).padStart(2, '0');
+        })
+        .join('')
+    );
   }
   /** @type {PureApi['analyzeImagePixels']} */
   function analyzeImagePixels(data) {
@@ -1317,9 +1357,10 @@
   }
   /** @type {PureApi['analyzePerceptualPalette']} */
   function analyzePerceptualPalette(data, width) {
-    var algorithmVersion = 1400,
+    var algorithmVersion = 1500,
       metrics = analyzeImagePixels(data);
     if (!data || typeof data.length !== 'number') return paletteFallback(metrics, algorithmVersion);
+    metrics.peak = brightestSpot(data, Number(width) || 0);
     var sample = palettePoints(data),
       opaqueWeight = sample.opaqueWeight,
       points = sample.points;
@@ -1434,6 +1475,15 @@
     }
     return stray;
   }
+  // Where a written-out final answer ("最终答案：") begins in thinking that never closes, or null.
+  /** @type {PureApi['reasoningAnswerMarker']} */
+  function reasoningAnswerMarker(text) {
+    var match =
+      /(?:^|\n)\s*(?:最终答案|最终结果|最终回复|最终输出|final\s*(?:answer|response)|answer|output|response)\s*[:：]\s*/i.exec(
+        text
+      );
+    return match ? { start: match.index, end: match.index + match[0].length } : null;
+  }
   /** @type {PureApi['splitReasoningContent']} */
   function splitReasoningContent(value) {
     var content = sanitizeText(value || ''),
@@ -1487,14 +1537,11 @@
     if (open) {
       var before = content.slice(0, open.index),
         rest = content.slice(open.index + open[0].length),
-        marker =
-          /(?:^|\n)\s*(?:最终答案|最终结果|最终回复|最终输出|final\s*(?:answer|response)|answer|output|response)\s*[:：]\s*/i.exec(
-            rest
-          );
+        marker = reasoningAnswerMarker(rest);
       if (marker) {
-        var thought = rest.slice(0, marker.index).trim();
+        var thought = rest.slice(0, marker.start).trim();
         if (thought) reasoning.push(thought);
-        content = before + rest.slice(marker.index + marker[0].length);
+        content = before + rest.slice(marker.end);
       } else {
         var pending = rest.trim();
         if (pending) reasoning.push(pending);
@@ -2806,6 +2853,7 @@
     colorHue: colorHue,
     splitReasoningContent: splitReasoningContent,
     reasoningBlockEnd: reasoningBlockEnd,
+    reasoningAnswerMarker: reasoningAnswerMarker,
     rgbToOklch: rgbToOklch,
     oklchToHex: oklchToHex,
     contrastRatio: contrastRatio,

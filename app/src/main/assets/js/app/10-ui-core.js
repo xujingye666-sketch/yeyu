@@ -15,6 +15,37 @@ function cloneData(value) {
 function cloneJsonValue(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
 }
+// A deep copy of JSON-shaped data. It shares the strings, so a card's long texts cost nothing; anything that is
+// not a plain record or list goes to structuredClone.
+function copyRecordTree(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(copyRecordTree);
+  if (Object.prototype.toString.call(value) !== '[object Object]') return cloneData(value);
+  return Object.fromEntries(
+    Object.keys(value).map(function (key) {
+      return [key, copyRecordTree(value[key])];
+    })
+  );
+}
+// Adds a property that is worked out when first read and belongs to the reader from then on.
+function deferProperty(target, key, read) {
+  var value;
+  Object.defineProperty(target, key, {
+    enumerable: true,
+    configurable: true,
+    get: function () {
+      if (read) {
+        value = read();
+        read = null;
+      }
+      return value;
+    },
+    set: function (next) {
+      value = next;
+      read = null;
+    },
+  });
+}
 function escapeRegexText(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -302,7 +333,7 @@ function flushRetiredCardAssetObjectUrls() {
 }
 function cardAssetObjectUrlsInUse() {
   var expressions = $('expression-stage'),
-    roots = [$('chat-messages'), expressions && !expressions.hidden && expressions]
+    roots = [$('chat'), expressions && !expressions.hidden && expressions]
       .concat(Array.from(document.querySelectorAll('.modal-overlay.open')))
       .filter(Boolean),
     values = [],
@@ -1876,6 +1907,19 @@ function splitAssistantResponseText(text) {
   var parts = stscriptParseReasoningText(String(text || ''), false) || window.YeyuPure.splitReasoningContent(text);
   return { content: String(parts.content || '').trim(), reasoning: String(parts.reasoning || '').trim() };
 }
+// The same split for a reply the reader is about to see: a thinking tag spelled inside card frontend
+// code or a hidden note is not thinking. `unfinished` says the text may break off inside a frontend.
+function splitAssistantDisplayText(text, unfinished) {
+  var held = cardFrontendHold(text, unfinished, true),
+    parts = splitAssistantResponseText(held.text);
+  return { content: held.restore(parts.content), reasoning: held.restore(parts.reasoning) };
+}
+// The thinking in a text that goes on from `base`: when the base broke off inside a frontend, the text
+// starts as that frontend's code.
+function continuationReasoning(base, text, unfinished) {
+  var at = base ? cardFrontendOpenTailStart(base) : -1;
+  return splitAssistantDisplayText((at < 0 ? '' : base.slice(at)) + text, unfinished).reasoning;
+}
 function normalizeReasoningText(text) {
   var parts = splitAssistantResponseText(text);
   return (parts.reasoning || parts.content).trim();
@@ -1894,7 +1938,7 @@ function messageOwnReasoningFields(message) {
   return message && messageOwnsSwipeField(message, 'swipeReasoning') ? message : null;
 }
 function assistantMessageParts(message) {
-  var split = splitAssistantResponseText((message && message.content) || ''),
+  var split = splitAssistantDisplayText((message && message.content) || '', messageIsIncomplete(message)),
     own = messageOwnReasoningFields(message),
     reasoning = joinReasoningText((own && own.reasoning) || '', split.reasoning);
   return { content: split.content, reasoning: reasoning };
@@ -2047,12 +2091,14 @@ function cleanDisplayText(text, role, options) {
   options = options || {};
   let t = sanitizeText(text || '');
   if (role === 'assistant') {
+    // Whole hidden blocks first: a tag or code sign mentioned in one must not take the body behind it along.
+    t = cardFrontendDropHidden(t, isRisuCharacter(options.char || getChar()));
     t = sanitizeGeneratedVisibleContent(splitAssistantResponseText(t).content, { fromProvider: true });
     t = stripMvuProtocolForDisplay(t, options.char || getChar());
   }
   t = stripHiddenDisplayNotes(t);
   // HTML and media stay in the display copy until md() sanitizes and namespaces them.
-  if (!options.preservePlaceholders) t = replaceDisplayNameMacros(t);
+  t = replaceDisplayNameMacros(t);
   return t.replace(/\n{3,}/g, '\n\n').trim();
 }
 function relativeTime(ts) {

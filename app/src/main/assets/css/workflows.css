@@ -255,11 +255,13 @@
   overflow-wrap: anywhere;
 }
 .msg-system.branch-return-card {
-  display: grid;
-  gap: var(--space-2);
   max-width: min(92%, 760px);
   padding: var(--space-3) var(--space-4);
   text-align: left;
+}
+.branch-return-card > .mes_block {
+  display: grid;
+  gap: var(--space-2);
 }
 .branch-return-card.reverted {
   opacity: 0.68;
@@ -1987,6 +1989,12 @@
   border-radius: var(--radius-sm);
   contain: layout style;
 }
+/* The words around a frontend come from data-label, so .mes_text holds the message's own text only. */
+.yeyu-card-frontend [data-label]::after,
+.yeyu-card-frontend-streaming::after,
+.yeyu-card-frontend-truncated > summary::after {
+  content: attr(data-label);
+}
 .yeyu-card-frontend-bar {
   box-sizing: border-box;
   display: flex;
@@ -2255,6 +2263,17 @@
   #stscript-choice-modal .modal {
     box-sizing: border-box;
   }
+}
+/* 卡片脚本自建的全屏界面让出边缘后，空出的部分是黑色（73-card-host-surfaces）。 */
+.yeyu-card-screen-ground {
+  position: fixed;
+  inset: 0;
+  background: #000;
+}
+[data-yeyu-card-screen]::backdrop {
+  background: #000 !important;
+  opacity: 1 !important;
+  backdrop-filter: none !important;
 }
 .yeyu-script-library-shell {
   position: fixed;

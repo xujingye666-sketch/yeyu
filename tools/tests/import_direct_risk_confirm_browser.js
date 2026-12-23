@@ -3,6 +3,7 @@
 // Direct import leaves foreign trigger words without Chinese aliases unreachable from Chinese chat, so
 // the character card and world book imports both ask first. Only the items set to direct import with
 // such words are listed; with none the import goes ahead unasked, and cancelling keeps the preview.
+// A foreign word beside a Chinese one that already triggers the entry is no risk; kanji alone are not Chinese.
 const assert = require('assert');
 const path = require('path');
 const {listenOnBrowserSafePort, loadPlaywright, createAssetServer} = require('./source');
@@ -31,6 +32,48 @@ let server;
     const englishCard = (name, count) => ({spec: 'chara_card_v2', spec_version: '2.0', data: {name, description: 'English card', character_book: englishBook(name + ' Lore', count)}});
     const chineseCard = {spec: 'chara_card_v2', spec_version: '2.0', data: {name: '中文角色', description: '中文内容', character_book: {name: '中文书', entries: [{name: '地点', keys: ['神社'], content: '中文正文'}]}}};
     const out = {};
+
+    // One Chinese-named entry per case, read back from what the import preview tells the reader.
+    const previewOf = async (entry) => {
+      const card = {spec: 'chara_card_v2', spec_version: '2.0', data: {name: '判断角色', description: '中文内容',
+        character_book: {name: '判断书', entries: [{name: '条目', content: '灵梦住在神社里，平时负责打扫。', ...entry}]}}};
+      loadCharacterCardJsonIntoImportPreview(JSON.stringify(card), '粘贴 JSON');
+      const text = $('import-preview').textContent, risk = /直接导入时 (\d+) 个外语触发词/.exec(text);
+      stageStandaloneWorldBookImport({entries: [{name: '条目', content: '灵梦住在神社里，平时负责打扫。', ...entry}]}, '判断书.json');
+      const book = auditStandaloneWorldBookImportLocalization(_pendingWorldBookImports[0]);
+      resetPendingWorldBookImport(true);
+      const row = {risk: risk ? Number(risk[1]) : 0, mode: pendingImportMode(pending[0]), book: importTriggerRisk(book)};
+      resetImport();
+      return [row.risk, row.mode, row.book].join('/');
+    };
+    const japanese = '博麗神社の巫女である。空を飛ぶ能力を持ち、妖怪を退治している。';
+    openModal('import-modal');
+    out.judged = {
+      chineseBesideForeign: await previewOf({keys: ['灵梦', 'れいむ', 'Reimu']}),
+      chineseRegex: await previewOf({keys: ['/(灵梦|Reimu)/i', 'Hakurei']}),
+      chineseAlias: await previewOf({keys: ['Reimu', 'Hakurei'], extensions: {yeyu: {key_alias_map: {Reimu: ['灵梦']}}}}),
+      nameless: await previewOf({name: '', keys: ['Reimu', '灵梦']}),
+      foreignOnly: await previewOf({keys: ['れいむ', 'Reimu']}),
+      kanjiWithKana: await previewOf({keys: ['魔法使い', 'wizard'], content: japanese}),
+      kanjiInJapanese: await previewOf({keys: ['結界', '勇者', 'けっかい'], content: japanese}),
+      kanjiInEnglish: await previewOf({keys: ['霊夢', 'Reimu'], content: 'The shrine maiden of the border.'}),
+      namesInEnglish: await Promise.all(['林玥', ...Array.from('喆珺堃翀祎瑄婳芃璟'), '髙木', '山﨑', '森鷗外', '一之瀨'].map((name) => previewOf({keys: [name, 'Lin'], content: 'const shop = open();'}))),
+      oldFormsInJapanese: await previewOf({keys: ['森鷗外', 'weather'], content: japanese}),
+      chineseInJapanese: await previewOf({keys: ['灵梦', 'れいむ'], content: japanese}),
+      regexNeedsForeign: await previewOf({keys: ['/Reimu(灵梦)/i', 'Hakurei']}),
+      regexWithLookahead: await previewOf({keys: ['/(灵梦|Reimu)(?!测试)/i', 'Hakurei']}),
+      regexSequence: await previewOf({keys: ['/灵梦.*神社/', 'Hakurei']}),
+      japaneseAlias: await previewOf({keys: ['wizard', 'mage'], extensions: {yeyu: {key_alias_map: {wizard: ['魔法使い']}}}}),
+      excludingRegex: await previewOf({keys: ['/Reimu(?!灵梦)/', 'Hakurei']}),
+      secondaryAny: await previewOf({keys: ['灵梦'], secondary_keys: ['夜晚', 'night'], selective: true}),
+      secondaryAnyForeign: await previewOf({keys: ['灵梦'], secondary_keys: ['night', 'moon'], selective: true}),
+      secondaryAll: await previewOf({keys: ['灵梦'], secondary_keys: ['夜晚', 'night'], selective: true, extensions: {selectiveLogic: 3}}),
+      secondaryAllLooseAlias: await previewOf({keys: ['灵梦'], secondary_keys: ['夜晚', 'moon'], selective: true, selectiveLogic: 3, secondaryKeyAliases: ['月亮']}),
+      secondaryNotAny: await previewOf({keys: ['灵梦'], secondary_keys: ['夜晚', 'night'], selective: true, selectiveLogic: 2}),
+      secondaryNotAll: await previewOf({keys: ['灵梦'], secondary_keys: ['夜晚', 'night'], selective: true, selectiveLogic: 1}),
+      secondaryUnused: await previewOf({keys: ['灵梦'], secondary_keys: ['night'], selective: false}),
+    };
+    closeModal('import-modal');
 
     // Character cards: two risky direct cards around a risky card set to AI and a Chinese direct card.
     openModal('import-modal');
@@ -110,6 +153,15 @@ let server;
     return out;
   });
 
+  assert.deepStrictEqual(result.judged, {
+    chineseBesideForeign: '0/direct/0', chineseRegex: '0/direct/0', chineseAlias: '0/direct/0', nameless: '0/direct/0',
+    foreignOnly: '2/ai/2', kanjiWithKana: '1/ai/1', kanjiInJapanese: '1/ai/1', kanjiInEnglish: '1/ai/1',
+    namesInEnglish: [...Array(10).fill('0/direct/0'), '1/ai/1', '1/ai/1', '1/ai/1', '1/ai/1'],
+    oldFormsInJapanese: '1/ai/1', chineseInJapanese: '0/direct/0', excludingRegex: '1/ai/1', regexNeedsForeign: '1/ai/1', regexWithLookahead: '0/direct/0',
+    regexSequence: '0/direct/0', japaneseAlias: '1/ai/1',
+    secondaryAny: '0/direct/0', secondaryAnyForeign: '2/ai/2', secondaryAll: '1/ai/1',
+    secondaryAllLooseAlias: '1/ai/1', secondaryNotAny: '0/direct/0', secondaryNotAll: '1/ai/1', secondaryUnused: '0/direct/0',
+  }, '已有中文触发词的条目不报风险、不推荐汉化；只有外语触发词或仍缺中文条件的照旧提示');
   assert.deepStrictEqual(result.cardCancel, {
     asked: [{
       message: '以下角色卡的英文触发词可能无法被中文对话触发：\n\n「Alpha」：2 个触发词缺少中文别名\n「Delta」：1 个触发词缺少中文别名\n\n直接导入不调用 AI、不修改原内容；也可以返回预览改选“AI 汉化后导入”。',

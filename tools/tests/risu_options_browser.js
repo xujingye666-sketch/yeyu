@@ -425,9 +425,9 @@ let server, browser;
   }
   async function openedState() {
     await page.waitForFunction(
-      () => (document.querySelector('#chat-messages .msg[data-msg-idx="0"] .stream-content-slot') || {}).innerText
+      () => (document.querySelector('#chat .msg[mesid="0"] .mes_text') || {}).innerText
     );
-    const body = (await page.locator('#chat-messages .msg[data-msg-idx="0"] .msg-body').innerText()).trim();
+    const body = (await page.locator('#chat .msg[mesid="0"] .msg-body').innerText()).trim();
     await page.locator('#chat-tools-toggle').click();
     await page.locator('#risu-options-btn').click();
     const panel = await page.evaluate(() => {

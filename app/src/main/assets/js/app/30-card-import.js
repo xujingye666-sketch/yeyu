@@ -1156,62 +1156,6 @@ function characterBookEntries(book) {
   var entries = book && book.entries;
   return Array.isArray(entries) ? entries : entries && typeof entries === 'object' ? Object.values(entries) : [];
 }
-// Keywords come from imported books, so alias maps are prototype-free: a keyword named `constructor` or
-// `__proto__` is just a key.
-function localizationAliasMap(value) {
-  var out = Object.create(null);
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
-  Object.keys(value).forEach(function (key) {
-    var aliases = validLocalizationAliases(value[key]).filter(importHasCjk),
-      exact = String(key),
-      folded = exact.trim().toLowerCase();
-    if (!aliases.length) return;
-    out[exact] = window.YeyuPure.uniqueTextList((out[exact] || []).concat(aliases), 40);
-    out[folded] = window.YeyuPure.uniqueTextList((out[folded] || []).concat(aliases), 40);
-  });
-  return out;
-}
-function mappedChineseAliases(map, source) {
-  var normalized = localizationAliasMap(map),
-    key = String(source || ''),
-    folded = key.trim().toLowerCase();
-  return validLocalizationAliases((normalized[key] || []).concat(normalized[folded] || [])).filter(importHasCjk);
-}
-function legacyPositionalAliasMap(sources, values) {
-  var aliases = validLocalizationAliases(values).filter(importHasCjk),
-    unique = [],
-    seen = Object.create(null);
-  (sources || []).forEach(function (source) {
-    var folded = String(source || '')
-      .trim()
-      .toLowerCase();
-    if (!folded || seen[folded]) return;
-    seen[folded] = true;
-    unique.push({ source: String(source), folded: folded });
-  });
-  if (!unique.length || aliases.length < unique.length) return Object.create(null);
-  var out = Object.create(null);
-  unique.forEach(function (row, index) {
-    out[row.source] = [aliases[index]];
-    out[row.folded] = [aliases[index]];
-  });
-  return out;
-}
-function effectiveLocalizationAliasMap(sources, explicitMap, legacyAliases) {
-  var out = localizationAliasMap(explicitMap),
-    legacy = legacyPositionalAliasMap(sources, legacyAliases);
-  (sources || []).forEach(function (source) {
-    var key = String(source),
-      folded = key.trim().toLowerCase(),
-      aliases = mappedChineseAliases(out, key);
-    if (!aliases.length) aliases = mappedChineseAliases(legacy, key);
-    if (aliases.length) {
-      out[key] = window.YeyuPure.uniqueTextList((out[key] || []).concat(aliases), 40);
-      out[folded] = window.YeyuPure.uniqueTextList((out[folded] || []).concat(aliases), 40);
-    }
-  });
-  return out;
-}
 // Keywords that still need a Chinese form, before deciding whether this entry triggers by them.
 // Regex keys are patterns, not words: a forced-regex entry has none, and /pattern/flags keys are
 // dropped by importTermNeedsLocalization. The card-spec use_regex field decides nothing here.
@@ -1221,31 +1165,154 @@ function entryKeywordSources(entry, secondary) {
     return key.length <= 64 && importTermNeedsLocalization(key);
   });
 }
-// Chinese aliases only help Yeyu's own keyword matcher: constant entries fire without keywords, and a
-// Risu card (namesOnly) runs its own lorebook matcher that never reads aliases.
+// Chinese aliases only help Yeyu's own keyword matcher: constant entries fire without keywords, secondary
+// keywords of a non-selective entry are never read, and a Risu card (namesOnly) runs its own lorebook
+// matcher that never reads aliases.
 function localizableEntryTerms(entry, secondary, namesOnly) {
-  return namesOnly || wbConstantFlag(entry) ? [] : entryKeywordSources(entry, secondary);
+  return namesOnly || wbConstantFlag(entry) || (secondary && !wbEntrySelective(entry))
+    ? []
+    : entryKeywordSources(entry, secondary);
 }
+// Read the way the matcher reads them, so a keyword counts as covered only when its alias really triggers.
 function entryChineseKeywordAliases(entry, secondary, source) {
   var existing = wbEntryTriggerAliases(entry, secondary),
-    map = effectiveLocalizationAliasMap(entryKeywordSources(entry, secondary), existing.map, existing.aliases);
-  return mappedChineseAliases(map, source);
+    aliasesFor = wbAliasResolver(wbEntryTriggerKeys(entry, secondary), existing.map, existing.aliases);
+  return validLocalizationAliases(aliasesFor(source)).filter(importHasCjk);
 }
+// The Han characters of one national standard, read out of the browser's own decoder: every two-byte code
+// whose lead and trail bytes fall in the given ranges.
+var importHanSet = (function () {
+  var STANDARDS = {
+      // GB 2312, Big5 and JIS X 0208 without vendor extensions.
+      simplified: ['gbk', 0xb0, 0xf7, 0xa1],
+      traditional: ['big5', 0xa4, 0xf9, 0x40],
+      japanese: ['euc-jp', 0xb0, 0xf4, 0xa1],
+    },
+    sets = Object.create(null);
+  return function (name) {
+    if (sets[name]) return sets[name];
+    var row = STANDARDS[name],
+      bytes = [];
+    for (var lead = row[1]; lead <= row[2]; lead++)
+      for (var trail = row[3]; trail <= 0xfe; trail++) if (trail < 0x7f || trail > 0xa0) bytes.push(lead, trail);
+    var text = new TextDecoder(row[0]).decode(new Uint8Array(bytes));
+    return (sets[name] = new Set(text.match(/[\u3400-\u9fff]/g)));
+  };
+})();
+var IMPORT_KANA = /[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]/;
+// The language an entry's text is written in, as far as it can be told: 'ja', 'zh' or ''. Kana is spread
+// all through Japanese prose, while Chinese prose has at most a few quoted Japanese names.
+function entryTextLanguage(entry) {
+  var text = String(entry.content || entry.text || entry.value || entry.entry || entry.prompt || '').slice(0, 4000),
+    count = function (pattern) {
+      return (text.match(pattern) || []).length;
+    },
+    han = count(/[\u3400-\u9fff]/g),
+    kanaRuns = count(/[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]+/g);
+  if (kanaRuns >= 2 && kanaRuns * 6 > han) return 'ja';
+  return han && kanaRuns * 6 <= han && han * 2 >= count(/[A-Za-z]/g) ? 'zh' : '';
+}
+// Forms Japanese names and prose use that JIS X 0208 lacks: the variants of its own name characters and the
+// printed forms later standards added. Chinese given names do not use them.
+var IMPORT_JAPANESE_FORMS =
+  /[髙﨑濵栁桒彅圡瀨鷗賴俠啞噓嚙塡摑攢曆溫淸狀硏禱簞繡萊蔣虛蟬蠟軀鄕醬醱錄鍊頰顚驒黃靑敎橫郞]/;
+// Whether a Chinese chat would write this word. Kanji are Han characters too, so the word alone does not
+// tell: in a Chinese text only a Japanese-only form is ruled out, in a Japanese text every character has to be
+// simplified Chinese and one of them must not exist in Japanese. In any other text a character missing from
+// both basic sets counts as Chinese as well: given names use them, such as 玥.
+function importWordIsChinese(word, language) {
+  var han = word.match(/[\u3400-\u9fff]/g);
+  if (!han || IMPORT_KANA.test(word) || /[\uac00-\ud7a3]/.test(word)) return false;
+  if (!language && IMPORT_JAPANESE_FORMS.test(word)) return false;
+  var simplified = importHanSet('simplified'),
+    japanese = importHanSet('japanese');
+  return (
+    han.every(function (char) {
+      if (simplified.has(char)) return true;
+      if (language === 'ja') return false;
+      return !japanese.has(char) || (language === 'zh' && importHanSet('traditional').has(char));
+    }) &&
+    (language !== 'ja' ||
+      han.some(function (char) {
+        return !japanese.has(char);
+      }))
+  );
+}
+// The Chinese words written in a regex key that it matches on their own; '灵梦' in /(灵梦|Reimu)/ but not in
+// /Reimu(灵梦)/. The words are short, so running a card's pattern on them cannot stall.
+function regexKeyHanWords(parsed) {
+  return parsed.pattern
+    .split('|')
+    .concat(parsed.pattern.split(/[|()[\]]/))
+    .map(function (part) {
+      return part.replace(/\\.|\{[^}]*\}|\(\?<?[:=!]|[?*+.^$:=!<()[\]]/g, '').trim();
+    })
+    .filter(function (word) {
+      if (!importHasCjk(word) || /[A-Za-z]/.test(word) || word.length > 20) return false;
+      parsed.regex.lastIndex = 0;
+      return parsed.regex.test(word);
+    });
+}
+// The first trigger word of the entry that Chinese chat can hit, or ''.
+function entryChineseTrigger(entry, secondary) {
+  if (wbEntryForcesRegex(entry)) return '';
+  var language = null;
+  return (
+    wbEntryTriggerKeys(entry, secondary)
+      .filter(importHasCjk)
+      .reduce(function (words, key) {
+        var parsed = wbParseRegexKey(key);
+        return words.concat(parsed && parsed.valid ? regexKeyHanWords(parsed) : key);
+      }, [])
+      .find(function (word) {
+        if (language === null) language = entryTextLanguage(entry);
+        return importWordIsChinese(word, language);
+      }) || ''
+  );
+}
+// Aliases are written for Chinese chat, so only a form that is plainly Japanese is ruled out.
+function entryHasChineseAlias(entry, secondary) {
+  return entryKeywordSources(entry, secondary)
+    .reduce(
+      function (aliases, source) {
+        return aliases.concat(entryChineseKeywordAliases(entry, secondary, source));
+      },
+      // Every primary alias triggers the entry; a secondary one only stands in for its own keyword.
+      secondary ? [] : wbEntryTriggerAliases(entry, false).aliases
+    )
+    .some(function (alias) {
+      return importWordIsChinese(alias, 'zh');
+    });
+}
+// One hit settles the primary keys and an any-of secondary group, so a Chinese word among them is enough.
+// An all-of group (AND ALL, NOT ALL) needs a Chinese form of every word.
+function entryKeywordGroupNeedsOne(entry, secondary) {
+  if (!secondary) return true;
+  var logic = wbEntrySelectiveLogic(entry),
+    match = window.YeyuPure.worldBookSelectiveMatch;
+  return match(logic, [true, false]) !== match(logic, [false, false]);
+}
+// The keywords that keep Chinese chat from reaching this entry.
 function missingEntryLocalizationTerms(entry, secondary, namesOnly) {
-  return localizableEntryTerms(entry, secondary, namesOnly).filter(function (source) {
+  var missing = localizableEntryTerms(entry, secondary, namesOnly).filter(function (source) {
     return !entryChineseKeywordAliases(entry, secondary, source).length;
   });
+  return missing.length &&
+    entryKeywordGroupNeedsOne(entry, secondary) &&
+    (entryChineseTrigger(entry, secondary) || entryHasChineseAlias(entry, secondary))
+    ? []
+    : missing;
 }
 function entryRawDisplayName(entry) {
   return String(entry.name || entry.title || entry.comment || entry.notes || '');
 }
-// A nameless entry is shown by its first keyword (or that keyword's Chinese alias), so that keyword is
-// the name to localize. Display names count for every entry, constant and Risu ones included.
+// A nameless entry is shown by a Chinese keyword or alias when it has one and by its first keyword
+// otherwise, so that keyword is the name to localize. Display names count for every entry, constant and Risu ones included.
 function entryDisplayNameNeedingLocalization(entry) {
   var rawName = entryRawDisplayName(entry),
     source = rawName || entryKeywordSources(entry, false)[0] || '';
   if (!importTermNeedsLocalization(source) || importHasCjk(entry.localizedName || entry.localized_name)) return '';
-  if (!rawName && entryChineseKeywordAliases(entry, false, source).length) return '';
+  if (!rawName && (entryChineseTrigger(entry, false) || entryHasChineseAlias(entry, false))) return '';
   return source;
 }
 // The single judgement behind the import audits, the localization requests and the 待补全汉化 count.
@@ -1302,7 +1369,9 @@ function auditWorldBookLocalization(audit, book, bookId, namesOnly) {
         missing = missingEntryLocalizationTerms(entry, secondary, namesOnly);
       if (secondary) audit.secondaryMissing += missing.length;
       else audit.primaryMissing += missing.length;
-      audit.aliasesReady += Math.max(0, terms.length - missing.length);
+      audit.aliasesReady += terms.filter(function (source) {
+        return entryChineseKeywordAliases(entry, secondary, source).length > 0;
+      }).length;
       audit.latinSignals += terms.length;
       if (wbEntryTriggerKeys(entry, secondary).some(importHasCjk)) audit.cjkSignals++;
       missing.forEach(function (source, missingIndex) {

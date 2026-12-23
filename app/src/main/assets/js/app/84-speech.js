@@ -242,7 +242,7 @@ async function toggleAutoSpeech() {
 // evaluated before text collection; controls, metadata, reasoning and story options never speak.
 function speechVisibleText(root) {
   var skip =
-    'script,style,template,noscript,button,input,select,textarea,svg,canvas,audio,video,summary,[role="button"],[risu-trigger],[risu-btn],[hidden],[aria-hidden="true"],.msg-actions,.msg-bubble-meta,.stream-reasoning-slot,.story-options,.msg-options,.risu-choice';
+    'script,style,template,noscript,button,input,select,textarea,svg,canvas,audio,video,summary,[role="button"],[risu-trigger],[risu-btn],[hidden],[aria-hidden="true"],.mes_buttons,.msg-bubble-meta,.stream-reasoning-slot,.story-options,.msg-options,.risu-choice';
   function visit(node) {
     if (node.nodeType === 3) return node.nodeValue;
     if (node.nodeType !== 1 || node.matches(skip) || (node !== root && node.hasAttribute('onclick'))) return '';
@@ -333,8 +333,8 @@ function speechDialogue(text, from) {
     .join('\n');
 }
 function speechMessageRoot(index) {
-  var row = document.querySelector('#chat-messages [data-msg-idx="' + index + '"]');
-  return row && (row.querySelector('.stream-content-slot') || row.querySelector('.msg-bubble'));
+  var row = document.querySelector('#chat [mesid="' + index + '"]');
+  return row && row.querySelector('.mes_text');
 }
 function speechReadMessage(index) {
   var root = speechMessageRoot(index),

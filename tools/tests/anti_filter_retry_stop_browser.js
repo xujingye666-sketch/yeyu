@@ -689,7 +689,7 @@ runStreamPage(async scenario => {
         if (kind === 'whole') return new Response(JSON.stringify({choices: [{message: {content: 'part2'}, finish_reason: 'stop'}]}));
         if (kind === 'refusal') return body([sse({choices: [{delta: {content: 'I decline'}, finish_reason: 'refusal'}]}), done]);
         const steps = [chunk('part2'), {delay: 300}, () => {
-          painted = document.querySelector('.stream-active-bubble .stream-content-slot')?.textContent;
+          painted = document.querySelector('.stream-active-bubble .mes_text')?.textContent;
           checkpoint = _activeStreamDraft?.text;
         }];
         if (kind === 'cancelled') steps.push(() => stopGeneration(), new DOMException('stopped', 'AbortError'));

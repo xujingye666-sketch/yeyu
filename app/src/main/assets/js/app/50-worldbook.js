@@ -539,6 +539,14 @@ function wbEntryTriggerKeys(e, secondary) {
       : [e.keys, e.key, e.keywords, e.primary_keys]
   );
 }
+// Whether the secondary keys take part in matching, and how their hits combine.
+function wbEntrySelective(e) {
+  return wbBool(wbHas(e.selective) ? e.selective : wbEntryTriggerKeys(e, true).length > 0, false);
+}
+function wbEntrySelectiveLogic(e) {
+  var ext = e.extensions && typeof e.extensions === 'object' ? e.extensions : {};
+  return [e.selectiveLogic, e.selective_logic].find(wbHas) ?? ext.selectiveLogic;
+}
 function wbEntryTriggerAliases(e, secondary) {
   e = e || {};
   var ext = e.extensions && typeof e.extensions === 'object' ? e.extensions : {},
@@ -573,7 +581,6 @@ var normalizeWBEntry = (function () {
     scanDepth: ['scanDepth', 'scan_depth', 'ext.scanDepth', 'ext.scan_depth'],
     probability: ['probability', 'chance', 'ext.probability'],
     caseSensitive: ['case_sensitive', 'caseSensitive', 'ext.case_sensitive'],
-    selectiveLogic: ['selectiveLogic', 'selective_logic', 'ext.selectiveLogic'],
     excludeRecursion: ['excludeRecursion', 'exclude_recursion', 'ext.exclude_recursion'],
     characterFilterNames: ['characterFilterNames', 'character_filter_names', 'ext.character_filter_names'],
     characterFilterTags: ['characterFilterTags', 'character_filter_tags', 'ext.character_filter_tags'],
@@ -709,7 +716,7 @@ var normalizeWBEntry = (function () {
         comment: comment,
         enabled: e.enabled !== false && e.disable !== true && e.disabled !== true && e.active !== false,
         constant: constant,
-        selective: wbBool(wbHas(e.selective) ? e.selective : secondary.keys.length > 0, false),
+        selective: wbEntrySelective(e),
         secondary_keys: secondary.keys,
         secondaryKeyAliases: secondary.aliases,
         secondaryKeyAliasMap: secondary.aliasMap,
@@ -719,7 +726,7 @@ var normalizeWBEntry = (function () {
         scanDepth: scanDepth === undefined ? null : Math.max(0, wbNumber(scanDepth, 0)),
         probability: probability,
         useProbability: useProbability,
-        selectiveLogic: read.orLast('selectiveLogic'),
+        selectiveLogic: wbEntrySelectiveLogic(e),
         excludeRecursion: wbBool(read.orLast('excludeRecursion'), false),
         caseSensitive: read.optionalFlag('caseSensitive'),
         characterFilter: characterFilter(e, read),

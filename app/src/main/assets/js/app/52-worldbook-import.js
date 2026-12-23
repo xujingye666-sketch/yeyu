@@ -23,7 +23,10 @@ function wbEntryDisplayName(entry) {
       .replace(/\s+/g, ' ')
       .trim(),
     fallback =
-      localizedKeys[0] || keys[0] || (content ? content.slice(0, 28) + (content.length > 28 ? '…' : '') : '未命名条目');
+      localizedKeys[0] ||
+      (entry && entryChineseTrigger(entry, false)) ||
+      keys[0] ||
+      (content ? content.slice(0, 28) + (content.length > 28 ? '…' : '') : '未命名条目');
   return String((entry && entry.localizedName) || (entry && entry.name) || (entry && entry.comment) || fallback);
 }
 // A Risu card's books run in Risu's own lorebook matcher, which never reads Chinese aliases.

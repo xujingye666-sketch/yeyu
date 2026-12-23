@@ -65,14 +65,16 @@ const streamHarness = `
     abortController = null;
     _transientRequestControllers.clear();
     setOnline(true);
+    // Scenarios read streams without the coordinator, whose finish takes the reply's row away.
+    removeStreamRow();
     if (options.visible) renderChat();
     setGenerationState('streaming');
     return {char, session, target: {charId: 'c1', sessionId: 's1', mode: 'new'}};
   };
 `;
 
-// Opens the app in a fresh mobile page with the in-page assert installed and the app ready.
-async function openStreamPage() {
+// Opens the app in a fresh page (`options` are Playwright's) with the in-page assert installed and the app ready.
+async function openStreamPage(options) {
   const server = createAssetServer(assets);
   let browser, page;
   const close = async () => {
@@ -83,7 +85,7 @@ async function openStreamPage() {
   try {
     const port = await listenOnBrowserSafePort(server);
     browser = await loadPlaywright().chromium.launch();
-    page = await browser.newPage();
+    page = await browser.newPage(options);
     await page.addInitScript(pageAssertSource);
     await page.goto(`http://127.0.0.1:${port}/index.html`, {waitUntil: 'load'});
     await waitForAppReady(page);

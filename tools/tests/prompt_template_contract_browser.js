@@ -429,7 +429,7 @@ let server;
     D.worldBook.categories[0].entries = [normalizeWBEntry({id: 'new-hook', content: '@@render_before\nHOOK', constant: true, disable: true})];
     renderChat();
   });
-  await page.waitForFunction(() => document.querySelector('#chat-messages').textContent.includes('HOOKrender-next'));
+  await page.waitForFunction(() => document.querySelector('#chat').textContent.includes('HOOKrender-next'));
   const identities = await page.evaluate(async () => {
     const check = (ok, label) => { if (!ok) throw new Error(label); };
     const context = await EjsTemplate.prepareContext();

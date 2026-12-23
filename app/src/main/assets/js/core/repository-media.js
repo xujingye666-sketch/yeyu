@@ -362,6 +362,23 @@
   function mediaStored(key, hash) {
     return !!key && !!hash && state.persistedMediaHashes.get(String(key)) === String(hash);
   }
+  /**
+   * The hash of a portrait held as a Data URL, worked out once per picture: every save of the section asks again.
+   * @type {WeakMap<RepoMediaHolder, Record<string, {data: string, hash: string}>>}
+   */
+  var portraitHashes = new WeakMap();
+  /**
+   * @param {RepoMediaHolder} owner  The live character or persona.
+   * @param {string} field
+   * @param {string} data
+   * @returns {string}
+   */
+  function portraitHash(owner, field, data) {
+    var known = portraitHashes.get(owner) || {};
+    if (!known[field] || known[field].data !== data) known[field] = { data: data, hash: hashValue(data) };
+    portraitHashes.set(owner, known);
+    return known[field].hash;
+  }
   // The library as a recovery snapshot carries it: media already stored stays a reference, so the snapshot
   // only spends its small quota on bytes that exist nowhere else.
   /** @type {RepoMediaModule['recoveryCopy']} */
@@ -375,7 +392,8 @@
       var x = withoutPortraitCaches(item);
       ['avatar_image', 'background_image'].forEach(function (f) {
         var hash = x._mediaHash && x._mediaHash[f];
-        if (isDataImage(x[f]) && mediaStored(x._media && x._media[f], hash) && hashValue(x[f]) === hash) x[f] = '';
+        if (isDataImage(x[f]) && mediaStored(x._media && x._media[f], hash) && portraitHash(item, f, x[f]) === hash)
+          x[f] = '';
       });
       if (Array.isArray(x.media_assets))
         x.media_assets = x.media_assets.map(function (asset) {
@@ -409,7 +427,7 @@
         ['avatar_image', 'background_image'].forEach(function (f) {
           var data = x[f];
           if (!isDataImage(data)) return;
-          var sig = hashValue(data),
+          var sig = portraitHash(src, f, data),
             sharedIndex = (x.media_assets || []).findIndex(function (/** @type {RepoMediaHolder | null} */ asset) {
               return asset && (asset.data_url || asset.dataUrl) === data;
             }),
@@ -480,7 +498,7 @@
       var x = withoutPortraitCaches(src);
       if (touchPersonas && isDataImage(x.avatar_image)) {
         var data = x.avatar_image,
-          sig = hashValue(data),
+          sig = portraitHash(src, 'avatar_image', data),
           fallback = mediaKey('persona', x.id, 'avatar_image'),
           k = knownMediaKey(src._media && src._media.avatar_image, sig, fallback);
         x._media = Object.assign({}, x._media, { avatar_image: k });

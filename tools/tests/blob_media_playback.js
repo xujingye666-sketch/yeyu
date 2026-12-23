@@ -79,7 +79,7 @@ let server;
       displayBackground:displayImageSrc(reloaded,'background_image'),
       headerAvatar:document.querySelector('#ch-avatar img')&&document.querySelector('#ch-avatar img').getAttribute('src')||'',
       listAvatar:document.querySelector('#char-list .char-avatar img')&&document.querySelector('#char-list .char-avatar img').getAttribute('src')||'',
-      messageAvatar:document.querySelector('#chat-messages .msg.char .msg-avatar img')&&document.querySelector('#chat-messages .msg.char .msg-avatar img').getAttribute('src')||'',
+      messageAvatar:document.querySelector('#chat .msg.char .msg-avatar img')&&document.querySelector('#chat .msg.char .msg-avatar img').getAttribute('src')||'',
       backgroundCss:bgLayer&&bgLayer.style.backgroundImage||'',
       storedAvatarPrefix:String(storedAvatar||'').slice(0,22),
       storedBackgroundPrefix:String(storedBackground||'').slice(0,22)
@@ -315,34 +315,34 @@ let server;
     playAudio('bgm',{title:'Stored audio',url:cardAssetDisplaySrc(char.media_assets.find(asset=>asset.name==='tone.mp3'),char)});
   });
   try { await page.waitForFunction(() => {
-    const root = document.getElementById('chat-messages');
+    const root = document.getElementById('chat');
     const image = root && root.querySelector('img.yeyu-card-image');
     const videos = root ? Array.from(root.querySelectorAll('video.yeyu-card-video')) : [];
     const audio = root && root.querySelector('audio.yeyu-card-audio');
     return !!(image && image.complete && image.naturalWidth > 0 && videos.length === 2 && videos.every(video => video.readyState >= 2) && audio && audio.readyState >= 2 && tavernAudioRuntime('bgm').audio && tavernAudioRuntime('bgm').audio.readyState >= 2);
   }, null, {timeout:15000}); } catch (error) {
     const diagnostics = await page.evaluate(() => ({
-      html:document.getElementById('chat-messages').innerHTML,
-      image:Array.from(document.querySelectorAll('#chat-messages img')).map(item => ({src:item.src, complete:item.complete, width:item.naturalWidth})),
-      audio:Array.from(document.querySelectorAll('#chat-messages audio')).map(item => ({src:item.currentSrc, ready:item.readyState, error:item.error && item.error.code})),
-      video:Array.from(document.querySelectorAll('#chat-messages video')).map(item => ({src:item.currentSrc, ready:item.readyState, error:item.error && item.error.code})),
+      html:document.getElementById('chat').innerHTML,
+      image:Array.from(document.querySelectorAll('#chat img')).map(item => ({src:item.src, complete:item.complete, width:item.naturalWidth})),
+      audio:Array.from(document.querySelectorAll('#chat audio')).map(item => ({src:item.currentSrc, ready:item.readyState, error:item.error && item.error.code})),
+      video:Array.from(document.querySelectorAll('#chat video')).map(item => ({src:item.currentSrc, ready:item.readyState, error:item.error && item.error.code})),
       bgm:tavernAudioRuntime('bgm').audio && {src:tavernAudioRuntime('bgm').audio.currentSrc, ready:tavernAudioRuntime('bgm').audio.readyState, error:tavernAudioRuntime('bgm').audio.error && tavernAudioRuntime('bgm').audio.error.code},
       debug:({active:!!tavernAudioRuntime('bgm').src,playing:!!(tavernAudioRuntime('bgm').audio&&!tavernAudioRuntime('bgm').audio.paused),panelOpen:_cardBgmPanelOpen,trackName:tavernAudioRuntime('bgm').title,})
     }));
     throw new Error(error.message + '\n' + JSON.stringify(diagnostics));
   }
   await page.evaluate(async () => {
-    const media = Array.from(document.querySelectorAll('#chat-messages audio.yeyu-card-audio,#chat-messages video.yeyu-card-video'));
+    const media = Array.from(document.querySelectorAll('#chat audio.yeyu-card-audio,#chat video.yeyu-card-video'));
     await Promise.all(media.map(item => item.play()));
     if (tavernAudioRuntime('bgm').audio.paused) toggleCardAudioPause('bgm');
   });
   await page.waitForFunction(() => {
-    const media = Array.from(document.querySelectorAll('#chat-messages audio.yeyu-card-audio,#chat-messages video.yeyu-card-video'));
+    const media = Array.from(document.querySelectorAll('#chat audio.yeyu-card-audio,#chat video.yeyu-card-video'));
     return media.length === 3 && media.every(item => !item.paused && item.currentTime > 0.03) && tavernAudioRuntime('bgm').audio && !tavernAudioRuntime('bgm').audio.paused && tavernAudioRuntime('bgm').audio.currentTime > 0.03;
   }, null, {timeout:10000});
 
   const playback = await page.evaluate(() => {
-    const root = document.getElementById('chat-messages');
+    const root = document.getElementById('chat');
     const image = root.querySelector('img.yeyu-card-image');
     const videos = Array.from(root.querySelectorAll('video.yeyu-card-video'));
     const audio = root.querySelector('audio.yeyu-card-audio');
@@ -390,7 +390,7 @@ let server;
       const openCache = Object.keys(greetingDisplayCache).length;
       syncCardAssetObjectUrlLifecycle(char);
       const previewAsset = char.media_assets.find(asset => asset.name === 'preview.svg'), previewUrl = previewAsset && previewAsset.objectUrl || '';
-      const openState = snapshotObjectUrls(), overlayOpen = document.getElementById('greeting-modal').classList.contains('open'), inChat = !!(previewUrl && document.getElementById('chat-messages').innerHTML.includes(previewUrl));
+      const openState = snapshotObjectUrls(), overlayOpen = document.getElementById('greeting-modal').classList.contains('open'), inChat = !!(previewUrl && document.getElementById('chat').innerHTML.includes(previewUrl));
       const revokedUrls = [], originalRevoke = URL.revokeObjectURL;
       URL.revokeObjectURL = function(url) { revokedUrls.push(url); return originalRevoke.call(URL, url); };
       try {
@@ -402,7 +402,7 @@ let server;
       const settled = await pending;
       cycles.push({how, settled, openCache, previewUrl, overlayOpen, inChat, openState, closedState:snapshotObjectUrls(), revoked:revokedUrls.includes(previewUrl), displayCache:Object.keys(greetingDisplayCache).length, closed:!document.getElementById('greeting-modal').classList.contains('open')});
     }
-    const root = document.getElementById('chat-messages'), image = root.querySelector('img.yeyu-card-image');
+    const root = document.getElementById('chat'), image = root.querySelector('img.yeyu-card-image');
     const media = Array.from(root.querySelectorAll('audio.yeyu-card-audio,video.yeyu-card-video'));
     return {before, cycles, imageReady:image.complete && image.naturalWidth > 0, mediaReady:media.every(item => item.readyState >= 2)};
   });
@@ -438,7 +438,7 @@ let server;
     });
     syncCardAssetObjectUrlLifecycle(char);
     const retained = await Promise.all(tracks.map(async ({url}) => ({
-      inDom:document.getElementById('chat-messages').innerHTML.includes(url),
+      inDom:document.getElementById('chat').innerHTML.includes(url),
       registered:Array.from(_cardAssetObjectUrls.values()).some(record => record.url === url),
       readable:(await fetch(url)).ok,
     })));

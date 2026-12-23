@@ -121,7 +121,7 @@ let browser,server;
   parsed.innerHTML=userHtml;check(parsed.querySelector('.msg-bubble .tone-bold').textContent==='user'&&!parsed.querySelector('mark'),'assistant HTML rule does not change user rendering');
   const system={role:'system',content:'**system** <strong>literal</strong>',seq:3};session.msgs.push(system);
   const systemHtml=await promptTemplateAwaitRender(system,()=>messageHtml(char,system,2,null,0));
-  parsed.innerHTML=systemHtml;check(parsed.textContent===system.content&&!parsed.querySelector('strong')&&!parsed.querySelector('mark'),'assistant HTML rule leaves system escaping unchanged');
+  parsed.innerHTML=systemHtml;check(parsed.querySelector('.mes_text').textContent===system.content&&!parsed.querySelector('.mes_text strong')&&!parsed.querySelector('mark'),'assistant HTML rule leaves system escaping unchanged');
   session.msgs.pop();
   prepared.activateRegex(/<span class="tone-bold">(.*?)<\/span>/g,'<em><%= "CHANGED" %></em>',{message:true,html:true,user:false,system:false,uuid:'markup',sticky:2});
   const changed=await promptTemplateAwaitRender(displayMessage,()=>messageHtml(char,displayMessage,1,null,0));

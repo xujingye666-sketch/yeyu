@@ -81,16 +81,16 @@ async function lastText(page) {
 // 各消息框架里显示出来的文字与已解码的图片数。
 async function shown(page) {
   return page.evaluate(() => {
-    const frames = Array.from(document.querySelectorAll('#chat-messages .risu-display-frame'));
+    const frames = Array.from(document.querySelectorAll('#chat .risu-display-frame'));
     return {
-      text: document.querySelector('#chat-messages').textContent + frames.map(frame => frame.contentDocument?.body?.textContent || '').join('\n'),
+      text: document.querySelector('#chat').textContent + frames.map(frame => frame.contentDocument?.body?.textContent || '').join('\n'),
       images: frames.reduce((sum, frame) => sum + (frame.contentDocument
         ? Array.from(frame.contentDocument.querySelectorAll('img')).filter(img => img.naturalWidth > 0).length : 0), 0),
     };
   });
 }
 async function waitShownImages(page, count) {
-  await page.waitForFunction(n => Array.from(document.querySelectorAll('#chat-messages .risu-display-frame')).reduce((sum, frame) =>
+  await page.waitForFunction(n => Array.from(document.querySelectorAll('#chat .risu-display-frame')).reduce((sum, frame) =>
     sum + (frame.contentDocument ? Array.from(frame.contentDocument.querySelectorAll('img')).filter(img => img.naturalWidth > 0).length : 0), 0) >= n, count);
 }
 function between(text, from, to) {
@@ -277,7 +277,7 @@ function between(text, from, to) {
   for (let i = 0; i < 200 && state.images.length < 1; i++) await new Promise(resolve => setTimeout(resolve, 50));
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.strictEqual(state.images.length, 1, '标签串行出图：第一张完成前不发第二张');
-  await page.waitForFunction(text => Array.from(document.querySelectorAll('#chat-messages .risu-display-frame'))
+  await page.waitForFunction(text => Array.from(document.querySelectorAll('#chat .risu-display-frame'))
     .some(frame => frame.contentDocument?.body?.textContent.includes(text)), PLACEHOLDER);
   state.gate = null;
   release();
@@ -305,9 +305,9 @@ function between(text, from, to) {
     await saveData('sessions', {urgent: true});
     renderChat();
   });
-  await page.waitForFunction(() => Array.from(document.querySelectorAll('#chat-messages .risu-display-frame'))
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('#chat .risu-display-frame'))
     .some(frame => frame.contentDocument?.body?.textContent.includes('STALE_TAIL')));
-  const staleShown = await page.evaluate(() => Array.from(document.querySelectorAll('#chat-messages .risu-display-frame'))
+  const staleShown = await page.evaluate(() => Array.from(document.querySelectorAll('#chat .risu-display-frame'))
     .map(frame => frame.contentDocument?.body?.textContent || '').find(text => text.includes('STALE_TAIL')));
   // 与上游一致：<ImgGen> 作为未知标签被清掉，{{ImgGen}} 作为未知宏原样显示。
   assert.strictEqual(staleShown.replace(/\s+/g, ' '), 'STALE_HEAD {{ImgGen="stale dog"}} STALE_TAIL', '没有出图在进行时不显示占位');
@@ -584,15 +584,15 @@ function between(text, from, to) {
   await translateDeletedMessage();
   const translatedRaw = deleteFixture.raw.replace('DELETE_MIDDLE', '中间').replace('DELETE_TAIL', '末尾');
   async function holdInlay(occurrence = 0) {
-    await page.waitForFunction(({seq, id}) => Array.from(document.querySelectorAll('.msg[data-msg-idx]')).some(row => {
-      const message = getActiveSession('imggen-char').msgs[Number(row.dataset.msgIdx)];
+    await page.waitForFunction(({seq, id}) => Array.from(document.querySelectorAll('.msg[mesid]')).some(row => {
+      const message = getActiveSession('imggen-char').msgs[Number(row.getAttribute('mesid'))];
       return message && message.seq === seq && Array.from(row.querySelectorAll('iframe')).some(frame =>
         frame.closest('.risu-display-host')._risuInlaySource.includes('<b>DELETE_HEAD</b>') &&
         frame.contentDocument && frame.contentDocument.querySelector('img[data-generated-image="' + id + '"]'));
     }), deleteFixture);
     const point = await page.evaluate(({seq, id, occurrence}) => {
-      const row = Array.from(document.querySelectorAll('.msg[data-msg-idx]')).find(row =>
-        getActiveSession('imggen-char').msgs[Number(row.dataset.msgIdx)].seq === seq);
+      const row = Array.from(document.querySelectorAll('.msg[mesid]')).find(row =>
+        getActiveSession('imggen-char').msgs[Number(row.getAttribute('mesid'))].seq === seq);
       const images = Array.from(row.querySelectorAll('iframe')).flatMap(frame => frame.contentDocument
         ? Array.from(frame.contentDocument.querySelectorAll('img[data-generated-image="' + id + '"]')) : []);
       const image = images[occurrence];
@@ -653,8 +653,8 @@ function between(text, from, to) {
   await page.reload({waitUntil: 'load'}); await waitForAppReady(page);
   assert.strictEqual(await page.evaluate(seq => getActiveSession('imggen-char').msgs.find(row => row.seq === seq).content,
     deleteFixture.seq), noImageOriginal, '候选往返与保存重载不复活已删图且保留完整正文与隐藏分支');
-  await page.waitForFunction(seq => Array.from(document.querySelectorAll('.msg[data-msg-idx]')).some(row => {
-    const message = getActiveSession('imggen-char').msgs[Number(row.dataset.msgIdx)];
+  await page.waitForFunction(seq => Array.from(document.querySelectorAll('.msg[mesid]')).some(row => {
+    const message = getActiveSession('imggen-char').msgs[Number(row.getAttribute('mesid'))];
     const frames = Array.from(row.querySelectorAll('iframe'));
     if (frames.some(frame => !frame.contentDocument || !frame.contentDocument.body)) return false;
     const text = row.textContent + frames.map(frame => frame.contentDocument.body.textContent).join('');

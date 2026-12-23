@@ -15,7 +15,7 @@ let browser, server;
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const waitLatestStatus = () => page.waitForFunction(() => {
     const message = getActiveSession(getChar().id).msgs.at(-1);
-    const row = document.querySelector(`#chat-messages [data-msg-seq="${message.seq}"]`);
+    const row = document.querySelector(`#chat [data-msg-seq="${message.seq}"]`);
     const child = row?.querySelector('iframe')?.contentDocument;
     const status = child?.getElementById('neutral-status');
     return child?.body?.dataset.ready === 'true' && status?.textContent === 'STATUS_READY' ? status : false;
@@ -64,8 +64,8 @@ let browser, server;
     if ((await runRegexTransform(char, 'assistant', 'display', fenced, 0)).includes('CONTROL_SENTINEL'))
       throw new Error('控制块内部的代码围栏必须由原卡完整隐藏规则处理');
     window.__controlLeak = false;
-    new MutationObserver(() => {if (document.getElementById('chat-messages').innerText.includes('CONTROL_SENTINEL')) __controlLeak = true;})
-      .observe(document.getElementById('chat-messages'), {subtree: true, childList: true, characterData: true});
+    new MutationObserver(() => {if (document.getElementById('chat').innerText.includes('CONTROL_SENTINEL')) __controlLeak = true;})
+      .observe(document.getElementById('chat'), {subtree: true, childList: true, characterData: true});
     callDeepSeek = async function(messages, target, options) {
       window.__outboundRaw = messages.map(row => String(row.content || '')).join('\n');
       const pieces = window.__controlPieces.slice();
@@ -95,7 +95,7 @@ let browser, server;
     await page.waitForFunction(() => _generationState === 'idle' && getActiveSession(getChar().id).msgs.at(-1).role === 'assistant');
     const status = await waitLatestStatus();
     const result = await page.evaluate(() => ({raw: getActiveSession(getChar().id).msgs.at(-1).content,
-      leak: __controlLeak, visible: document.getElementById('chat-messages').innerText.includes('CONTROL_SENTINEL')}));
+      leak: __controlLeak, visible: document.getElementById('chat').innerText.includes('CONTROL_SENTINEL')}));
     assert.strictEqual(result.raw, pieces.join(''), '原始回复必须完整保存，包括未闭合控制数据');
     assert.strictEqual(result.leak, false, '流式过程中不得露出控制数据');
     assert.strictEqual(result.visible, false);
@@ -109,7 +109,7 @@ let browser, server;
   assert.strictEqual(await reloadedStatus.evaluate(node => node.textContent), 'STATUS_READY');
   await reloadedStatus.dispose();
   const reloaded = await page.evaluate(() => ({raw: getActiveSession(getChar().id).msgs.at(-1).content,
-    visible: document.getElementById('chat-messages').innerText.includes('CONTROL_SENTINEL')}));
+    visible: document.getElementById('chat').innerText.includes('CONTROL_SENTINEL')}));
   assert(reloaded.raw.includes('CONTROL_SENTINEL,') && !reloaded.raw.includes('</VariableEdit>'));
   assert.strictEqual(reloaded.visible, false);
   assert.strictEqual(await page.evaluate(async () => {

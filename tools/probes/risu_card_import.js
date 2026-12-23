@@ -178,17 +178,17 @@ async function checkGeneration(page) {
     return {pick:await risuRenderCBSInWorker('{{pick}}',getChar(),getActiveSession(getChar().id)),scriptedDisplay:!!(sources.regex.length||sources.triggers.length),userRaw:user&&user.content,userSource:user&&user.risu&&user.risu.source,replyRaw:reply&&reply.content};
   });
   // Plain CBS follows current message count; scripted display retains the unchanged user's computed snapshot.
-  await page.waitForFunction(({inputPick,replyPick})=>{const body=document.querySelector('#chat-messages').textContent;return body.includes('CBS_INPUT DON\'T / a{{//::note}}b / PICK='+inputPick)&&body.includes('CBS_REPLY DON\'T / a{{//::note}}b / PICK='+replyPick);},{inputPick:snapshot.scriptedDisplay?requestPick:snapshot.pick,replyPick:snapshot.pick});
+  await page.waitForFunction(({inputPick,replyPick})=>{const body=document.querySelector('#chat').textContent;return body.includes('CBS_INPUT DON\'T / a{{//::note}}b / PICK='+inputPick)&&body.includes('CBS_REPLY DON\'T / a{{//::note}}b / PICK='+replyPick);},{inputPick:snapshot.scriptedDisplay?requestPick:snapshot.pick,replyPick:snapshot.pick});
   assert(snapshot.userRaw==='CBS_INPUT '+cbs&&snapshot.userSource===snapshot.userRaw,'user storage changed raw CBS');
   assert(snapshot.replyRaw==='CBS_REPLY '+cbs,'reply storage changed raw CBS');
   await page.reload();await waitForAppReady(page);
   await page.evaluate(()=>{switchAppPage('chat');updateChatUI();renderChat();});
-  await page.waitForFunction(pick=>{const body=document.querySelector('#chat-messages').textContent;return body.includes('CBS_INPUT DON\'T / a{{//::note}}b / PICK='+pick)&&body.includes('CBS_REPLY DON\'T / a{{//::note}}b / PICK='+pick);},snapshot.pick);
+  await page.waitForFunction(pick=>{const body=document.querySelector('#chat').textContent;return body.includes('CBS_INPUT DON\'T / a{{//::note}}b / PICK='+pick)&&body.includes('CBS_REPLY DON\'T / a{{//::note}}b / PICK='+pick);},snapshot.pick);
   const restored=await page.evaluate(async()=>{
     switchAppPage('chat');updateChatUI();renderChat();
     const char=getChar(),session=getActiveSession(char.id);
     const messages=getMsgs(char.id),user=messages.filter(message=>message.role==='user').at(-1),reply=messages.filter(message=>message.role==='assistant'&&!message.opening).at(-1);
-    return {pick:await risuRenderCBSInWorker('{{pick}}',char,session),promptPick:await replaceCharacterMacros('{{pick}}',char,'用户',createRisuMacroState(char,session)),body:document.querySelector('#chat-messages').textContent,userRaw:user&&user.content,replyRaw:reply&&reply.content};
+    return {pick:await risuRenderCBSInWorker('{{pick}}',char,session),promptPick:await replaceCharacterMacros('{{pick}}',char,'用户',createRisuMacroState(char,session)),body:document.querySelector('#chat').textContent,userRaw:user&&user.content,replyRaw:reply&&reply.content};
   });
   assert.equal(restored.pick,snapshot.pick);assert.equal(restored.promptPick,snapshot.pick);
   assert.equal(restored.userRaw,snapshot.userRaw);assert.equal(restored.replyRaw,snapshot.replyRaw);

@@ -90,7 +90,7 @@ async function checkGeneration(page) {
   await page.locator('#composer-action-btn').click();
   await page.waitForFunction(reply => _generationState === 'idle' && getMsgs(getChar().id).some(message => message.role === 'assistant' && message.content.includes(reply)), reply);
   assert(outbound && outbound.length, '发送入口没有产生模型请求');
-  await page.waitForFunction(reply => document.querySelector('#chat-messages').textContent.includes(reply), displayedReply);
+  await page.waitForFunction(reply => document.querySelector('#chat').textContent.includes(reply), displayedReply);
   const result = await page.evaluate(({messages, displayedReply, ejsProbe}) => {
     const char = getChar(), session = getActiveSession(char.id), text = messages.map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n');
     const built = getBuiltMessages(char, session.msgs);
@@ -107,7 +107,7 @@ async function checkGeneration(page) {
       worldBookInRequest: __packageWorldBookText.some(value => text.includes(value)),
       presetInRequest: presetLines.some(value => text.includes(value)),
       presetLayers: built.presetLayers.length,
-      replyDisplayed: document.querySelector('#chat-messages').textContent.includes(displayedReply),
+      replyDisplayed: document.querySelector('#chat').textContent.includes(displayedReply),
       ejsProbe: ejsProbe ? 'synthetic EJS overlay on imported real card; original sample unchanged' : 'none',
       ejsRequestEvaluated: ejsProbe ? text.includes('ejs-generation') && !text.includes('"generation")("ejs")') : null,
       ejsEvaluations: window.__packageEjsEvaluations,

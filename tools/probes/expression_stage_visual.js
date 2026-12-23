@@ -123,8 +123,8 @@ let server;
   await captureClassification('visual-novel-classifying.png');
   const boundary = await page.evaluate(() => ({
     imageMask: getComputedStyle($('expression-image')).webkitMaskImage,
-    messageBackground: getComputedStyle($('chat-messages')).backgroundImage,
-    radius: getComputedStyle($('chat-messages')).borderTopLeftRadius,
+    messageBackground: getComputedStyle($('chat')).backgroundImage,
+    radius: getComputedStyle($('chat')).borderTopLeftRadius,
   }));
   assert.match(boundary.imageMask, /gradient/i);
   assert.match(boundary.messageBackground, /gradient/i);

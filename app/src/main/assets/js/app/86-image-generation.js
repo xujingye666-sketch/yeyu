@@ -282,9 +282,24 @@ function imagePromptMessageText(char, message) {
     body = risuMessageText(message);
     if (message.role === 'assistant') body = splitAssistantResponseText(body).content;
   } else body = messageDisplayParts(char, message).content;
-  var segments = cardFrontendSegments(body);
-  for (var at = segments.length - 1; at >= 0; at--)
-    body = body.slice(0, segments[at].start) + '\n' + body.slice(segments[at].end);
+  var located = cardFrontendLocate(body),
+    segments = located.segments,
+    // Hidden blocks between the elements of a frontend leave with it.
+    hidden = located.hidden.filter(function (block) {
+      return (
+        message.role === 'assistant' &&
+        !segments.some(function (segment) {
+          return block.start >= segment.start && block.start < segment.end;
+        })
+      );
+    });
+  body = cardFrontendCut(
+    body,
+    segments.concat(hidden).sort(function (left, right) {
+      return left.start - right.start;
+    }),
+    '\n'
+  );
   return window.YeyuPure.decodeAttrText(window.YeyuPure.readableMessageText(body)).replace(/\s+/g, ' ').trim();
 }
 function imagePromptContextMessage(message) {
@@ -890,7 +905,10 @@ function refreshMessageImages(char, session, message) {
   slot.innerHTML = messageImagesInnerHtml(char, session, message, index);
   var row = slot.closest('.msg'),
     action = row && row.querySelector('[data-message-image-action]');
-  if (action) action.outerHTML = messageImageActionHtml(char, session, message, index);
+  if (action)
+    writeChatRows(function () {
+      action.outerHTML = messageImageActionHtml(char, session, message, index);
+    });
 }
 // 生图前就能判断的配置问题，给出指向设置的提示，免得白写一次提示词。
 function imageSourceProblem(source) {

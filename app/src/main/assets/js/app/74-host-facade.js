@@ -111,10 +111,20 @@ function hostFacadeExtensionPrompts(live) {
     }
   );
 }
+// The character list as it stands now, each entry copied when it is read. A script reads one or two of them.
+function hostFacadeCharacters() {
+  var rows = [];
+  D.characters.forEach(function (char, index) {
+    deferProperty(rows, index, function () {
+      return hostEntityRawCharacter(char);
+    });
+  });
+  return rows;
+}
 function hostFacadeValue(live, key) {
   var context = cardFrontendRequireCurrent(live),
     persona = getActivePersona(context.char.id);
-  if (key === 'characters') return D.characters.map(hostEntityRawCharacter);
+  if (key === 'characters') return hostFacadeCharacters();
   if (key === 'characterId') return D.characters.indexOf(context.char);
   if (key === 'name1') return persona?.name || 'User';
   if (key === 'name2') return canonicalCharacterName(context.char);
@@ -205,13 +215,20 @@ async function hostFacadeAction(live, name, args) {
   // Facade calls are the card front end acting, never the user interface, so they pass the
   // post-commit guard: it exists to keep the user from interleaving with the background run.
   if (name === 'deleteMessage') {
-    if (args[1] != null)
-      return deleteMessageSwipeCandidate(args[1], { messageIndex: Number(args[0]), hostFacade: true });
+    if (args[1] != null) {
+      var target = hostWriteScriptMessageIndex(session, args[0]);
+      if (target === HOST_WRITE_PENDING_MESSAGE) return;
+      return deleteMessageSwipeCandidate(args[1], {
+        messageIndex: target == null ? Number(args[0]) : target,
+        hostFacade: true,
+      });
+    }
     return hostWriteDeleteChatMessages(live, { messageIds: [Number(args[0])], option: { refresh: 'all' } });
   }
   if (name === 'swipe') {
     var option = args[1] || {},
-      index = option.forceMesId == null ? session.msgs.length - 1 : Number(option.forceMesId);
+      index = hostWriteScriptMessageIndex(session, option.forceMesId == null ? -1 : option.forceMesId);
+    if (index === HOST_WRITE_PENDING_MESSAGE) return false;
     return switchMessageSwipe(index, args[0] === 'left' ? -1 : 1, {
       targetIndex: option.forceSwipeId,
       hostFacade: true,

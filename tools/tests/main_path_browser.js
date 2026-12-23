@@ -100,9 +100,9 @@ let fixture;
   page.setDefaultTimeout(15000);
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page, {ignoreFavicon: true});
   const appReady = () => waitForAppReady(page);
-  const chat = page.locator('#chat-messages');
+  const chat = page.locator('#chat');
   const composer = page.locator('#composer-action-btn');
-  const streamBubble = page.locator('#chat-messages .stream-active-bubble');
+  const streamBubble = page.locator('#chat .stream-active-bubble');
   // Exactly greeting, user message and the stopped reply, each stored and drawn once, with no draft left behind.
   const assertStoppedConversation = async label => {
     const view = await page.evaluate(async () => {
@@ -114,7 +114,7 @@ let fixture;
       return {
         rows: summary(session.msgs),
         storedRows: summary(stored.data.chats[char.id].sessions.find(row => row.id === session.id).msgs),
-        seqs: Array.from(document.querySelectorAll('#chat-messages [data-msg-seq]'), row => row.dataset.msgSeq),
+        seqs: Array.from(document.querySelectorAll('#chat [data-msg-seq]'), row => row.dataset.msgSeq),
         drafts: _streamDrafts.concat(storedDrafts.drafts).filter(row => row.charId === char.id).length,
       };
     });
@@ -172,14 +172,14 @@ let fixture;
   await chat.getByText(USER_TEXT).waitFor();
 
   // 4. The reply appears in pieces and keeps growing while the stream is open.
-  await page.waitForFunction(first => document.querySelector('#chat-messages .stream-active-bubble')?.textContent.includes(first), CHUNKS[0]);
+  await page.waitForFunction(first => document.querySelector('#chat .stream-active-bubble')?.textContent.includes(first), CHUNKS[0]);
   const firstSeen = (await streamBubble.textContent()).trim();
-  await page.waitForFunction(length => (document.querySelector('#chat-messages .stream-active-bubble')?.textContent.trim().length || 0) > length, firstSeen.length);
+  await page.waitForFunction(length => (document.querySelector('#chat .stream-active-bubble')?.textContent.trim().length || 0) > length, firstSeen.length);
   assert(!firstSeen.includes(CHUNKS[CHUNKS.length - 1]), '首段可见时回复不应已全部到达');
   assert.strictEqual(await composer.getAttribute('aria-label'), '停止当前处理', '流式期间主按钮必须切换为停止');
 
   // 5. Stop mid-stream: the request is cut, the composer returns to send and the received part stays.
-  await page.waitForFunction(last => document.querySelector('#chat-messages .stream-active-bubble')?.textContent.includes(last), CHUNKS[STOP_AFTER_CHUNKS - 1]);
+  await page.waitForFunction(last => document.querySelector('#chat .stream-active-bubble')?.textContent.includes(last), CHUNKS[STOP_AFTER_CHUNKS - 1]);
   await composer.click();
   await page.waitForFunction(() => document.getElementById('composer-action-btn').getAttribute('aria-label') === '发送消息');
   await page.waitForFunction(() => _generationState === 'idle');

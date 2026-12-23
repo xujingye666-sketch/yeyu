@@ -57,7 +57,7 @@ let server;
     ignoreConsoleError: message => message.text().startsWith('IndexedDB 写入失败'),
   });
   const appReady = () => waitForAppReady(page);
-  const chat = page.locator('#chat-messages');
+  const chat = page.locator('#chat');
   const card = draft => page.locator('.stream-draft-recovery').filter({hasText: `已保存 ${draft.text.length} 字`});
   const state = () => page.evaluate(async charId => {
     const stored = await YeyuRepository.loadStreamDrafts(sanitizeStoredStreamDraft);

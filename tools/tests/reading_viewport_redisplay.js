@@ -77,7 +77,7 @@ function serve(req, res) {
         return {mode: state.mode, follow: state.follow === true};
       };
       window.__readingMarkerVisible = () => {
-        const ct = document.getElementById('chat-messages');
+        const ct = document.getElementById('chat');
         const walker = document.createTreeWalker(ct, NodeFilter.SHOW_TEXT);
         let node = null, at = -1;
         while ((node = walker.nextNode())) {
@@ -123,7 +123,7 @@ function serve(req, res) {
     await queueSse(CONTINUE_TEXT);
     await page.locator('button[aria-label="继续生成"]').click();
     await page.waitForFunction(() => _generationState !== 'idle'
-      && document.querySelector('[data-msg-idx="6"] .stream-active-bubble')?.textContent.includes('续写'));
+      && document.querySelector('[mesid="6"] .stream-active-bubble')?.textContent.includes('续写'));
     assert.strictEqual(await page.evaluate(() => window.__readingMarkerVisible()), true,
       '流式输出期间阅读锚点必须仍在可见区域');
     await page.waitForFunction(() => _generationState === 'idle');
@@ -138,7 +138,7 @@ function serve(req, res) {
       '阅读中继续生成不得把用户拉回底部');
 
     await page.evaluate(() => {
-      const ct = document.getElementById('chat-messages');
+      const ct = document.getElementById('chat');
       ct.scrollTop = ct.scrollHeight;
       adoptChatViewportFollow('test-bottom-send');
     });
@@ -146,11 +146,11 @@ function serve(req, res) {
     await queueSse(bottomReply);
     const sent = page.evaluate(() => doSendMessage('从底部发送。'));
     await page.waitForFunction(() => _generationState !== 'idle'
-      && document.querySelector('#chat-messages .stream-active-bubble')?.textContent.includes('【底部新正文】'));
+      && document.querySelector('#chat .stream-active-bubble')?.textContent.includes('【底部新正文】'));
     const bottomFollow = await page.evaluate(() => {
-      const chat = document.getElementById('chat-messages');
+      const chat = document.getElementById('chat');
       const newest = chat.querySelector('.stream-active-bubble');
-      const walker = document.createTreeWalker(newest.querySelector('.stream-content-slot') || newest, NodeFilter.SHOW_TEXT);
+      const walker = document.createTreeWalker(newest.querySelector('.mes_text') || newest, NodeFilter.SHOW_TEXT);
       let node, last;
       while ((node = walker.nextNode())) if (node.textContent.trim()) last = node;
       const range = document.createRange();

@@ -1766,8 +1766,8 @@ if (typeof document !== 'undefined') {
     function (event) {
       var details = event.target;
       if (!details || !details.matches || !details.matches('details.think-block[data-reasoning-details]')) return;
-      var container = details.closest('[data-msg-idx]'),
-        index = container && Number(container.getAttribute('data-msg-idx')),
+      var container = details.closest('[mesid]'),
+        index = container && Number(container.getAttribute('mesid')),
         message = Number.isInteger(index) && stscriptMsgs()[index];
       if (!message) return;
       // 折叠状态属于当前候选；消息级字段还属于别的候选的旧数据先落成分格。

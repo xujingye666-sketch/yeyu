@@ -65,7 +65,7 @@ const jqueryStub = `
     const char = getChar(), session = getActiveSession(char.id), key = 'audio-host-audio-message-frame', node = document.createElement('div');
     node.className = 'yeyu-card-frontend'; node.setAttribute('data-frontend-key', key);
     node.innerHTML = '<div class="yeyu-card-frontend-slot"></div><div class="yeyu-card-frontend-note"></div>';
-    document.getElementById('chat-messages').appendChild(node);
+    document.getElementById('chat').appendChild(node);
     _cardFrontendSource.set(key, {html: '<script>window.__audioHostMessageReady=true;<\/script>', owner: {charId: char.id, sessionId: session.id, messageIndex: 0}});
     cardFrontendMount(char, node, key);
     window.__audioHostMessageNode = node;

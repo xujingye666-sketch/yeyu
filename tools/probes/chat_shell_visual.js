@@ -31,7 +31,7 @@ async function capture(page, name) {
       '#chat-tools-panel .chat-menu-item',
       '#session-current',
       '.msg-bubble',
-      '.msg-actions .btn',
+      '.mes_buttons .btn',
       '.chat-input-inner',
       '#user-input',
       '#composer-action-btn',
@@ -204,7 +204,7 @@ async function capture(page, name) {
       renderChat();
       updateChatUI();
       await applyCharBackground(char, false);
-      document.getElementById('chat-messages').scrollTop = 0;
+      document.getElementById('chat').scrollTop = 0;
     },
     { image: picture, label, personaPicture }
   );
@@ -215,10 +215,10 @@ async function capture(page, name) {
   );
   await page.evaluate(() => {
     toggleMessageActions(2);
-    document.getElementById('chat-messages').scrollTop = 99999;
+    document.getElementById('chat').scrollTop = 99999;
   });
   await capture(page, '04-message-actions');
-  await page.locator('[data-msg-idx="2"] .msg-more-toggle').click();
+  await page.locator('[mesid="2"] .msg-more-toggle').click();
   await capture(page, '05-message-menu');
   await page.evaluate(() => {
     closeMessageMore();
@@ -290,7 +290,7 @@ async function capture(page, name) {
     renderChat();
     D.settings.messageStyle = 'immersive';
     applyMessageStyle();
-    document.getElementById('chat-messages').scrollTop = 0;
+    document.getElementById('chat').scrollTop = 0;
   });
   await capture(page, '16-immersive-no-user-avatar');
   assert.deepStrictEqual(errors, [], 'page errors');

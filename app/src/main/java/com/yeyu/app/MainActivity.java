@@ -11,6 +11,7 @@ import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
 import android.graphics.Bitmap;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
@@ -32,6 +33,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -59,10 +61,11 @@ public final class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private ValueCallback<Uri[]> fileCallback;
     private WebView webView;
-    private View fullscreenView;
+    private FrameLayout fullscreenView;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
     private int fullscreenPreviousSystemUiVisibility;
     private boolean fullscreenStatusBarWasHidden;
+    private int fullscreenPreviousCutoutMode;
     private volatile String pendingCardFrontendFullscreenMode = "";
     private boolean imeInsetsReportingEnabled;
     private boolean rendererRecoveryInProgress;
@@ -553,12 +556,15 @@ public final class MainActivity extends Activity {
         String cardFrontendMode = pendingCardFrontendFullscreenMode;
         pendingCardFrontendFullscreenMode = "";
         View decor = getWindow().getDecorView();
-        fullscreenView = view;
+        FrameLayout stage = createFullscreenStage(view);
+        fullscreenView = stage;
         fullscreenCallback = callback;
         fullscreenPreviousSystemUiVisibility = decor.getSystemUiVisibility();
         fullscreenStatusBarWasHidden = (getWindow().getAttributes().flags
                 & WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0;
-        ((ViewGroup) decor).addView(view, new ViewGroup.LayoutParams(
+        fullscreenPreviousCutoutMode = getWindow().getAttributes().layoutInDisplayCutoutMode;
+        setCutoutMode(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS);
+        ((ViewGroup) decor).addView(stage, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (webView != null) webView.setVisibility(View.INVISIBLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -572,11 +578,42 @@ public final class MainActivity extends Activity {
         setRequestedOrientation("phone".equals(cardFrontendMode)
                 ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        stage.requestApplyInsets();
         view.requestFocus();
     }
 
+    // Fullscreen content keeps clear of the cutout and the gesture area, on black. Both sides give way by the width of
+    // a cutout on either, so the content stays centred and sits the same in both landscape directions. The insets
+    // handed on have none of it left: content that keeps to its safe area adds no second margin.
+    private FrameLayout createFullscreenStage(View content) {
+        FrameLayout stage = new FrameLayout(this);
+        stage.setBackgroundColor(Color.BLACK);
+        stage.setOnApplyWindowInsetsListener((target, insets) -> {
+            Insets cutout = insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
+            Insets navigation = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars());
+            int side = Math.max(cutout.left, cutout.right);
+            int bottom = Math.max(cutout.bottom, navigation.bottom);
+            target.setPadding(side, cutout.top, side, bottom);
+            int handled = WindowInsets.Type.displayCutout() | WindowInsets.Type.systemBars();
+            return new WindowInsets.Builder(insets)
+                    .setInsets(handled, Insets.NONE)
+                    .setInsetsIgnoringVisibility(handled, Insets.NONE)
+                    .setDisplayCutout(null)
+                    .build();
+        });
+        stage.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return stage;
+    }
+
+    private void setCutoutMode(int mode) {
+        WindowManager.LayoutParams attributes = getWindow().getAttributes();
+        attributes.layoutInDisplayCutoutMode = mode;
+        getWindow().setAttributes(attributes);
+    }
+
     private void hideFullscreenView() {
-        View activeView = fullscreenView;
+        FrameLayout activeView = fullscreenView;
         if (activeView == null) return;
         pendingCardFrontendFullscreenMode = "";
         fullscreenView = null;
@@ -584,6 +621,9 @@ public final class MainActivity extends Activity {
         if (activeView.getParent() instanceof ViewGroup) {
             ((ViewGroup) activeView.getParent()).removeView(activeView);
         }
+        // The page's own view goes back to the browser, which may show it again.
+        activeView.removeAllViews();
+        setCutoutMode(fullscreenPreviousCutoutMode);
         if (webView != null) webView.setVisibility(View.VISIBLE);
         if (!fullscreenStatusBarWasHidden) {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);

@@ -182,7 +182,7 @@ async function holdImage(page, image) {
   await waitForLibrary(page);
 
   // 1. 最新 AI 回复从输入栏生图；它的「更多」不重复，旧消息仍保留菜单入口。
-  await page.locator('[data-msg-seq="2"] .stream-content-slot').click();
+  await page.locator('[data-msg-seq="2"] .mes_text').click();
   await page.locator('[data-msg-seq="2"] .msg-more-toggle').click();
   assert.strictEqual(await page.locator('[data-msg-seq="2"] [data-message-image-action]').count(), 0);
   await page.locator('#composer-image-btn').click();

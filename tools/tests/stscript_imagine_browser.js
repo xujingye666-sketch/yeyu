@@ -389,7 +389,7 @@ function lastImage() {
 
   // 14. 从操作条删除图片消息，图片回收。
   await page.locator(`[data-msg-seq="${imageRow.seq}"] .msg-bubble`).click({position: {x: 8, y: 8}});
-  await page.locator(`[data-msg-seq="${imageRow.seq}"] .msg-actions`).getByRole('button', {name: '删除'}).click();
+  await page.locator(`[data-msg-seq="${imageRow.seq}"] .mes_buttons`).getByRole('button', {name: '删除'}).click();
   await page.waitForFunction(() => document.getElementById('app-prompt-modal').classList.contains('open'));
   await page.locator('#app-prompt-ok').click();
   await page.waitForFunction(id => getActiveSession(id).msgs.length === 2, CHAR_ID);

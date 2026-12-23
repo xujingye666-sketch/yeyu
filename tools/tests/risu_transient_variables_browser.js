@@ -157,7 +157,7 @@ let browser, server;
   assert.strictEqual(requests.length, 1);
   assert.deepStrictEqual(requests[0].messages.filter(row => row.content === 'request_original|derived').map(row => row.role), ['user']);
   assert(!requests[0].messages.some(row => row.content === 'REQUEST_ORIGINAL'));
-  assert((await page.locator('#chat-messages').innerText()).includes('visible_original|derived'));
+  assert((await page.locator('#chat').innerText()).includes('visible_original|derived'));
   const stored = await page.evaluate(async () => {
     const char = getChar(), session = getActiveSession(char.id);
     const data = (await YeyuRepository.readAll()).data.chats[char.id].sessions.find(row => row.id === session.id);
@@ -167,7 +167,7 @@ let browser, server;
   await page.reload();
   await waitForAppReady(page);
   await page.evaluate(() => { switchAppPage('chat'); updateChatUI(); renderChat(); });
-  await page.waitForFunction(() => document.querySelector('#chat-messages').textContent.includes('visible_original|derived') && _risuExecutionQueues.size === 0);
+  await page.waitForFunction(() => document.querySelector('#chat').textContent.includes('visible_original|derived') && _risuExecutionQueues.size === 0);
   assert.deepStrictEqual(await page.evaluate(() => getActiveSession(getChar().id).risu.scriptstate), {});
 
   // Card-controlled local-variable levels and names stay inside the run's own tables.

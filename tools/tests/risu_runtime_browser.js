@@ -72,9 +72,9 @@ let browser, server;
       const second=(await YeyuRisuRegexRuntime.evaluateCBS(text,Object.assign({},snapshot,{randomValues:[0.99]}))).text;
       await prepareRisuDisplayTexts(char,session,session.msgs);
       renderChat();
-      const bodyA=document.querySelector('#chat-messages').textContent;
+      const bodyA=document.querySelector('#chat').textContent;
       renderChat();
-      const bodyB=document.querySelector('#chat-messages').textContent;
+      const bodyB=document.querySelector('#chat').textContent;
       const core=YeyuRisuCBS.evaluate('{{pick}}',{characterId:char.id,chatId:session.id,messageCount:0});
       const state=createRisuMacroState(char,session);
       state.messages=[]; // Prompt history windows must not replace the real chat count.
@@ -114,7 +114,7 @@ let browser, server;
     renderChat();
     await saveData(['sessions','meta'],{urgent:true});
     const state=createRisuMacroState(char,session);state.messages=[];
-    return {state:JSON.stringify(session.risu),module:JSON.stringify(char.extensions.yeyu.risuModule),body:document.querySelector('#chat-messages').textContent,raw:getMsgs(char.id).at(-1).content,pick:await risuRenderCBSInWorker('{{pick}}',char,session),promptPick:await replaceCharacterMacros('{{pick}}',char,'用户',state),core:YeyuRisuCBS.evaluate('{{pick}}',{characterId:char.id,chatId:session.id,messageCount:2})};
+    return {state:JSON.stringify(session.risu),module:JSON.stringify(char.extensions.yeyu.risuModule),body:document.querySelector('#chat').textContent,raw:getMsgs(char.id).at(-1).content,pick:await risuRenderCBSInWorker('{{pick}}',char,session),promptPick:await replaceCharacterMacros('{{pick}}',char,'用户',state),core:YeyuRisuCBS.evaluate('{{pick}}',{characterId:char.id,chatId:session.id,messageCount:2})};
   });
   assert(snapshot.body.includes('回复 10 BRANCH_TWO'),'reply uses CBS display');
   assert.equal(snapshot.pick,snapshot.core,'completed reply advances official count');
@@ -124,10 +124,10 @@ let browser, server;
   await page.reload();
   await waitForAppReady(page);
   await page.evaluate(() => {switchAppPage('chat');updateChatUI();renderChat();});
-  await page.waitForFunction(pick => document.querySelector('#chat-messages').textContent.includes('PICK='+pick),snapshot.pick);
+  await page.waitForFunction(pick => document.querySelector('#chat').textContent.includes('PICK='+pick),snapshot.pick);
   const restored = await page.evaluate(async () => {
     const char=getChar(),session=getActiveSession(char.id);
-    return {state:JSON.stringify(session.risu),module:JSON.stringify(char.extensions.yeyu.risuModule),pick:await risuRenderCBSInWorker('{{pick}}',char,session),promptPick:await replaceCharacterMacros('{{pick}}',char,'用户',createRisuMacroState(char,session)),body:document.querySelector('#chat-messages').textContent};
+    return {state:JSON.stringify(session.risu),module:JSON.stringify(char.extensions.yeyu.risuModule),pick:await risuRenderCBSInWorker('{{pick}}',char,session),promptPick:await replaceCharacterMacros('{{pick}}',char,'用户',createRisuMacroState(char,session)),body:document.querySelector('#chat').textContent};
   });
   assert.equal(restored.state,snapshot.state);assert.equal(restored.module,snapshot.module);
   assert.equal(restored.pick,snapshot.pick);assert.equal(restored.promptPick,snapshot.promptPick);
@@ -161,7 +161,7 @@ let browser, server;
   });
   assert.deepStrictEqual(displayLifecycle,{opening:'-1/5',latest:'5/5'},'opening and official chat indices diverged');
   await page.waitForFunction(() => {
-    const frame=document.querySelector('.msg[data-msg-idx="6"] .risu-display-frame'),doc=frame&&frame.contentDocument;
+    const frame=document.querySelector('.msg[mesid="6"] .risu-display-frame'),doc=frame&&frame.contentDocument;
     const panel=doc&&doc.querySelector('.lifecycle-panel[data-branch="active"]');
     return panel&&getComputedStyle(panel).borderTopWidth==='7px';
   });
@@ -172,7 +172,7 @@ let browser, server;
   });
   assert.equal(appendedLifecycle,'6/6','seven official messages must end at index 6');
   await page.waitForFunction(() => {
-    const frame=document.querySelector('.msg[data-msg-idx="6"] .risu-display-frame'),doc=frame&&frame.contentDocument;
+    const frame=document.querySelector('.msg[mesid="6"] .risu-display-frame'),doc=frame&&frame.contentDocument;
     const panel=doc&&doc.querySelector('.lifecycle-panel[data-branch="active"]');
     return panel&&getComputedStyle(panel).borderTopWidth==='7px';
   });
@@ -196,13 +196,13 @@ let browser, server;
   });
   assert.deepStrictEqual(unsavedReloads,{failed:false,afterFailure:true,unsaved:false,afterSaveFailure:true,cached:true},'事务失败或保存失败时不清显示缓存');
   await page.waitForFunction(() => {
-    const frame=document.querySelector('.msg[data-msg-idx="6"] .risu-display-frame'),doc=frame&&frame.contentDocument;
+    const frame=document.querySelector('.msg[mesid="6"] .risu-display-frame'),doc=frame&&frame.contentDocument;
     const panel=doc&&doc.querySelector('.lifecycle-panel[data-branch="active"]');
     return panel&&getComputedStyle(panel).borderTopWidth==='7px';
   });
   assert.equal(await page.evaluate(() => runRisuManualTrigger('reload-lifecycle')),true,'Risu GUI reload trigger did not run');
   await page.waitForFunction(() => {
-    const frame=document.querySelector('.msg[data-msg-idx="6"] .risu-display-frame'),doc=frame&&frame.contentDocument;
+    const frame=document.querySelector('.msg[mesid="6"] .risu-display-frame'),doc=frame&&frame.contentDocument;
     const panel=doc&&doc.querySelector('.lifecycle-panel[data-branch="static"]');
     return panel&&getComputedStyle(panel).borderTopWidth!=='7px';
   });
@@ -212,7 +212,7 @@ let browser, server;
     renderChat();
   });
   await page.waitForFunction(() => {
-    const frame=document.querySelector('.msg[data-msg-idx="8"] .risu-display-frame'),doc=frame&&frame.contentDocument;
+    const frame=document.querySelector('.msg[mesid="8"] .risu-display-frame'),doc=frame&&frame.contentDocument;
     const panel=doc&&doc.querySelector('.lifecycle-panel[data-branch="active"]');
     return panel&&getComputedStyle(panel).borderTopWidth==='7px';
   });
@@ -222,7 +222,7 @@ let browser, server;
     renderChat();await saveData(['sessions','meta'],{urgent:true});
   });
   await page.waitForFunction(() => {
-    const frame=document.querySelector('.msg[data-msg-idx="8"] .risu-display-frame'),doc=frame&&frame.contentDocument;
+    const frame=document.querySelector('.msg[mesid="8"] .risu-display-frame'),doc=frame&&frame.contentDocument;
     const panel=doc&&doc.querySelector('.lifecycle-panel[data-branch="active"]');
     return panel&&getComputedStyle(panel).borderTopWidth==='7px';
   });
@@ -230,7 +230,7 @@ let browser, server;
   await waitForAppReady(page);
   await page.evaluate(() => {switchAppPage('chat');updateChatUI();renderChat();});
   await page.waitForFunction(() => {
-    const frame=document.querySelector('.msg[data-msg-idx="8"] .risu-display-frame'),doc=frame&&frame.contentDocument;
+    const frame=document.querySelector('.msg[mesid="8"] .risu-display-frame'),doc=frame&&frame.contentDocument;
     const panel=doc&&doc.querySelector('.lifecycle-panel[data-branch="static"]');
     return panel&&getComputedStyle(panel).borderTopWidth!=='7px';
   });

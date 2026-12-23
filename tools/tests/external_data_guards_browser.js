@@ -64,7 +64,8 @@ let browser, server;
     const stored = JSON.parse(JSON.stringify(entry));
 
     D.worldBook.categories = [{id: 'proto-cat', name: '原型书', entries: [JSON.parse(JSON.stringify(normalizeWBEntry({
-      id: 'proto-pending', keys: PROTO, keyAliasMap: JSON.parse('{"__proto__":["原型"],"constructor":["构造"]}')})))]}];
+      id: 'proto-ready', keys: PROTO, keyAliasMap: JSON.parse('{"__proto__":["原型"],"constructor":["构造"]}')}))),
+      normalizeWBEntry({id: 'proto-pending', keys: PROTO})]}];
     const warm = scheduleWBCategoryPrewarm(D.worldBook.categories[0]);
     for (let i = 0; i < 100 && !warm.ready; i++) await new Promise((resolve) => setTimeout(resolve, 20));
 

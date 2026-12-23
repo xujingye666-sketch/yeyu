@@ -563,7 +563,7 @@ async function switchSession(sid) {
 // as one layer, without replaying each row, and the header identity rises with them. Only opacity moves
 // the message list, which may hold fixed card frontends and keyboard offsets.
 function revealChatForeground() {
-  var messages = $('chat-messages'),
+  var messages = $('chat'),
     tracks = [];
   if (messages && messages.getClientRects().length)
     tracks.push({ node: messages, frames: [{ opacity: 0.1 }, { opacity: 1 }] });

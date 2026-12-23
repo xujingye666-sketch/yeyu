@@ -7,10 +7,12 @@ var _themeState = 'dark',
   _backgroundFront = 'a',
   _backgroundAnalysisToken = 0,
   _systemBarTimer = null,
+  // What a card's surface puts under the status bar, 'dark' or 'light'; '' leaves it to the theme.
+  _systemBarsGround = '',
   _currentPaletteSeeds = ['#5b5b5b', '#5b5b5b', '#5b5b5b'],
   _currentSemanticSourceColors = [],
   _currentPaletteNeutral = true;
-const PALETTE_ALGORITHM_VERSION = 1400;
+const PALETTE_ALGORITHM_VERSION = 1500;
 var _paletteCache = new Map();
 function applyTheme(theme) {
   theme = theme === 'light' ? 'light' : 'dark';
@@ -22,18 +24,21 @@ function applyTheme(theme) {
   applyReadingTones(theme);
   if (typeof risuRefreshFrameAppearance === 'function') risuRefreshFrameAppearance();
   clearTimeout(_systemBarTimer);
-  _systemBarTimer = setTimeout(
-    function () {
-      if (window.AndroidBridge && typeof AndroidBridge.setSystemBars === 'function') {
-        try {
-          AndroidBridge.setSystemBars(theme === 'light');
-        } catch {
-          // Native bridge missing on this build: the call is optional.
-        }
-      }
-    },
-    changed ? 180 : 0
-  );
+  _systemBarTimer = setTimeout(applySystemBars, changed ? 180 : 0);
+}
+function applySystemBars() {
+  if (!window.AndroidBridge || typeof AndroidBridge.setSystemBars !== 'function') return;
+  try {
+    AndroidBridge.setSystemBars((_systemBarsGround || _themeState) === 'light');
+  } catch {
+    // Native bridge missing on this build: the call is optional.
+  }
+}
+function setSystemBarsGround(ground) {
+  if (_systemBarsGround === ground) return;
+  _systemBarsGround = ground;
+  clearTimeout(_systemBarTimer);
+  _systemBarTimer = setTimeout(applySystemBars, 0);
 }
 
 function applyConfiguredTheme() {
@@ -310,7 +315,11 @@ function applyAccentPalette(colors, options) {
   }
   var seeds = neutral
       ? [NEUTRAL_PALETTE_SEED, NEUTRAL_PALETTE_SEED, NEUTRAL_PALETTE_SEED]
-      : [colors[0], colors[1] || colors[0], colors[2] || semantic.filter(isChromaticHex)[2] || colors[1] || colors[0]].map(function (hex) {
+      : [
+          colors[0],
+          colors[1] || colors[0],
+          colors[2] || semantic.filter(isChromaticHex)[2] || colors[1] || colors[0],
+        ].map(function (hex) {
           return paletteSeedHex(hex);
         }),
     // Saved background themes only keep the source colours; they spread over the quadrants in order.
@@ -350,9 +359,10 @@ function applyPaletteScopeSeeds(element, source) {
       })
     );
   }
-  var fieldSeeds = colors.length >= 3
-    ? [seeds[0], seeds[1], seeds[2], colors[3] ? paletteSeedHex(colors[3]) : seeds[0]]
-    : [seeds[0], seeds[1], seeds[2], seeds[0]];
+  var fieldSeeds =
+    colors.length >= 3
+      ? [seeds[0], seeds[1], seeds[2], colors[3] ? paletteSeedHex(colors[3]) : seeds[0]]
+      : [seeds[0], seeds[1], seeds[2], seeds[0]];
   applyPaletteVariables(element.style, seeds, fieldSeeds);
   applyAmbientLayout(colors.length >= 3 ? ambientGlowLayout(seeds.concat(fieldSeeds).join('')) : null, element.style);
 }
@@ -457,19 +467,24 @@ function blendHex(fg, bg, alpha) {
       .join('')
   );
 }
-function ensureToneContrast(hex, backgrounds, darkInk, minRatio) {
-  var p = pureApi(),
-    h = rgbToHsl.apply(null, hexChannels(hex)),
+// The nearest lightness of a colour, its hue kept, at which it reads.
+function shiftInk(hex, darkInk, reads) {
+  var h = rgbToHsl.apply(null, hexChannels(hex)),
     target = darkInk ? 0.1 : 0.96;
   for (var i = 0; i < 28; i++) {
-    var candidate = hslToHex(h),
-      ok = backgrounds.every(function (bg) {
-        return (p && p.contrastRatio ? p.contrastRatio(candidate, bg) : 7) >= (minRatio || 4.5);
-      });
-    if (ok) return candidate;
+    var candidate = hslToHex(h);
+    if (reads(candidate)) return candidate;
     h[2] += (target - h[2]) * 0.18;
   }
   return hslToHex(h);
+}
+function ensureToneContrast(hex, backgrounds, darkInk, minRatio) {
+  var p = pureApi();
+  return shiftInk(hex, darkInk, function (candidate) {
+    return backgrounds.every(function (bg) {
+      return (p && p.contrastRatio ? p.contrastRatio(candidate, bg) : 7) >= (minRatio || 4.5);
+    });
+  });
 }
 // Reading tones take their hue from the background clusters; lightness is fixed per theme and the
 // chroma stays vivid enough that dialogue, asides and notes read as the character's colours.
@@ -539,6 +554,11 @@ function readingToneSet(sourceLch, hues, darkInk, contrastSurfaces) {
   tones.narration = tones.bold;
   return tones;
 }
+// The sRGB channel, 0 to 1, of the grey with this relative luminance.
+function luminanceChannel(luminance) {
+  var y = Math.max(0, Math.min(1, luminance));
+  return y <= 0.0031308 ? 12.92 * y : 1.055 * Math.pow(y, 1 / 2.4) - 0.055;
+}
 // What the picture shows: its sampled clusters and quadrant colours plus its mean luminance as a grey.
 // Null when no picture is on screen.
 function pictureSamples() {
@@ -547,50 +567,76 @@ function pictureSamples() {
   if (document.documentElement.getAttribute('data-background') !== 'image' || (!palette && !metrics)) return null;
   var samples = palette ? paletteHexList(palette.colors).concat(paletteHexList(palette.field)) : [];
   if (metrics && Number.isFinite(metrics.luminance)) {
-    var y = Math.max(0, Math.min(1, metrics.luminance)),
-      channel = Math.round(255 * (y <= 0.0031308 ? 12.92 * y : 1.055 * Math.pow(y, 1 / 2.4) - 0.055));
+    var channel = Math.round(255 * luminanceChannel(metrics.luminance));
     samples.push('#' + channel.toString(16).padStart(2, '0').repeat(3));
   }
   return samples.length ? samples : null;
 }
-// The veils laid over the picture (base.css .bg-layer::after), modelled with the lightness, share of the
-// primary seed's chroma and top/bottom alpha of tokens.css --overlay-image-reading (`dark`, also the
-// immersive veil in both themes) and the light theme's --overlay-image (`light`); keep the two in sync.
+// The veils laid over the picture behind bubbles (base.css .bg-layer::after), modelled with the lightness, share of
+// the primary seed's chroma and top/bottom alpha of tokens.css --overlay-image in each theme; keep the two in sync.
 const IMAGE_VEILS = {
   dark: { lightness: 0.14, chromaShare: 0.12, alphas: [0.12, 0.3] },
   light: { lightness: 0.98, chromaShare: 0.035, alphas: [0.2, 0.34] },
 };
+function imageVeilTint(veil) {
+  var accent = hexOklch(_currentPaletteSeeds[0]);
+  return pureApi().oklchToHex(veil.lightness, accent.C * veil.chromaShare, accent.H);
+}
 function veiledPicture(samples, veil, alphas) {
-  var accent = hexOklch(_currentPaletteSeeds[0]),
-    tint = pureApi().oklchToHex(veil.lightness, accent.C * veil.chromaShare, accent.H);
+  var tint = imageVeilTint(veil);
   return samples.flatMap(function (hex) {
     return alphas.map(function (alpha) {
       return blendHex(tint, hex, alpha);
     });
   });
 }
-// Immersive text on a picture sits on the background itself, so reading tones are checked against the
-// picture samples seen through the lightest part of the reading veil, which clear mode removes, and then
-// under the text's black drop shadow (tokens.css --immersive-text-shadow-alpha). Text on a picture is pale
-// ink under that shadow in either theme, so this model does not depend on the theme: the same picture
-// reads the same in both. Checking against the shadowed backdrop rather than the bare picture lets the
-// tones keep their hue on busy pictures. Null when the text sits on a bubble or the plain base.
-function immersiveReadingUnderlays() {
-  var body = document.body,
-    samples = pictureSamples();
-  if (!body || !body.classList.contains('message-style-immersive') || !samples) return null;
-  var shadowAlpha = parseFloat(
-      getComputedStyle(document.documentElement).getPropertyValue('--immersive-text-shadow-alpha')
-    ),
-    underlays = body.classList.contains('immersive-bg-clear')
-      ? samples
-      : veiledPicture(samples, IMAGE_VEILS.dark, IMAGE_VEILS.dark.alphas.slice(0, 1));
-  if (shadowAlpha > 0) {
-    underlays = underlays.map(function (hex) {
-      return blendHex('#000000', hex, shadowAlpha);
-    });
-  }
-  return Array.from(new Set(underlays));
+// Immersive text on a picture is pale ink straight on it, in either theme. The picture is turned down in its own
+// colours (chat.css .bg-layer) until its brightest spot shows no brighter than white does at `lightest`, and never
+// further; one that is dark enough only gets the light dim of `darkest`. What the text still needs comes from the
+// halo along its strokes (tokens.css --immersive-text-shadow), which covers at least IMMERSIVE_HALO of the ground
+// next to a stroke: the reading tones are checked against that, a card's own colours, which carry no halo, against
+// the picture as shown. A picture that cannot be analysed counts as white. `brightest` is that spot as shown and
+// `surfaces` what the text is checked against. Null when the text sits on a bubble or the plain base.
+const IMMERSIVE_INK_LIGHTNESS = 0.87;
+const IMMERSIVE_BRIGHTNESS = { lightest: 0.7, darkest: 0.8 };
+const IMMERSIVE_SATURATE_MOST = 1.1;
+const IMMERSIVE_HALO = 0.55;
+function immersiveBackdrop() {
+  var body = document.body;
+  if (
+    !body ||
+    !body.classList.contains('message-style-immersive') ||
+    document.documentElement.getAttribute('data-background') !== 'image'
+  )
+    return null;
+  var peak = (_currentBackgroundMetrics && _currentBackgroundMetrics.peak) || '#ffffff';
+  if (body.classList.contains('immersive-bg-clear'))
+    return { brightness: 1, saturate: 1, brightest: peak, surfaces: clearPictureSurfaces() };
+  var range = IMMERSIVE_BRIGHTNESS,
+    // The grey as bright as the peak, 0 to 1; luminance is what the contrast with black measures.
+    level = luminanceChannel((pureApi().contrastRatio(peak, '#000000') - 1) * 0.05),
+    brightness = Math.max(range.lightest, Math.min(range.darkest, range.lightest / Math.max(0.01, level))),
+    share = (range.darkest - brightness) / (range.darkest - range.lightest),
+    shown = blendHex('#000000', peak, 1 - brightness);
+  return {
+    brightness: Math.round(brightness * 1000) / 1000,
+    saturate: Math.round((1 + (IMMERSIVE_SATURATE_MOST - 1) * share) * 1000) / 1000,
+    brightest: shown,
+    surfaces: [blendHex('#000000', shown, IMMERSIVE_HALO)],
+  };
+}
+// Blur 0 shows the picture as it is, so there the drop shadow is all the backing the text gets: the tones are
+// checked against the sampled colours under it (tokens.css --immersive-text-shadow-alpha), which keeps their hue.
+function clearPictureSurfaces() {
+  var shadowAlpha =
+    parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--immersive-text-shadow-alpha')) || 0;
+  return Array.from(
+    new Set(
+      (pictureSamples() || ['#ffffff']).map(function (hex) {
+        return blendHex('#000000', hex, shadowAlpha);
+      })
+    )
+  );
 }
 // A token's resolved colour as sRGB hex plus alpha, read from a hidden styled probe (custom properties
 // keep relative colours unresolved).
@@ -603,7 +649,11 @@ function tokenColor(name) {
     document.head.appendChild(probe);
   }
   probe.style.color = 'var(' + name + ')';
-  var match = /^(\w+)\((.*)\)$/.exec(getComputedStyle(probe).color.trim()),
+  return parseCssColor(getComputedStyle(probe).color);
+}
+// A computed colour as sRGB hex plus alpha; null for a colour space the page does not otherwise use.
+function parseCssColor(text) {
+  var match = /^(\w+)\((.*)\)$/.exec(String(text).trim()),
     space = match ? match[1] : '',
     parts = match ? match[2].split(/[\s,/]+/).filter(Boolean) : [];
   if (space === 'color') space = parts.shift();
@@ -617,8 +667,22 @@ function tokenColor(name) {
         .padStart(2, '0');
     };
   if (space === 'oklch') return { hex: pureApi().oklchToHex(n[0], n[1], n[2]), alpha: alpha };
-  if (space === 'srgb') return { hex: '#' + n.slice(0, 3).map((v) => channel(v * 255)).join(''), alpha: alpha };
-  return { hex: '#' + n.slice(0, 3).map(channel).join(''), alpha: alpha };
+  if (space === 'oklab')
+    return {
+      hex: pureApi().oklchToHex(n[0], Math.hypot(n[1], n[2]), (Math.atan2(n[2], n[1]) * 180) / Math.PI),
+      alpha: alpha,
+    };
+  if (space === 'srgb')
+    return {
+      hex:
+        '#' +
+        n
+          .slice(0, 3)
+          .map((v) => channel(v * 255))
+          .join(''),
+      alpha: alpha,
+    };
+  return /^rgba?$/.test(space) ? { hex: '#' + n.slice(0, 3).map(channel).join(''), alpha: alpha } : null;
 }
 // Bubble text is checked against both ends of the character bubble's wash (tokens.css --message-tint-1/2)
 // over its translucent surface (--surface-message), laid over what is behind the bubble: the picture
@@ -654,13 +718,14 @@ function bubbleReadingUnderlays(theme) {
 function applyReadingTones(theme) {
   var root = document.documentElement.style,
     p = pureApi(),
-    immersiveUnderlays = immersiveReadingUnderlays(),
+    immersive = immersiveBackdrop(),
     // Dark ink only where the theme is light and the text sits on its own surface; text on a picture
     // is always pale ink, whatever the theme.
-    darkInk = theme === 'light' && !immersiveUnderlays,
+    darkInk = theme === 'light' && !immersive,
     surface = darkInk ? '#ffffff' : '#26262a',
-    contrastSurfaces =
-      immersiveUnderlays || (darkInk ? [surface, '#b5b5bd'] : [surface]).concat(bubbleReadingUnderlays(theme)),
+    contrastSurfaces = immersive
+      ? immersive.surfaces
+      : (darkInk ? [surface, '#b5b5bd'] : [surface]).concat(bubbleReadingUnderlays(theme)),
     sources = _currentSemanticSourceColors.slice(0, 4),
     primary = hexOklch(_currentPaletteSeeds[0]),
     sourceLch = READING_TONES.map(function (tone) {
@@ -680,21 +745,32 @@ function applyReadingTones(theme) {
       _currentPaletteNeutral ? 0 : Math.min(0.016, primary.C * 0.07),
       primary.H
     );
-  root.setProperty('--tone-plain', immersiveUnderlays ? ensureToneContrast(plain, contrastSurfaces, false, 4.5) : plain);
-  // Accent icons on a picture (the reasoning card) keep the accent hue as pale ink at 3:1 graphic contrast.
-  if (immersiveUnderlays)
-    root.setProperty(
-      '--tone-accent',
-      ensureToneContrast(p.oklchToHex(0.82, Math.min(0.16, primary.C), primary.H), contrastSurfaces, false, 3)
+  var onPicture = function (hex, ratio) {
+    return immersive ? ensureToneContrast(hex, contrastSurfaces, false, ratio || 4.5) : hex;
+  };
+  root.setProperty('--tone-plain', onPicture(plain));
+  // Accents on a picture keep their hue as pale ink: links at text contrast, icons (the reasoning card) at 3:1.
+  if (immersive) {
+    root.setProperty('--immersive-brightness', String(immersive.brightness));
+    root.setProperty('--immersive-saturate', String(immersive.saturate));
+    var accent = p.oklchToHex(0.82, Math.min(0.16, primary.C), primary.H);
+    root.setProperty('--tone-link', onPicture(accent));
+    root.setProperty('--tone-accent', onPicture(accent, 3));
+    root.setProperty('--danger-on-image', onPicture('#f5807a'));
+  } else
+    ['--immersive-brightness', '--immersive-saturate', '--tone-link', '--tone-accent', '--danger-on-image'].forEach(
+      function (name) {
+        root.removeProperty(name);
+      }
     );
-  else root.removeProperty('--tone-accent');
-  root.setProperty('--tone-invalid', darkInk ? '#9f2035' : '#ff9aa8');
+  root.setProperty('--tone-invalid', darkInk ? '#9f2035' : onPicture('#ff9aa8'));
   root.setProperty('--tone-invalid-bg', darkInk ? 'rgba(159,32,53,.10)' : 'rgba(255,120,140,.14)');
   READING_TONE_ROLES.forEach(function (role) {
     root.setProperty('--tone-' + role, tones[role]);
   });
   root.setProperty('--tone-bracket-bg', blendHex(tones.bracket, surface, darkInk ? 0.12 : 0.2));
   root.setProperty('--tone-bracket-border', hexToRgba(tones.bracket, darkInk ? 0.48 : 0.42));
+  syncCardInk();
 }
 function hexToRgba(hex, alpha) {
   return 'rgba(' + hexRgb(hex) + ',' + alpha + ')';

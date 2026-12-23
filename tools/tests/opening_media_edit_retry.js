@@ -102,7 +102,7 @@ let server;
       totalAssets: char.media_assets.length,
       calls: window.__openingDownloadCalls,
       retryText: document.querySelector('.card-inline-image-retry')?.textContent || '',
-      ordinaryMedia: document.querySelectorAll('[data-msg-idx="1"] .card-inline-image, [data-msg-idx="1"] .card-inline-image-retry, [data-msg-idx="1"] .yeyu-card-media-missing').length
+      ordinaryMedia: document.querySelectorAll('[mesid="1"] .card-inline-image, [mesid="1"] .card-inline-image-retry, [mesid="1"] .yeyu-card-media-missing').length
     };
   }, imageUrl);
   assert(failed.content.includes(`![场景图](${imageUrl})`), '保存后的合法 Markdown 必须保留原文');
@@ -140,8 +140,8 @@ let server;
       return canvas.toDataURL('image/png');
     };
   });
-  await page.locator('[data-msg-idx="0"] .card-inline-image-retry').getByRole('button', {name: '重新加载', exact: true}).click();
-  await page.waitForSelector('[data-msg-idx="0"] .card-inline-image');
+  await page.locator('[mesid="0"] .card-inline-image-retry').getByRole('button', {name: '重新加载', exact: true}).click();
+  await page.waitForSelector('[mesid="0"] .card-inline-image');
   await page.waitForFunction(() => {
     const asset = getChar().media_assets[0];
     return asset && asset.status === 'ready' && asset.mediaKey;
@@ -154,7 +154,7 @@ let server;
       assets: char.media_assets.filter(item => normalizeRemoteCardUrl(item.sourceUrl) === url).length,
       mediaKey: asset && asset.mediaKey,
       status: asset && asset.status,
-      imageCount: document.querySelectorAll('[data-msg-idx="0"] .card-inline-image').length
+      imageCount: document.querySelectorAll('[mesid="0"] .card-inline-image').length
     };
   }, imageUrl);
   assert.strictEqual(succeeded.calls, 2, '点击重新加载必须真实发起一次新下载');
@@ -164,17 +164,17 @@ let server;
   await page.evaluate(() => {
     const toasts = document.getElementById('toasts');
     if (toasts) toasts.innerHTML = '';
-    document.querySelector('[data-msg-idx="0"] .card-inline-image')?.scrollIntoView({block: 'center'});
+    document.querySelector('[mesid="0"] .card-inline-image')?.scrollIntoView({block: 'center'});
   });
 
   await page.reload({waitUntil: 'load'});
   await waitForAppReady(page, {timeout: 15000});
-  await page.waitForSelector('[data-msg-idx="0"] .card-inline-image');
+  await page.waitForSelector('[mesid="0"] .card-inline-image');
   const reloaded = await page.evaluate(url => {
     const char = getChar();
     return {
       assets: char.media_assets.filter(asset => normalizeRemoteCardUrl(asset.sourceUrl) === url).length,
-      imageCount: document.querySelectorAll('[data-msg-idx="0"] .card-inline-image').length,
+      imageCount: document.querySelectorAll('[mesid="0"] .card-inline-image').length,
       content: getActiveSession(char.id).msgs[0].content,
       other: getSessions(char.id).sessions.find(session => session.id === 'opening-media-other-session').msgs[0].content,
       firstMes: char.first_mes,
