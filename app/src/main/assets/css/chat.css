@@ -123,7 +123,7 @@ body[data-page]:not([data-page='chat']) #app:not(.ui-leaving) {
 .chat-header-icon[aria-expanded='true'] {
   background: var(--bg-hover);
 }
-:is(#mobile-menu, .chat-header-icon, .ch-avatar-shell, .chat-nav-tools button, .composer-action-btn, .composer-pair-toolbar button, .quick-reply-chip, #bottom-nav button):active:not(:disabled) {
+:is(#mobile-menu, .chat-header-icon, .ch-avatar-shell, .composer-action-btn, .composer-self, .composer-pair, .reply-actions button, .quick-reply-chip, #bottom-nav button):active:not(:disabled) {
   scale: var(--press-scale);
   transition-duration: var(--motion-fast);
 }
@@ -141,12 +141,38 @@ body[data-page]:not([data-page='chat']) #app:not(.ui-leaving) {
   align-items: center;
   gap: var(--space-2);
   min-height: var(--mobile-header-h);
-  padding: 0 var(--space-2) 0 var(--space-6);
-  background: var(--chat-shell-fill);
+  justify-content: space-between;
+  padding: 0 var(--space-3);
+  pointer-events: none;
 }
-.chat-header > * {
-  position: relative;
-  z-index: 1;
+/* The shell floats over the picture as capsules; conversation runs behind them. */
+.chat-capsule,
+.chat-input-inner,
+#bottom-nav .bn-inner::before {
+  border-radius: var(--radius-pill);
+  background: var(--chat-shell-fill-solid);
+  box-shadow: var(--shadow-soft);
+}
+.chat-capsule {
+  display: flex;
+  align-items: center;
+  height: 42px;
+  padding: 0 var(--space-2);
+  pointer-events: auto;
+}
+.chat-identity {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0 var(--space-6) 0 var(--space-1);
+}
+/* What floats leaves together, each part past its own edge. */
+.chat-header,
+#mobile-menu,
+.chat-input-wrap,
+#bottom-nav {
+  transition:
+    translate var(--motion-panel) var(--motion-panel-ease),
+    opacity var(--motion-normal) var(--motion-ease);
 }
 .ch-avatar-shell {
   position: relative;
@@ -545,7 +571,7 @@ body[data-page]:not([data-page='chat']) #app:not(.ui-leaving) {
 }
 .card-audio-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--space-2);
   margin-top: var(--space-1);
@@ -554,19 +580,6 @@ body[data-page]:not([data-page='chat']) #app:not(.ui-leaving) {
   min-height: var(--button-small-h);
   padding: 0 var(--space-3);
   font-size: var(--type-help);
-}
-.card-audio-controls label {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--t-dim);
-  font-size: var(--type-help);
-  white-space: nowrap;
-}
-.card-audio-controls label input {
-  width: 100%;
-  min-width: 46px;
 }
 .card-audio-controls .btn.sm {
   font-size: var(--type-help);
@@ -733,11 +746,7 @@ body.generation-active .msg-bubble {
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scroll-snap-type: x mandatory;
-  scrollbar-width: none;
   border-radius: var(--radius-sm);
-}
-.message-image-track::-webkit-scrollbar {
-  display: none;
 }
 .message-image-slide {
   flex: 0 0 100%;
@@ -887,7 +896,8 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
 .generation-meta.limit {
   color: var(--warning);
 }
-/* Message actions: one quiet toolbar under the bubble, opened by tapping the message. */
+/* Message actions: icons in a capsule like the header's, opened by tapping the message. Their names are read out and
+   stand in the menu. */
 .msg .mes_buttons {
   position: relative;
   display: none;
@@ -896,9 +906,10 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   width: fit-content;
   max-width: 100%;
   margin-top: var(--space-2);
-  padding: 2px;
-  border-radius: var(--radius-sm);
-  background: var(--chat-shell-fill);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--chat-shell-fill-solid);
+  box-shadow: var(--shadow-soft);
   --t-dim: var(--surface-t-dim);
   --danger: var(--surface-danger);
 }
@@ -909,34 +920,32 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   margin-left: auto;
 }
 .mes_buttons .btn.sm {
-  gap: var(--space-1);
-  min-height: var(--chat-action-h);
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-xs);
+  min-height: calc(var(--chat-action-h) + var(--space-3));
+  padding: 0;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--t);
   font: 500 var(--type-help) / 1 var(--font);
+}
+.mes_buttons > .btn.sm,
+.mes_buttons > .msg-more > .btn.sm {
+  gap: 0;
+  width: calc(var(--chat-action-h) + var(--space-3));
+  font-size: 0;
 }
 .mes_buttons .btn.sm:active,
 .mes_buttons .msg-more-toggle[aria-expanded='true'] {
   background: var(--bg-hover);
 }
 .mes_buttons .btn.sm > .ui-icon {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   margin: 0;
   color: var(--t-dim);
 }
 .mes_buttons .btn.sm.danger,
 .mes_buttons .btn.sm.danger > .ui-icon {
   color: var(--danger);
-}
-/* Use the message column, including avatar/reading insets, rather than the screen width. */
-@container message-body (max-width: 28rem) {
-  .mes_buttons > .btn.sm > .ui-icon,
-  .mes_buttons > .msg-more > .btn.sm > .ui-icon {
-    display: none;
-  }
 }
 .opening-swipe-controls {
   display: inline-flex;
@@ -952,7 +961,6 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
 }
 .mes_buttons .opening-swipe-controls .btn.sm {
   min-width: var(--chat-action-h);
-  padding: 0;
 }
 .mes_buttons .opening-swipe-controls .btn.sm > .ui-icon {
   color: inherit;
@@ -963,6 +971,17 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   font: 400 var(--type-help) / 1 var(--font);
   font-variant-numeric: tabular-nums;
   text-align: center;
+}
+/* The candidates as ticks, the one shown standing taller, in the hand of the floor rail. */
+.opening-swipe-count.is-ticks {
+  width: calc(var(--count) * 6px);
+  min-width: 0;
+  height: 14px;
+  background:
+    linear-gradient(var(--tick-on, var(--accent-ink)) 0 0) calc(var(--at) * 6px + 2px) 50% / 2px 14px no-repeat,
+    repeating-linear-gradient(90deg, transparent 0 2px, var(--t-faint) 2px 4px, transparent 4px 6px) 50% / 100% 7px
+      no-repeat;
+  font-size: 0;
 }
 .msg-more {
   position: relative;
@@ -1241,68 +1260,11 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   width: 5px;
   height: 5px;
 }
-/* ---------- Reading navigation ---------- */
-.chat-nav-tools {
-  position: absolute;
-  right: var(--chat-nav-edge);
-  top: 50%;
-  z-index: 28;
-  display: none;
-  flex-direction: column;
-  gap: 0;
-  width: var(--chat-nav-width);
-  padding: var(--space-1);
-  border: 1px solid transparent;
-  box-shadow: var(--shadow-soft);
-  transform: translateY(-50%);
-  transition:
-    opacity var(--motion-normal) var(--motion-ease),
-    visibility var(--motion-normal) var(--motion-ease),
-    transform var(--motion-normal) var(--motion-ease);
-}
-.chat-nav-tools.is-auto-hidden {
-  visibility: hidden;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(10px, -50%);
-}
-.chat-nav-tools button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: var(--chat-nav-hit-w);
-  height: var(--chat-nav-hit-h);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--t);
-  cursor: pointer;
-  transition: scale var(--press-transition);
-}
-.chat-nav-tools button > .ui-icon {
-  width: var(--chat-icon);
-  height: var(--chat-icon);
-  margin: 0;
-}
-.chat-nav-tools button:active {
-  background: var(--bg-hover);
-}
-.chat-nav-tools button[aria-expanded='true'] {
-  background: var(--accent-tint);
-  color: var(--accent-ink);
-}
-.chat-nav-divider {
-  height: 1px;
-  margin: var(--space-1) var(--space-2);
-  background: var(--ui-line);
-}
 /* Unread content arriving below the reading position. Kept clear of the typing row above the composer
    so it never covers the generation indicator it announces, and smaller than the send button. */
 .chat-new-content {
   position: absolute;
-  right: var(--chat-nav-edge);
+  right: var(--space-3);
   bottom: calc(var(--composer-current-h) + var(--chat-input-h));
   z-index: 29;
   display: flex;
@@ -1327,33 +1289,25 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
 .chat-new-content:active {
   background-image: linear-gradient(var(--bg-hover), var(--bg-hover));
 }
+/* ---------- Reading navigation ---------- */
 .chat-anchor-panel {
   position: absolute;
-  right: calc(var(--chat-nav-edge) + var(--chat-nav-width) + var(--space-2));
-  top: 50%;
-  z-index: 28;
+  top: calc(var(--mobile-header-h) + var(--space-1));
+  left: var(--space-3);
+  right: var(--space-3);
+  z-index: 45;
   display: none;
   flex-direction: column;
-  width: min(320px, calc(100vw - var(--chat-nav-width) - 2 * var(--chat-nav-edge) - var(--space-2)));
-  max-height: 56dvh;
-  padding: var(--space-2);
+  max-height: min(62dvh, 560px);
+  padding: var(--space-3) 0;
   overflow: hidden;
   border: 0;
   box-shadow: var(--shadow-modal);
-  transform: translateY(-50%);
+  color: var(--t);
+  outline: 0;
 }
 .chat-anchor-panel.open {
   display: flex;
-}
-/* A fixed head so typing never scrolls away, with the results scrolling under it. */
-.chat-anchor-head {
-  flex: none;
-  padding-bottom: var(--space-2);
-  border-bottom: 1px solid var(--ui-line);
-}
-.chat-anchor-search {
-  margin: 0;
-  padding-right: 0;
 }
 .chat-anchor-clear {
   display: grid;
@@ -1361,9 +1315,9 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   flex: none;
   width: var(--control-h);
   height: var(--control-h);
+  margin-right: calc(-1 * var(--space-4));
   padding: 0;
   border: 0;
-  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--t-dim);
   cursor: pointer;
@@ -1373,51 +1327,124 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   height: 16px;
   margin: 0;
 }
-.chat-anchor-count {
-  padding: var(--space-2) var(--space-2) 0;
+/* The strip is held and dragged, so its reach is taller than the bars. */
+.chat-anchor-rail {
+  flex: none;
+  margin: 0 var(--space-5);
+  padding: var(--space-3) 0 var(--space-2);
+  border-radius: var(--radius-xs);
+  outline: 0;
+  cursor: pointer;
+  touch-action: none;
+}
+.chat-anchor-rail:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.chat-anchor-rail > .spine-bars {
+  height: 40px;
+}
+.chat-anchor-rail > .spine-bars > i {
+  max-width: none;
+  opacity: 0.4;
+}
+.chat-anchor-rail > .spine-bars > .is-off {
+  opacity: 0.12;
+  scale: 1 var(--bar);
+}
+.chat-anchor-rail > .spine-bars > .is-current {
+  background: var(--t-bright);
+  opacity: 1;
+  scale: 1;
+}
+.chat-anchor-steps {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 0 var(--space-2) 0 var(--space-5);
+}
+.chat-anchor-fold {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: var(--control-h);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--t);
+  font: 400 var(--type-control) / 1.4 var(--font);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-anchor-fold > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-anchor-fold > .ui-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
   color: var(--t-dim);
-  font: 400 var(--type-help) / 1.4 var(--font);
+  transition: rotate var(--motion-normal) var(--motion-ease);
+}
+.chat-anchor-fold[aria-expanded='true'] > .ui-icon {
+  rotate: 180deg;
+}
+.chat-anchor-panel > #chat-anchor-return {
+  align-self: flex-start;
+  margin-left: var(--space-2);
 }
 .chat-anchor-list {
-  flex: 1;
+  position: relative;
+  flex: 0 1 auto;
   min-height: 0;
-  padding-top: var(--space-1);
+  max-height: 560px;
+  padding: 0 var(--space-2);
   overflow: auto;
   overscroll-behavior: contain;
+  transition:
+    max-height var(--motion-panel) var(--motion-panel-ease),
+    opacity var(--motion-normal) var(--motion-ease);
 }
-.anchor-tag {
-  color: var(--t-dim);
-  font: inherit;
-  font-style: normal;
+.chat-anchor-panel.is-folded > .chat-anchor-list {
+  max-height: 0;
+  opacity: 0;
 }
 .anchor-preview {
   display: block;
   width: 100%;
-  min-height: var(--chat-nav-hit-h);
-  padding: var(--space-3) var(--space-2);
+  min-height: var(--row-h);
+  padding: var(--space-3) var(--space-3);
   border: 0;
-  border-radius: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--t-dim);
-  font: 400 var(--type-help) / 1.5 var(--font);
+  font: 400 var(--type-control) / 1.5 var(--font);
   text-align: left;
   cursor: pointer;
 }
-.anchor-preview + .anchor-preview {
-  border-top: 1px solid var(--ui-line);
-}
 .anchor-preview b {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  color: var(--t);
+  font-weight: 500;
+}
+.anchor-preview small {
   color: var(--t-dim);
-  font-weight: 400;
+  font: 400 var(--type-meta) / 1.4 var(--font);
   font-variant-numeric: tabular-nums;
 }
 .anchor-preview span {
   display: -webkit-box;
-  margin-top: 2px;
   overflow: hidden;
-  color: var(--t);
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
 }
 .anchor-preview mark {
   padding: 0 1px;
@@ -1425,6 +1452,9 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   background: var(--accent-tint);
   color: var(--t-bright);
   font-weight: 600;
+}
+.anchor-preview.is-current {
+  background: var(--accent-wash);
 }
 .anchor-preview:active {
   background: var(--bg-hover);
@@ -1434,8 +1464,11 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   display: none;
   flex-direction: column;
   padding: var(--space-2) var(--space-5) 0;
-  z-index: 32;
-  background: var(--chat-shell-fill);
+  z-index: 36;
+  pointer-events: none;
+}
+.chat-input-wrap > * {
+  pointer-events: auto;
 }
 .stream-draft-recovery-slot {
   display: grid;
@@ -1490,11 +1523,7 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   padding: 0 var(--space-5);
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
-}
-.quick-reply-bar::-webkit-scrollbar {
-  display: none;
 }
 .quick-reply-chip {
   display: inline-flex;
@@ -1543,13 +1572,14 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   align-items: flex-end;
   gap: var(--space-2);
   min-height: var(--chat-input-h);
-  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-6);
-  border-radius: calc(var(--chat-input-h) / 2);
-  background: var(--bg-input);
+  padding: var(--space-1);
+  border-radius: calc((var(--chat-input-h) + 2 * var(--space-1)) / 2);
   transition: box-shadow var(--motion-fast) var(--motion-ease);
 }
 .chat-input-inner:focus-within {
-  box-shadow: inset 0 0 0 1px var(--accent-line);
+  box-shadow:
+    inset 0 0 0 1px var(--accent-line),
+    var(--shadow-soft);
 }
 .chat-input-inner textarea {
   display: block;
@@ -1558,7 +1588,7 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   min-height: var(--icon-button);
   max-height: var(--chat-input-max-h);
   width: 100%;
-  padding: calc((var(--icon-button) - 22px) / 2) 0;
+  padding: calc((var(--chat-send) - 22px) / 2) 0;
   border: 0;
   border-radius: 0;
   resize: none;
@@ -1582,7 +1612,7 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   width: var(--icon-button);
   min-width: var(--icon-button);
   height: var(--icon-button);
-  margin: 0;
+  margin: calc((var(--chat-send) - var(--icon-button)) / 2);
   padding: 0;
   border: 0;
   border-radius: var(--radius-pill);
@@ -1618,82 +1648,162 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   opacity: 0.45;
   cursor: default;
 }
-.composer-accessories {
+/* The ring around the send button is how much of the context window this turn fills. */
+.composer-send {
+  position: relative;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-width: 0;
-  height: var(--chat-action-h);
-  padding-left: var(--space-3);
+  flex: none;
 }
-.tokens-bar {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  min-width: 0;
+.context-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
   height: 100%;
+  rotate: -90deg;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-normal) var(--motion-ease);
 }
-.tokens-details {
-  position: static;
-  min-width: 0;
+.context-ring.is-on {
+  opacity: 1;
 }
-.tokens-details > summary {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-  height: var(--chat-action-h);
-  margin-left: calc(-1 * var(--space-2));
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-xs);
-  color: var(--t-dim);
-  font: 400 var(--type-meta) / 1 var(--font);
-  font-variant-numeric: tabular-nums;
-  list-style: none;
-  cursor: pointer;
+.context-ring > circle {
+  fill: none;
+  stroke: var(--ui-line-bright);
+  stroke-width: 2.5;
 }
-.tokens-details > summary::-webkit-details-marker {
+.context-ring > circle + circle {
+  stroke: var(--accent-ink);
+  stroke-linecap: round;
+  stroke-dasharray: var(--used, 0) 200;
+  transition: stroke-dasharray var(--motion-panel) var(--motion-panel-ease);
+}
+.context-ring[data-level='warn'] > circle + circle {
+  stroke: var(--warning);
+}
+.context-ring[data-level='danger'] > circle + circle {
+  stroke: var(--danger);
+}
+.composer-send:has(> .has-label) > .context-ring {
   display: none;
 }
-.tokens-details > summary:active {
-  background: var(--bg-hover);
-}
-.tokens-label {
-  flex: none;
-  white-space: nowrap;
-}
-.tokens-details > summary strong {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--t);
-  font-weight: 500;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.tokens-details > summary > .ui-icon {
-  width: 12px;
-  height: 12px;
-  margin: 0;
-  transform: rotate(180deg);
-  transition: transform var(--motion-fast) var(--motion-ease);
-}
-.tokens-details[open] > summary > .ui-icon {
-  transform: none;
-}
-.tokens-detail-popover {
-  position: absolute;
-  right: var(--space-5);
-  bottom: calc(100% + var(--space-2));
-  left: var(--space-5);
+.composer-self,
+.composer-pair {
   display: grid;
-  gap: var(--space-3);
-  padding: var(--space-5) var(--space-6);
-  border-radius: var(--radius);
-  background: var(--surface-raised);
+  flex: none;
+  place-items: center;
+  width: var(--chat-send);
+  height: var(--chat-send);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--t-dim);
+  cursor: pointer;
+  transition: scale var(--press-transition);
+}
+.composer-self > span {
+  display: grid;
+  place-items: center;
+  width: var(--icon-button);
+  height: var(--icon-button);
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--surface-soft);
+}
+.composer-self img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.composer-self .ui-icon,
+.composer-pair > .ui-icon {
+  width: var(--chat-icon);
+  height: var(--chat-icon);
+  margin: 0;
+}
+/* The bracket pair is a writing aid, so it is here only while writing. */
+.chat-input-inner:not(:focus-within) > .composer-pair {
+  display: none;
+}
+/* What can be done to the newest reply stands under it, while the conversation rests at its end. */
+.reply-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3) var(--space-1);
+  transition: opacity var(--motion-normal) var(--motion-ease);
+}
+.reply-actions > button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 30px;
+  padding: 0 var(--space-5);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--chat-shell-fill-solid);
+  box-shadow: var(--shadow-soft);
+  color: var(--t);
+  font: 400 var(--type-help) / 1 var(--font);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: scale var(--press-transition);
+}
+.reply-actions > button > .ui-icon {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  color: var(--t-dim);
+}
+.reply-actions > button:disabled {
+  color: var(--t-faint);
+}
+.generation-active .reply-actions {
+  visibility: hidden;
+  opacity: 0;
+}
+.chat-keyboard-open .reply-actions,
+.reply-actions[hidden] {
+  display: none;
+}
+.composer-menu {
+  position: absolute;
+  bottom: calc(100% + var(--space-1));
+  left: var(--space-4);
+  width: min(300px, calc(100vw - 2 * var(--space-4)));
+  max-height: 60dvh;
+  padding: var(--space-1);
+  overflow: auto;
+  border: 0;
+  box-shadow: var(--shadow-modal);
+  color: var(--t);
+  outline: 0;
+}
+.composer-menu > .chat-menu-item > .switch-control {
+  margin-left: auto;
+}
+.chat-menu-item[aria-pressed='true'] > .switch-control {
+  background: var(--accent-grad);
+}
+.chat-menu-item[aria-pressed='true'] > .switch-control::after {
+  transform: translateX(calc(var(--switch-w) - var(--switch-h)));
+}
+.tokens-bar {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-1) var(--space-5) 0;
+  padding: var(--space-4) 0 var(--space-3);
+  border-top: 1px solid var(--ui-line);
   color: var(--t);
   font: 400 var(--type-help) / 1.5 var(--font);
-  box-shadow: var(--shadow-modal);
+}
+.tokens-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-5);
+  color: var(--t-bright);
+  font: 500 var(--type-control) / 1.4 var(--font);
+  font-variant-numeric: tabular-nums;
 }
 .tokens-detail-list {
   display: grid;
@@ -1749,42 +1859,6 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
 #tokens-cache {
   color: var(--t-dim);
 }
-.composer-pair-toolbar {
-  display: flex;
-  flex: 0 0 auto;
-  gap: var(--space-1);
-  justify-content: flex-end;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.composer-pair-toolbar::-webkit-scrollbar {
-  display: none;
-}
-.composer-pair-toolbar button {
-  display: flex;
-  flex: 0 0 var(--icon-button);
-  align-items: center;
-  justify-content: center;
-  width: var(--icon-button);
-  height: var(--chat-action-h);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--t-dim);
-  cursor: pointer;
-  transition: scale var(--press-transition);
-}
-.composer-pair-toolbar button > .ui-icon {
-  width: var(--chat-icon);
-  height: var(--chat-icon);
-  margin: 0;
-}
-.composer-pair-toolbar button:active {
-  background: var(--bg-hover);
-  color: var(--t);
-}
 /* ---------- Bottom navigation ---------- */
 #bottom-nav {
   display: none;
@@ -1795,6 +1869,20 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   align-items: stretch;
   justify-content: space-around;
   height: 100%;
+  pointer-events: auto;
+}
+/* The capsule is a layer of its own: on the immersive picture it fades out, and it comes back as the page turns. */
+#bottom-nav .bn-inner::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+#bottom-nav .bn-inner,
+#bottom-nav .bn-inner::before,
+.bn-indicator {
+  transition:
+    opacity var(--motion-panel) var(--motion-panel-ease),
+    filter var(--motion-panel) var(--motion-panel-ease);
 }
 #bottom-nav button {
   position: relative;
@@ -1813,11 +1901,17 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   font: 500 var(--type-meta) / 1.2 var(--font);
   cursor: pointer;
   transition:
-    color var(--motion-fast) var(--motion-ease),
+    color var(--motion-normal) var(--motion-ease),
     scale var(--press-transition);
 }
 #bottom-nav button .bn-icon {
   display: flex;
+}
+/* On the immersive picture the navigation is its icons alone; they settle into the middle as the words go. */
+#bottom-nav button > span {
+  transition:
+    opacity var(--motion-panel) var(--motion-panel-ease),
+    translate var(--motion-panel) var(--motion-panel-ease);
 }
 #bottom-nav button .ui-icon {
   width: 20px;
@@ -1926,7 +2020,6 @@ body.no-character #chat-header,
 body.no-character #chat-tools-panel,
 body.no-character #session-manager-panel,
 body.no-character #chat,
-body.no-character #chat-nav-tools,
 body.no-character #chat-new-content,
 body.no-character #chat-anchor-panel,
 body.no-character #typing,
@@ -2040,7 +2133,7 @@ body.no-character #empty-home {
   #mobile-menu {
     position: fixed;
     top: calc(var(--safe-top) + (var(--mobile-header-h) - var(--icon-button)) / 2);
-    left: var(--space-4);
+    left: calc(var(--space-4) + var(--space-2));
     z-index: 40;
     display: flex;
   }
@@ -2052,11 +2145,33 @@ body.no-character #empty-home {
     z-index: 30;
     display: flex;
     height: calc(var(--mobile-header-h) + var(--safe-top));
-    padding: var(--safe-top) var(--space-2) 0 calc(var(--space-4) + var(--icon-button) + var(--space-2));
+    padding: var(--safe-top) var(--space-4) 0;
+  }
+  .chat-identity {
+    padding-left: calc(var(--icon-button) + var(--space-3));
+  }
+  .chat-chrome-away :is(.chat-header, #mobile-menu) {
+    opacity: 0;
+    translate: 0 calc(-1 * (var(--mobile-header-h) + var(--safe-top)));
+    pointer-events: none;
+  }
+  /* The composer drops onto the navigation's place, so writing stays one tap away. */
+  .chat-chrome-away .chat-input-wrap {
+    translate: 0 calc(var(--mobile-bottom-nav-h) + var(--space-1));
+  }
+  .chat-chrome-away .reply-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+  body.chat-chrome-away:not([data-page]:not([data-page='chat'])) #bottom-nav {
+    opacity: 0;
+    translate: 0 calc(var(--mobile-bottom-nav-h) + var(--safe-bottom));
+    pointer-events: none;
   }
   .session-manager-panel,
   .chat-tools-panel,
-  .card-bgm-panel {
+  .card-bgm-panel,
+  .chat-anchor-panel {
     position: fixed;
     top: calc(var(--mobile-header-h) + var(--safe-top) + var(--space-1));
     max-height: calc(
@@ -2067,6 +2182,9 @@ body.no-character #empty-home {
   .card-bgm-panel {
     left: var(--space-3);
     width: calc(100vw - 2 * var(--space-3));
+  }
+  .chat-anchor-list {
+    max-height: 46dvh;
   }
   .storage-health-banner {
     position: fixed;
@@ -2081,13 +2199,14 @@ body.no-character #empty-home {
     grid-column: 2;
     justify-self: start;
   }
+  /* The list fills the page; what the capsules cover is padding, and scrolling to a message keeps clear of it. */
   #chat {
+    --chat-inset-top: calc(var(--mobile-header-h) + var(--safe-top));
+    --chat-inset-bottom: calc(var(--composer-current-h) + var(--mobile-bottom-nav-h) + var(--safe-bottom));
     position: absolute;
-    top: calc(var(--mobile-header-h) + var(--safe-top));
-    left: 0;
-    right: 0;
-    bottom: calc(var(--composer-current-h) + var(--mobile-bottom-nav-h) + var(--safe-bottom));
-    padding: var(--space-5) var(--space-5) var(--space-7);
+    inset: 0;
+    padding: calc(var(--chat-inset-top) + var(--space-5)) var(--space-5) calc(var(--chat-inset-bottom) + var(--space-5));
+    scroll-padding-block: var(--chat-inset-top) var(--chat-inset-bottom);
   }
   #expression-stage {
     position: absolute;
@@ -2096,11 +2215,8 @@ body.no-character #empty-home {
     right: 0;
   }
   body:not(.chat-keyboard-open):not(:has([data-yeyu-fullscreen-active])) #expression-stage:not([hidden]) ~ #chat {
+    --chat-inset-top: 0px;
     top: calc(var(--mobile-header-h) + var(--safe-top) + var(--expression-height, 24vh));
-  }
-  .chat-nav-tools {
-    position: fixed;
-    right: var(--chat-nav-edge);
   }
   .chat-new-content {
     position: fixed;
@@ -2110,41 +2226,12 @@ body.no-character #empty-home {
     bottom: calc(var(--composer-current-h) + var(--chat-input-h));
     transform: translateY(calc(-1 * var(--keyboard-offset, 0px)));
   }
-  .chat-anchor-panel {
-    position: fixed;
-  }
-  /* With the keyboard up the window is still full height, so a centred panel would sit behind it. The
-     composer only rides above the keyboard when it is the chat that is typing. */
-  .keyboard-open .chat-anchor-panel {
-    top: calc(var(--mobile-header-h) + var(--safe-top) + var(--space-2));
-    bottom: calc(var(--keyboard-offset, 0px) + var(--space-2));
-    max-height: none;
-    transform: none;
-  }
-  .chat-keyboard-open .chat-anchor-panel {
-    bottom: calc(var(--composer-current-h) + var(--keyboard-offset, 0px) + var(--space-2));
-  }
   .chat-input-wrap {
     position: fixed;
+    padding-inline: var(--space-4);
     bottom: calc(var(--mobile-bottom-nav-h) + var(--safe-bottom));
     left: 0;
     right: 0;
-  }
-  /* Composer and navigation read as one translucent surface. Two stacked translucent boxes leave a
-     bright hairline where their edges round to different device pixels, so the composer paints the
-     strip behind the navigation itself and the navigation stays clear while the composer is shown. */
-  .chat-input-wrap::after {
-    content: '';
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    height: calc(var(--mobile-bottom-nav-h) + var(--safe-bottom));
-    background: inherit;
-    pointer-events: none;
-  }
-  body:not(.no-character):not(.chat-keyboard-open):not([data-page]:not([data-page='chat'])) #bottom-nav {
-    background: transparent;
   }
   #typing {
     position: fixed;
@@ -2159,8 +2246,8 @@ body.no-character #empty-home {
     z-index: 35;
     display: block;
     height: calc(var(--mobile-bottom-nav-h) + var(--safe-bottom));
-    padding: 0 var(--space-3) var(--safe-bottom);
-    background: var(--chat-shell-fill);
+    padding: var(--space-2) var(--space-4) calc(var(--safe-bottom) + var(--space-1));
+    pointer-events: none;
   }
   /* The chat's own typing lifts the composer onto the navigation's place above the keyboard; typing
      anywhere else (sidebar, panels, pages) leaves the chat page where it is. */
@@ -2173,7 +2260,7 @@ body.no-character #empty-home {
     display: block;
     bottom: var(--keyboard-offset, 0px);
     height: var(--mobile-bottom-nav-h);
-    padding-bottom: 0;
+    padding-bottom: var(--space-1);
     visibility: visible;
     pointer-events: auto;
   }
@@ -2187,7 +2274,8 @@ body.no-character #empty-home {
     transform: translateY(calc(-1 * var(--keyboard-offset, 0px)));
   }
   .chat-keyboard-open #chat {
-    bottom: calc(var(--composer-current-h) + var(--keyboard-offset, 0px));
+    --chat-inset-bottom: var(--composer-current-h);
+    bottom: var(--keyboard-offset, 0px);
   }
   body.no-character #empty-home {
     padding: calc(var(--mobile-header-h) + var(--safe-top) + var(--space-8)) var(--space-6)
@@ -2220,20 +2308,14 @@ body.no-character #empty-home {
   .mes_buttons .btn.sm:hover,
   .msg-more-menu .btn.sm:hover,
   .anchor-preview:hover,
-  .quick-reply-chip:hover,
-  .tokens-details > summary:hover,
-  .composer-pair-toolbar button:hover {
+  .quick-reply-chip:hover {
     background: var(--bg-hover);
   }
-  .composer-pair-toolbar button:hover {
-    color: var(--t);
+  .reply-actions > button:hover {
+    background-image: linear-gradient(var(--bg-hover), var(--bg-hover));
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-nav-tools {
-    animation: none;
-    transition: none;
-  }
   .theme-transition i {
     animation: none;
     transform: scaleX(1);
@@ -2258,18 +2340,20 @@ body.no-character #empty-home {
   padding-left: 0;
   gap: var(--space-8);
 }
-/* Immersive text is pale ink in both themes, so the picture looks the same in both: turned down by its own
-   brightness, colours kept, with nothing laid over it. 92-theme-ui.js immersiveBackdrop() sets how far. */
+/* Immersive text is pale ink in both themes and the picture keeps its own light in both; only its lower part, where
+   the newest text and the composer stand, sinks into shade like the foot of a stage. */
 :root[data-background="image"] .message-style-immersive .bg-layer {
   background-color: var(--bg-base-reading);
-  filter: blur(var(--immersive-bg-blur, 5px)) brightness(var(--immersive-brightness))
-    saturate(var(--immersive-saturate));
+  filter: blur(var(--immersive-bg-blur, 5px));
   transform: scale(1.03);
 }
 :root[data-background="image"] .message-style-immersive .bg-layer::after {
+  background: linear-gradient(rgb(0 0 0 / 0.34), rgb(0 0 0 / 0) 18%, rgb(0 0 0 / 0) 42%, rgb(0 0 0 / 0.62));
+}
+/* Blur 0 shows the background exactly as it is: no zoom, no shade at its ends, and one drop shadow under the text. */
+:root[data-background="image"] .message-style-immersive.immersive-bg-clear .bg-layer::after {
   background: none;
 }
-/* Blur 0 shows the background exactly as it is: not turned down, no zoom, and one drop shadow under the text. */
 .immersive-bg-clear {
   --immersive-text-shadow: 0 1px 2px rgba(0, 0, 0, var(--immersive-text-shadow-alpha));
   --immersive-icon-shadow: drop-shadow(0 1px 2px rgba(0, 0, 0, var(--immersive-text-shadow-alpha)));
@@ -2278,8 +2362,236 @@ body.no-character #empty-home {
   filter: none;
   transform: none;
 }
+/* What is being read stands in full ink on a pool of shade, the rest steps back, and all of it dims towards both ends
+   and dissolves before it reaches what floats there. 93-chat-chrome.js lights the message being read and says where in
+   the conversation the page stands; at either end of it the text is lit up to that end. */
+@property --edge-top {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --edge-foot {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --dusk-top {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+@property --dusk-foot {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+:root[data-background="image"] .message-style-immersive #chat > .msg {
+  opacity: 0.44;
+  transition: opacity var(--motion-theme) var(--motion-ease);
+}
+:root[data-background="image"] .message-style-immersive .is-all-lit > #chat > .msg {
+  opacity: 1;
+}
+/* What comes nearer grows towards the side it does not stand on, and prose keeps clear of the floor rail. */
+.message-style-immersive .msg.user .mes_text,
+.message-style-immersive .msg.user .mes_text > * {
+  transform-origin: 100% 50%;
+}
+.message-style-immersive .msg.char .mes_text,
+.message-style-immersive .msg.char .mes_text > * {
+  transform-origin: 56% 50%;
+}
+:root[data-background="image"] .message-style-immersive .mes_text > .passage {
+  display: block;
+}
+:root[data-background="image"] .message-style-immersive #chat {
+  --edge-top: calc(var(--chat-inset-top, 0px) + var(--space-2));
+  --edge-foot: calc(var(--chat-inset-bottom, 0px) - var(--space-3));
+  --dusk-top: 60px;
+  --dusk-foot: 60px;
+  mask-image: linear-gradient(
+    transparent calc(var(--edge-top) - 26px),
+    rgb(0 0 0 / 0.5) calc(var(--edge-top) + 6px),
+    rgb(0 0 0 / 0.86) calc(var(--edge-top) + 6px + var(--dusk-top) * 0.5),
+    #000 calc(var(--edge-top) + 10px + var(--dusk-top)),
+    #000 calc(100% - var(--edge-foot) - 36px - var(--dusk-foot)),
+    rgb(0 0 0 / 0.86) calc(100% - var(--edge-foot) - 32px - var(--dusk-foot) * 0.5),
+    rgb(0 0 0 / 0.5) calc(100% - var(--edge-foot) - 32px),
+    transparent calc(100% - var(--edge-foot))
+  );
+  transition:
+    --edge-top var(--motion-panel) var(--motion-panel-ease),
+    --edge-foot var(--motion-panel) var(--motion-panel-ease),
+    --dusk-top var(--motion-theme) var(--motion-ease),
+    --dusk-foot var(--motion-theme) var(--motion-ease);
+}
+:root[data-background="image"] .message-style-immersive #chat[data-at='head'],
+:root[data-background="image"] .message-style-immersive .is-all-lit > #chat {
+  --dusk-top: 0px;
+}
+:root[data-background="image"] .message-style-immersive #chat[data-at='foot'],
+:root[data-background="image"] .message-style-immersive .is-all-lit > #chat {
+  --dusk-foot: 0px;
+}
+/* With the header and navigation out of the way the text takes their room. */
+:root[data-background="image"] .message-style-immersive.chat-chrome-away #chat {
+  --edge-top: calc(var(--safe-top) + 20px);
+  --edge-foot: calc(var(--safe-bottom) + var(--chat-input-h) + var(--space-5));
+}
+/* A frontend filling the screen is drawn inside the list, and the list must not cut into it. */
+:root[data-background="image"] body.message-style-immersive:has([data-yeyu-fullscreen-active]) #chat {
+  mask-image: none;
+}
+#reading-shade {
+  display: none;
+}
+:root[data-background="image"] .message-style-immersive:not(.no-character) #reading-shade {
+  position: absolute;
+  inset: 0;
+  display: block;
+  /* The pool lies still while the text passes over it. How much of the page it covers follows what is being read, and at
+     either end of the conversation it glides after the text that rests there; its rim is too soft to be seen. */
+  background: linear-gradient(
+    transparent,
+    rgb(0 0 0 / calc(var(--light-shade, 0.3) * 0.12)) 9%,
+    rgb(0 0 0 / calc(var(--light-shade, 0.3) * 0.5)) 22%,
+    rgb(0 0 0 / calc(var(--light-shade, 0.3) * 0.88)) 34%,
+    rgb(0 0 0 / var(--light-shade, 0.3)) 42%,
+    rgb(0 0 0 / var(--light-shade, 0.3)) 58%,
+    rgb(0 0 0 / calc(var(--light-shade, 0.3) * 0.88)) 66%,
+    rgb(0 0 0 / calc(var(--light-shade, 0.3) * 0.5)) 78%,
+    rgb(0 0 0 / calc(var(--light-shade, 0.3) * 0.12)) 91%,
+    transparent
+  );
+  pointer-events: none;
+  transform: translateY(-2%) scaleY(0.72);
+  transition:
+    opacity var(--motion-normal) var(--motion-ease),
+    transform var(--motion-theme) var(--motion-ease);
+}
+:root[data-background="image"] .message-style-immersive #reading-shade[data-at='head'] {
+  transform: translateY(-16%) scaleY(0.72);
+}
+:root[data-background="image"] .message-style-immersive #reading-shade[data-at='foot'] {
+  transform: translateY(14%) scaleY(0.72);
+}
+:root[data-background="image"] .message-style-immersive #reading-shade[data-span='long'] {
+  transform: translateY(-3%) scaleY(1.05);
+}
+:root[data-background="image"] .message-style-immersive #reading-shade[data-span='all'] {
+  transform: scaleY(2.2);
+}
+/* The lamp goes out as the page leaves and comes on again once it has arrived. */
+:root[data-background="image"] .message-style-immersive.pages-turning #reading-shade {
+  opacity: 0;
+  transition-duration: var(--motion-fast);
+}
+/* On the immersive chat page the shell is only what it says: names and icons on the picture, a line to write on. */
+:root[data-background="image"] body.message-style-immersive {
+  --shell-ink: #f7f3f1;
+  --shell-ink-dim: rgb(247 243 241 / 0.78);
+  --shell-shadow: drop-shadow(0 1px 2px rgb(0 0 0 / 0.75)) drop-shadow(0 0 6px rgb(0 0 0 / 0.35));
+}
+:root[data-background="image"] body.message-style-immersive :is(.chat-capsule, .chat-input-inner) {
+  background: none;
+  box-shadow: none;
+}
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) #bottom-nav .bn-inner::before {
+  opacity: 0;
+}
+/* What opens over the picture is smoked glass: the dark roles (tokens.css) on a pane as clear as the picture allows,
+   denser the brighter it is. */
+:root[data-background="image"] body.message-style-immersive :is(#sidebar, .sidebar-backdrop, .chat-popover),
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) :is(.app-select-list, .toast, .modal-overlay:not(.app-page)) {
+  --surface-shell: oklch(from var(--accent) 0.17 calc(c * 0.1) h / calc(0.5 + var(--light-shade, 0.3) * 0.7));
+  --bg-overlay: rgb(0 0 0 / 0.36);
+}
+:root[data-background="image"] body.message-style-immersive #sidebar {
+  --t-dim: var(--surface-t-dim);
+  --danger: var(--surface-danger);
+  background: none;
+  color: var(--t);
+}
+:root[data-background="image"] body.message-style-immersive #sidebar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+}
+:root[data-background="image"] body.message-style-immersive #sidebar::before,
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) :is(.app-select-list, .toast) {
+  background: var(--chat-shell-fill);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+:root[data-background="image"] body.message-style-immersive.generation-active #sidebar::before,
+:root[data-background="image"] body.message-style-immersive.generation-active:not([data-page]:not([data-page="chat"])) :is(.app-select-list, .toast) {
+  background: var(--chat-shell-fill-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:root[data-background="image"] body.message-style-immersive :is(#mobile-menu, .chat-capsule > .chat-header-icon, .chat-capsule .ch-name, .chat-input-inner textarea, .composer-pair) {
+  color: var(--shell-ink);
+}
+:root[data-background="image"] body.message-style-immersive .chat-session-line,
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) #bottom-nav button {
+  color: var(--shell-ink-dim);
+}
+:root[data-background="image"] body.message-style-immersive .chat-input-inner textarea::placeholder {
+  color: var(--shell-ink-dim);
+}
+:root[data-background="image"] body.message-style-immersive :is(#mobile-menu, .chat-capsule, .chat-input-inner > :is(textarea, .composer-pair)),
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) #bottom-nav .bn-inner {
+  filter: var(--shell-shadow);
+}
+:root[data-background="image"] body.message-style-immersive .chat-input-inner {
+  border-radius: 0;
+  border-top: 1px solid rgb(247 243 241 / 0.34);
+}
+:root[data-background="image"] body.message-style-immersive .chat-input-inner:focus-within {
+  border-top-color: var(--tone-accent);
+}
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) #bottom-nav button.active {
+  color: var(--tone-accent);
+}
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) .bn-indicator {
+  opacity: 0;
+}
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) .bn-label {
+  opacity: 0;
+}
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) .bn-icon {
+  translate: 0 7px;
+}
+:root[data-background="image"] body.message-style-immersive :is(.reply-actions > button, .risu-onboarding-bar) {
+  background: rgb(0 0 0 / 0.34);
+  box-shadow: none;
+  color: var(--shell-ink);
+}
+:root[data-background="image"] body.message-style-immersive .risu-onboarding-bar strong {
+  color: var(--shell-ink);
+}
+:root[data-background="image"] body.message-style-immersive .risu-onboarding-bar small {
+  color: var(--shell-ink-dim);
+}
+:root[data-background="image"] body.message-style-immersive .reply-actions > button > .ui-icon {
+  color: var(--shell-ink-dim);
+}
+:root[data-background="image"] body.message-style-immersive .context-ring > circle {
+  stroke: rgb(247 243 241 / 0.3);
+}
+:root[data-background="image"] body.message-style-immersive .context-ring > circle + circle {
+  stroke: var(--tone-accent);
+}
+:root[data-background="image"] body.message-style-immersive .context-ring[data-level='warn'] > circle + circle {
+  stroke: var(--warning-on-image);
+}
+:root[data-background="image"] body.message-style-immersive .context-ring[data-level='danger'] > circle + circle {
+  stroke: var(--danger-on-image);
+}
 .message-style-immersive .msg {
-  --immersive-text-inset: clamp(var(--space-6), 4vw, calc(2 * var(--space-8)));
+  --immersive-text-inset: clamp(20px, 5.4vw, calc(2 * var(--space-8)));
   display: block;
   width: 100%;
   max-width: none;
@@ -2442,10 +2754,52 @@ body.no-character #empty-home {
 :root[data-background="image"] .message-style-immersive .message-image-status .message-image-stop {
   color: var(--danger-on-image);
 }
+/* Message actions, like the shell, are nothing but their icons there, on one line with the time. */
+:root[data-background="image"] .message-style-immersive .mes_buttons {
+  margin-left: calc(var(--immersive-text-inset) - var(--space-3));
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  --t: var(--tone-plain);
+  --t-dim: var(--tone-plain);
+  --t-faint: color-mix(in srgb, var(--tone-plain) 55%, transparent);
+  --danger: var(--danger-on-image);
+  --tick-on: var(--tone-accent);
+  --bg-hover: rgb(0 0 0 / 0.34);
+  --ui-line-bright: var(--think-line-image);
+}
+:root[data-background="image"] .message-style-immersive .mes_buttons > :is(.btn, .msg-more > .btn, .opening-swipe-controls) .ui-icon,
+:root[data-background="image"] .message-style-immersive .mes_buttons > .msg-more > .btn > .ui-icon,
+:root[data-background="image"] .message-style-immersive .opening-swipe-count {
+  filter: var(--immersive-icon-shadow);
+}
+:root[data-background="image"] .message-style-immersive .msg.char.actions-open .meta-time-only > .msg-bubble-meta {
+  height: calc(var(--chat-action-h) + var(--space-3));
+  align-items: center;
+  justify-content: flex-end;
+}
+:root[data-background="image"] .message-style-immersive .msg.char.actions-open .meta-time-only + .mes_buttons {
+  margin-top: calc(-1 * (var(--chat-action-h) + var(--space-3)));
+}
+:root[data-background="image"] .message-style-immersive .chat-day-divider {
+  color: var(--tone-plain);
+  text-shadow: var(--immersive-text-shadow);
+}
+:root[data-background="image"] .message-style-immersive .chat-day-divider > span {
+  padding-inline: var(--space-2);
+  background: none;
+}
+:root[data-background="image"] .message-style-immersive .chat-day-divider > span::before,
+:root[data-background="image"] .message-style-immersive .chat-day-divider > span::after {
+  color: var(--tone-accent);
+}
+:root[data-background="image"] .message-style-immersive .chat-day-divider::before,
+:root[data-background="image"] .message-style-immersive .chat-day-divider::after {
+  background: var(--think-line-image);
+}
 /* The app's own words and buttons around a card frontend stand straight on the picture as well. */
 :root[data-background="image"] .message-style-immersive .msg-bubble
   :is(
-    .yeyu-card-frontend-label,
     .yeyu-card-frontend-bar > .btn,
     .yeyu-card-frontend-bar > .msg-more > .btn,
     .yeyu-card-frontend-pending,
@@ -2464,7 +2818,8 @@ body.no-character #empty-home {
   color: var(--danger-on-image);
 }
 :root[data-background="image"] .message-style-immersive
-  :is(.yeyu-card-frontend, .yeyu-card-frontend-bar, .yeyu-card-frontend-streaming, .yeyu-card-media-missing) {
+  :is(.yeyu-card-frontend, .yeyu-card-frontend-streaming, .yeyu-card-media-missing) {
+  --frontend-rule: var(--think-line-image);
   border-color: var(--think-line-image);
 }
 /* An interrupted frontend keeps its source on the app's own surface. */
@@ -2499,13 +2854,83 @@ body.no-character #empty-home {
 .message-style-immersive .msg-bubble .yeyu-rich-content:has(.yeyu-card-frontend) {
   contain: layout style;
 }
-/* 说话人在用户与角色之间切换处画一条细虚线，落在两条消息间距的正中；
-   只限聊天列表的直接子级：支线原文预览等别处复用 .msg 结构的地方不画线。 */
-.message-style-immersive #chat > .msg.user + .msg.char,
-.message-style-immersive #chat > .msg.char + .msg.user {
-  margin-top: calc(var(--space-8) / -2);
-  padding-top: calc(var(--space-8) / 2);
-  border-top: 1px dashed var(--ui-line-bright);
+/* The conversation reads like a script: the character's lines on the left, the reader's on the right beside a bar.
+   Avatars, names and times stay off the page; someone else speaking is named, and a tapped message tells its time. */
+.message-style-immersive #chat > .msg .msg-immersive-head:not(.is-other),
+.message-style-immersive #chat > .msg:not(.actions-open) .meta-time-only > .msg-bubble-meta {
+  display: none;
+}
+.message-style-immersive #chat > .msg.user .msg-bubble:not(:has(.yeyu-card-frontend)) {
+  margin-right: var(--immersive-text-inset);
+  padding-right: var(--space-6);
+  border-right: 2px solid var(--tone-accent, var(--accent-ink));
+}
+/* The rail of floors: ticks at the right edge, as long as their messages, there while the reader scrolls. */
+.chat-rail {
+  position: absolute;
+  top: calc(var(--mobile-header-h) + var(--safe-top) + var(--space-8));
+  right: 0;
+  bottom: calc(var(--composer-current-h) + var(--mobile-bottom-nav-h) + var(--safe-bottom) + var(--space-8));
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  width: 26px;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  transition: opacity var(--motion-panel) var(--motion-ease);
+}
+.chat-rail.is-on {
+  opacity: 1;
+  pointer-events: auto;
+}
+.chat-rail-ticks {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  width: 100%;
+  height: min(100%, 420px);
+  padding-right: var(--space-2);
+  filter: drop-shadow(0 0 2px rgb(0 0 0 / 0.5));
+}
+.chat-rail-ticks > i {
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--tone-plain, var(--t));
+  opacity: 0.55;
+  scale: var(--bar) 1;
+  transform-origin: right;
+  transition:
+    scale var(--motion-normal) var(--motion-ease),
+    opacity var(--motion-normal) var(--motion-ease);
+}
+.chat-rail-ticks > i.is-current {
+  background: var(--tone-accent, var(--accent-ink));
+  opacity: 1;
+  scale: 1.2 1.5;
+}
+.chat-rail > output {
+  position: absolute;
+  top: calc(50% + (var(--at, 0) - 0.5) * min(100%, 420px));
+  right: 32px;
+  padding: var(--space-1) var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--chat-shell-fill-solid);
+  color: var(--t-bright);
+  font: 500 var(--type-help) / 1.5 var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0;
+  translate: 6px -50%;
+  transition:
+    opacity var(--motion-fast) var(--motion-ease),
+    translate var(--motion-fast) var(--motion-ease);
+}
+.chat-rail.is-held > output {
+  opacity: 1;
+  translate: 0 -50%;
 }
 .message-style-immersive .msg-bubble-meta {
   margin-top: var(--space-2);
@@ -2529,5 +2954,3 @@ body.no-character #empty-home {
 .message-style-immersive :is(.history-compress-divider, .chat-day-divider) {
   padding-inline: var(--space-6);
 }
-
-.composer-pair-toolbar #speech-auto-btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-tint); }

@@ -239,47 +239,24 @@ function assistantPromptSurfacePrefix(surface) {
 function assistantPromptInputId(surface, assistantKey, promptKey) {
   return assistantPromptSurfacePrefix(surface) + '-assistant-prompt-' + assistantKey + '-' + promptKey;
 }
-// Surfaces that mix these Yeyu-only prompts with SillyTavern fields keep the long editors folded.
-const ASSISTANT_PROMPT_FOLDED_SURFACES = ['prompt-presets'];
-var _assistantPromptOpenFolds = Object.create(null);
-function toggleAssistantPromptFold(details, key) {
-  if (details.open) {
-    _assistantPromptOpenFolds[key] = true;
-    scheduleAutoGrowTextareas(details);
-  } else delete _assistantPromptOpenFolds[key];
-}
-// A folded surface lets each prompt's summary stand in for its field label.
-function assistantPromptFieldsHtml(surface, assistant, source) {
-  var folded = ASSISTANT_PROMPT_FOLDED_SURFACES.includes(surface);
+// The wheel manager's sheet shows its one prompt open; the pages fold each to a row.
+function assistantPromptFieldsHtml(surface, assistant, source, open) {
   return assistant.prompts
     .map(function (prompt) {
       var id = assistantPromptInputId(surface, assistant.key, prompt.key),
-        foldKey = surface + ':' + assistant.key + ':' + prompt.key,
         field =
-          (folded ? '' : '<label for="' + escAttr(id) + '">' + esc(prompt.label) + '</label>') +
           '<textarea id="' +
           escAttr(id) +
-          '"' +
-          (folded ? ' aria-label="' + escAttr(prompt.label) + '"' : '') +
-          ' rows="' +
+          '" aria-label="' +
+          escAttr(prompt.label) +
+          '" rows="' +
           Number(prompt.rows || 8) +
           '">' +
           esc(assistantPromptText(assistant.key, prompt.key, source)) +
           '</textarea><div class="hint">' +
           esc(prompt.description) +
           '</div>';
-      if (!folded) return '<div class="fg">' + field + '</div>';
-      return (
-        '<details class="fg ui-fold"' +
-        (_assistantPromptOpenFolds[foldKey] ? ' open' : '') +
-        ' ontoggle="toggleAssistantPromptFold(this,' +
-        jsArg(foldKey) +
-        ')"><summary><span class="ui-fold-label">' +
-        esc(prompt.label) +
-        '</span></summary>' +
-        field +
-        '</details>'
-      );
+      return fieldRowHtml(prompt.label, id, field, open.includes(id));
     })
     .join('');
 }
@@ -287,6 +264,10 @@ function renderAssistantPromptSettings(targetId, surface, settings) {
   var box = $(targetId),
     source = settings || (D && D.settings);
   if (!box || !source) return;
+  // Drawing again keeps the rows being edited unfolded.
+  var open = Array.from(box.querySelectorAll('details[open] textarea'), function (input) {
+    return input.id;
+  });
   box.innerHTML = assistantPromptSurfaceDefinitions(surface)
     .map(function (assistant) {
       var toggle = assistant.toggle;
@@ -301,7 +282,7 @@ function renderAssistantPromptSettings(targetId, surface, settings) {
         jsArg(surface) +
         ')">恢复默认</button></div><p class="hint ui-group-hint">' +
         esc(assistant.description) +
-        '</p>' +
+        '</p><div class="ui-group field-group">' +
         (toggle
           ? '<div class="fg switch-field"><label class="switch-row" for="' +
             escAttr(toggle.id) +
@@ -321,8 +302,8 @@ function renderAssistantPromptSettings(targetId, surface, settings) {
               : '') +
             '</div>'
           : '') +
-        assistantPromptFieldsHtml(surface, assistant, source) +
-        '</section>'
+        assistantPromptFieldsHtml(surface, assistant, source, open) +
+        '</div></section>'
       );
     })
     .join('');
@@ -379,20 +360,32 @@ async function resetMemoryPromptsDefault() {
   if ($('mm-summary-prompt')) $('mm-summary-prompt').value = settingsPromptField('memorySummaryPrompt').defaultText;
   if ($('mm-inject-prompt')) $('mm-inject-prompt').value = settingsPromptField('memoryInjectPrompt').defaultText;
   promptConstraintWarningUi.render();
+  scheduleAutoGrowTextareas($('memory-manager-modal'));
+  syncMemoryManager();
   toast('已恢复默认记忆提示词，保存后生效', 'info');
 }
 async function saveMemoryManager() {
   if (blockDuringGeneration('保存对话记忆设置')) return;
-  var before = copyJsonData(D.settings);
+  var before = copyJsonData(D.settings),
+    submitted = memoryManagerFieldValues();
   applyMemoryManagerSettings(D.settings);
+  lockSaveBar('memory-manager-modal', true);
   try {
     await saveData('meta');
   } catch (error) {
     D.settings = before;
     toast('对话记忆设置保存失败，原设置已恢复：' + error.message, 'err');
     return;
+  } finally {
+    lockSaveBar('memory-manager-modal', false);
   }
-  toast('记忆设置已保存', 'ok');
+  // Shows what was stored, unless the form moved on while the write ran: that stays unsaved.
+  if (JSON.stringify(memoryManagerFieldValues()) === JSON.stringify(submitted)) fillMemoryManagerForm();
+  else _memoryManagerBaseline = submitted;
+  var char = getChar();
+  renderMemorySession(char, char ? getActiveSession(char.id) : null);
+  confirmSaveBar('memory-manager-modal', syncMemoryManager);
+  syncMemoryManager();
 }
 
 function memoryOutputText(value, limit) {
@@ -726,6 +719,7 @@ async function detectApiModels() {
       return;
     }
     showDetectedModels(ids);
+    captureModelPresetForm();
     renderModelPresetForm();
     setApiTestStatus('连接有效 · 已发现 ' + ids.length + ' 个模型，请选择', 'ok');
   } catch (e) {
@@ -881,14 +875,6 @@ function testRouteConnectivity(key) {
     )
   );
 }
-// 背景模糊只属于全宽沉浸，气泡模式下连入口都不出现。
-function syncImmersiveAppearanceFields() {
-  var field = $('s-immersive-blur-field'),
-    slider = $('s-immersive-blur'),
-    value = $('s-immersive-blur-value');
-  if (field) field.hidden = !($('s-message-style') && $('s-message-style').value === 'immersive');
-  if (value && slider) value.textContent = String(normalizeImmersiveBackgroundBlur(slider.value));
-}
 // 设置页中不属于连接草稿、由保存统一采集的字段。切换目的地时整页表单保留；回到本页时，
 // 用户没改过的字段换成离开期间别处保存的新值，改过的字段保留用户输入。
 // 行序即首次保存写入新键的顺序。每行的默认值只取 defaults().settings[key]（defaults() 没有的键用 fallback 写明），
@@ -918,6 +904,7 @@ var SETTINGS_PAGE_FIELDS = [
   { id: 's-theme-mode', key: 'themeMode', kind: 'choice' },
   { id: 's-message-style', key: 'messageStyle', kind: 'choice', choices: ['bubble', 'immersive'] },
   { id: 's-immersive-blur', key: 'immersiveBackgroundBlur', kind: 'blur' },
+  { id: 's-sound-volume', key: 'soundVolume', kind: 'volume' },
   { id: 's-worldbook-localization-batch-size', key: 'worldBookLocalizationBatchSize', kind: 'batchSize' },
   { id: 's-translation-prompt', key: 'translationPrompt', kind: 'prompt' },
   { id: 's-greeting-overview-prompt', key: 'greetingOverviewPrompt', kind: 'prompt' },
@@ -930,6 +917,9 @@ function settingsCheckedValue(input) {
 }
 function settingsTextValue(value) {
   return String(value || '');
+}
+function settingsLimitText(value) {
+  return Number(value) ? String(value) : '';
 }
 function settingsTaskTokenRange() {
   return [0, TASK_MAX_TOKENS_MAX];
@@ -983,11 +973,10 @@ var SETTINGS_FIELD_KINDS = {
       return Number.isInteger(value) && value > 0 ? value : undefined;
     },
   },
+  // Token limits show blank at 0: the field's placeholder says what no limit means there.
   contextTokens: {
     echo: 'saved',
-    show: function (value, fallback) {
-      return value || fallback;
-    },
+    show: settingsLimitText,
     read: function (input, fallback) {
       return Math.max(0, Math.floor(Number(input.value)) || fallback);
     },
@@ -996,9 +985,7 @@ var SETTINGS_FIELD_KINDS = {
   replyTokens: {
     echo: 'saved',
     range: settingsTaskTokenRange,
-    show: function (value, fallback) {
-      return value || fallback;
-    },
+    show: settingsLimitText,
     read: function (input) {
       return clampReplyMaxTokens(Number(input.value));
     },
@@ -1007,7 +994,9 @@ var SETTINGS_FIELD_KINDS = {
   taskTokens: {
     echo: 'read',
     range: settingsTaskTokenRange,
-    show: normalizeTaskMaxTokens,
+    show: function (value) {
+      return normalizeTaskMaxTokens(value) || '';
+    },
     read: function (input, fallback) {
       return normalizeTaskMaxTokens(input.value, fallback);
     },
@@ -1047,6 +1036,14 @@ var SETTINGS_FIELD_KINDS = {
     },
     read: function (input) {
       return normalizeImmersiveBackgroundBlur(input.value);
+    },
+  },
+  volume: {
+    show: function (value) {
+      return String(normalizeSoundVolume(value));
+    },
+    read: function (input) {
+      return normalizeSoundVolume(input.value);
     },
   },
   batchSize: {
@@ -1105,7 +1102,7 @@ function readSettingsPageFields() {
     if (value === undefined) invalid.push(row);
     else {
       values[row.key] = value;
-      if (kind.echo === 'read') input.value = String(value);
+      if (kind.echo === 'read') input.value = kind.show(value);
     }
   });
   return {
@@ -1113,7 +1110,8 @@ function readSettingsPageFields() {
     invalid: invalid,
     echo: function () {
       SETTINGS_PAGE_FIELDS.forEach(function (row) {
-        if (SETTINGS_FIELD_KINDS[row.kind].echo === 'saved' && $(row.id)) $(row.id).value = String(values[row.key]);
+        var kind = SETTINGS_FIELD_KINDS[row.kind];
+        if (kind.echo === 'saved' && $(row.id)) $(row.id).value = kind.show(values[row.key]);
       });
     },
   };
@@ -1130,6 +1128,25 @@ function settingsPageFieldIds() {
   });
   return ids;
 }
+// The shipped text of a prompt field; null for any other field.
+var MEMORY_PROMPT_FIELDS = { 'mm-summary-prompt': 'memorySummaryPrompt', 'mm-inject-prompt': 'memoryInjectPrompt' };
+function promptFieldDefault(id) {
+  var row = SETTINGS_PAGE_FIELDS.find(function (item) {
+      return item.id === id && item.kind === 'prompt';
+    }),
+    key = row ? row.key : MEMORY_PROMPT_FIELDS[id];
+  if (key) return settingsPromptField(key).defaultText;
+  var text = null;
+  ['image-generation', 'prompt-presets', 'wheel-manager'].forEach(function (surface) {
+    assistantPromptSurfaceDefinitions(surface).forEach(function (assistant) {
+      assistant.prompts.forEach(function (prompt) {
+        if (assistantPromptInputId(surface, assistant.key, prompt.key) === id)
+          text = assistantPromptDefaultText(prompt);
+      });
+    });
+  });
+  return text;
+}
 var _settingsPageFieldBaseline = {};
 function settingsPageFieldValues() {
   var values = {};
@@ -1139,7 +1156,7 @@ function settingsPageFieldValues() {
   });
   return values;
 }
-// The settings page's own cancel throws its draft away; leaving it any other way keeps the draft.
+// Closing the settings page outright drops its draft; turning to another page keeps it.
 registerModalClose('settings-modal', {
   onClose: function () {
     discardProviderDraft();
@@ -1151,6 +1168,7 @@ function loadSettingsForm() {
   loadGlobalSpeechEditor();
   renderSettingsForm();
   _settingsPageFieldBaseline = settingsPageFieldValues();
+  _settingsSpeechBaseline = globalSpeechFormState();
   promptConstraintWarningUi.bind();
 }
 function refreshSettingsForm() {
@@ -1166,7 +1184,6 @@ function refreshSettingsForm() {
     if ($(id).type === 'checkbox') $(id).checked = edited[id];
     else $(id).value = edited[id];
   });
-  syncImmersiveAppearanceFields();
   promptConstraintWarningUi.render();
 }
 function renderSettingsForm() {
@@ -1177,7 +1194,6 @@ function renderSettingsForm() {
   renderAssistantPromptSettings('image-assistant-prompts', 'image-generation', s);
   renderSettingsPageFields(s);
   if (typeof renderVectorRetrievalStatus === 'function') renderVectorRetrievalStatus();
-  syncImmersiveAppearanceFields();
   if (typeof renderRegexScriptManager === 'function') renderRegexScriptManager();
   if (typeof renderRegexPresetManager === 'function') renderRegexPresetManager();
   if (typeof stscriptPromptFeatureRenderUi === 'function') stscriptPromptFeatureRenderUi();
@@ -1189,6 +1205,9 @@ async function saveSettings() {
     speechDraft = globalSpeechSettingsDraft();
   } catch (error) {
     toast(error.message, 'err');
+    var speed = $('speech-global-field-speed').validity;
+    if (speed.rangeUnderflow || speed.rangeOverflow) revealSettingsField('speech-global-field-speed');
+    else openSettingsSection('speech', true);
     return;
   }
   const beforeSettings = copyJsonData(D.settings);
@@ -1209,10 +1228,12 @@ async function saveSettings() {
   // 模型可留空保存，先填 Key 再检测选择；未选模型时由发送入口拦下并提示。
   if (!isValidApiBase(apiUrl)) {
     toast('API 地址必须是有效的 http:// 或 https:// 地址', 'err');
+    revealSettingsField('s-api-url');
     return;
   }
   if (invalidUrl) {
     toast(SETTINGS_FIELD_KINDS[invalidUrl.kind].invalid, 'err');
+    revealSettingsField(invalidUrl.id);
     return;
   }
   var invalidImageSource = (providerFormSettings().imageSources || []).find(function (source) {
@@ -1220,11 +1241,13 @@ async function saveSettings() {
   });
   if (invalidImageSource) {
     toast('图片来源「' + invalidImageSource.name + '」的接口地址需以 http:// 或 https:// 开头', 'err');
+    openSettingsSection('image', true);
     return;
   }
   var invalidField = fields.invalid[0];
   if (invalidField) {
     toast(SETTINGS_FIELD_KINDS[invalidField.kind].invalid, 'err');
+    revealSettingsField(invalidField.id);
     return;
   }
   fields.echo();
@@ -1238,6 +1261,12 @@ async function saveSettings() {
   if ($('s-vector-worldbook-enabled')) D.worldBook.vector_enabled = vectorWorldbookEnabled;
   commitProviderDraft(D.settings);
   ensureProviderSettings(D.settings);
+  // What is typed while the write runs is not part of it, so the baseline is the form as submitted.
+  var submitted = settingsPageFieldValues(),
+    submittedSpeech = globalSpeechFormState(),
+    submittedDraft = capturedProviderDraft(),
+    fieldBaseline = _settingsPageFieldBaseline;
+  lockSaveBar('settings-modal', true);
   try {
     await saveData(vectorWorldbookChanged ? ['meta', 'worldbook'] : 'meta');
   } catch (error) {
@@ -1247,11 +1276,19 @@ async function saveSettings() {
     if (currentGrokAuth) D.settings.grokSubscriptionAuth = currentGrokAuth;
     else delete D.settings.grokSubscriptionAuth;
     D.worldBook = beforeWorldBook;
+    _settingsPageFieldBaseline = fieldBaseline;
+    rebaseProviderDraft();
+    syncSettingsPage();
     toast('设置保存失败，原设置已恢复：' + error.message, 'err');
     return;
+  } finally {
+    lockSaveBar('settings-modal', false);
   }
-  beginProviderDraft();
-  _settingsPageFieldBaseline = settingsPageFieldValues();
+  settleProviderDraft(submittedDraft);
+  _settingsPageFieldBaseline = submitted;
+  _settingsSpeechBaseline = submittedSpeech;
+  confirmSaveBar('settings-modal', syncSettingsPage);
+  syncSettingsPage();
   if (typeof stscriptPromptFeatureRenderUi === 'function') stscriptPromptFeatureRenderUi();
   if (D.settings.styleAuditEnabled !== true && typeof clearStyleAuditStates === 'function') clearStyleAuditStates();
   if (typeof renderVectorRetrievalStatus === 'function') renderVectorRetrievalStatus();
@@ -1259,7 +1296,6 @@ async function saveSettings() {
   if (typeof applyMessageStyle === 'function') applyMessageStyle();
   syncKeyboardViewport();
   updateTokensBar(getChar());
-  toast('设置已保存', 'ok');
   if (replyLimitInput < 0 || replyLimitInput > TASK_MAX_TOKENS_MAX)
     toast('回复长度上限只能填 0—' + TASK_MAX_TOKENS_MAX + '，已按 ' + D.settings.maxTokens + ' 保存', 'info');
 }

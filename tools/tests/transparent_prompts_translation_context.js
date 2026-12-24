@@ -249,8 +249,8 @@ let server;
   assert.deepStrictEqual(consoleErrors, [], `控制台错误：${consoleErrors.join('\n')}`);
   if (screenshotDir) {
     fs.mkdirSync(screenshotDir, {recursive:true});
-    await page.evaluate(() => { const toasts=document.getElementById('toasts');if(toasts)toasts.innerHTML='';openModal('settings-modal');switchSettingsTab('translation'); });
-    await page.waitForFunction(() => document.getElementById('settings-modal').classList.contains('open') && getComputedStyle(document.getElementById('st-translation')).display !== 'none');
+    await page.evaluate(() => { const toasts=document.getElementById('toasts');if(toasts)toasts.innerHTML='';openModal('settings-modal');openSettingsSection('translation', true); });
+    await page.waitForFunction(() => document.getElementById('settings-modal').classList.contains('open') && !document.getElementById('st-translation').hidden);
     await page.waitForTimeout(250);
     await page.screenshot({path:path.join(screenshotDir, 'translation-format-warnings-390x844.png')});
     await page.evaluate(() => { closeModal('settings-modal'); openModal('memory-manager-modal'); });

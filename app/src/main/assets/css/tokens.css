@@ -3,7 +3,8 @@
    so contrast holds for any hue. Without a background the seeds are grey and the interface is neutral.
    The seed-derived roles are declared on :root and on every .palette-scope element, so an element that
    carries its own seeds (the wheel game, 92-theme-ui.js applyPaletteScopeSeeds) re-derives them on the
-   same pipeline; the neutral override below applies to :root only. */
+   same pipeline; the neutral override below applies to :root only. What opens over the immersive picture takes the
+   dark roles in both themes, as the text on the picture does. */
 :root {
   /* Runtime seeds: hue and lifted chroma of the background's primary, secondary and tertiary colours,
      plus the colour found in each screen quadrant (top-left, top-right, bottom-left, bottom-right).
@@ -17,20 +18,12 @@
   --ambient-3-geometry:110% 56% at 0% 100%;--ambient-4-geometry:110% 56% at 100% 100%;
   --ambient-1-reach:100%;--ambient-2-reach:100%;--ambient-3-reach:100%;--ambient-4-reach:100%;
 
-  /* Semantic colour never follows the character. */
-  --red:#f5807a;--red-bg:rgba(245,128,122,.13);--green:#64c897;--green-bg:rgba(100,200,151,.12);--blue:#7fb0e8;--blue-bg:rgba(127,176,232,.12);
-  --danger:var(--red);--danger-on-image:#f5807a;--warning:#ebc75e;--warning-bg:rgba(235,199,94,.12);--ok:var(--green);--surface-danger:#ffa39c;
-
-  --shadow-color:rgba(0,0,0,.4);--shadow-soft:0 6px 18px rgba(0,0,0,.28);--shadow-modal:0 18px 48px rgba(0,0,0,.5);
-  /* Bubbles float just off the page: a close contact shadow plus a wide faint one. */
-  --shadow-bubble:0 1px 2px rgba(0,0,0,.2),0 4px 14px rgba(0,0,0,.16);
   /* Reading tones; 92-theme-ui.js rewrites them from the background. These equal its neutral output. */
   --tone-paren:#d8d8d8;--tone-quote:#d1d1d1;--tone-bold:#dbdbdb;--tone-bracket:#e1e1e1;--tone-bracket-bg:#4a4a4a;--tone-bracket-border:rgba(225,225,225,.42);--tone-narration:#dbdbdb;
-  /* Immersive text on a picture (chat.css [data-background="image"]; Risu frames inherit it):
-     in both themes the picture is only turned down (--immersive-brightness and --immersive-saturate, written
-     by 92-theme-ui.js for the picture on screen) and a tight dark halo along the strokes backs the text. At
-     blur 0 the picture stays as it is and one drop shadow does it (chat.css .immersive-bg-clear). */
-  --immersive-brightness:.8;--immersive-saturate:1;
+  --danger-on-image:#f5807a;--warning-on-image:#ebc75e;
+  /* Immersive text on a picture (chat.css [data-background="image"]; Risu frames inherit it): the picture keeps its
+     own light in both themes, a tight dark halo along the strokes backs the text and the passage being read gets a
+     shade of its own (chat.css #reading-shade). At blur 0 one drop shadow replaces the halo (chat.css .immersive-bg-clear). */
   --immersive-text-shadow-alpha:.6;
   --immersive-text-shadow:0 0 1px rgba(0,0,0,.95),0 0 3px rgba(0,0,0,.85),0 0 8px rgba(0,0,0,.7);
   --immersive-icon-shadow:drop-shadow(0 0 1px rgba(0,0,0,.95)) drop-shadow(0 0 3px rgba(0,0,0,.7));
@@ -47,7 +40,7 @@
   --mono:"JetBrains Mono","Cascadia Code","Roboto Mono","Consolas",monospace;
   /* A surface's title outranks everything it contains, and a surface opened from a control never outranks
      the bar it came from: popovers title themselves at label size, the chat identity sits one step above that. */
-  --type-page-title:17px;--type-identity:16px;--type-section:15px;--type-item:14px;--type-body:14px;--type-control:13px;--type-label:13px;--type-help:12px;--type-meta:11px;
+  --type-feature:21px;--type-page-title:17px;--type-identity:16px;--type-section:15px;--type-item:14px;--type-body:14px;--type-control:13px;--type-label:13px;--type-help:12px;--type-meta:11px;
   --line-body:1.6;--line-compact:1.4;
   --type-chat:15px;--line-chat:1.78;
   /* Bubble text is set at the regular weight in the UI face; immersive text sits on the picture in the
@@ -58,11 +51,10 @@
   /* Controls follow phone-app density, not accessibility-sized targets. */
   --control-h:34px;--button-h:32px;--button-small-h:26px;--icon-button:32px;--row-h:44px;--page-header-h:48px;
   --switch-w:34px;--switch-h:20px;--sheet-top-gap:var(--space-8);
-  --chat-icon:18px;--chat-action-h:28px;--chat-input-h:44px;--chat-input-max-h:132px;--chat-avatar:32px;--chat-header-avatar:34px;--row-avatar:38px;
+  --chat-icon:18px;--chat-action-h:28px;--chat-input-h:40px;--chat-send:40px;--chat-input-max-h:132px;--chat-avatar:32px;--chat-header-avatar:34px;--row-avatar:38px;
   /* Room kept at the end of a bubble's text for the clock time ("21:05") tucked into its corner. */
   --chat-time-reserve:calc(3 * var(--type-meta) + var(--space-3));
-  --chat-nav-hit-w:36px;--chat-nav-hit-h:36px;--chat-nav-edge:var(--space-3);--chat-nav-width:calc(var(--chat-nav-hit-w) + 2 * var(--space-1) + 2px);
-  --mobile-header-h:50px;--mobile-input-h:78px;--mobile-bottom-nav-h:50px;--composer-current-h:78px;
+  --mobile-header-h:50px;--mobile-input-h:92px;--mobile-bottom-nav-h:62px;--composer-current-h:92px;
 
   --space-1:4px;--space-2:6px;--space-3:8px;--space-4:10px;--space-5:12px;--space-6:16px;--space-7:20px;--space-8:24px;
   /* Three radii plus the pill: controls, groups/bubbles, sheets. */
@@ -76,11 +68,22 @@
   /* A press lands within the fast step and lets go over the normal one; wide controls give less. */
   --press-scale:.94;--press-scale-wide:.98;--press-transition:var(--motion-normal) var(--motion-ease);
   --ui-fast:var(--motion-fast);--transition:var(--motion-normal) var(--motion-ease);
-  --sidebar-w:320px;color-scheme:dark;
+  --sidebar-w:320px;
 }
 
 :root,
-.palette-scope {
+.palette-scope,
+:root[data-background="image"] body.message-style-immersive :is(#sidebar,.sidebar-backdrop,.chat-popover,.msg-more-menu),
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) :is(.app-select-list,.toast,.modal-overlay:not(.app-page)) {
+  color-scheme:dark;
+
+  /* Semantic colour never follows the character. */
+  --red:#f5807a;--red-bg:rgba(245,128,122,.13);--green:#64c897;--green-bg:rgba(100,200,151,.12);--blue:#7fb0e8;--blue-bg:rgba(127,176,232,.12);
+  --danger:var(--red);--warning:#ebc75e;--warning-bg:rgba(235,199,94,.12);--ok:var(--green);--surface-danger:#ffa39c;
+
+  --shadow-color:rgba(0,0,0,.4);--shadow-soft:0 6px 18px rgba(0,0,0,.28);--shadow-modal:0 18px 48px rgba(0,0,0,.5);
+  /* Bubbles float just off the page: a close contact shadow plus a wide faint one. */
+  --shadow-bubble:0 1px 2px rgba(0,0,0,.2),0 4px 14px rgba(0,0,0,.16);
   /* Accent roles carry the seed's full chroma; their fixed lightness is what keeps text contrast. */
   --accent-ink:oklch(from var(--accent) .84 c h);
   --accent-ink-2:oklch(from var(--accent-2) .84 c h);
@@ -121,6 +124,12 @@
   --message-edge:inset 0 1px 0 oklch(from var(--accent) .8 min(c,.12) h / .2),inset 0 0 0 1px oklch(from var(--accent) .8 min(c,.08) h / .07);
   --surface-user:linear-gradient(135deg,oklch(from var(--accent) .35 min(c,.09) h / .9),oklch(from var(--accent-2) .31 min(c,.09) h / .9));
 
+  /* The small scenes that stand for a message style (workflows.css .style-tile). The night in them is the
+     same in both themes; only the bubble and its lines follow the theme. */
+  --tile-sky:oklch(from var(--accent) .25 min(c,.035) h);--tile-moon:oklch(from var(--accent) .88 min(c,.06) h);
+  --tile-hill:oklch(from var(--accent-2) .42 min(c,.05) h);--tile-ground:oklch(from var(--accent-2) .31 min(c,.045) h);
+  --tile-bubble:oklch(from var(--accent) .2 min(c,.02) h / .86);--tile-ink:#d0cdc7;
+
   /* Ambience: each quadrant glows with the colour found there in the background, so opaque pages
      and panels read as the same scene. The glow layout (--ambient-N-geometry, --ambient-N-reach) is a
      runtime value on :root only, so every background lays its light out differently. */
@@ -137,15 +146,18 @@
 }
 
 :root[data-theme="light"] {
-  --red:#b01f27;--red-bg:rgba(176,31,39,.09);--green:#0b764d;--green-bg:rgba(11,118,77,.09);--blue:#2a62b8;--blue-bg:rgba(42,98,184,.09);--warning:#8d5e00;--warning-bg:rgba(141,94,0,.09);--surface-danger:#a4121e;
-  --shadow-color:rgba(24,24,32,.14);--shadow-soft:0 6px 18px rgba(24,24,32,.1);--shadow-modal:0 18px 48px rgba(24,24,32,.18);
-  --shadow-bubble:0 1px 2px rgba(24,24,32,.06),0 3px 12px rgba(24,24,32,.06);
   --tone-paren:#575757;--tone-quote:#535353;--tone-bold:#4f4f4f;--tone-bracket:#474747;--tone-bracket-bg:#e0e0e0;--tone-bracket-border:rgba(71,71,71,.48);--tone-narration:#4f4f4f;
-  color-scheme:light;
 }
 
 :root[data-theme="light"],
 :root[data-theme="light"] .palette-scope {
+  color-scheme:light;
+
+  --red:#b01f27;--red-bg:rgba(176,31,39,.09);--green:#0b764d;--green-bg:rgba(11,118,77,.09);--blue:#2a62b8;--blue-bg:rgba(42,98,184,.09);--warning:#8d5e00;--warning-bg:rgba(141,94,0,.09);--surface-danger:#a4121e;
+  --shadow-color:rgba(24,24,32,.14);--shadow-soft:0 6px 18px rgba(24,24,32,.1);--shadow-modal:0 18px 48px rgba(24,24,32,.18);
+  --shadow-bubble:0 1px 2px rgba(24,24,32,.06),0 3px 12px rgba(24,24,32,.06);
+
+  --tile-bubble:oklch(from var(--accent) .97 min(c,.012) h / .94);--tile-ink:#55534e;
   --accent-ink:oklch(from var(--accent) .45 c h);
   --accent-ink-2:oklch(from var(--accent-2) .45 c h);
   --accent-fill:oklch(from var(--accent) .53 c h);

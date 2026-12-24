@@ -62,6 +62,36 @@ function presetRoundPreviewContent(content) {
     })
     .join('');
 }
+// What the tools of a request say, as text: material moved into a tool's description is listed entry by entry with who
+// said it, any other tool by its description.
+function presetRoundPreviewTools(content) {
+  return JSON.parse(content)
+    .flatMap(function (tool) {
+      return tool.functionDeclarations || [tool.function || tool];
+    })
+    .flatMap(function (tool) {
+      var entries = antiFilterContextToolEntries(tool);
+      if (!entries) return [{ role: '工具 ' + tool.name, content: String(tool.description || '') }];
+      return entries.map(function (entry) {
+        return { role: '工具说明 ' + tool.name + ' · ' + entry.role, name: entry.name, content: entry.content };
+      });
+    });
+}
+// The messages in the order they read: what the tools hold comes before the turns that answer it.
+function presetRoundPreviewRows(wire) {
+  var tools = wire.filter(function (message) {
+      return message.role === 'tools';
+    }),
+    rest = wire.filter(function (message) {
+      return message.role !== 'tools';
+    }),
+    lead = rest.findIndex(function (message) {
+      return message.role !== 'system';
+    });
+  if (!tools.length) return wire;
+  if (lead < 0) lead = rest.length;
+  return rest.slice(0, lead).concat(presetRoundPreviewTools(tools[0].content), rest.slice(lead));
+}
 var _presetRoundPreviewExpanded = false,
   // Set by a draft change; a build that finishes after a newer change is dropped and the loop builds again.
   _presetRoundPreviewDirty = false,
@@ -105,8 +135,9 @@ function cancelPresetRoundPreviewBuild() {
 async function buildPresetRoundPreview() {
   var controller = new AbortController();
   _presetRoundPreviewController = controller;
-  try { return await buildPresetRoundPreviewForController(controller); }
-  finally {
+  try {
+    return await buildPresetRoundPreviewForController(controller);
+  } finally {
     if (_presetRoundPreviewController === controller) _presetRoundPreviewController = null;
   }
 }
@@ -143,7 +174,7 @@ async function buildPresetRoundPreviewForController(controller) {
       ' Token；按服务商转换后的角色和内容显示。' +
       (notes.length ? '\n预览限制：' + notes.join('\n') : ''),
     messages: wire,
-    text: wire
+    text: presetRoundPreviewRows(wire)
       .map(function (message, index) {
         return (
           '【' +

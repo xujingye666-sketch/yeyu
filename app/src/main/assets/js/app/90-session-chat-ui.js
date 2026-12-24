@@ -161,6 +161,7 @@ function renderSessions() {
         ? ''
         : '支线 · ';
   if (label) label.textContent = kind + active.name;
+  syncLeadSessionName(char, active.name);
   var switcher = $('chat-session-switch');
   if (switcher) switcher.title = canonicalCharacterName(char) + ' · ' + active.name + ' · 切换对话';
   var count = $('session-count');
@@ -614,7 +615,7 @@ async function addSession() {
   }
   const c = getSessions(char.id);
   var ownerSession = getActiveSession(char.id);
-  var name = await appInput('对话名称（留空使用默认）：', '', '新建对话', '对话名称', { okText: '新建对话' });
+  var name = await appInput('', '', '新建对话', '对话名称，可留空', { okText: '新建对话' });
   if (name === null) return;
   if (getChar() !== char || D.chats[char.id] !== c || getActiveSession(char.id) !== ownerSession) return;
   // Snapshot immediately before the picker: its preview reads this same active conversation, and
@@ -666,6 +667,7 @@ async function addSession() {
     await presetTaskCall('onChatCreated', { characterId: char.id, sessionId: s.id });
   }
   toast('新对话已创建', 'ok');
+  offerRisuOnboarding(char, s);
 }
 
 function branchSessionUsesGeneratedName(sess) {
@@ -1072,4 +1074,5 @@ async function clearChat(sessionId) {
     if (clearedGreeting) queueOpeningMediaHydration(char, Number.isInteger(openingIndex) ? openingIndex : 0);
   }
   toast(descendants.length ? '对话已清空，' + descendants.length + ' 条后代支线已删除' : '对话已清空', 'info');
+  offerRisuOnboarding(char, sess);
 }

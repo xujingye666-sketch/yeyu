@@ -780,6 +780,58 @@ runStreamPage(async scenario => {
     }
   `);
 
+  await scenario('搬进工具说明时按真实对话切分，预设自己的用户提示不算用户输入', `
+    const entries = tools => tools.flatMap(tool => tool.functionDeclarations || [tool.function]).flatMap(tool => antiFilterContextToolEntries(tool) || []);
+    for (const protocol of ['openai', 'gemini']) {
+      const {session, target} = await reset({visible: true});
+      Object.assign(D.settings.providers[0], {protocol, contextInToolDescription: true, toolOutputChannel: false});
+      let sent;
+      window.fetch = async (_url, init) => {
+        sent = JSON.parse(init.body);
+        return protocol === 'gemini' ? body([sse({candidates: [{content: {parts: [{text: 'ok'}]}, finishReason: 'STOP'}]})]) : body([chunk('ok'), done]);
+      };
+      const send = async messages => {
+        setGenerationState('preparing');
+        await callDeepSeek(messages, target, mainChatOptions({route: 'chat'}));
+        const outer = protocol === 'gemini' ? sent.contents.map(row => [row.role === 'model' ? 'assistant' : row.role, row.parts.map(part => part.text).join('')])
+          : sent.messages.filter(row => row.role !== 'system').map(row => [row.role, row.content]);
+        return {moved: entries(sent.tools || []).map(row => row.content), outer};
+      };
+      const preset = (role, content) => ({role, content}), said = (role, content, number) => ({role, content, [PROMPT_CONVERSATION]: number});
+      // A preset that closes with a user prompt of its own keeps it, even one that reads like the input, and the input
+      // stays outside with it.
+      for (const closing of ['预设收尾', '继续']) {
+        const {moved, outer} = await send([preset('system', '设定'), preset('user', '预设开场'), said('assistant', '旧回复', 1), said('user', '继续', 2), preset('system', '写作要求'), preset('user', closing)]);
+        assert.deepStrictEqual(moved, ['设定', '预设开场', '旧回复'], protocol + ' ' + closing);
+        assert.ok(outer.map(row => row[1]).join('').includes('继续') && outer.map(row => row[1]).join('').endsWith(closing));
+      }
+      // A card script that writes the list anew keeps the turn where it was, though the input now reads otherwise and
+      // an old message still reads as it did.
+      const given = [preset('system', '设定'), said('user', '好', 1), said('assistant', '旧回复', 2), said('user', '好', 3), preset('user', '预设收尾')];
+      const numbers = takeConversationNumbers(given), rewritten = [preset('system', '脚本加的'), ...given.map(row => preset(row.role, row.content))];
+      rewritten[4].content = '好，我答应';
+      assert.deepStrictEqual((await send(giveConversationNumbers(rewritten, numbers))).moved, ['脚本加的', '设定', '好', '旧回复'], protocol + ' 脚本改写后');
+      // Continuing a greeting nobody has answered yet: the reply that goes on stays last.
+      const greeting = splitMessagesForContextTool([preset('system', '设定'), preset('user', '预设开场'), said('assistant', '灯塔的门开着', 1)], {continuing: true});
+      assert.deepStrictEqual([entries(greeting.contextTools).map(row => row.content), greeting.messages.at(-1).content, greeting.messages.at(-2).role], [['设定', '预设开场'], '灯塔的门开着', 'user'], '续写开场白');
+      // Marked context: the input inside the marks stays out of the tool although a preset prompt follows them.
+      const waved = await send([preset('system', WAVE_CONTEXT_BEGIN_MARKER), preset('user', '预设开场'), said('user', '真正的输入', 1), preset('system', WAVE_CONTEXT_END_MARKER), preset('user', '预设收尾')]);
+      assert.deepStrictEqual(waved.moved, ['预设开场'], protocol + ' 标记区间');
+      assert.ok(waved.outer.map(row => row[1]).join('').includes('真正的输入'));
+      // The whole conversation is folded into its summary and nothing new is written yet: the preset stays in one piece.
+      setGenerationState('idle');
+      session.msgs = [{role: 'user', content: '去灯塔', seq: 1, time: 1}, {role: 'assistant', content: '好呀', seq: 2, time: 2}];
+      session.nextMessageSeq = 3;
+      D.settings.useMemory = true;
+      ensureSessionMemoryStore(session).historySummary = memoryV5NormalizeHistorySummary({text: '他们约好去灯塔。', sourceStartSeq: 1, sourceEndSeq: 2, active: true}, session.id);
+      const wire = (await buildPresetRoundPreview()).messages, moved = entries(JSON.parse(wire.find(row => row.role === 'tools').content));
+      const own = activeCompletionPresetRaw(D.settings).prompts.filter(row => row.role === 'user' && row.content && !row.marker).map(row => row.content.slice(0, 12));
+      assert.ok(own.length && own.every(text => moved.some(row => row.role === 'user' && row.content.startsWith(text))), protocol + ' 预设的开场留在资料里');
+      assert.ok(moved.at(-1).content.includes('他们约好去灯塔。'), protocol + ' 摘要排在资料最后：' + JSON.stringify(moved.at(-1)));
+      finishGeneration(target);
+    }
+  `);
+
   await scenario('预设页预计总量按实际发出的两种协议工具资料计算一次', `
     for (const protocol of ['openai', 'gemini']) {
       for (const [context, output] of [[false, false], [true, false], [false, true], [true, true]]) {
@@ -807,7 +859,9 @@ runStreamPage(async scenario => {
         assert.strictEqual(tools.length, context || output ? 1 : 0);
         if (tools.length) {
           assert.deepStrictEqual(JSON.parse(tools[0].content), sent.tools);
-          assert.ok(shown.includes(JSON.stringify(sent.tools)));
+          // Shown as text, entry by entry, with nothing of it left out.
+          presetRoundPreviewTools(JSON.stringify(sent.tools)).forEach(entry => assert.ok(shown.includes(entry.content)));
+          assert.ok(!shown.includes('functionDeclarations') && !shown.includes('\\\\n'), '预览不显示原始 JSON');
         }
         if (protocol === 'openai' && context) {
           const ctxTools = sent.tools.filter(t => t.function.name.startsWith('context_reference_'));

@@ -107,6 +107,36 @@ const {waitForAppReady} = require('./helpers/app-ready');
       renderChat();
     });
     assert.deepStrictEqual(await snapshot(), before, '时间标签改变不能让消息容器重建旧前端');
+    // What a card puts in a frame of its own is kept the same way, whatever text around it changes or goes.
+    assert.deepStrictEqual(
+      await page.evaluate(async () => {
+        const host = document.createElement('div'),
+          part = (text, name) => `<p class="part">${text}${name ? `<iframe name="${name}" srcdoc="<i>${name}</i>"></iframe>` : ''}</p>`,
+          fragment = (html) => document.createRange().createContextualFragment(html).childNodes,
+          settle = () => new Promise((resolve) => setTimeout(resolve, 150)),
+          kept = [];
+        document.body.append(host);
+        host.innerHTML = part('开场白说完了') + part('雨停了', 'one') + part('灯亮了', 'two');
+        await settle();
+        for (const frame of host.querySelectorAll('iframe')) frame.contentWindow.mark = frame.name;
+        const marks = () => [...host.querySelectorAll('iframe')].map((frame) => frame.name + ':' + (frame.contentWindow.mark || '重载'));
+        for (const next of [
+          part('换了一句开场') + part('雨停了，风还在', 'one') + part('灯亮了', 'two'),
+          part('雨停了，风还在', 'one') + part('灯亮了', 'two'),
+        ]) {
+          reconcileStreamChildren(host, fragment(next));
+          await settle();
+          kept.push([host.textContent, ...marks()]);
+        }
+        host.remove();
+        return kept;
+      }),
+      [
+        ['换了一句开场雨停了，风还在灯亮了', 'one:one', 'two:two'],
+        ['雨停了，风还在灯亮了', 'one:one', 'two:two'],
+      ],
+      '卡片内嵌页面周围的文字变化或消失时，页面本身不重新加载'
+    );
     await page.locator('#user-input').fill('发送入口回归');
     await page.locator('#composer-action-btn').click();
     await page.waitForFunction(() => _generationState !== 'idle');

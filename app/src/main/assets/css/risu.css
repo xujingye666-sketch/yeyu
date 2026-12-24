@@ -98,6 +98,169 @@ body.risu-character #chat {
   color: var(--t-bright);
   font-size: var(--type-section);
 }
+/* The card's onboarding: its questions one below another, or a page the card draws. */
+.onboarding-question + .onboarding-question,
+#risu-onboarding-body > .hint + .onboarding-question {
+  margin-top: var(--space-7);
+}
+.onboarding-question > .ui-group-title > small {
+  margin-left: var(--space-3);
+  color: var(--t-dim);
+  font: 400 var(--type-help) / 1.4 var(--font);
+}
+.onboarding-question > .hint {
+  margin: 0 0 var(--space-3);
+}
+#risu-onboarding-body .hint {
+  white-space: pre-wrap;
+}
+.onboarding-question > .choice-list {
+  max-height: none;
+}
+.onboarding-missing {
+  margin: var(--space-2) 0 0;
+  color: var(--danger);
+  font-size: var(--type-help);
+}
+.risu-onboarding-later {
+  display: none;
+}
+.risu-onboarding-frame {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+}
+#risu-onboarding-modal.is-page .modal-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+/* Its page sets the height, up to the dialog's own limit (measure in 37-risu-onboarding.js). */
+.risu-onboarding-page {
+  flex: 0 1 180px;
+  min-height: 0;
+}
+/* A page that takes the whole screen: no frame, no dimming, and the app's buttons only if it has none of its own. */
+#risu-onboarding-modal.is-bare {
+  padding: var(--safe-top) 0 var(--safe-bottom);
+  transition: background-color var(--motion-panel) var(--motion-ease);
+}
+#risu-onboarding-modal.is-bare.is-shown {
+  background: transparent;
+}
+#risu-onboarding-modal.is-bare > .modal {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+#risu-onboarding-modal.is-bare .modal-hd,
+#risu-onboarding-modal.is-bare:is(:not(.is-shown), .is-self-contained) .modal-ft {
+  display: none;
+}
+#risu-onboarding-modal.is-bare .risu-onboarding-page {
+  flex: 1 1 0;
+}
+#risu-onboarding-modal.is-bare .modal-ft {
+  position: absolute;
+  right: var(--space-5);
+  bottom: var(--space-5);
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--chat-shell-fill-solid);
+  box-shadow: var(--shadow-modal);
+}
+#risu-onboarding-modal.is-bare .risu-onboarding-later {
+  display: inline-flex;
+}
+body.keyboard-open #risu-onboarding-modal.is-bare {
+  padding-bottom: 0;
+}
+/* The page keeps clear of the system bars; behind them the chat is covered. */
+#risu-onboarding-modal.is-bare::before,
+#risu-onboarding-modal.is-bare::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--safe-top);
+  background: var(--bg-base);
+}
+#risu-onboarding-modal.is-bare::after {
+  inset: auto 0 0;
+  height: var(--safe-bottom);
+}
+body.keyboard-open #risu-onboarding-modal.is-bare::after {
+  content: none;
+}
+/* It waits above the composer until the onboarding is finished or skipped. */
+.risu-onboarding-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--chat-shell-fill-solid);
+  box-shadow: var(--shadow-soft);
+  color: var(--accent-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: scale var(--press-transition);
+}
+.risu-onboarding-bar:active,
+.risu-onboarding-float:active {
+  scale: 0.98;
+}
+.risu-onboarding-bar > span {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.risu-onboarding-bar strong {
+  overflow: hidden;
+  color: var(--t-bright);
+  font: 600 var(--type-label) / 1.4 var(--font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.risu-onboarding-bar small {
+  color: var(--t-dim);
+  font: 400 var(--type-help) / 1.5 var(--font);
+}
+/* The button a card draws for reopening it, as large as its drawing. It comes and goes with the chat header. */
+.risu-onboarding-float {
+  position: absolute;
+  top: calc(var(--chat-header-h, 56px) + var(--space-4));
+  right: var(--space-4);
+  z-index: 20;
+  max-width: 260px;
+  max-height: 160px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    opacity var(--motion-normal) var(--motion-ease),
+    scale var(--press-transition);
+}
+.risu-onboarding-face {
+  width: 260px;
+  height: 160px;
+  pointer-events: none;
+}
 body.risu-hide-chat-icon .msg > .msg-avatar,
 body.risu-hide-chat-icon .msg-immersive-avatar {
   display: none;
@@ -108,6 +271,15 @@ body.risu-large-portrait .msg.char > .msg-avatar {
 }
 body.risu-large-portrait .msg.char > .msg-avatar img {
   object-fit: cover;
+}
+@media (max-width: 768px) {
+  .risu-onboarding-float {
+    top: calc(var(--mobile-header-h) + var(--safe-top) + var(--space-4));
+  }
+  .chat-chrome-away .risu-onboarding-float {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 @media (max-width: 520px) {
   .risu-option-row {

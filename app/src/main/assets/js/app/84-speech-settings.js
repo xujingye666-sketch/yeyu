@@ -9,7 +9,22 @@ function speechEditorRoot(editor) {
 }
 function loadGlobalSpeechEditor() {
   _speechGlobalEditor = { config: copyJsonData(speechConfiguration(null)), readFull: !!speechSettings().readFull };
+  $('speech-read-full').value = _speechGlobalEditor.readFull ? 'full' : 'dialogue';
   renderSpeechEditor(_speechGlobalEditor);
+}
+// What the open form says, both protocols side by side, for telling edits from the saved state.
+function globalSpeechFormState() {
+  if (!_speechGlobalEditor) return null;
+  var editor = copyJsonData(_speechGlobalEditor);
+  captureSpeechEditor(editor);
+  var state = { protocol: speechResolvedVoice(editor.config).protocol, readFull: editor.readFull };
+  ['minimax', 'openai'].forEach(function (protocol) {
+    var voice = speechResolvedVoice(Object.assign({}, editor.config, { protocol: protocol })).voice;
+    Object.keys(voice).forEach(function (key) {
+      state[protocol + '.' + key] = voice[key];
+    });
+  });
+  return state;
 }
 function globalSpeechSettingsDraft() {
   if (!_speechGlobalEditor) return D.settings.speech;
@@ -107,15 +122,13 @@ function speechEditorField(editor, voice, key, label, options) {
       (options.type === 'password' ? ' autocomplete="off"' : '') +
       '>';
   }
-  return (
-    '<div class="fg"><label for="' +
-    id +
-    '">' +
-    esc(label) +
-    '</label>' +
-    input +
-    (options.hint ? '<div class="hint">' + esc(options.hint) + '</div>' : '') +
-    '</div>'
+  return fieldRowHtml(
+    label,
+    id,
+    input.replace(
+      /^<(\w+)/,
+      '<$1 aria-label="' + escAttr(label) + '"' + (options.choices ? ' data-control="options"' : '')
+    ) + (options.hint ? '<div class="hint">' + esc(options.hint) + '</div>' : '')
   );
 }
 function captureSpeechEditor(editor) {
@@ -124,14 +137,15 @@ function captureSpeechEditor(editor) {
   var resolved = speechResolvedVoice(editor.config),
     protocol = resolved.protocol,
     voice = resolved.voice;
-  speechEditorRoot(editor)
-    .querySelectorAll('[id*="field-"]')
-    .forEach(function (input) {
-      voice[input.id.split('field-')[1]] =
-        input.type === 'checkbox' ? input.checked : input.type === 'number' ? Number(input.value) : input.value;
-    });
+  var inputs = Array.from(speechEditorRoot(editor).querySelectorAll('[id*="field-"]'));
+  // The speed everyone hears by default sits on the page's content category, outside the section.
+  if (!editor.charId) inputs.push($('speech-global-field-speed'));
+  inputs.forEach(function (input) {
+    voice[input.id.split('field-')[1]] =
+      input.type === 'checkbox' ? input.checked : input.type === 'number' ? Number(input.value) : input.value;
+  });
   editor.config[protocol] = voice;
-  if (!editor.charId) editor.readFull = $('speech-read-full').checked;
+  if (!editor.charId) editor.readFull = $('speech-read-full').value === 'full';
 }
 function changeSpeechProtocol(value) {
   captureSpeechEditor();
@@ -143,22 +157,8 @@ function changeSpeechOverride(value) {
   _speechEditor.override = value;
   renderSpeechEditor();
 }
-function renderSpeechEditor(editor) {
-  editor = editor || activeSpeechEditor();
-  var resolved = speechResolvedVoice(editor.config),
-    protocol = resolved.protocol,
-    field = speechEditorField.bind(null, editor, resolved.voice),
-    common =
-      field('apiUrl', '接口地址', { hint: '可填基础地址或完整语音端点。' }) +
-      field('apiKey', 'API Key', { type: 'password' }) +
-      field('model', '模型') +
-      field('voice', '音色 ID'),
-    advanced = field('speed', '语速', {
-      type: 'number',
-      min: protocol === 'openai' ? 0.25 : 0.5,
-      max: protocol === 'openai' ? 4 : 2,
-      step: 0.01,
-    });
+function speechAdvancedFields(protocol, field) {
+  var advanced = '';
   if (protocol === 'openai') {
     advanced += field('customVoice', '使用自定义声音 ID', { type: 'checkbox' });
     advanced += field('instructions', '风格指令', {
@@ -218,32 +218,66 @@ function renderSpeechEditor(editor) {
       hint: '最多 4 行：音色ID/权重（1～100）。填写后替代上方单一音色。',
     });
   }
-  speechEditorRoot(editor).innerHTML =
-    '<section class="ui-section">' +
-    (editor.charId
-      ? speechSwitchField(
-          'speech-override',
-          '此角色使用独立声音配置',
-          editor.override,
-          '关闭时沿用全局默认声音。',
-          'changeSpeechOverride(this.checked)'
-        )
-      : speechSwitchField('speech-read-full', '读全文', editor.readFull, '关闭时只读引号内对白。')) +
-    '</section><fieldset class="speech-fields ui-section"' +
-    (editor.charId && !editor.override ? ' disabled' : '') +
-    '><div class="fg"><label for="' +
-    (editor.charId ? 'speech-protocol' : 'speech-global-protocol') +
-    '">协议</label><select id="' +
-    (editor.charId ? 'speech-protocol' : 'speech-global-protocol') +
-    '" onchange="changeSpeechProtocol(this.value)"><option value="minimax"' +
-    (protocol === 'minimax' ? ' selected' : '') +
-    '>MiniMax</option><option value="openai"' +
-    (protocol === 'openai' ? ' selected' : '') +
-    '>OpenAI 兼容</option></select></div>' +
-    common +
-    '<details class="ui-fold"><summary><span class="ui-fold-title">高级</span></summary>' +
-    advanced +
-    '</details></fieldset>';
+  return advanced;
+}
+function renderSpeechEditor(editor) {
+  editor = editor || activeSpeechEditor();
+  var resolved = speechResolvedVoice(editor.config),
+    protocol = resolved.protocol,
+    field = speechEditorField.bind(null, editor, resolved.voice),
+    common =
+      field('apiUrl', '接口地址', { hint: '可填基础地址或完整语音端点。' }) +
+      field('apiKey', 'API Key', { type: 'password' }) +
+      field('model', '模型') +
+      field('voice', '音色 ID'),
+    speed = {
+      min: protocol === 'openai' ? 0.25 : 0.5,
+      max: protocol === 'openai' ? 4 : 2,
+      step: 0.01,
+    },
+    advanced = '';
+  if (editor.charId) advanced = field('speed', '语速', Object.assign({ type: 'number' }, speed));
+  else {
+    $('speech-global-field-speed').min = String(speed.min);
+    $('speech-global-field-speed').max = String(speed.max);
+    $('speech-global-field-speed').value = String(resolved.voice.speed);
+  }
+  advanced += speechAdvancedFields(protocol, field);
+  var protocolId = editor.charId ? 'speech-protocol' : 'speech-global-protocol',
+    fields =
+      '<section class="ui-section"><h3 class="ui-group-title">接口</h3><div class="ui-group field-group">' +
+      fieldRowHtml(
+        '协议',
+        protocolId,
+        '<select id="' +
+          protocolId +
+          '" data-control="options" aria-label="协议" onchange="changeSpeechProtocol(this.value)"><option value="minimax"' +
+          (protocol === 'minimax' ? ' selected' : '') +
+          '>MiniMax</option><option value="openai"' +
+          (protocol === 'openai' ? ' selected' : '') +
+          '>OpenAI 兼容</option></select>'
+      ) +
+      common +
+      '</div></section><section class="ui-section"><h3 class="ui-group-title">高级</h3><div class="ui-group field-group">' +
+      advanced +
+      '</div></section>',
+    root = speechEditorRoot(editor);
+  root.innerHTML = !editor.charId
+    ? fields
+    : '<section class="ui-section"><div class="ui-group field-group">' +
+      speechSwitchField(
+        'speech-override',
+        '使用单独的声音',
+        editor.override,
+        '关闭时用设置里的默认声音。',
+        'changeSpeechOverride(this.checked)'
+      ) +
+      '</div></section><div class="speech-fields"' +
+      (editor.override ? '' : ' hidden') +
+      '>' +
+      fields +
+      '</div>';
+  syncFieldRows(root);
 }
 async function saveSpeechSettings() {
   if (!_speechEditor) return;

@@ -416,14 +416,20 @@ function captureChatViewportLayout() {
     anchor: captureChatReadingAnchor(true),
   };
 }
-// Where a block stands in the visible list, sampled before it changes height. `top` says whether the
-// reader can see where the block begins; `bottom` is what everything under the block sits on.
+// Where a block stands in the list, sampled before it changes height. `top`, measured from where the text comes
+// clear of the header, says whether the reader can see where the block begins; `bottom` is what everything under
+// the block sits on.
 function captureChatViewportBlock(node) {
   var ct = document.getElementById('chat');
   if (!ct || !node || !node.isConnected || !node.getBoundingClientRect) return null;
   var host = ct.getBoundingClientRect(),
     box = node.getBoundingClientRect();
-  return { task: captureChatViewportTask(ct), node: node, top: box.top - host.top, bottom: box.bottom - host.top };
+  return {
+    task: captureChatViewportTask(ct),
+    node: node,
+    top: box.top - host.top - chatClearTop(ct),
+    bottom: box.bottom - host.top,
+  };
 }
 // A block that finishes rendering while it begins above the visible area must not push what the
 // reader is looking at. A row anchor cannot say that: the row the viewport starts in is usually the
@@ -838,8 +844,10 @@ function chatNewContentBadgeElement() {
 function renderChatNewContentBadge() {
   var badge = chatNewContentBadgeElement();
   if (!badge) return;
-  var ct = document.getElementById('chat');
-  badge.hidden = !(_chatNewContentPending && ct && _chatViewportOwner.mode !== 'follow' && !isNearChatBottom(ct));
+  var ct = document.getElementById('chat'),
+    hidden = !(_chatNewContentPending && ct && _chatViewportOwner.mode !== 'follow' && !isNearChatBottom(ct));
+  // Asked on every scrolled frame, which must leave the page as it is.
+  if (badge.hidden !== hidden) badge.hidden = hidden;
 }
 function clearChatNewContentMark() {
   if (!_chatNewContentPending) return;

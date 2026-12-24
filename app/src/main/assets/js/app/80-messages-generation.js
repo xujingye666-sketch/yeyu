@@ -273,12 +273,26 @@ function toggleMessageActions(i, event) {
   if (open) {
     row.classList.add('actions-open');
     revealUiContent(bar, 'down');
+    raiseMessageActions(bar);
   } else
     collapseUiContent(bar, function () {
       row.classList.remove('actions-open');
     });
   var moved = row.getBoundingClientRect().top - rowTop;
   if (host && Math.abs(moved) > 0.5) writeOwnedChatScrollTop(host, Math.max(0, host.scrollTop + moved));
+}
+// The icons come up one after another, only when the reader opens them: a redraw of an open row leaves them be.
+function raiseMessageActions(bar) {
+  var duration = uiMotionDuration('--motion-normal');
+  if (!bar || !duration) return;
+  Array.from(bar.children).forEach(function (node, index) {
+    node.animate([{ opacity: 0, translate: '0 6px' }, {}], {
+      duration: duration,
+      delay: index * 24,
+      easing: 'ease-out',
+      fill: 'backwards',
+    });
+  });
 }
 function openingSwipeActionsHtml(char, m, i) {
   var candidates =
@@ -298,17 +312,31 @@ function openingSwipeActionsHtml(char, m, i) {
     (active <= 0 ? ' disabled' : '') +
     ' aria-label="上一条开场白">' +
     uiIcon('chevron-left') +
-    '</button><span class="opening-swipe-count" aria-live="polite">' +
-    (active + 1) +
-    ' / ' +
-    candidates.length +
-    '</span><button class="btn sm opening-swipe-next" onclick="switchOpeningGreeting(' +
+    '</button>' +
+    swipeCountHtml(active, candidates.length) +
+    '<button class="btn sm opening-swipe-next" onclick="switchOpeningGreeting(' +
     i +
     ',1)"' +
     (active >= candidates.length - 1 ? ' disabled' : '') +
     ' aria-label="下一条开场白">' +
     uiIcon('chevron-right') +
     '</button></span>'
+  );
+}
+// Which of the candidates is shown: a tick for each while they fit, numbers beyond that.
+function swipeCountHtml(active, count) {
+  return (
+    '<span class="opening-swipe-count' +
+    (count > 12 ? '' : ' is-ticks') +
+    '" style="--count:' +
+    count +
+    ';--at:' +
+    active +
+    '" aria-live="polite">' +
+    (active + 1) +
+    ' / ' +
+    count +
+    '</span>'
   );
 }
 function ordinarySwipeActionsHtml(char, m, i) {
@@ -333,9 +361,7 @@ function ordinarySwipeActionsHtml(char, m, i) {
     ' aria-label="上一个候选">' +
     uiIcon('chevron-left') +
     '</button>' +
-    (candidates.length > 1
-      ? '<span class="opening-swipe-count" aria-live="polite">' + (active + 1) + ' / ' + candidates.length + '</span>'
-      : '') +
+    (candidates.length > 1 ? swipeCountHtml(active, candidates.length) : '') +
     '<button class="btn sm opening-swipe-next" onclick="switchMessageSwipe(' +
     i +
     ',1)"' +
@@ -345,7 +371,7 @@ function ordinarySwipeActionsHtml(char, m, i) {
     '" aria-label="' +
     nextLabel +
     '">' +
-    uiIcon('chevron-right') +
+    uiIcon(active < candidates.length - 1 ? 'chevron-right' : 'plus') +
     '</button></span>'
   );
 }
@@ -519,14 +545,13 @@ function messageNameTextHtml(name, shown) {
 }
 function immersiveMessageHeadHtml(char, role, avatarHtml, message) {
   var persona = role === 'user' ? getActivePersona(char && char.id) : null,
-    name =
-      message && message.name != null
-        ? String(message.name)
-        : role === 'user'
-          ? String((persona && persona.name) || '你')
-          : canonicalCharacterName(char);
+    usual = role === 'user' ? String((persona && persona.name) || '你') : canonicalCharacterName(char),
+    name = message && message.name != null ? String(message.name) : usual;
+  // The two sides of the page tell the usual two apart; only someone else is named on it.
   return (
-    '<div class="msg-immersive-head ch_name"><span class="msg-immersive-avatar">' +
+    '<div class="msg-immersive-head ch_name' +
+    (name === usual ? '' : ' is-other') +
+    '"><span class="msg-immersive-avatar">' +
     String(avatarHtml || '') +
     '</span>' +
     messageNameTextHtml(messageTavernIdentity(char, message || { role: role }).name, name) +
@@ -1448,7 +1473,6 @@ function renderChatContent() {
   refreshComposerImageButton();
   if (ct) {
     bindChatViewportHost(ct);
-    bindChatNavigationVisibility(ct);
   }
   renderStreamDraftRecovery(char, sess);
   if (!char) {
@@ -1687,242 +1711,16 @@ function chatSearchResults(char, msgs, keyword, options) {
     return hits;
   }
 }
-function chatSearchCurrentKeyword(char, sess) {
-  var charId = String((char && char.id) || ''),
-    sessionId = String((sess && sess.id) || '');
-  if (_chatSearchState.charId !== charId || _chatSearchState.sessionId !== sessionId) {
-    _chatSearchState.charId = charId;
-    _chatSearchState.sessionId = sessionId;
-    _chatSearchState.keyword = '';
-    clearTimeout(_chatSearchTimer);
-    var input = $('chat-anchor-search');
-    if (input) input.value = '';
-  }
-  return _chatSearchState.keyword;
-}
-function applyChatSearchKeyword() {
-  var input = $('chat-anchor-search');
-  if (!input || _chatSearchState.keyword === input.value) return;
-  _chatSearchState.keyword = input.value;
-  renderChatAnchorList();
-}
-function clearChatSearchKeyword() {
-  clearTimeout(_chatSearchTimer);
-  var input = $('chat-anchor-search');
-  if (!input) return;
-  input.value = '';
-  applyChatSearchKeyword();
-  input.focus();
-}
-function scheduleChatSearchKeyword() {
-  clearTimeout(_chatSearchTimer);
-  _chatSearchTimer = setTimeout(applyChatSearchKeyword, CHAT_SEARCH_DEBOUNCE_MS);
-}
-function bindChatSearchInput(input) {
-  if (!input) return;
-  input.addEventListener('input', function (event) {
-    // Searching intermediate IME composition repeats work and can interrupt composition.
-    if (event.isComposing) return;
-    scheduleChatSearchKeyword();
-  });
-  input.addEventListener('compositionend', scheduleChatSearchKeyword);
-}
-function chatAnchorFloorListHtml(sess, msgs) {
-  var start = getHistoryRenderStart(sess, msgs),
-    h = '';
-  if (start > 0)
-    h +=
-      '<button type="button" class="anchor-preview" onclick="loadOlderHistory(' +
-      HISTORY_LOAD_BATCH +
-      ');toggleAnchorPanel(false)"><b>更早的 ' +
-      start +
-      ' 条</b><span>加载后可在这里选择跳转</span></button>';
-  for (var i = start; i < msgs.length; i++) {
-    var m = msgs[i],
-      role = m.role === 'user' ? '用户' : m.role === 'system' ? '系统' : '角色',
-      text =
-        String(m.content || '')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 100) || '（空消息）';
-    h +=
-      '<button type="button" class="anchor-preview" onclick="jumpToMessage(' +
-      i +
-      ');toggleAnchorPanel(false)"><b>#' +
-      (i + 1) +
-      ' · ' +
-      role +
-      (m.hidden ? ' · <em class="anchor-tag">已隐藏</em>' : '') +
-      '</b><span>' +
-      esc(text) +
-      '</span></button>';
-  }
-  return h;
-}
-function chatSearchResultHtml(hit, keyword) {
-  return (
-    '<button type="button" class="anchor-preview" onclick="jumpToMessage(' +
-    hit.index +
-    ');toggleAnchorPanel(false)"><b>#' +
-    (hit.index + 1) +
-    ' · ' +
-    (hit.role === 'user' ? '用户' : hit.role === 'system' ? '旁白' : '角色') +
-    (hit.hidden ? ' · <em class="anchor-tag">已隐藏</em>' : '') +
-    '</b><span>' +
-    window.YeyuPure.matchSnippetHtml(hit.text, keyword, CHAT_SEARCH_SNIPPET_CHARS) +
-    '</span></button>'
-  );
-}
-var _chatSearchRenderRevision = 0,
-  _chatSearchController = null;
-async function renderChatAnchorList() {
-  var revision = ++_chatSearchRenderRevision;
-  if (_chatSearchController) _chatSearchController.abort();
-  var controller = (_chatSearchController = new AbortController());
-  var panel = $('chat-anchor-panel'),
-    char = getChar(),
-    list = panel ? $('chat-anchor-list') : null,
-    count = panel ? $('chat-anchor-count') : null;
-  if (!list || !char) return;
-  var sess = getActiveSession(char.id),
-    msgs = sess ? sess.msgs : [],
-    keyword = chatSearchCurrentKeyword(char, sess).trim();
-  var clear = $('chat-anchor-clear');
-  if (clear) clear.hidden = !$('chat-anchor-search').value;
-  if (!keyword) {
-    if (count) count.hidden = true;
-    list.innerHTML = chatAnchorFloorListHtml(sess, msgs);
-    return;
-  }
-  var hits;
-  try {
-    var result = chatSearchResults(char, msgs, keyword, { signal: controller.signal });
-    if (result && typeof result.then === 'function') {
-      if (count) {
-        count.hidden = false;
-        count.textContent = '搜索中…';
-      }
-      hits = await result;
-    } else hits = result;
-  } catch (error) {
-    if (error.name !== 'AbortError') risuScriptError(error);
-    if (revision === _chatSearchRenderRevision && count) count.textContent = '搜索已停止';
-    return;
-  }
-  if (revision !== _chatSearchRenderRevision || getChar() !== char || getActiveSession(char.id) !== sess) return;
-  if (count) {
-    count.hidden = false;
-    count.textContent = '共 ' + hits.length + ' 条';
-  }
-  list.innerHTML = hits.length
-    ? hits
-        .map(function (hit) {
-          return chatSearchResultHtml(hit, keyword);
-        })
-        .join('')
-    : '<p class="ui-empty">这段对话里没有包含这个词的消息</p>';
-}
-function buildChatAnchorPanel() {
-  var panel = $('chat-anchor-panel'),
-    char = getChar();
-  if (!panel || !char) return;
-  // The head survives rebuilds: recreating the input mid-typing drops the caret and whatever the
-  // input method is still composing.
-  if (!$('chat-anchor-search')) {
-    panel.innerHTML =
-      '<div class="chat-anchor-head"><div class="session-manager-search chat-anchor-search">' +
-      '<svg class="ui-icon" aria-hidden="true"><use href="#i-search" xlink:href="#i-search"></use></svg>' +
-      '<input type="text" id="chat-anchor-search" autocomplete="off" aria-label="搜索这段对话" placeholder="搜索这段对话">' +
-      '<button type="button" id="chat-anchor-clear" class="chat-anchor-clear" aria-label="清空关键词" onclick="clearChatSearchKeyword()" hidden>' +
-      '<svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>' +
-      '<div class="chat-anchor-count" id="chat-anchor-count" hidden></div></div>' +
-      '<div class="chat-anchor-list" id="chat-anchor-list"></div>';
-    bindChatSearchInput($('chat-anchor-search'));
-    $('chat-anchor-search').value = chatSearchCurrentKeyword(char, getActiveSession(char.id));
-  }
-  renderChatAnchorList();
-  panel.dataset.ready = '1';
-}
-var _chatNavigationHost = null;
-function hideChatNavigation() {
-  var tools = $('chat-nav-tools');
-  if (!tools) return false;
-  tools.classList.add('is-auto-hidden');
-  tools.inert = true;
-  return tools.style.display !== 'none';
-}
-function showChatNavigation() {
-  var tools = $('chat-nav-tools');
-  if (!tools || tools.style.display === 'none') return false;
-  tools.classList.remove('is-auto-hidden');
-  tools.inert = false;
-  return true;
-}
-function bindChatNavigationVisibility(host) {
-  if (!host || _chatNavigationHost === host) return;
-  _chatNavigationHost = host;
-  host.addEventListener(
-    'scroll',
-    function () {
-      hideChatNavigation();
-      var panel = $('chat-anchor-panel');
-      if (!panel || !panel.classList.contains('open')) return;
-      // Keyboard resize scrolls chat: exempt it while the keyboard is up, or tapping search
-      // would immediately close the panel. Focus alone must not keep that exemption afterward.
-      if (document.body.classList.contains('keyboard-open') && panel.contains(document.activeElement)) return;
-      toggleAnchorPanel(false);
-    },
-    { passive: true }
-  );
-}
-function updateChatAnchors() {
-  var panel = $('chat-anchor-panel'),
-    tools = $('chat-nav-tools'),
-    reveal = $('chat-navigation-reveal'),
-    char = getChar();
-  if (!panel || !tools) return;
-  var msgs = char ? getMsgs(char.id) : [],
-    available = msgs.length > 0;
-  tools.style.display = available ? 'flex' : 'none';
-  tools.classList.add('is-auto-hidden');
-  tools.inert = true;
-  if (reveal) {
-    reveal.hidden = !available;
-    reveal.style.display = available ? '' : 'none';
-  }
-  panel.dataset.ready = '0';
-  // An open panel is rebuilt rather than blanked: the reader's keyword and results have to survive
-  // the redraws a running conversation keeps causing.
-  if (available && panel.classList.contains('open')) buildChatAnchorPanel();
-  else panel.innerHTML = '';
-}
-function toggleAnchorPanel(force) {
-  var p = $('chat-anchor-panel');
-  if (!p) return;
-  if (force === false) {
-    $('chat-anchor-toggle').setAttribute('aria-expanded', 'false');
-    transitionUiVisibility(p, false, function () {
-      p.classList.remove('open');
-    });
-    return;
-  }
-  hideChatNavigation();
-  if (!p.classList.contains('open') && p.dataset.ready !== '1') buildChatAnchorPanel();
-  var open = !p.classList.contains('open');
-  $('chat-anchor-toggle').setAttribute('aria-expanded', String(open));
-  transitionUiVisibility(p, open, function () {
-    p.classList.toggle('open', open);
-  });
-}
+// The message on the reading line, or the nearest one to it when the line falls between two.
 function getVisibleMessageIndex() {
   var ct = $('chat');
   if (!ct) return -1;
-  var base = ct.getBoundingClientRect().top + ct.clientHeight * 0.48,
+  var line = chatReadingLine(ct),
     best = -1,
     dist = Infinity;
   ct.querySelectorAll('[mesid]').forEach(function (el) {
     var r = el.getBoundingClientRect(),
-      d = Math.abs(r.top + r.height / 2 - base);
+      d = Math.max(0, r.top - line, line - r.bottom);
     if (d < dist) {
       dist = d;
       best = Number(el.getAttribute('mesid'));
@@ -2025,11 +1823,13 @@ function captureChatReadingAnchor(forceVisual, outsideFrames) {
   if (!forceVisual && owner.mode === 'follow') return { bottom: true };
   if (lostChatReading()) return lostChatReading();
   var cr = ct.getBoundingClientRect(),
+    // Reading starts below the header; what it covers is no place to hold on to.
+    line = cr.top + chatClearTop(ct),
     chosen = null;
   ct.querySelectorAll('[mesid]').forEach(function (el) {
     if (chosen) return;
     var r = el.getBoundingClientRect();
-    if (r.bottom <= cr.top) return;
+    if (r.bottom <= line) return;
     var inner = null,
       best = Infinity;
     var consider = function (node, root, frame, frameIndex) {
@@ -2037,8 +1837,8 @@ function captureChatReadingAnchor(forceVisual, outsideFrames) {
         shift = frame ? frame.getBoundingClientRect().top : 0,
         top = ir.top + shift,
         bottom = ir.bottom + shift,
-        distance = Math.max(0, top - cr.top);
-      if (ir.width <= 0 || ir.height <= 0 || bottom <= cr.top || top >= cr.bottom) return;
+        distance = Math.max(0, top - line);
+      if (ir.width <= 0 || ir.height <= 0 || bottom <= line || top >= cr.bottom) return;
       if (distance > best || (distance === best && inner && !inner.node.contains(node))) return;
       inner = { node: node, root: root, frameIndex: frameIndex, top: top };
       best = distance;
@@ -2181,7 +1981,12 @@ function setChatScrollBoundary(toEnd) {
   } else {
     var first = ct.querySelector('[mesid]'),
       anchor = first
-        ? { idx: Number(first.getAttribute('mesid')), offset: 0, text: readingAnchorNodeText(first) }
+        ? {
+            idx: Number(first.getAttribute('mesid')),
+            // Where it stands with the list at its very top, clear of the header.
+            offset: first.getBoundingClientRect().top - ct.getBoundingClientRect().top + ct.scrollTop,
+            text: readingAnchorNodeText(first),
+          }
         : { scrollTop: 0 };
     adoptChatViewportReading('jump-top', anchor);
   }
@@ -2196,12 +2001,6 @@ function setChatScrollBoundary(toEnd) {
         applyChatReadingAnchor(kept);
       });
   });
-  toggleAnchorPanel(false);
-}
-async function confirmJumpConversationStart() {
-  hideChatNavigation();
-  if (!(await appConfirm('确定跳转到当前对话的最开头吗？', '跳转到对话开头', '跳转'))) return;
-  await jumpToConversationStart();
 }
 // Render the entire history before anchoring message #1.
 async function jumpToConversationStart() {
@@ -2244,22 +2043,7 @@ async function jumpToConversationStart() {
     jumpToMessage(0);
   } finally {
     if (handle) Promise.resolve(scriptLoaderFinish(handle, false)).catch(function () {});
-    toggleAnchorPanel(false);
   }
-}
-async function confirmJumpConversationEnd() {
-  hideChatNavigation();
-  if (!(await appConfirm('确定跳转到当前对话的最底部吗？', '跳转到对话底部', '跳转'))) return;
-  setChatScrollBoundary(true);
-}
-function jumpRelativeMessage(step) {
-  hideChatNavigation();
-  var msgs = getMsgs(D.currentCharId);
-  if (!msgs.length) return;
-  var i = getVisibleMessageIndex();
-  if (i < 0) i = step > 0 ? -1 : msgs.length;
-  i = Math.max(0, Math.min(msgs.length - 1, i + step));
-  jumpToMessage(i);
 }
 function scrollChatToBottomAfterRender() {
   var ct = $('chat');
@@ -2270,7 +2054,6 @@ function scrollChatToBottomAfterRender() {
   });
 }
 function jumpToMessage(idx) {
-  hideChatNavigation();
   var ct = $('chat'),
     el = ct ? ct.querySelector('[mesid="' + idx + '"]') : null;
   if (!el && expandHistoryWindowTo(idx)) {
@@ -2279,8 +2062,14 @@ function jumpToMessage(idx) {
   }
   if (!el) return;
   noteChatViewportUserIntent();
+  // Being taken to the first loaded message is not a wish for the ones before it.
+  _historyAutoLoadArmedAt = historyAutoLoadScrollCount();
   try {
-    el.scrollIntoView({ behavior: 'auto', block: 'center' });
+    // A message taller than the screen is read from its first line.
+    el.scrollIntoView({
+      behavior: 'auto',
+      block: el.offsetHeight > chatReadableHeight(ct) ? 'start' : 'center',
+    });
   } catch {
     el.scrollIntoView(true);
   }
@@ -2288,6 +2077,7 @@ function jumpToMessage(idx) {
     r = el.getBoundingClientRect(),
     anchor = { idx: idx, offset: r.top - cr.top, text: readingAnchorNodeText(el) };
   adoptChatViewportReading('jump-message', anchor);
+  holdReadingLine(el);
   settleChatThroughMedia(ct, ct, function () {
     applyChatReadingAnchor(anchor);
   });

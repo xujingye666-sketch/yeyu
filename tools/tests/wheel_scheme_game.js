@@ -7,12 +7,11 @@ const {waitForAppReady} = require('./helpers/app-ready');
 const root = path.resolve(__dirname, '../..');
 const fixture = fs.readFileSync(path.join(root, 'tools/fixtures/wheel_scheme.json'));
 let browser, server;
-async function spinAndConfirm(page) {
+// One tap turns the wheel where it stands; the result is written once it has rested.
+async function spin(page) {
+  const turns = await page.evaluate(() => D.wheelSchemes[0].progress.turns.length);
   await page.locator('#wheel-game-spin').tap();
-  await page.locator('#wheel-scheme-spin-modal.open').waitFor();
-  await page.locator('#wheel-scheme-spin-button').tap();
-  await page.locator('#wheel-scheme-spin-confirm').waitFor({state: 'visible'});
-  await page.locator('#wheel-scheme-spin-confirm').tap();
+  await page.waitForFunction(before => D.wheelSchemes[0].progress.turns.length === before + 1, turns);
 }
 (async () => {
   server = createAssetServer(path.join(root, 'app/src/main/assets'));
@@ -28,11 +27,14 @@ async function spinAndConfirm(page) {
   // Load the Prompt Manager first, then come back to chat: the drawer lives in #app, which app pages hide.
   await page.evaluate(() => { openModal('prompt-manager-modal'); switchAppPage('chat'); openSidebarTab('wheels'); });
   await page.locator('#tab-wheels button[onclick="openWheelSchemeManager()"]').click();
+  const unfold = () => page.locator('#wheel-assistant-prompts summary').last().click();
+  await unfold();
   await page.locator('#wheel-assistant-prompt-wheelScheme-biography').fill('取消的编辑');
   assert.strictEqual(await page.evaluate(() => handleNativeBack()), true);
   await page.waitForFunction(() => !document.getElementById('wheel-manager-modal').classList.contains('open'));
   await page.evaluate(() => openWheelSchemeManager());
   assert.notStrictEqual(await page.locator('#wheel-assistant-prompt-wheelScheme-biography').inputValue(), '取消的编辑');
+  if (!(await page.locator('#wheel-assistant-prompt-wheelScheme-biography').isVisible())) await unfold();
   await page.locator('#wheel-assistant-prompt-wheelScheme-biography').fill('人物志定向验证正文');
   await page.locator('#wheel-scheme-max-tokens').fill('12288');
   await page.locator('#wheel-manager-save').click();
@@ -135,7 +137,7 @@ async function spinAndConfirm(page) {
     } finally { D.wheelSchemes = original; }
   }), [['picked', 240], ['late', 57.8], ['early', 357.8], ['stored', 180], ['multi', null], ['same-b', 210], ['same-a', 327.8]],
   '旧方案色相保留原序列：导入时间、同时间 ID、已有色相、手选色最后及新方案跳过');
-  await page.locator('.wheel-scheme-item').tap();
+  await page.locator('.wheel-scheme-item .char-tools > summary').tap();
   await page.evaluate(() => {
     WHEEL_SCHEME_SPIN_MS = 20;
     window.wheelSchemeRandom = () => 0;
@@ -176,7 +178,48 @@ async function spinAndConfirm(page) {
   });
   await page.locator('.wheel-scheme-start').click();
   await page.locator('#wheel-game-view.open').waitFor();
-  await spinAndConfirm(page);
+  // Leaving while the wheel turns or rests on its result takes the turn back; coming back finds the same wheel.
+  assert.deepStrictEqual(await page.evaluate(async () => {
+    const written = () => { const {turnCount, history, stats, currentWheelId} = D.wheelSchemes[0].progress; return JSON.stringify([turnCount, history, Object.entries(stats).sort(), currentWheelId]); }, before = written();
+    WHEEL_SCHEME_REST_MS = 60;
+    spinWheelScheme();
+    const twice = spinWheelScheme();
+    handleNativeBack();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const untouched = written() === before, sidebar = !document.getElementById('sidebar').classList.contains('hidden');
+    continueWheelSchemeGame(D.wheelSchemes[0].id);
+    return {twice, untouched, sidebar, ready: !document.getElementById('wheel-game-spin').disabled};
+  }), {twice: false, untouched: true, sidebar: true, ready: true}, '停稳前离开不记这一转，回来仍是同一个轮盘');
+  // Leaving while it rests is the same, and another scheme opened next shows nothing of it. A turn that cannot be
+  // saved is not kept, nor is an ending.
+  assert.deepStrictEqual(await page.evaluate(async () => {
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms)), first = D.wheelSchemes[0], realSave = saveData;
+    WHEEL_SCHEME_REST_MS = 200;
+    spinWheelScheme();
+    await wait(110);
+    const resting = !!_wheelSchemeSpin && !_wheelSchemeSpin.spinning;
+    closeWheelSchemeGame();
+    const other = {...first, id: 'other-scheme', progress: {...YeyuWheelScheme.createProgress(normalizedWheelScheme(first), () => 0), currentWheelId: '', status: 'finished', biography: '另一局的一生。'}};
+    D.wheelSchemes.push(other);
+    openWheelSchemeGame(other);
+    await wait(300);
+    const stage = document.getElementById('wheel-game-stage').innerHTML, turns = [first, other].map(item => item.progress.turns.length);
+    closeWheelSchemeGame();
+    D.wheelSchemes.pop();
+    openWheelSchemeGame(first);
+    WHEEL_SCHEME_REST_MS = 20;
+    saveData = async () => { throw new Error('存不下'); };
+    spinWheelScheme();
+    await wait(400);
+    const failed = {turns: first.progress.turns.length, ready: !document.getElementById('wheel-game-spin').disabled};
+    await finishWheelSchemeWithoutOption();
+    const ending = {wheel: first.progress.currentWheelId, status: first.progress.status, busy: _wheelSchemeBusy};
+    saveData = realSave;
+    WHEEL_SCHEME_REST_MS = 60;
+    renderWheelSchemeGame();
+    return {resting, stage, turns, failed, ending};
+  }), {resting: true, stage: '', turns: [0, 0], failed: {turns: 0, ready: true}, ending: {wheel: '起点', status: 'active', busy: false}}, '停稳后离开、换方案、存不下时都不留半截');
+  await spin(page);
   await page.waitForFunction(() => D.wheelSchemes[0].progress.turns.length === 1 && !_wheelSchemeBusy);
   const firstTurn = await page.evaluate(() => D.wheelSchemes[0].progress.turns[0].records.map(row => [row.wheelId, row.optionId, row.mode]));
   assert.deepStrictEqual(firstTurn, [['起点', '前进', 'normal'], ['暗抽', '机关开启', 'counter']]);
@@ -194,7 +237,15 @@ async function spinAndConfirm(page) {
     withoutSnapshot: 0,
     legacyRecord: true,
   });
+  // The road shows the turn as it was: its number, the chance the result had and the wheel that turned by itself.
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const stop = document.querySelector('#wheel-game-road .wheel-game-turn');
+    return {number: stop.querySelector('.wheel-stop b').textContent, results: [...stop.querySelectorAll('h3')].map(node => node.textContent),
+      chance: stop.querySelector('small > span').textContent, lit: stop.querySelector('.wheel-stop circle + circle').getAttribute('stroke-dasharray'),
+      wheel: document.getElementById('wheel-game-outcome').textContent !== '起点'};
+  }), {number: '1', results: ['前进', '机关开启'], chance: '100%', lit: '99.75 100', wheel: true}, '走过的一站记着转数、结果与当时的概率');
   // A feed too short to scroll has nowhere to go, so no gesture on it lets go of the bottom.
+  await page.setViewportSize({width: 390, height: 1500});
   assert.deepStrictEqual(await page.evaluate(() => {
     const feed = document.getElementById('wheel-game-feed');
     feed.dispatchEvent(new WheelEvent('wheel', {deltaY: -120}));
@@ -203,7 +254,8 @@ async function spinAndConfirm(page) {
     feed.dispatchEvent(new KeyboardEvent('keydown', {key: 'PageUp'}));
     return {short: feed.scrollHeight <= feed.clientHeight + 1, following: _wheelSchemeFeedView.following};
   }), {short: true, following: true}, '不可滚动的记录流不得因滚轮、拖动或按键脱离跟随');
-  await spinAndConfirm(page);
+  await page.setViewportSize({width: 390, height: 844});
+  await spin(page);
   await page.waitForFunction(() => typeof window.__wheelBiographyRelease === 'function');
   // Reasoning is the chat's card: collapsed and timing while the model thinks, and the only status line is the stage's.
   const card = page.locator('#wheel-game-biography-live-reasoning details.think-block');
@@ -383,6 +435,18 @@ async function spinAndConfirm(page) {
   await page.waitForFunction(() => !!D.wheelSchemes[0].progress.biography);
   const finale = await page.evaluate(() => ({biography: D.wheelSchemes[0].progress.biography, turns: D.wheelSchemes[0].progress.turns.length}));
   assert.deepStrictEqual(finale, {biography: '完整人物志', turns: 2});
+  // The line the title stands on names the cover, with or without its marks; prose is never taken for a title.
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const progress = D.wheelSchemes[0].progress, kept = progress.biography;
+    const books = ['《石门之后》\n\n他推开门。', '石门之后\n\n他推开门。', '**《石门之后》**\r\n\r\n他推开门。', '他推开门，雨停了。\n\n他走了。', '他推开门。'].map(text => {
+      progress.biography = text;
+      renderWheelSchemeGame();
+      return [document.getElementById('wheel-book-title').textContent === normalizedWheelScheme(D.wheelSchemes[0]).title ? '方案名' : document.getElementById('wheel-book-title').textContent, document.querySelector('.wheel-game-biography-text').textContent.split('\n')[0]];
+    });
+    progress.biography = kept;
+    renderWheelSchemeGame();
+    return books;
+  }), [['石门之后', '他推开门。'], ['石门之后', '他推开门。'], ['石门之后', '他推开门。'], ['方案名', '他推开门，雨停了。'], ['方案名', '他推开门。']]);
   const firstBiography = finale.biography;
   assert.deepStrictEqual(await page.evaluate(() => {
     const request = window.__wheelBiographyRequests[0];
@@ -416,6 +480,18 @@ async function spinAndConfirm(page) {
   await page.locator('#wheel-game-regenerate-biography').click();
   await page.waitForFunction(() => !_wheelSchemeBusy && D.wheelSchemes[0].progress.biography.includes('第二版人物志'));
   assert.strictEqual(await page.evaluate(() => D.wheelSchemes[0].progress.pendingBiography), false);
+  // The biography's own title is the cover, copying keeps the whole text, and the road is folded in behind it.
+  assert.deepStrictEqual(await page.evaluate(async () => {
+    const item = D.wheelSchemes[0], feed = document.getElementById('wheel-game-feed');
+    openWheelSchemeGame(item);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async text => { copied = text; }}});
+    await copyWheelSchemeBiography();
+    const road = document.querySelector('.wheel-book-journey');
+    return {cover: document.getElementById('wheel-book-title').textContent, body: document.querySelector('.wheel-game-biography-text').textContent,
+      whole: copied === item.progress.biography, stops: road.querySelectorAll('.wheel-game-turn').length, folded: !road.open, top: feed.scrollTop};
+  }), {cover: '石门之后·新稿', body: '这是一份成功替换的第二版人物志。', whole: true, stops: 2, folded: true, top: 0}, '人物志成书：封面取自带标题，从头打开，走过的路折在书后');
   assert((await page.locator('.wheel-game-biography').textContent()).includes('第二版人物志'), '重新生成成功后才替换旧稿');
 
   await page.evaluate(() => { window.__wheelBiographyMode = 'late'; });

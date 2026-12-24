@@ -250,27 +250,28 @@ function renderQuickReplyManager() {
     : '';
   var check = function (id, on, text, handler, disabled) {
     return (
-      '<label class="check-row" for="' +
+      '<div class="fg switch-field"><label class="switch-row" for="' +
       id +
-      '"><input type="checkbox" id="' +
+      '"><span class="switch-copy"><strong>' +
+      text +
+      '</strong></span><input type="checkbox" id="' +
       id +
       '" ' +
       (on ? 'checked' : '') +
       (disabled ? ' disabled' : '') +
       ' onchange="' +
       handler +
-      '"><span class="check-row-copy"><strong>' +
-      text +
-      '</strong></span></label>'
+      '"><span class="switch-control" aria-hidden="true"></span></label></div>'
     );
   };
-  var draft = qrEditorDraft(selected, editing);
+  var draft = qrEditorDraft(selected, editing),
+    colorOpen = !!root.querySelector('details[open] #qr-set-color');
   root.innerHTML =
     '<section class="ui-section"><h3 class="ui-group-title">运行</h3>' +
-    '<div class="fg switch-field"><label class="switch-row" for="qr-enabled"><span class="switch-copy"><strong>启用自动事件</strong><small>关闭后仍可手动点按，或在输入框用 / 命令运行。</small></span><input type="checkbox" id="qr-enabled" ' +
+    '<div class="ui-group field-group"><div class="fg switch-field"><label class="switch-row" for="qr-enabled"><span class="switch-copy"><strong>启用自动事件</strong><small>关闭后仍可手动点按，或在输入框用 / 命令运行。</small></span><input type="checkbox" id="qr-enabled" ' +
     (state.enabled !== false ? 'checked' : '') +
     ' onchange="qrManagerToggleEnabled(this.checked)"><span class="switch-control" aria-hidden="true"></span></label></div>' +
-    '<div class="button-row"><button type="button" class="btn sm danger" onclick="stopStscriptRun()">停止脚本</button><span class="hint">中止正在运行的快捷栏脚本。</span></div></section>' +
+    '<div class="fg action-row"><span>正在运行的脚本</span><button type="button" class="btn sm danger" aria-label="停止脚本" onclick="stopStscriptRun()">停止</button></div></div></section>' +
     '<section class="ui-section"><div class="ui-group-hd"><h3 class="ui-group-title">集合</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="qrManagerImport()">导入</button><button type="button" class="btn text sm accent" onclick="qrManagerCreate()">新建</button></div></div>' +
     (state.sets.length
       ? '<div class="qr-set-groups">' +
@@ -281,20 +282,25 @@ function renderQuickReplyManager() {
       ? '<section class="ui-section"><div class="ui-group-hd"><h3 class="ui-group-title qr-current-set">' +
         esc(set.name) +
         '</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="qrManagerRename()">重命名</button><button type="button" class="btn text sm danger" onclick="qrManagerDeleteSet()">删除</button></div></div>' +
-        '<fieldset class="fg"><legend>生效范围</legend><div class="check-inline qr-bind-row">' +
+        '<fieldset class="fg"><legend>生效范围</legend><div class="ui-group field-group">' +
         check('qr-bind-global', bindGlobal, '全局', "qrManagerBind('global',this.checked)") +
         check('qr-bind-chat', bindChat, '当前对话', "qrManagerBind('chat',this.checked)") +
         check('qr-bind-char', bindChar, '当前角色', "qrManagerBind('character',this.checked)", !canBindChar) +
         '</div></fieldset>' +
-        '<fieldset class="fg"><legend>点按按钮时</legend><div class="ui-group qr-set-flags">' +
+        '<fieldset class="fg"><legend>点按按钮时</legend><div class="ui-group field-group">' +
         check('qr-set-nosend', set.disableSend, '只写入输入框，不发送', 'qrManagerSaveSet()') +
         check('qr-set-inject', set.injectInput, '带上输入框里已有的内容', 'qrManagerSaveSet()') +
         check('qr-set-before', set.placeBeforeInput, '脚本放在已有内容前面', 'qrManagerSaveSet()') +
         check('qr-set-border', set.onlyBorderColor, '按钮颜色只用于边框', 'qrManagerSaveSet()') +
-        '</div></fieldset>' +
-        '<div class="fg"><label for="qr-set-color">按钮颜色</label><input id="qr-set-color" type="text" spellcheck="false" value="' +
-        escAttr(set.color || '') +
-        '" onchange="qrManagerSaveSet()"><div class="hint">例如 rgba(80,40,120,0.9)。留空或透明时使用默认样式。</div></div></section>' +
+        fieldRowHtml(
+          '按钮颜色',
+          'qr-set-color',
+          '<input id="qr-set-color" type="text" aria-label="按钮颜色" spellcheck="false" value="' +
+            escAttr(set.color || '') +
+            '" onchange="qrManagerSaveSet()"><div class="hint">例如 rgba(80,40,120,0.9)。留空或透明时使用默认样式。</div>',
+          colorOpen
+        ) +
+        '</div></fieldset></section>' +
         '<section class="ui-section"><div class="ui-group-hd"><h3 class="ui-group-title">条目 <small class="ui-meta">' +
         set.qrList.length +
         ' 个</small></h3><button type="button" class="btn sm" onclick="qrManagerAddEntry()">新建条目</button></div>' +
@@ -362,7 +368,7 @@ function qrConfirmReplace(set) {
   );
 }
 async function qrManagerCreate() {
-  var name = await appInput('集合名称', '', '新建快捷栏集合', '名称', { okText: '新建集合' });
+  var name = await appInput('', '', '新建快捷栏集合', '集合名称', { okText: '新建集合' });
   if (name == null || !String(name).trim()) return;
   try {
     var set = qrNormalizeSet({ name: String(name).trim(), yeyuSource: qrCreatedSource() });
@@ -379,7 +385,7 @@ async function qrManagerRename() {
     toast('请先选择集合', 'info');
     return;
   }
-  var next = await appInput('新的集合名称', name, '重命名集合', '名称', { okText: '保存名称' });
+  var next = await appInput('', name, '重命名集合', '集合名称', { okText: '保存名称' });
   if (next == null || !String(next).trim() || String(next).trim() === name) return;
   try {
     await qrRenameSet(name, String(next).trim());
@@ -467,7 +473,7 @@ async function qrManagerAddEntry() {
     toast('请先选择集合', 'info');
     return;
   }
-  var label = await appInput('条目标签', '', '新建快捷栏条目', '标签', { okText: '新建条目' });
+  var label = await appInput('', '', '新建快捷栏条目', '条目名称', { okText: '新建条目' });
   if (label == null || !String(label).trim()) return;
   try {
     var item = null;

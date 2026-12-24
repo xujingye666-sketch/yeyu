@@ -170,15 +170,6 @@ let server;
     resetWBModalView = realReset;
 
     // Dialogs whose owner closes them itself.
-    const wheelCloses = spy('closeWheelSchemeSpin');
-    out.wheel = [];
-    for (const how of dismissPaths) {
-      openModal('wheel-scheme-spin-modal');
-      const before = wheelCloses.length;
-      dismiss('wheel-scheme-spin-modal', how);
-      out.wheel.push({how, open: isOpen('wheel-scheme-spin-modal'), closes: wheelCloses.length - before});
-    }
-    wheelCloses.restore();
     const libraryCloses = spy('closeCurrentCardScriptLibrary');
     closeModal('yeyu-script-library-panel');
     out.libraryCloses = libraryCloses.length;
@@ -233,7 +224,6 @@ let server;
   result.importModal.forEach(row => assert.deepStrictEqual(row, {how: row.how, open: false, pending: 0}, '关闭导入弹窗清空待导入：' + row.how));
   result.promptEntry.forEach(row => assert.deepStrictEqual(row, {how: row.how, open: false, pending: null}, '关闭提示词编辑清掉暂存条目：' + row.how));
   result.wb.forEach(row => assert.deepStrictEqual(row, {how: row.how, open: false, resets: [false]}, '世界书弹窗关闭后才重置视图：' + row.how));
-  result.wheel.forEach(row => assert.deepStrictEqual(row, {how: row.how, open: false, closes: 1}, '转盘弹窗交给转盘自己关闭：' + row.how));
   assert.strictEqual(result.libraryCloses, 1, '脚本库面板交给卡片前端关闭');
   result.branchMerge.forEach(row => assert.strictEqual(row.cancels, 1, '支线合并预览的关闭按取消处理：' + row.how));
   assert.deepStrictEqual(result.settings.cancel, {page: 'chat', discards: 1, loaded: ''}, '设置页取消丢弃草稿并回到对话');

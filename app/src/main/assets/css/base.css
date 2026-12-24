@@ -38,15 +38,12 @@ body {
 body {
   display: flex;
 }
+/* No surface shows the browser's scrollbar: lists that stop mid-row fade at that edge instead (edge-fade in ui.css). */
+* {
+  scrollbar-width: none;
+}
 ::-webkit-scrollbar {
-  width: 4px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--ui-line-bright);
-  border-radius: 4px;
+  display: none;
 }
 ::selection {
   background: var(--accent-tint);

@@ -40,12 +40,13 @@ async function capture(name) {
     const nav = document.getElementById('bottom-nav').getBoundingClientRect();
     return {page:currentAppPage(),surface:surface.id,theme:document.documentElement.dataset.theme,
       bounds:surface.getBoundingClientRect().toJSON(),nav:nav.toJSON(),
+      contentBottom:surface.matches('.app-page') ? surface.getBoundingClientRect().bottom - parseFloat(getComputedStyle(surface.querySelector('.modal')).paddingBottom) : null,
       horizontalOverflow:document.documentElement.scrollWidth > innerWidth,
       controls,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio}};
   });
   assert.strictEqual(state.horizontalOverflow,false,name + ' viewport overflow');
   if (['settings-modal','prompt-manager-modal','memory-manager-modal'].includes(state.surface)) {
-    assert(state.bounds.bottom <= state.nav.top + 1,name + ' navigation is covered');
+    assert(state.contentBottom <= state.nav.top + 1,name + ' content runs under the navigation');
   }
   metrics.push({name,...state});
   await page.screenshot({path:path.join(output,name + '.png'),fullPage:false});
@@ -54,15 +55,14 @@ async function clearSurfaces() {
   await page.evaluate(() => {
     closeAppSelect(false);
     closeCardBgmPanel();
-    document.querySelector('.tokens-details').open=false;
+    closeComposerMenu();
     document.getElementById('toasts').replaceChildren();
     if (_memoryJobActive) hideMemoryJob();
     if (_importProgressActive) hideImportProgress();
     if (creatorNotesResolver) { var resolve = creatorNotesResolver; creatorNotesResolver = null; resolve(false); }
     var top;
     while ((top = getTopOpenModal())) {
-      if (top.id === 'wheel-scheme-spin-modal') closeWheelSchemeSpin();
-      else if (top.id === 'persona-crop-modal') cancelPersonaCrop();
+      if (top.id === 'persona-crop-modal') cancelPersonaCrop();
       else closeModal(top.id);
     }
     closeWheelSchemeGame();
@@ -79,7 +79,7 @@ async function destination(name, key, setup) {
   await clearSurfaces();
   await page.locator('#bottom-nav [data-page="' + key + '"]').click();
   if (setup) await page.evaluate(setup);
-  await page.locator('.app-page.open .modal-body').evaluate(node => { node.scrollTop = 0; });
+  await page.locator('.app-page.open .modal-body').evaluateAll(nodes => nodes.forEach(node => { node.scrollTop = 0; }));
   await capture(name);
 }
 
@@ -101,8 +101,8 @@ async function recordMotionPreview() {
     await page.waitForTimeout(hold);
   }
   await step('chat');
-  await step('reading-navigation',() => page.evaluate(() => showChatNavigation()));
-  await step('drawer-open',() => page.evaluate(() => {hideChatNavigation();setSidebarOpen(true);}));
+  await step('reading-navigation',() => page.evaluate(() => toggleChatNavigation()));
+  await step('drawer-open',() => page.evaluate(() => {closeChatNavigation();setSidebarOpen(true);}));
   await step('drawer-close',() => page.evaluate(() => setSidebarOpen(false)));
   await step('chat-tools',() => page.locator('#chat-tools-toggle').click());
   await step('dialog-open',() => page.evaluate(() => {closeChatTools();openCardSettings();}));
@@ -113,9 +113,9 @@ async function recordMotionPreview() {
   });
   await step('dialog-close',() => page.evaluate(() => closeModal('card-settings-modal')));
   await step('settings-page',() => page.locator('#bottom-nav [data-page=settings]').click());
-  await step('settings-parameters',() => page.locator('.settings-tabs button').nth(1).click());
-  await step('settings-api',() => page.locator('.settings-tabs button').first().click());
-  await step('selector-open',() => page.locator('#s-provider-select-control').click());
+  await step('settings-parameters',() => page.evaluate(() => openSettingsSection('params')));
+  await step('settings-back',() => page.evaluate(() => closeSettingsSection()));
+  await step('model-picker-open',() => page.evaluate(() => openModelPicker()));
   await step('selector-close',() => page.keyboard.press('Escape'),500);
   await step('chat-return',() => page.locator('#bottom-nav [data-page=chat]').click());
   await step('message-actions',() => page.evaluate(() => toggleMessageActions(2)));
@@ -195,8 +195,7 @@ async function captureWheelGameStates() {
     await capture(theme + '-wheel-finished');
     await openVisualWheelGame(ending,2,{pendingBiography:true,biographyError:'人物志达到输出上限，但没有返回正文。'}); await capture(theme + '-wheel-failed');
     await openVisualWheelGame(many,3,{currentWheelId:'',automaticError:'loop'}); await capture(theme + '-wheel-automatic-error');
-    await openVisualWheelGame(many,7); await page.evaluate(() => spinWheelScheme()); await capture(theme + '-wheel-spin');
-    await page.evaluate(() => spinWheelSchemeModal()); await page.locator('#wheel-scheme-spin-confirm').waitFor({state:'visible'}); await capture(theme + '-wheel-spin-result');
+    await openVisualWheelGame(many,7); await page.evaluate(() => { WHEEL_SCHEME_REST_MS = 6000; spinWheelScheme(); }); await page.locator('.wheel-game-stage-card.is-settled').waitFor(); await capture(theme + '-wheel-spin-result');
   }
 }
 
@@ -259,12 +258,11 @@ async function captureWheelGameStates() {
   if (pageTabsOnly) {
     for (const theme of ['dark','light']) {
       await page.evaluate(theme => applyTheme(theme),theme);
-      for (const key of ['presets','memory','settings']) {
+      for (const key of ['presets','memory']) {
         await destination(theme + '-' + key + '-top',key);
-        if (key === 'settings') await page.locator('.settings-tabs button').nth(1).click();
         const scrolled = await page.evaluate(() => {
-          const page = document.querySelector('.app-page.open'), tabs = page.querySelector('.page-tabs');
-          const body = page.querySelector('.preset-tab-panel:not([hidden])') || page.querySelector('.modal-body');
+          const page = document.querySelector('.app-page.open'), tabs = page.querySelector('.page-categories');
+          const body = page.querySelector('.page-leaf:not([inert])');
           body.scrollTop = body.scrollHeight;
           return {tabBottom:tabs.getBoundingClientRect().bottom,bodyTop:page.querySelector('.modal-body').getBoundingClientRect().top};
         });
@@ -276,21 +274,20 @@ async function captureWheelGameStates() {
   }
   await clearSurfaces(); await capture('04-chat');
   await destination('05-presets','presets',() => switchCompletionPresetTab('manage'));
-  await destination('06-memory','memory',() => switchMemoryTab('overview',document.querySelector('.memory-tabs button')));
-  await destination('07-settings','settings',() => switchSettingsTab('api',document.querySelector('.settings-tabs button')));
-  await page.locator('#s-provider-select-control').click(); await capture('08-select-open'); await page.keyboard.press('Escape');
+  await destination('06-memory','memory',() => pageDeck('memory-manager-modal').show(0,true));
+  await destination('07-settings','settings',() => openSettingsSection('api',true));
+  await page.evaluate(() => revealSettingsField('s-provider-select')); await capture('08-select-open');
 
   if (label === 'daylight' || label === 'generated') {
-    for (const [index,key] of ['params','translation','appearance','regex','qr'].entries()) {
+    for (const [index,key] of ['params','translation','routes','regex','qr'].entries()) {
       await clearSurfaces(); await page.locator('#bottom-nav [data-page=settings]').click();
-      await page.locator('.settings-tabs button').nth(index+1).click();
-      await page.locator('#settings-modal .modal-body').evaluate(node => {node.scrollTop=0;});
+      await page.evaluate(key => openSettingsSection(key,true),key);
       await capture('10-' + (index + 1) + '-settings-' + key);
     }
     await destination('11-preset-order','presets',() => switchCompletionPresetTab('order'));
     await destination('12-preset-note','presets',() => switchCompletionPresetTab('note'));
     await destination('13-preset-utility','presets',() => switchCompletionPresetTab('utility'));
-    await destination('14-memory-settings','memory',() => switchMemoryTab('settings',document.querySelectorAll('.memory-tabs button')[1]));
+    await destination('14-memory-settings','memory',() => pageDeck('memory-manager-modal').show(1,true));
     await modal('15-card-settings',() => openCardSettings(), '#card-settings-modal.open');
     await page.locator('#card-settings-modal .modal-body').evaluate(node => {node.scrollTop=node.scrollHeight;}); await capture('16-card-settings-mvu');
     await modal('17-character-editor',() => { editCharacter(getChar().id); }, '#create-modal.open');
@@ -320,14 +317,13 @@ async function captureWheelGameStates() {
     await modal('40-text-input',() => {appInput('给这次旅途起一个名字。','山径上的晚风','对话名称','名称');}, '#app-prompt-modal.open');
     await modal('41-choice-input',() => {appInput('选择这条记忆的类别。','关键事件','辅助记忆类型','类型',{choices:['人物信息','关系变化','关键事件']});}, '#app-prompt-modal.open');
     await page.locator('#app-prompt-choice .prompt-choice').first().click(); await capture('42-choice-selected');
-    await modal('43-script-choices',() => {stscriptPromptButtons(['去灯塔看看','在镇上休息','沿着海边散步']);}, '#stscript-choice-modal.open');
+    await modal('43-script-choices',() => {stscriptPromptButtons(['去灯塔看看','在镇上休息','沿着海边散步'],{text:'接下来去哪儿？'});}, '#stscript-choice-modal.open');
     await modal('44-memory-progress',() => showMemoryJob('整理较早对话','正在更新历史摘要…'), '#memory-progress-modal.open');
     await modal('45-import-progress',() => {showImportProgress('导入角色卡','正在整理世界书',4); updateImportProgress('正在整理世界书','已完成 2 / 4 项',true);}, '#import-progress-modal.open');
     await modal('46-branch-preview',() => {openModal('branch-merge-modal');document.getElementById('branch-merge-summary').textContent='选择要带回父对话的内容。';document.getElementById('branch-merge-preview').innerHTML=branchReturnModeChoiceHtml({});}, '#branch-merge-modal.open');
     await clearSurfaces(); await page.evaluate(() => openWheelSchemeGame(D.wheelSchemes[0])); await capture('48-wheel-game');
-    await page.evaluate(() => spinWheelScheme()); await capture('49-wheel-spin');
     await clearSurfaces();
-    await page.evaluate(() => {document.querySelector('.tokens-details').open=true;}); await capture('50-context-unlimited');
+    await page.evaluate(() => {toggleComposerMenu();}); await capture('50-context-unlimited');
     await page.evaluate(async () => {D.settings.maxContextTokens=4096;await updateTokensBar(getChar());}); await capture('51-context-limited');
     await modal('61-dependency-expanded',() => {openCardSettings();document.querySelector('.card-dependency-details').open=true;}, '#card-settings-modal.open');
     await page.evaluate(() => {document.querySelector('.mvu-variable-details').open=true;document.querySelector('.mvu-variable-details').scrollIntoView({block:'center'});}); await capture('62-mvu-variables');
@@ -351,14 +347,13 @@ async function captureWheelGameStates() {
 
   await clearSurfaces(); await page.evaluate(() => applyTheme('light')); await capture('52-chat-light');
   await destination('53-presets-light','presets',() => switchCompletionPresetTab('manage'));
-  await destination('54-memory-light','memory',() => switchMemoryTab('overview',document.querySelector('.memory-tabs button')));
-  await destination('55-settings-light','settings',() => switchSettingsTab('appearance',document.querySelectorAll('.settings-tabs button')[3]));
-  await page.locator('#s-theme-mode-control').click(); await capture('56-select-light'); await page.keyboard.press('Escape');
+  await destination('54-memory-light','memory',() => pageDeck('memory-manager-modal').show(0,true));
+  await destination('55-settings-light','settings',() => revealSettingsField('s-theme-mode'));
   await modal('57-card-settings-light',() => openCardSettings(), '#card-settings-modal.open');
   await modal('58-confirmation-light',() => {appConfirm('确定删除这条辅助记忆？','删除辅助记忆','删除');}, '#app-prompt-modal.open');
   await clearSurfaces();
-  await destination('59-settings-keyboard','settings',() => switchSettingsTab('api',document.querySelector('.settings-tabs button')));
-  await page.locator('#s-provider-name').focus(); await page.evaluate(() => window.__yeyuImeInsets(true,1120,3168,3168)); await capture('60-keyboard-layout');
+  await destination('59-settings-keyboard','settings',() => revealSettingsField('s-api-url'));
+  await page.locator('#s-api-url').focus(); await page.evaluate(() => window.__yeyuImeInsets(true,1120,3168,3168)); await capture('60-keyboard-layout');
   await page.evaluate(() => {document.activeElement.blur();window.__yeyuImeInsets(false,0,3168,3168);});
   await clearSurfaces();
   await page.evaluate(() => showStorageRecoveryScreen(new Error('读取本地数据库失败，请重新尝试。'))); await capture('69-storage-recovery');

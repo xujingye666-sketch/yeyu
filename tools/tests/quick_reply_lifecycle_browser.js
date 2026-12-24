@@ -76,7 +76,8 @@ let server;
   await page.waitForFunction(() => D.settings.stscript.globalVars.clicked === '2');
   await page.evaluate(() => _qrChain);
   await page.getByRole('button', {name: '设置'}).click();
-  await page.getByRole('tab', {name: '快捷栏'}).click();
+  await page.getByRole('tab', {name: '扩展'}).click();
+  await page.locator('[data-section=qr]').click();
 
   await page.evaluate(() => qrManagerDeleteEntry('生命周期', '重复'));
   assert.deepStrictEqual(await page.evaluate(() => qrFindSet('生命周期').qrList.map(item => item.id)), [1, 2],

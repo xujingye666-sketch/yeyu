@@ -101,6 +101,23 @@ function installYeyuRisuHistory(g) {
         : [];
     });
   }
+  /**
+   * Where each character of a rendered literal stands in its source, which may have lost indentation on the way;
+   * null when more than that differs.
+   * @param {string} source
+   * @param {string} text
+   * @returns {number[] | null}
+   */
+  function sourcePositions(source, text) {
+    const positions = [];
+    let at = 0;
+    for (const character of text.split('')) {
+      while (at < source.length && source[at] !== character && /\s/.test(source[at])) at++;
+      if (source[at] !== character) return null;
+      positions.push(at++);
+    }
+    return positions;
+  }
   /** @type {RisuHistoryApi['retainTemplate']} */
   function retainedTemplate(before, after, trace) {
     /** @type {RisuHistorySpan[]} */
@@ -193,9 +210,18 @@ function installYeyuRisuHistory(g) {
           /** @type {RisuHistoryEdit[]} */ (macroEdits.get(leaf)).push(edit); // Set on the line above.
           continue;
         }
+        const positions = sourcePositions(leaf.source, before.slice(leaf.start, leaf.end)),
+          from = edit.start - leaf.start,
+          to = edit.end - leaf.start;
+        if (!positions || !positions.length) {
+          safe = false;
+          break;
+        }
+        // Indentation the rendering dropped goes with a line break removed before it.
+        positions.push(positions[positions.length - 1] + 1);
         patches.push({
-          start: leaf.sourceStart - block.sourceStart + edit.start - leaf.start,
-          end: leaf.sourceStart - block.sourceStart + edit.end - leaf.start,
+          start: leaf.sourceStart - block.sourceStart + positions[from],
+          end: leaf.sourceStart - block.sourceStart + positions[to],
           text: edit.text,
         });
       }

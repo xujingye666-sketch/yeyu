@@ -459,8 +459,11 @@ function toggleCardAudioMute(type) {
   var settings = getAudioSettings(type);
   setAudioSettings(type, { muted: !settings.muted });
 }
-function setCardAudioVolume(type, value) {
-  setAudioSettings(type, { volume: Number(value) });
+// A field being cleared to type another number is not a wish for silence; leaving it shows what is in effect.
+function setCardAudioVolume(type, input, done) {
+  var value = numberFieldValue(input);
+  if (value != null) setAudioSettings(type, { volume: value });
+  if (done) input.value = String(tavernAudioSettings(type).volume);
 }
 function setCardAudioMode(type, value) {
   setAudioSettings(type, { mode: String(value) });
@@ -490,6 +493,7 @@ function refreshCardAudioProgress(type, prefix) {
     range.max = Number.isFinite(duration) && duration > 0 ? String(duration) : '0';
     range.value = Number.isFinite(duration) && duration > 0 ? String(Math.min(time, duration)) : '0';
     range.disabled = !(Number.isFinite(duration) && duration > 0);
+    range.style.setProperty('--played', range.disabled ? '0%' : (range.value / range.max) * 100 + '%');
   }
   if (current) current.textContent = cardBgmTime(time);
   if (durationNode)
@@ -529,7 +533,7 @@ function refreshCardAudioRow(type, prefix, label) {
     mute.textContent = settings.muted ? '取消静音' : '静音';
     mute.setAttribute('aria-pressed', settings.muted ? 'true' : 'false');
   }
-  if (volume) volume.value = String(settings.volume);
+  if (volume && document.activeElement !== volume) volume.value = String(settings.volume);
   if (mode) mode.value = settings.mode;
   refreshCardAudioProgress(type, prefix);
 }
@@ -544,7 +548,8 @@ function refreshCardBgmPanel() {
   });
   refreshCardAudioRow('bgm', 'card-bgm', '背景音乐');
   refreshCardAudioRow('ambient', 'card-ambient', '环境音');
-  if (typeof syncAppSelects === 'function') syncAppSelects(panel);
+  syncAppSelects(panel);
+  syncVisualControls(panel);
 }
 function refreshCardBgmUi() {
   var bgm = tavernAudioRuntime('bgm'),

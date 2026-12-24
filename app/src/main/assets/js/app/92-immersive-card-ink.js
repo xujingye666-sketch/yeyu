@@ -1,5 +1,5 @@
 // ===== What cards colour themselves, on a picture =====
-// Immersive prose is pale ink with a dark halo, matched to the dimmed picture as a whole (92-theme-ui.js). A folded
+// Immersive prose is pale ink with a dark halo, matched to the picture as a whole (92-theme-ui.js). A folded
 // log, a status box or a coloured word inside a message brings colours chosen for another page. Every such block
 // goes without the prose's shadow. Where its text stands on next to nothing, it gets a dark translucent backing and
 // its ink is lifted, hue kept, to 4.5:1; a block with a ground of its own keeps its colours.

@@ -35,7 +35,8 @@ async function capture(page, name) {
       '.chat-input-inner',
       '#user-input',
       '#composer-action-btn',
-      '.composer-pair-toolbar button',
+      '.reply-actions button',
+      '#composer-menu-toggle',
       '#bottom-nav button',
       '#mobile-menu',
       '.sidebar-tabs button',
@@ -222,13 +223,13 @@ async function capture(page, name) {
   await capture(page, '05-message-menu');
   await page.evaluate(() => {
     closeMessageMore();
-    showChatNavigation();
+    toggleChatNavigation();
   });
   await capture(page, '06-navigation');
-  await page.evaluate(() => toggleAnchorPanel());
-  await capture(page, '07-anchor-list');
+  await page.evaluate(() => stepChatNavigation(-1));
+  await capture(page, '07-navigation-step');
   await page.evaluate(() => {
-    document.getElementById('chat-anchor-panel').classList.remove('open');
+    closeChatNavigation();
     toggleSidebar();
   });
   await capture(page, '08-characters');
@@ -258,10 +259,10 @@ async function capture(page, name) {
     'opening conversations must not summon the search keyboard'
   );
   await page.evaluate(() => closeSessionManager());
-  await page.locator('.tokens-details>summary').click();
+  await page.locator('#composer-menu-toggle').click();
   await capture(page, '11-context-details');
   await page.evaluate(() => {
-    document.querySelector('.tokens-details').open = false;
+    closeComposerMenu();
     D.settings.themeMode = 'light';
     applyConfiguredTheme();
   });

@@ -41,8 +41,16 @@ function setSystemBarsGround(ground) {
   _systemBarTimer = setTimeout(applySystemBars, 0);
 }
 
+// The settings page shows a theme before it is saved; '' returns to the saved one.
+var _themePreviewMode = '';
+function previewThemeMode(mode) {
+  if (mode === ((D && D.settings && D.settings.themeMode) || 'auto')) mode = '';
+  if (mode === _themePreviewMode) return;
+  _themePreviewMode = mode;
+  applyConfiguredTheme();
+}
 function applyConfiguredTheme() {
-  var mode = (D && D.settings && D.settings.themeMode) || 'auto';
+  var mode = _themePreviewMode || (D && D.settings && D.settings.themeMode) || 'auto';
   applyTheme(window.YeyuPure.resolveThemeMode(mode, _currentBackgroundMetrics));
   var named = ((D && D.settings && D.settings.backgroundThemes) || []).find(function (row) {
     return row.name === D.settings.activeBackgroundTheme;
@@ -70,6 +78,7 @@ function applyMessageStyle() {
     immersive && normalizeImmersiveBackgroundBlur(D.settings.immersiveBackgroundBlur) === 0
   );
   applyReadingTones(_themeState);
+  scheduleReadingLight();
   if (typeof risuRefreshFrameAppearance === 'function') risuRefreshFrameAppearance();
   if (typeof cardFrontendResizeFullscreen === 'function') requestAnimationFrame(cardFrontendResizeFullscreen);
 }
@@ -163,6 +172,7 @@ function commitBackgroundTheme(imgSrc, result, token, charId, done) {
 function markBackgroundPresence(present) {
   if (present) document.documentElement.setAttribute('data-background', 'image');
   else document.documentElement.removeAttribute('data-background');
+  scheduleReadingLight();
 }
 function clearBackgroundThemeImmediately(token, charId) {
   if (!isBackgroundThemeRequestCurrent(token, charId)) return false;
@@ -189,6 +199,7 @@ async function applyCharBackground(char) {
     ]);
   }
   if (!isBackgroundThemeRequestCurrent(token, charId)) return;
+  if (char) syncPortraitCovers(char);
   var selectedSource = await resolveScriptBackground(currentScriptBackgroundReference(char));
   return new Promise(function (resolve) {
     var imgSrc = safeImage(selectedSource, true),
@@ -590,17 +601,16 @@ function veiledPicture(samples, veil, alphas) {
     });
   });
 }
-// Immersive text on a picture is pale ink straight on it, in either theme. The picture is turned down in its own
-// colours (chat.css .bg-layer) until its brightest spot shows no brighter than white does at `lightest`, and never
-// further; one that is dark enough only gets the light dim of `darkest`. What the text still needs comes from the
-// halo along its strokes (tokens.css --immersive-text-shadow), which covers at least IMMERSIVE_HALO of the ground
-// next to a stroke: the reading tones are checked against that, a card's own colours, which carry no halo, against
-// the picture as shown. A picture that cannot be analysed counts as white. `brightest` is that spot as shown and
-// `surfaces` what the text is checked against. Null when the text sits on a bubble or the plain base.
+// Immersive text on a picture is pale ink straight on it, in either theme, and the picture keeps its own light. What
+// the text needs comes from the shade behind the passage being read (chat.css #reading-shade) and the halo along its
+// strokes (tokens.css --immersive-text-shadow), which together cover at least IMMERSIVE_HALO of the ground next to a
+// stroke: the reading tones are checked against that, a card's own colours, which carry no halo, against the picture
+// as shown. A picture that cannot be analysed counts as white. `brightest` is that spot as shown and `surfaces` what
+// the text is checked against. Null when the text sits on a bubble or the plain base.
 const IMMERSIVE_INK_LIGHTNESS = 0.87;
-const IMMERSIVE_BRIGHTNESS = { lightest: 0.7, darkest: 0.8 };
-const IMMERSIVE_SATURATE_MOST = 1.1;
 const IMMERSIVE_HALO = 0.55;
+// A message next to the one being read already stands partly in its shade, so the tones count on this much of it.
+const IMMERSIVE_SHADE_COUNTED = 0.7;
 function immersiveBackdrop() {
   var body = document.body;
   if (
@@ -609,20 +619,15 @@ function immersiveBackdrop() {
     document.documentElement.getAttribute('data-background') !== 'image'
   )
     return null;
-  var peak = (_currentBackgroundMetrics && _currentBackgroundMetrics.peak) || '#ffffff';
-  if (body.classList.contains('immersive-bg-clear'))
-    return { brightness: 1, saturate: 1, brightest: peak, surfaces: clearPictureSurfaces() };
-  var range = IMMERSIVE_BRIGHTNESS,
-    // The grey as bright as the peak, 0 to 1; luminance is what the contrast with black measures.
-    level = luminanceChannel((pureApi().contrastRatio(peak, '#000000') - 1) * 0.05),
-    brightness = Math.max(range.lightest, Math.min(range.darkest, range.lightest / Math.max(0.01, level))),
-    share = (range.darkest - brightness) / (range.darkest - range.lightest),
-    shown = blendHex('#000000', peak, 1 - brightness);
+  var peak = (_currentBackgroundMetrics && _currentBackgroundMetrics.peak) || '#ffffff',
+    // As deep as the picture is bright.
+    shade = Math.round(Math.max(0.1, Math.min(0.46, hexOklch(peak).L * 0.9 - 0.42)) * 100) / 100;
   return {
-    brightness: Math.round(brightness * 1000) / 1000,
-    saturate: Math.round((1 + (IMMERSIVE_SATURATE_MOST - 1) * share) * 1000) / 1000,
-    brightest: shown,
-    surfaces: [blendHex('#000000', shown, IMMERSIVE_HALO)],
+    brightest: peak,
+    shade: shade,
+    surfaces: body.classList.contains('immersive-bg-clear')
+      ? clearPictureSurfaces()
+      : [blendHex('#000000', blendHex('#000000', peak, shade * IMMERSIVE_SHADE_COUNTED), IMMERSIVE_HALO)],
   };
 }
 // Blur 0 shows the picture as it is, so there the drop shadow is all the backing the text gets: the tones are
@@ -751,18 +756,15 @@ function applyReadingTones(theme) {
   root.setProperty('--tone-plain', onPicture(plain));
   // Accents on a picture keep their hue as pale ink: links at text contrast, icons (the reasoning card) at 3:1.
   if (immersive) {
-    root.setProperty('--immersive-brightness', String(immersive.brightness));
-    root.setProperty('--immersive-saturate', String(immersive.saturate));
+    root.setProperty('--light-shade', String(immersive.shade));
     var accent = p.oklchToHex(0.82, Math.min(0.16, primary.C), primary.H);
     root.setProperty('--tone-link', onPicture(accent));
     root.setProperty('--tone-accent', onPicture(accent, 3));
     root.setProperty('--danger-on-image', onPicture('#f5807a'));
   } else
-    ['--immersive-brightness', '--immersive-saturate', '--tone-link', '--tone-accent', '--danger-on-image'].forEach(
-      function (name) {
-        root.removeProperty(name);
-      }
-    );
+    ['--light-shade', '--tone-link', '--tone-accent', '--danger-on-image'].forEach(function (name) {
+      root.removeProperty(name);
+    });
   root.setProperty('--tone-invalid', darkInk ? '#9f2035' : onPicture('#ff9aa8'));
   root.setProperty('--tone-invalid-bg', darkInk ? 'rgba(159,32,53,.10)' : 'rgba(255,120,140,.14)');
   READING_TONE_ROLES.forEach(function (role) {
@@ -905,8 +907,9 @@ function updateChatUI() {
       requestAnimationFrame(syncComposerMetrics);
     }
     if (ce) ce.style.display = '';
+    syncComposerSelf();
     var visibleBar2 = $('tokens-bar');
-    if (visibleBar2) visibleBar2.style.display = 'flex';
+    if (visibleBar2) visibleBar2.style.display = '';
     // Ensure mobile has bottom-nav spacing
     if (window.innerWidth <= 768) document.body.classList.add('has-bottom-nav');
     const cn = $('ch-name');
@@ -923,6 +926,7 @@ function updateChatUI() {
     }
     scheduleTokensBar(char);
     if (typeof syncRisuOptionsUI === 'function') syncRisuOptionsUI();
+    syncRisuOnboarding();
     var settingsBtn = $('card-settings-btn');
     if (settingsBtn) {
       var showSettings = typeof characterCanOpenCardSettings === 'function' && characterCanOpenCardSettings(char);
@@ -981,17 +985,9 @@ function updateChatUI() {
     }
     var scriptLabel = $('stscript-run-label');
     if (scriptLabel) scriptLabel.textContent = '';
-    var nav = $('chat-nav-tools');
-    if (nav) {
-      nav.style.display = 'none';
-      nav.classList.add('is-auto-hidden');
-    }
-    var anchor = $('chat-anchor-panel');
-    if (anchor) {
-      anchor.innerHTML = '';
-      anchor.classList.remove('open');
-      anchor.dataset.ready = '0';
-    }
+    closeChatNavigation();
+    closeComposerMenu();
+    setChatChromeAway(false);
     var bgmPanel = $('card-bgm-panel');
     if (bgmPanel) {
       bgmPanel.hidden = true;
@@ -1002,6 +998,7 @@ function updateChatUI() {
     if (typeof closeSessionManager === 'function') closeSessionManager();
     var settingsBtn2 = $('card-settings-btn');
     if (typeof syncRisuOptionsUI === 'function') syncRisuOptionsUI();
+    syncRisuOnboarding();
     if (settingsBtn2) {
       settingsBtn2.hidden = true;
       settingsBtn2.style.display = 'none';

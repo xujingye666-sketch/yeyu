@@ -78,7 +78,7 @@ let server;
       displayAvatar:displayImageSrc(reloaded,'avatar_image'),
       displayBackground:displayImageSrc(reloaded,'background_image'),
       headerAvatar:document.querySelector('#ch-avatar img')&&document.querySelector('#ch-avatar img').getAttribute('src')||'',
-      listAvatar:document.querySelector('#char-list .char-avatar img')&&document.querySelector('#char-list .char-avatar img').getAttribute('src')||'',
+      listAvatar:document.querySelector('#char-list .portrait-cover img')&&document.querySelector('#char-list .portrait-cover img').getAttribute('src')||'',
       messageAvatar:document.querySelector('#chat .msg.char .msg-avatar img')&&document.querySelector('#chat .msg.char .msg-avatar img').getAttribute('src')||'',
       backgroundCss:bgLayer&&bgLayer.style.backgroundImage||'',
       storedAvatarPrefix:String(storedAvatar||'').slice(0,22),
@@ -97,7 +97,7 @@ let server;
   assert.match(setup.displayAvatar, /^blob:/, '头像展示源必须是 blob URL');
   assert.match(setup.displayBackground, /^blob:/, '背景展示源必须是 blob URL');
   assert.match(setup.headerAvatar, /^blob:/, '标题栏头像 DOM 必须是 blob URL');
-  assert.match(setup.listAvatar, /^blob:/, '角色列表头像 DOM 必须是 blob URL');
+  assert.match(setup.listAvatar, /^blob:/, '角色列表卡面 DOM 必须是 blob URL');
   assert.match(setup.messageAvatar, /^blob:/, '消息气泡头像 DOM 必须是 blob URL');
   assert.match(setup.backgroundCss, /blob:/, '背景层必须使用 blob URL');
   assert.match(setup.storedAvatarPrefix, /^data:image\/png;base64,/, '读取头像必须仍是 data URL');

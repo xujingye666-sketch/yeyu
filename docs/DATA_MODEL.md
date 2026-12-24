@@ -99,7 +99,7 @@ ST 历史写宏只执行新写部分一次，pending 标记与变量同事务；
 
 路由缺失/inherit 跟随普通设置；代拟全未配置时沿用主对话含连接档，配置后按一般路由回落；未知路由保留。预设内嵌任务默认关闭，定义留 raw，运行态不落库。已启用的角色载入任务在恢复当前角色或切换角色、会话身份稳定后执行；同次载入不重复执行，离开角色取消所属任务。包含生成操作的任务会使用已配置模型。
 
-设置页面供应商、密钥、路由、标签模板和图片来源共用草稿，保存才落盘，取消/回聊天丢弃；途经预设/记忆页回设置保留。请求及别页保存只读已保存配置；STScript 直接保存的实际差异合入草稿，不覆盖其他未保存字段。命名系统提示词与作者注由 settings 持有，在预设管理器草稿中编辑并随底部保存提交。
+设置页面供应商、密钥、路由、标签模板和图片来源共用草稿，保存才落盘，取消丢弃；切到其他页面再回来保留，由保存栏提示未保存项数。请求及别页保存只读已保存配置；STScript 直接保存的实际差异合入草稿，不覆盖其他未保存字段。命名系统提示词与作者注由 settings 持有，在预设管理器草稿中编辑并随底部保存提交。
 
 **输出/进入量上限的 0 和留空均表示不限**，默认 0。OpenAI/Gemini 不发送输出限制；Anthropic 必填 max_tokens 的协议补值与思考预算下限属于传输实现，用户正数照用。普通回复、文风检查、人物志、记忆/回归结构化请求各有独立上限，人物志忽略普通上限；命令显式长度按命令自身语义。世界书固定正数上限与有效比例预算同时存在时取较小值，比例只有上下文上限与比例都正数才生效；Risu 卡 token budget 缺省/0 也不限，是避免整书静默失效的有意上游差异。辅助记忆预算 0 表示带入全部重排结果。
 
@@ -194,7 +194,7 @@ CHARX/EPUB 共用 [charx.js](../app/src/main/assets/js/core/charx.js) 容器边�
 
 CHARX 或 `extensions.risuai` 卡归 Risu，其余归 ST，无手动切换/旧卡迁移。模块完整保存，官方优先级仅在运行副本选择 regex/trigger/世界书，不改卡 JSON 原文。Risu 范围见 [兼容矩阵](COMPATIBILITY_MATRIX.md#5-risu-卡片运行体系)。
 
-Risu 的唯一会话 owner 是 `session.risu`：聊天变量、聊天局部 global/toggle、作者注、localLore、inlays 与 viewScreenImage；global 不与 ST 全局共享，viewScreenImage 替换不累积旧图也不动 inlay。Trigger 世界书写角色 risuLorebookState，Lua upsert 写会话 localLore，背景写角色当前字段，原卡/模块留作证据；不新增 Store 或迁移。持久 Lua 数据用 chat 变量/getState/setState，Worker/Lua globals/演出状态只驻内存。
+Risu 的唯一会话 owner 是 `session.risu`：聊天变量、聊天局部 global/toggle、作者注、localLore、inlays、viewScreenImage 与 onboardingDone（开场引导已完成或跳过）；global 不与 ST 全局共享，viewScreenImage 替换不累积旧图也不动 inlay。Trigger 世界书写角色 risuLorebookState，Lua upsert 写会话 localLore，背景写角色当前字段，原卡/模块留作证据；不新增 Store 或迁移。持久 Lua 数据用 chat 变量/getState/setState，Worker/Lua globals/演出状态只驻内存。
 
 Risu 原文 content 保留，`message.risu.{source,text,template}` 只在 source 与 content 一致时有效：运行文本与动态宏来源分开；未改宏保留来源、普通文字改写只映射当前分支、明确替换宏输出保留脚本结果，不猜测旧展开内容对应的变量。新写/编辑/续写只执行 pendingMacroEffects 标记的新部分，重读/显示/Prompt/重启不重复写宏；主动脚本依权限执行，流式预览/提交前预热不写数据。显式脚本 cut/insert/modify 按语义写入，旧历史变动失效记忆/合并，单纯动态重读不失效。
 

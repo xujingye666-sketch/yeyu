@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
+const {fillSetting, saveBar} = require('./helpers/settings-page');
 
 const {waitForAppReady} = require('./helpers/app-ready');
 const assets = path.resolve(__dirname, '../../app/src/main/assets');
@@ -133,10 +134,10 @@ let fixture;
 
   // API connection through the settings page.
   await page.locator('#bottom-nav [data-page="settings"]').click();
-  await page.locator('#s-api-url').fill(`${origin}/v1`);
-  await page.locator('#s-api-key').fill('stub-key');
-  await page.locator('#s-model').fill('stub-model');
-  await page.locator('#settings-modal .modal-ft .btn.primary').click();
+  await fillSetting(page, 's-api-url', `${origin}/v1`);
+  await fillSetting(page, 's-api-key', 'stub-key');
+  await fillSetting(page, 's-model', 'stub-model');
+  await saveBar(page).locator('.primary').click();
   await page.waitForFunction(url => activeProviderForSettings(D.settings).apiUrl === url, `${origin}/v1`);
   await page.locator('#bottom-nav [data-page="chat"]').click();
 

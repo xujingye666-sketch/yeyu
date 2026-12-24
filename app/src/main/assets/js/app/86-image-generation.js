@@ -1502,7 +1502,7 @@ async function addImageSource() {
   captureImageSourceForm();
   var draft = providerFormSettings(),
     labels = IMAGE_SOURCE_TYPE_LABELS,
-    choice = await appInput('选择新图片来源的类型，添加后可以重命名。', labels.openai, '新增图片来源', '类型', {
+    choice = await appInput('', labels.openai, '新增图片来源', '类型', {
       choices: [labels['grok-subscription'], labels.openai],
       okText: '添加',
     });
@@ -1524,7 +1524,7 @@ async function renameImageSource() {
   var draft = providerFormSettings(),
     id = source.id,
     name = String(
-      (await appInput('给图片来源起一个名称。', source.name, '重命名图片来源', '名称', { okText: '确定' })) || ''
+      (await appInput('', source.name, '重命名图片来源', '名称', { okText: '确定' })) || ''
     ).trim();
   if (!name || providerFormSettings() !== draft) return;
   source = imageSourceById(id, providerFormSettings());

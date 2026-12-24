@@ -2230,21 +2230,57 @@ function syncMemoryRecentLimit(commitValues) {
   }
   if (hint) hint.textContent = '默认 10，可设 0–' + maximum + '，最多比整理频率少 2 条。';
 }
+var MEMORY_MANAGER_FIELDS = [
+    'mm-use-memory',
+    'mm-auto-summary-every',
+    'mm-recent-msg-limit',
+    'mm-summary-token-limit',
+    'mm-memory-query-limit',
+    'mm-memory-token-budget',
+    'mm-summary-prompt',
+    'mm-inject-prompt',
+  ],
+  _memoryManagerBaseline = {};
+function memoryManagerFieldValues() {
+  var values = {};
+  MEMORY_MANAGER_FIELDS.forEach(function (id) {
+    values[id] = $(id).type === 'checkbox' ? $(id).checked : $(id).value;
+  });
+  return values;
+}
+function syncMemoryManager() {
+  var values = memoryManagerFieldValues(),
+    count = MEMORY_MANAGER_FIELDS.filter(function (id) {
+      return values[id] !== _memoryManagerBaseline[id];
+    }).length;
+  syncFieldRows($('memory-manager-modal'));
+  syncSaveBar('memory-manager-modal', count ? count + ' 项未保存' : '');
+}
+function setupMemoryManager() {
+  createPageDeck('memory-manager-modal');
+  watchPage($('memory-manager-modal'), syncMemoryManager);
+}
 function loadMemoryManager() {
+  var char = getChar();
+  fillMemoryManagerForm();
+  renderMemoryManagerState(char, char ? getActiveSession(char.id) : null);
+  if (typeof promptConstraintWarningUi === 'object') promptConstraintWarningUi.bind();
+  syncMemoryManager();
+}
+// Limits show blank at 0: the field's placeholder says what no limit means there.
+function fillMemoryManagerForm() {
   var s = D.settings,
-    currentChar = getChar(),
     frequency = memoryV5SummaryFrequency(s.autoSummaryEvery);
   $('mm-auto-summary-every').value = frequency;
   $('mm-recent-msg-limit').value = memoryV5RecentMessageLimit(s.recentMsgLimit, frequency);
   syncMemoryRecentLimit(true);
-  $('mm-summary-token-limit').value = memoryV5OptionalLimit(s.summaryTokenLimit, 1024, 65536);
+  $('mm-summary-token-limit').value = memoryV5OptionalLimit(s.summaryTokenLimit, 1024, 65536) || '';
   $('mm-memory-query-limit').value = memoryV5Number(s.memoryQueryMessageLimit, 4, 8, 6);
-  $('mm-memory-token-budget').value = memoryV5OptionalLimit(s.memoryRetrievalTokenBudget, 256, 8192);
+  $('mm-memory-token-budget').value = memoryV5OptionalLimit(s.memoryRetrievalTokenBudget, 256, 8192) || '';
   $('mm-use-memory').checked = s.useMemory !== false;
   $('mm-summary-prompt').value = settingsPromptText('memorySummaryPrompt', s);
   $('mm-inject-prompt').value = settingsPromptText('memoryInjectPrompt', s);
-  renderMemoryManagerState(currentChar, currentChar ? getActiveSession(currentChar.id) : null);
-  if (typeof promptConstraintWarningUi === 'object') promptConstraintWarningUi.bind();
+  _memoryManagerBaseline = memoryManagerFieldValues();
 }
 function applyMemoryManagerSettings(s) {
   var frequency = memoryV5SummaryFrequency($('mm-auto-summary-every').value);
@@ -2300,7 +2336,8 @@ function memoryV5EntryRestorable(row) {
     (row.staleReason !== 'volatile_snapshot' || row.userMaintained === true)
   );
 }
-function memoryV5EntryHtml(row, inactive) {
+// A row shows what is remembered; opened, it shows where that came from and what can be done with it.
+function memoryV5EntryHtml(row, inactive, open) {
   var actions =
     '<button type="button" class="btn text sm accent" onclick="editMemoryV5Entry(' +
     jsArg(row.id) +
@@ -2336,35 +2373,106 @@ function memoryV5EntryHtml(row, inactive) {
       memoryV5MetaItem('更新', memoryV5TimeLabel(row.updatedAt)) +
       memoryV5MetaItem('状态', status);
   return (
-    '<div class="memory-row' +
+    '<details class="field-row memory-row' +
     (inactive ? ' is-inactive' : '') +
-    '"><div class="memory-row-hd"><span class="memory-kind">' +
+    '" data-memory-entry="' +
+    escAttr(row.id) +
+    '"' +
+    (open ? ' open' : '') +
+    '><summary><div class="memory-row-copy"><span class="memory-kind">' +
     esc(MEMORY_V5_TYPE_LABELS[row.type] || row.type) +
     ' · ' +
     esc(memoryV5ImportanceLabel(row.importance)) +
     '</span>' +
     (inactive ? '<span class="state-tag">' + esc(status) + '</span>' : '') +
-    '<div class="ui-actions">' +
-    actions +
-    '</div></div><p class="memory-row-content">' +
+    '<p class="memory-row-content">' +
     esc(row.content) +
-    '</p><details class="memory-row-details"><summary>' +
-    esc(source + ' · ' + origin) +
-    '</summary><dl class="meta-list">' +
+    '</p></div></summary><div class="field-row-body"><dl class="meta-list">' +
+    memoryV5MetaItem('来源', source + ' · ' + origin) +
     details +
-    '</dl></details></div>'
+    '</dl><div class="ui-actions">' +
+    actions +
+    '</div></div></details>'
   );
 }
 function memoryV5EmptyHtml(title, text) {
   return '<div class="ui-empty"><strong>' + esc(title) + '</strong><p>' + esc(text) + '</p></div>';
 }
+function renderMemorySession(char, sess) {
+  paintPortraitCover($('mm-cover'), char);
+  $('mm-session-name').textContent = char ? canonicalCharacterName(char) : '还没有打开的对话';
+  $('mm-session-meta').textContent = char && sess ? sess.name || '当前对话' : '';
+  $('mm-reach').hidden = !char || !sess;
+  if (char && sess) renderMemoryReach(sess);
+}
+// How far memory reaches into the conversation: what is summarised, what waits its turn, and the latest
+// messages kept word for word, with a mark where each kept memory comes from.
+function memoryReach(sess, settings) {
+  var store = ensureSessionMemoryStore(sess),
+    seqs = memoryV5OrdinaryMessages(sess).map(function (msg) {
+      return memoryV5MessageHistorySeq(sess, msg);
+    }),
+    end = memoryV5HistoryEnd(store),
+    frequency = memoryV5SummaryFrequency(settings.autoSummaryEvery);
+  function upTo(seq) {
+    return seqs.filter(function (value) {
+      return value <= seq;
+    }).length;
+  }
+  var told = end ? upTo(end) : 0,
+    left = seqs.length - told,
+    recent = Math.min(left, memoryV5RecentMessageLimit(settings.recentMsgLimit, frequency));
+  return {
+    total: seqs.length,
+    told: told,
+    waiting: left - recent,
+    recent: recent,
+    untilNext: Math.max(0, frequency - left),
+    marks: (store.longTermEntries || [])
+      .filter(memoryV5EntryActive)
+      .slice(-40)
+      .map(function (row) {
+        return seqs.length ? upTo(Number(row.sourceEndSeq) || 0) / seqs.length : 0;
+      }),
+  };
+}
+function renderMemoryReach(sess) {
+  var reach = memoryReach(sess, D.settings),
+    rail = $('mm-reach-rail');
+  ['told', 'waiting', 'recent'].forEach(function (part) {
+    rail.querySelector('.is-' + part).style.flexGrow = String(reach[part]);
+  });
+  rail.classList.toggle('is-empty', !reach.total);
+  $('mm-reach-marks').innerHTML = reach.marks
+    .map(function (at) {
+      return '<i style="left:' + (at * 100).toFixed(2) + '%"></i>';
+    })
+    .join('');
+  $('mm-reach-note').textContent = !reach.total
+    ? '还没有消息'
+    : reach.told
+      ? '已整理 ' + reach.told + ' / ' + reach.total + ' 条'
+      : '共 ' + reach.total + ' 条，还没整理';
+  $('mm-reach-next').textContent =
+    !reach.total || D.settings.useMemory === false
+      ? ''
+      : reach.untilNext
+        ? '再聊 ' + reach.untilNext + ' 条自动整理'
+        : '下次回复后自动整理';
+}
 function renderMemoryManagerState(char, sess) {
   var box = $('mm-memory-structured');
   if (!box) return;
+  renderMemorySession(char, sess);
+  // Drawing again keeps what the reader has unfolded.
+  var open = Array.from(box.querySelectorAll('[data-memory-entry][open]'), function (node) {
+      return node.dataset.memoryEntry;
+    }),
+    inactiveOpen = !!box.querySelector('.memory-inactive[open]');
   if (!char || !sess) {
     box.innerHTML =
       '<div class="ui-group">' +
-      memoryV5EmptyHtml('还没有打开的对话', '选择角色并开始对话后，这里会显示较早对话的摘要和辅助记忆。') +
+      memoryV5EmptyHtml('没有可看的记忆', '选择角色并开始对话后，这里会显示较早对话的摘要和辅助记忆。') +
       '</div>';
     return;
   }
@@ -2388,7 +2496,7 @@ function renderMemoryManagerState(char, sess) {
           .join(' · ')
       : '',
     summaryHtml = summary
-      ? '<div class="memory-row"><div class="memory-row-hd"><span class="memory-kind">当前历史摘要</span><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="editMemoryV5Summary()">编辑</button></div></div><p class="memory-row-content">' +
+      ? '<div class="memory-summary"><p class="memory-row-content">' +
         esc(summary.text) +
         '</p>' +
         (summaryMeta ? '<small class="memory-row-meta">' + esc(summaryMeta) + '</small>' : '') +
@@ -2399,31 +2507,35 @@ function renderMemoryManagerState(char, sess) {
           .slice()
           .sort(newestFirst)
           .map(function (row) {
-            return memoryV5EntryHtml(row, false);
+            return memoryV5EntryHtml(row, false, open.includes(row.id));
           })
           .join('')
       : memoryV5EmptyHtml('还没有辅助记忆', '总结较早对话时会自动提取，也可以手动新增。'),
     inactiveHtml = inactive.length
-      ? '<details class="memory-inactive"><summary>已停用 <small class="ui-meta">' +
+      ? '<details class="memory-inactive"' +
+        (inactiveOpen ? ' open' : '') +
+        '><summary>已停用 <small class="ui-meta">' +
         inactive.length +
         ' 条</small></summary><div class="ui-group">' +
         inactive
           .slice()
           .sort(newestFirst)
           .map(function (row) {
-            return memoryV5EntryHtml(row, true);
+            return memoryV5EntryHtml(row, true, open.includes(row.id));
           })
           .join('') +
         '</div></details>'
       : '';
   box.innerHTML =
-    '<p class="memory-session">' +
-    esc(canonicalCharacterName(char) + ' · ' + (sess.name || '当前对话')) +
-    '</p><section class="ui-section"><div class="ui-group-hd"><h3 class="ui-group-title">较早对话</h3><button type="button" class="btn sm" onclick="manualMemorySummary()">总结较早对话</button></div><div class="ui-group">' +
+    '<section class="ui-section"><div class="ui-group-hd"><h3 class="ui-group-title">较早对话摘要</h3>' +
+    (summary
+      ? '<button type="button" class="btn text sm accent" onclick="editMemoryV5Summary()">编辑</button>'
+      : '') +
+    '</div><div class="ui-group">' +
     summaryHtml +
     '</div></section><section class="ui-section"><div class="ui-group-hd"><h3 class="ui-group-title">辅助记忆' +
     (active.length ? ' <small class="ui-meta">' + active.length + ' 条</small>' : '') +
-    '</h3><button type="button" class="btn sm" onclick="addManualMemoryFact()">新增辅助记忆</button></div><p class="hint ui-group-hint">不需要触发条件：回复前按相关程度排序，够相关且放得下才带入。本轮带入了哪些，见对话工具里的「本轮统计」。</p><div class="ui-group">' +
+    '</h3><button type="button" class="btn text sm accent" aria-label="新增辅助记忆" onclick="addManualMemoryFact()">新增</button></div><p class="hint ui-group-hint">不需要触发条件：回复前按相关程度排序，够相关且放得下才带入。本轮带入了哪些，见对话工具里的「本轮统计」。</p><div class="ui-group">' +
     activeHtml +
     '</div>' +
     inactiveHtml +
@@ -2449,14 +2561,14 @@ async function addManualMemoryFact() {
   var sess = currentMemorySession();
   if (!sess) return;
   var content = await appInput(
-    '输入需要作为对话辅助资料保留的内容。临时姿态、地点、钱财、道具数量或队伍数量不建议写入。',
+    '临时姿态、地点、钱财、道具数量或队伍数量不建议写入。',
     '',
     '新增辅助记忆',
     '记忆内容',
-    { okText: '下一步' }
+    { okText: '下一步', multiline: true }
   );
   if (content == null || !content.trim()) return;
-  var typeText = await appInput('选择这条记忆的类别。', MEMORY_V5_TYPE_LABELS.key_event, '辅助记忆类型', '类型', {
+  var typeText = await appInput('', MEMORY_V5_TYPE_LABELS.key_event, '辅助记忆类型', '类型', {
       choices: MEMORY_V5_TYPES.map(function (type) {
         return MEMORY_V5_TYPE_LABELS[type];
       }),

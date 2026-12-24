@@ -6,6 +6,7 @@ const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
+const {fillSetting, openSettings, saveBar} = require('./helpers/settings-page');
 const root = path.resolve(__dirname, '../..');
 const assetsRoot = path.join(root, 'app/src/main/assets');
 let browser;
@@ -19,42 +20,30 @@ let server;
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page);
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, {waitUntil: 'load'});
   await waitForAppReady(page);
-  await page.evaluate(() => {
-    openModal('settings-modal');
-    switchSettingsTab('routes', document.querySelector('#settings-modal .settings-tabs button[onclick="switchSettingsTab(\'routes\',this)"]'));
-  });
+  await openSettings(page, 'routes');
   const originalRouteName = await page.locator('#s-model-preset-name').inputValue();
-  await page.locator('#s-model-preset-name').fill('取消的任务模型方案');
-  await page.locator('#settings-modal .modal-ft .btn.text').click();
-  await page.evaluate(() => {
-    openModal('settings-modal');
-    switchSettingsTab('routes', document.querySelector('#settings-modal .settings-tabs button[onclick="switchSettingsTab(\'routes\',this)"]'));
-  });
+  await fillSetting(page, 's-model-preset-name', '取消的任务模型方案');
+  await saveBar(page).locator('.text').click();
+  await openSettings(page, 'routes');
   assert.strictEqual(await page.locator('#s-model-preset-name').inputValue(), originalRouteName, '取消不保存任务模型草稿');
-  await page.locator('#s-model-preset-name').fill('已保存的任务模型方案');
-  await page.locator('#settings-modal .modal-ft .btn.primary').click();
+  await fillSetting(page, 's-model-preset-name', '已保存的任务模型方案');
+  await saveBar(page).locator('.primary').click();
   assert.strictEqual(await page.evaluate(() => activeModelPresetForSettings(D.settings).name), '已保存的任务模型方案');
 
-  await page.evaluate(() => {
-    openModal('settings-modal');
-    switchSettingsTab('retrieval', document.querySelector('#settings-modal .settings-tabs button[onclick="switchSettingsTab(\'retrieval\',this)"]'));
-  });
+  await openSettings(page, 'retrieval');
   const originalEmbeddingUrl = await page.locator('#s-embedding-api-url').inputValue();
-  await page.locator('#s-embedding-api-url').fill('https://cancelled.example.test/v1');
-  await page.locator('#settings-modal .modal-ft .btn.text').click();
-  await page.evaluate(() => {
-    openModal('settings-modal');
-    switchSettingsTab('retrieval', document.querySelector('#settings-modal .settings-tabs button[onclick="switchSettingsTab(\'retrieval\',this)"]'));
-  });
+  await fillSetting(page, 's-embedding-api-url', 'https://cancelled.example.test/v1');
+  await saveBar(page).locator('.text').click();
+  await openSettings(page, 'retrieval');
   assert.strictEqual(await page.locator('#s-embedding-api-url').inputValue(), originalEmbeddingUrl, '取消不保存语义检索草稿');
 
   await page.locator('label[for="s-embedding-enabled"]').click();
   await page.locator('label[for="s-vector-chats-enabled"]').click();
-  await page.locator('#s-embedding-api-url').fill('https://open.bigmodel.cn/api/paas/v4');
-  await page.locator('#s-embedding-api-key').fill('synthetic-key');
-  await page.locator('#s-embedding-model').fill('embedding-3');
-  await page.locator('#s-embedding-dimensions').fill('1024');
-  await page.locator('#settings-modal .modal-ft .btn.primary').click();
+  await fillSetting(page, 's-embedding-api-url', 'https://open.bigmodel.cn/api/paas/v4');
+  await fillSetting(page, 's-embedding-api-key', 'synthetic-key');
+  await fillSetting(page, 's-embedding-model', 'embedding-3');
+  await fillSetting(page, 's-embedding-dimensions', '1024');
+  await saveBar(page).locator('.primary').click();
   const saved = await page.evaluate(() => ({
     enabled: D.settings.embeddingEnabled,
     chatsEnabled: D.settings.vectorChatsEnabled,
@@ -170,7 +159,7 @@ let server;
     const until = check => new Promise(resolve => { const tick = () => check() ? resolve() : setTimeout(tick, 10); tick(); });
     try {
       openModal('settings-modal');
-      switchSettingsTab('routes', document.querySelector('#settings-modal .settings-tabs button[onclick="switchSettingsTab(\'routes\',this)"]'));
+      openSettingsSection('routes', true);
       const first = detectRouteModels(routeA), second = detectRouteModels(routeB);
       await until(() => gates['detect-a.example.test'] && gates['detect-b.example.test']);
       answer('detect-b.example.test', ['model-b']);

@@ -193,8 +193,6 @@ function refreshSpeechUi() {
     enabled = speechSettings().auto === true;
   if (button) {
     button.setAttribute('aria-pressed', String(enabled));
-    button.setAttribute('aria-label', enabled ? '关闭自动朗读' : '开启自动朗读');
-    button.title = enabled ? '关闭自动朗读' : '开启自动朗读';
   }
   var messages = getMsgs(D.currentCharId);
   document.querySelectorAll('[data-speech-index]').forEach(function (node) {
@@ -273,6 +271,8 @@ function speechVisibleText(root) {
           ? String(node.value || (Number(list.start) || 1) + Array.from(list.children).indexOf(node)) + '. '
           : '• ') + text;
     }
+    // A passage has its own line breaks at its end, whether or not the page sets it as a block.
+    if (node.matches('.mes_text > .passage')) return text;
     return style && /^(block|flex|grid|table|list-item)/.test(style.display) ? '\n' + text + '\n' : text;
   }
   return speechNarrativeText(

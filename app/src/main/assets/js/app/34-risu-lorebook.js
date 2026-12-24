@@ -76,9 +76,7 @@ function risuLorebookCreateTransaction(char, session) {
   async function resolve(resolveOptions) {
     resolveOptions = resolveOptions || {};
     var macroState = resolveOptions.macroState,
-      sourceMessages = Array.isArray(resolveOptions.messages)
-        ? resolveOptions.messages
-        : risuOfficialMessages(session),
+      sourceMessages = Array.isArray(resolveOptions.messages) ? resolveOptions.messages : risuOfficialMessages(session),
       opening = ((session && session.msgs) || []).find(function (message) {
         return message && message.opening;
       }),

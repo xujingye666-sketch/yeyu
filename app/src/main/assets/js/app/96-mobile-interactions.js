@@ -1,19 +1,43 @@
-// ===== Tab switching =====
-function switchTab(tab) {
-  var previous = document.querySelector('#sidebar .sidebar-tabs button.active'),
-    next = document.querySelector('#sidebar .sidebar-tabs button[data-tab="' + tab + '"]');
-  document.querySelectorAll('#sidebar .sidebar-tabs button').forEach(function (button) {
-    var active = button === next;
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-selected', String(active));
+// ===== Sidebar lists =====
+// The lists that put what the open conversation uses first are redrawn as the drawer opens; wheels belong to none.
+var SIDEBAR_TABS = {
+  chars: function () {
+    renderCharList();
+  },
+  personas: function () {
+    renderPersonaList();
+  },
+  worldbook: function () {
+    renderWBSidebar();
+  },
+  wheels: function () {
+    renderWheelSchemeLibrary();
+  },
+};
+function setupSidebar() {
+  createPageDeck('sidebar');
+  // Rows hold buttons of their own, so they are not buttons; the keys that press one work on them as well.
+  $('sidebar').addEventListener('keydown', function (event) {
+    if ((event.key !== 'Enter' && event.key !== ' ') || !event.target.matches('div.char-item')) return;
+    event.preventDefault();
+    event.target.click();
   });
-  var target = $('tab-' + tab);
-  ['chars', 'personas', 'worldbook', 'wheels'].forEach((t) => $('tab-' + t).classList.remove('active'));
-  target.classList.add('active');
-  if (tab === 'personas') renderPersonaList();
-  if (tab === 'worldbook') renderWBSidebar();
-  if (tab === 'wheels') renderWheelSchemeLibrary();
-  revealUiTab(previous, next, target);
+}
+function renderSidebarLists() {
+  renderCharList();
+  renderPersonaList();
+  renderWBSidebar();
+}
+function switchTab(tab) {
+  SIDEBAR_TABS[tab]();
+  pageDeck('sidebar').show(Object.keys(SIDEBAR_TABS).indexOf(tab), $('sidebar').classList.contains('hidden'));
+}
+// Rows the open conversation uses come first under their own label; without a conversation there is nothing to split.
+function sidebarGroupsHtml(used, others) {
+  function group(label, rows) {
+    return rows.length ? '<h2 class="char-list-label">' + label + '</h2>' + rows.join('') : '';
+  }
+  return used.length ? group('当前对话在用', used) + group('其他', others) : others.join('');
 }
 function openSidebarTab(tab) {
   if (window.innerWidth <= 768) setSidebarOpen(true);
@@ -35,29 +59,6 @@ function switchSub(prefix, tab, btn) {
   });
   if (typeof scheduleAutoGrowTextareas === 'function') scheduleAutoGrowTextareas(modal);
   revealUiTab(previous, btn, modal.querySelector('#' + prefix + '-' + tab));
-}
-
-function switchSettingsTab(tab, btn) {
-  var previous = document.querySelector('#settings-modal .tabs button.active');
-  document.querySelectorAll('#settings-modal .tabs button').forEach(function (button) {
-    button.classList.remove('active');
-    button.setAttribute('aria-selected', 'false');
-  });
-  if (btn) {
-    btn.classList.add('active');
-    btn.setAttribute('aria-selected', 'true');
-  }
-  ['api', 'routes', 'retrieval', 'params', 'translation', 'image', 'speech', 'appearance', 'regex', 'qr'].forEach((t) => {
-    const panel = $('st-' + t);
-    if (panel) panel.style.display = 'none';
-  });
-  const target = $('st-' + tab);
-  if (target) target.style.display = '';
-  if (tab === 'regex' && typeof renderRegexScriptManager === 'function') renderRegexScriptManager();
-  if (tab === 'qr' && typeof renderQuickReplyManager === 'function') renderQuickReplyManager();
-  if (target && typeof scheduleAutoGrowTextareas === 'function') scheduleAutoGrowTextareas(target);
-  if (target && previous !== btn) target.closest('.modal-body').scrollTop = 0;
-  revealUiTab(previous, btn, target);
 }
 
 function generateLatestMessageImage() {
@@ -94,25 +95,12 @@ function refreshComposerImageButton() {
   }
 }
 
-function switchMemoryTab(tab, btn) {
-  var previous = document.querySelector('.memory-tabs button.active');
-  document.querySelectorAll('.memory-tabs button').forEach(function (button) {
-    button.classList.toggle('active', button === btn);
-    button.setAttribute('aria-selected', String(button === btn));
-  });
-  $('memory-overview').hidden = tab !== 'overview';
-  $('memory-settings').hidden = tab !== 'settings';
-  var target = $('memory-' + tab);
-  scheduleAutoGrowTextareas(target);
-  if (previous !== btn) target.closest('.modal-body').scrollTop = 0;
-  revealUiTab(previous, btn, target);
-}
-
 // ===== Mobile sidebar =====
 function setSidebarOpen(open) {
   var sb = $('sidebar');
   var bd = $('sidebar-backdrop');
   if (!sb) return;
+  if (open && sb.classList.contains('hidden') && pageDeck('sidebar')) renderSidebarLists();
   var restoreFocus = !open && sb.contains(document.activeElement);
   sb.classList.toggle('hidden', !open);
   sb.inert = !open;

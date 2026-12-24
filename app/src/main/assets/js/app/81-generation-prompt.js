@@ -354,6 +354,7 @@ async function generationPromptAnnouncePreview(target, dispatch) {
 // the prompt is assembled; the message list the listeners leave behind is the one sent.
 async function generationPromptScriptEvents(messages, dispatch) {
   var dryRun = dispatch.dryRun === true,
+    numbers = takeConversationNumbers(messages),
     promptReady = await cardFrontendAwaitBroadcastEvent(
       CARD_FRONTEND_TAVERN_EVENT_VALUES.CHAT_COMPLETION_PROMPT_READY,
       [{ chat: messages, dryRun: dryRun }],
@@ -366,7 +367,7 @@ async function generationPromptScriptEvents(messages, dispatch) {
     dispatch
   );
   if (dataReady && dataReady[0] && Array.isArray(dataReady[0].prompt)) messages = dataReady[0].prompt;
-  return messages;
+  return giveConversationNumbers(messages, numbers);
 }
 
 async function generationPromptBuild(char, sess, sourceRows, requestTarget, options) {
@@ -451,7 +452,7 @@ async function generationPromptBuild(char, sess, sourceRows, requestTarget, opti
       messages: built.messages.map(function (m) {
         var message = { role: m.role, content: m.content };
         if (m.name) message.name = m.name;
-        return message;
+        return copyConversationNumber(message, m);
       }),
       baseText: baseText,
       promptTemplateRun: promptTemplateRun,
@@ -521,7 +522,12 @@ async function finalizeGenerationPrompt(char, session, target, result, options, 
       ),
     });
   result.messages = await promptTemplateProcessGenerationMessages(result.promptTemplateRun, result.messages);
-  if (isRisuCharacter(char))
-    result.messages = await risuPrepareRequest(char, session, result.messages, target, options.signal, risuOptions);
+  if (isRisuCharacter(char)) {
+    var numbers = takeConversationNumbers(result.messages);
+    result.messages = giveConversationNumbers(
+      await risuPrepareRequest(char, session, result.messages, target, options.signal, risuOptions),
+      numbers
+    );
+  }
   return result;
 }

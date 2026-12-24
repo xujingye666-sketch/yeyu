@@ -34,7 +34,7 @@
 | jsdiff（Risu 历史宏与语音续写来源映射）：`js/vendor/jsdiff-9.0.0.js` | [diff 9.0.0 npm 包](https://registry.npmjs.org/diff/-/diff-9.0.0.tgz)，`dist/diff.js`；只调整外层导出以提供可序列化的 Worker 安装函数，差异算法未改 | `jsdiff-9.0.0.LICENSE`（BSD-3-Clause） |
 | Wasmoon（Risu Lua）：`js/vendor/wasmoon-1.16.0.js` 与 `js/vendor/wasmoon-1.16.0-glue.js` | [wasmoon 1.16.0 npm 包](https://registry.npmjs.org/wasmoon/-/wasmoon-1.16.0.tgz)：`dist/index.js` 原文包进具名函数，`dist/glue.wasm` 存为 Base64，供 Worker 不经 fetch 重建 | `wasmoon-LICENSE.txt`（MIT） |
 | json.lua（Risu Lua 的 `json` 模块）：`js/vendor/rxi-json-0.1.2.js` | RisuAI 固定参考 `public/lua/json.lua` 原文（即 [rxi/json.lua](https://github.com/rxi/json.lua) 0.1.2），存为源码字符串，由 Worker 挂载给 `require 'json'` | `rxi-json-0.1.2.LICENSE`（MIT） |
-| 转盘音效：`audio/wheel/tick.wav` 与 `audio/wheel/settle.wav` | 本项目以确定性信号合成的单声道 PCM：55 ms 的明亮机械刻度声与 120 ms 的双击落定声；48 kHz、16-bit，峰值分别为 -13 / -9 dBFS | 自有合成素材，无第三方许可证 |
+| 界面与转盘音效：`audio/*.wav` | 由 OpenAI 音频生成工具制作的短录音，经 FFmpeg 剪辑、混合与调音；统一为单声道 48 kHz、16-bit PCM，各条响度已相互配平 | 随项目按 [AGPL-3.0](../LICENSE) 分发 |
 | RPack 映射（Risu `module.risum` 解码）：`js/vendor/rpack-map.js` | RisuAI 固定参考 `src/ts/rpack/rpack_map.bin` 的 512 字节，转写为 Uint8Array；固定版本与校验见 [Risu 参考](RISU_REFERENCE.md#modulerisum-固定参考) | `rpack-AGPL-3.0.txt` 与 `rpack-SOURCE.txt` |
 | RisuAI 标志（Risu 卡片引用的品牌宏资产）：`risu-logo.png`（assets 根目录） | RisuAI 固定参考 `public/logo_512.png` 原字节；固定版本与校验见 [Risu 参考](RISU_REFERENCE.md#脚本触发器与-lua-宿主) | `risu-logo-GPL-3.0.txt` 与 `risu-logo-SOURCE.txt` |
 | 应用图标：`res/mipmap-nodpi/ic_launcher.jpg` 与 `ic_launcher_round.jpg` | 由 OpenAI 图像生成工具制作的月牙对话气泡图案。[源图](../artwork/app-icon.png)保留了原始 PNG 格式；两个桌面图标均在不改图案的前提下等比例缩放至 512×512（JPEG 质量 95），圆形裁切由桌面环境完成 | 随项目按 [AGPL-3.0](../LICENSE) 分发 |

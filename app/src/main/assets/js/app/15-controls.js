@@ -6,16 +6,20 @@ function appSelectIsOpen() {
   return !!_appSelectSource;
 }
 function appSelectLabel(source) {
-  var label = source.labels && source.labels[0];
-  if (!label) label = source.closest('.fg')?.querySelector('label');
-  return source.getAttribute('aria-label') || (label && label.textContent.trim()) || '选择';
+  var named = source.getAttribute('aria-label');
+  if (named) return named;
+  // Finding a field's labels walks the whole document.
+  var label = (source.labels && source.labels[0]) || source.closest('.fg')?.querySelector('label');
+  return (label && label.textContent.trim()) || '选择';
 }
 function syncAppSelects(root) {
   root = root || document;
   var rows = Array.from(
     root.querySelectorAll(root === document ? '.modal-overlay select, .card-bgm-panel select' : 'select')
   );
+  syncVisualControls(root);
   rows.forEach(function (source) {
+    if (source.dataset.control) return;
     var wrapper = source.closest('.app-select');
     if (!wrapper) {
       wrapper = document.createElement('div');
@@ -93,7 +97,7 @@ function positionAppSelect() {
     );
     if (usable > 0) bottom = Math.min(bottom, top + usable);
   }
-  var scrollBody = trigger.closest('.modal-body, .preset-tab-panel');
+  var scrollBody = trigger.closest('.modal-body');
   if (scrollBody) {
     var bodyRect = scrollBody.getBoundingClientRect();
     if (rect.bottom <= bodyRect.top || rect.top >= bodyRect.bottom) {
@@ -284,4 +288,251 @@ function setupAppSelects() {
   document.querySelectorAll('.modal-overlay.open').forEach(function (root) {
     syncAppSelects(root);
   });
+}
+
+// ===== Segments, option lists and sliders =====
+// The same arrangement for fields shown another way: `data-control` on a select draws it as a segment bar
+// or as a list in place, and a `data-slider-for` element draws a number field as a slider beside it. The
+// native field keeps the value, options and events; callers that set it from code run syncVisualControls.
+var _visualControls = new WeakMap();
+function pickNativeOption(source, index) {
+  if (source.disabled || source.options[index].disabled || source.selectedIndex === index) return;
+  source.selectedIndex = index;
+  source.dispatchEvent(new Event('input', { bubbles: true }));
+  source.dispatchEvent(new Event('change', { bubbles: true }));
+}
+function moveRadioFocus(event, buttons, index, choose) {
+  var step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  var next = index + step;
+  while (buttons[next] && buttons[next].disabled) next += step;
+  if (!buttons[next]) return;
+  choose(next);
+  buttons[next].focus({ preventScroll: true });
+}
+// What a number field holds, kept within its limits; null while it is blank or half typed.
+function numberFieldValue(input) {
+  var value = input.valueAsNumber;
+  return Number.isFinite(value) ? Math.max(Number(input.min), Math.min(Number(input.max), value)) : null;
+}
+function markRadioButtons(buttons, index) {
+  buttons.forEach(function (button, position) {
+    button.setAttribute('aria-checked', String(position === index));
+    button.tabIndex = position === Math.max(0, index) ? 0 : -1;
+  });
+}
+function createRadioGroup(source, className, optionClass) {
+  var node = document.createElement('div');
+  node.className = className;
+  node.setAttribute('role', 'radiogroup');
+  node.setAttribute('aria-label', appSelectLabel(source));
+  source.classList.add('native-only');
+  source.tabIndex = -1;
+  source.setAttribute('aria-hidden', 'true');
+  source.after(node);
+  return {
+    node: node,
+    option: function (option) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = optionClass;
+      button.setAttribute('role', 'radio');
+      button.textContent = option.textContent;
+      node.appendChild(button);
+      return button;
+    },
+  };
+}
+// The coloured block glides to the chosen step, and can be held and dragged along the bar.
+function createSegment(source) {
+  var group = createRadioGroup(source, 'segment', ''),
+    node = group.node,
+    thumb = document.createElement('span'),
+    hold = null,
+    dragged = false;
+  thumb.className = 'segment-thumb';
+  node.appendChild(thumb);
+  var buttons = Array.from(source.options).map(group.option);
+  node.style.setProperty('--segment-count', buttons.length);
+  function place(at) {
+    thumb.style.translate = at * 100 + '% 0';
+    markRadioButtons(buttons, Math.round(at));
+  }
+  function paint() {
+    node.classList.toggle('is-disabled', source.disabled);
+    buttons.forEach(function (button, index) {
+      button.disabled = source.disabled || source.options[index].disabled;
+    });
+    if (!hold || !hold.moved) place(Math.max(0, source.selectedIndex));
+  }
+  function release(commit) {
+    var held = hold;
+    hold = null;
+    node.classList.remove('is-dragging');
+    if (!held || !held.moved) return;
+    dragged = true;
+    // The click that ends a drag lands on whatever is under the finger; it is not a choice of its own.
+    setTimeout(function () {
+      dragged = false;
+    });
+    if (commit) pickNativeOption(source, Math.round(held.at));
+    paint();
+  }
+  node.addEventListener('pointerdown', function (event) {
+    if (!source.disabled) hold = { x: event.clientX, at: source.selectedIndex, moved: false };
+  });
+  node.addEventListener('pointermove', function (event) {
+    if (!hold) return;
+    var step = thumb.offsetWidth,
+      distance = event.clientX - hold.x;
+    if (!hold.moved) {
+      if (Math.abs(distance) < 6) return;
+      // Grabbed away from the block, the block jumps under the finger first.
+      var inside = hold.x - node.getBoundingClientRect().left - thumb.offsetLeft;
+      hold.from = Math.max(0, Math.min(buttons.length - 1, Math.floor(inside / step)));
+      hold.moved = true;
+      node.setPointerCapture(event.pointerId);
+      node.classList.add('is-dragging');
+    }
+    hold.at = Math.max(0, Math.min(buttons.length - 1, hold.from + distance / step));
+    place(hold.at);
+  });
+  node.addEventListener('pointerup', function () {
+    release(true);
+  });
+  node.addEventListener('pointercancel', function () {
+    release(false);
+  });
+  buttons.forEach(function (button, index) {
+    button.addEventListener('click', function () {
+      if (!dragged) pickNativeOption(source, index);
+      paint();
+    });
+    button.addEventListener('keydown', function (event) {
+      moveRadioFocus(event, buttons, index, function (next) {
+        pickNativeOption(source, next);
+        paint();
+      });
+    });
+  });
+  return paint;
+}
+function createOptionList(source) {
+  var group = createRadioGroup(source, 'choice-list', 'choice-option'),
+    buttons = [],
+    drawn = '';
+  function draw() {
+    group.node.replaceChildren();
+    buttons = Array.from(source.options).map(function (option, index) {
+      var button = group.option(option);
+      button.disabled = source.disabled || option.disabled;
+      button.addEventListener('click', function () {
+        pickNativeOption(source, index);
+        paint();
+      });
+      button.addEventListener('keydown', function (event) {
+        moveRadioFocus(event, buttons, index, function (next) {
+          pickNativeOption(source, next);
+          paint();
+        });
+      });
+      return button;
+    });
+  }
+  function paint() {
+    var options = JSON.stringify([
+      source.disabled,
+      Array.from(source.options, function (option) {
+        return [option.textContent, option.disabled];
+      }),
+    ]);
+    if (options !== drawn) draw();
+    drawn = options;
+    markRadioButtons(buttons, source.selectedIndex);
+  }
+  return paint;
+}
+// data-stops lists fixed values, 0 last for "no limit"; otherwise data-step walks the field's own range.
+// data-max caps the walk of a field without a limit of its own.
+// data-rest is where the slider stands while the field is blank; data-center fills outward from the middle.
+function createSlider(node, source) {
+  var stops = node.dataset.stops ? node.dataset.stops.split(',').map(Number) : null,
+    centered = 'center' in node.dataset,
+    input = document.createElement('input'),
+    track = document.createElement('div');
+  track.className = 'slider-track';
+  track.innerHTML = '<div class="slider-rail"><div class="slider-fill"></div></div>';
+  input.type = 'range';
+  input.setAttribute('aria-label', (source.getAttribute('aria-label') || '') + '滑条');
+  node.append(track, input);
+  function position(value) {
+    if (!stops) return source.value === '' ? Number(node.dataset.rest) : value;
+    var index = stops.findIndex(function (stop) {
+      return !stop || stop >= value;
+    });
+    return value ? index : stops.length - 1;
+  }
+  input.addEventListener('input', function () {
+    source.value = String(stops ? stops[input.value] || '' : Number(input.value));
+    source.dispatchEvent(new Event('input', { bubbles: true }));
+    playSound('notch');
+    paint();
+  });
+  input.addEventListener('change', function (event) {
+    event.stopPropagation();
+    source.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  function paint() {
+    var min = stops ? 0 : Number(node.dataset.min || source.min),
+      max = stops ? stops.length - 1 : Number(node.dataset.max || source.max),
+      value = Number(source.value),
+      at = Math.max(min, Math.min(max, position(value))),
+      share = ((at - min) / (max - min)) * 100,
+      zero = centered ? 50 : 0;
+    input.min = String(min);
+    input.max = String(max);
+    input.step = stops ? '1' : node.dataset.step;
+    input.value = String(at);
+    input.setAttribute('aria-valuetext', source.value || source.placeholder);
+    node.style.setProperty('--slider-from', Math.min(share, zero) + '%');
+    node.style.setProperty('--slider-to', Math.max(share, zero) + '%');
+    node.classList.toggle('is-unset', source.value === '');
+    node.classList.toggle('is-negative', centered && share < 50);
+  }
+  source.addEventListener('input', paint);
+  return paint;
+}
+function syncVisualControls(root) {
+  root = root || document;
+  root
+    .querySelectorAll('select[data-control=segment],select[data-control=options],[data-slider-for]')
+    .forEach(function (node) {
+      if (!_visualControls.has(node)) {
+        var kind = node.dataset.control;
+        _visualControls.set(
+          node,
+          kind === 'segment'
+            ? createSegment(node)
+            : kind === 'options'
+              ? createOptionList(node)
+              : createSlider(node, $(node.dataset.sliderFor))
+        );
+      }
+      _visualControls.get(node)();
+    });
+}
+// A field folded to one line: its name and current value, which syncFieldRows (13) keeps up to date.
+function fieldRowHtml(label, controlId, body, open) {
+  return (
+    '<details class="fg field-row"' +
+    (open ? ' open' : '') +
+    '><summary><span class="field-row-name">' +
+    esc(label) +
+    '</span><span class="field-row-value" data-value-of="' +
+    escAttr(controlId) +
+    '"></span></summary><div class="field-row-body">' +
+    body +
+    '</div></details>'
+  );
 }

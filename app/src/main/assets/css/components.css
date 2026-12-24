@@ -1,6 +1,7 @@
 /* Sidebar drawer, list rows, avatars and message rich text. Chat geometry lives in chat.css. */
 /* ---------- Sidebar drawer ---------- */
 #sidebar {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: var(--sidebar-w);
@@ -117,20 +118,12 @@
     margin-left: calc(-1 * var(--sidebar-w));
   }
 }
-.sidebar-tabs.tabs {
-  flex: 0 0 auto;
-  margin: 0;
-  padding: 0 var(--space-6);
-}
-.tab-panel {
-  flex: 1;
-  min-height: 0;
-  display: none;
-  flex-direction: column;
-  overflow: hidden;
-}
-.tab-panel.active {
+.page-strip > .tab-panel {
   display: flex;
+  flex: 0 0 100%;
+  flex-direction: column;
+  min-width: 0;
+  touch-action: pan-y;
 }
 .sidebar-search {
   display: flex;
@@ -221,6 +214,55 @@
 }
 .char-item + .char-item {
   margin-top: 2px;
+}
+.char-list-label {
+  padding: var(--space-5) var(--space-3) var(--space-2);
+  color: var(--t-dim);
+  font: 500 var(--type-help) / 1.5 var(--font);
+}
+/* The open conversation's character, as a cover. Its actions unfold beneath the picture. */
+.char-list > .char-item.is-lead {
+  grid-template-columns: minmax(0, 1fr);
+  margin: var(--space-2) var(--space-3) var(--space-3);
+  width: auto;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius);
+}
+.char-item.is-lead > .portrait-cover {
+  grid-row: 1;
+}
+.char-item.is-lead .cname {
+  font: 600 var(--type-page-title) / 1.35 var(--font);
+}
+.char-item.is-lead .cmeta {
+  overflow: hidden;
+  color: var(--t-dim);
+  font: 400 var(--type-control) / 1.4 var(--font);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.char-item.is-lead > .portrait-cover:not(.has-image) .portrait-copy {
+  padding-right: calc(var(--icon-button) + var(--space-3));
+}
+.char-item.is-lead > .portrait-cover.has-image :is(.cname, .cmeta, .char-version, .char-favorite) {
+  color: #fff;
+}
+.char-item.is-lead > .portrait-cover.has-image :is(.cmeta, .char-version) {
+  opacity: 0.82;
+}
+.char-item.is-lead > .char-tools > summary {
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: 2;
+}
+.char-item.is-lead:has(> .portrait-cover.has-image) > .char-tools > summary {
+  background: rgba(0, 0, 0, 0.42);
+  color: #fff;
+}
+.char-item.is-lead > .char-tools > .char-actions {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
 }
 .char-item:active:not(:has(:is(a, button, summary):active)) {
   background: var(--bg-hover);
@@ -347,8 +389,12 @@
 .char-list .char-actions > .btn.danger {
   color: var(--danger);
 }
+/* One line that scrolls sideways, however many tags the cards bring. */
 .char-list .tag-chips {
+  flex-wrap: nowrap;
   padding: var(--space-1) var(--space-3) var(--space-3);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 /* ---------- Avatars and tag chips ---------- */
 .char-avatar {
@@ -374,6 +420,8 @@
 }
 .tag-chip {
   display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
   align-items: center;
   padding: 2px var(--space-4);
   border: 0;
@@ -394,9 +442,10 @@
   background: var(--accent-tint);
   color: var(--accent-ink);
 }
-.tag-chip-clear {
-  background: transparent;
-  color: var(--t-dim);
+.tag-chip > .ui-icon {
+  width: 12px;
+  height: 12px;
+  margin: 0;
 }
 .tag-chip:focus-visible {
   outline: 2px solid var(--focus-ring);

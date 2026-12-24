@@ -136,7 +136,7 @@ let server;
     styleAuditMaxTokens: 0,
     wheelSchemeMaxTokens: 0,
   }, '留空或填 0 必须能保存为不限');
-  assert.deepStrictEqual(savedZero.shown, ['0', '0', '0', '0', '0', '0'], '保存后的不限必须在界面上回显为 0');
+  assert.deepStrictEqual(savedZero.shown, ['', '', '', '', '', ''], '保存后的不限在界面上留空，由占位文字说明');
 
   // 4. 输出上限为 0 时辅助任务请求不得携带 max_tokens；填写正数仍按该值发送。
   const structured = await page.evaluate(async () => {

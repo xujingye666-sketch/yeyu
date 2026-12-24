@@ -2,9 +2,9 @@
 
 // Immersive text on a picture has to read against the pixels really drawn next to it. Prose, names and times stand on
 // the picture with a dark halo, so what counts is the ring along their strokes; what cards colour themselves has none
-// and is held to 4.5:1 on its backing, in the page and in the frame of a Risu message. The picture itself is only
-// turned down: evenly, no further than a white one needs, and hardly at all when it is dark. Blur 0, bubbles and card
-// blocks with a ground of their own stay as they are.
+// and is held to 4.5:1 on its backing, in the page and in the frame of a Risu message. The picture itself keeps its own
+// light: only the message being read stands on a shade, the others step back, and a card on screen lifts the light
+// everywhere. What opens over the picture is dark glass whose text reads on any picture, in either theme. Blur 0, bubbles and card blocks with a ground of their own stay as they are.
 const assert = require('assert');
 const {openStreamPage} = require('./helpers/stream-page');
 
@@ -25,35 +25,39 @@ const SCALE = 3;
 
 // Contrast of the text on screen, one value for each piece of 16 CSS pixels: `prose` for what carries the halo, from
 // the ring of about 1.2 pixels along its strokes, and `low`, the pieces without one that miss 4.5:1 on their ground.
-async function readTexts(page) {
-  const texts = await page.evaluate(() => {
-    const docs = [[document, document.getElementById('chat'), 0, 0]].concat([...document.querySelectorAll('.risu-display-frame')].map(frame => {
+async function readTexts(page, from = 'chat') {
+  const texts = await page.evaluate(from => {
+    const docs = [[document, document.getElementById(from), 0, 0]].concat([...document.querySelectorAll('.risu-display-frame')].map(frame => {
       const at = frame.getBoundingClientRect();
       return [frame.contentDocument, frame.contentDocument.body, at.left, at.top];
     }));
     const pen = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
     const rgba = colour => { pen.clearRect(0, 0, 1, 1); pen.fillStyle = colour; pen.fillRect(0, 0, 1, 1); const p = pen.getImageData(0, 0, 1, 1).data; return [p[0], p[1], p[2], p[3] / 255]; };
-    const top = document.getElementById('chat').getBoundingClientRect();
+    // Only what stands clear of the floating header and composer is there to be read.
+    const chat = document.getElementById('chat'), box = chat.getBoundingClientRect(), padding = getComputedStyle(chat);
+    const top = {top: box.top + parseFloat(padding.scrollPaddingTop) + 8, bottom: box.bottom - parseFloat(padding.scrollPaddingBottom) - 26};
+    // A drawer's other tabs wait beside it, out of sight.
+    const sides = document.getElementById(from).getBoundingClientRect();
     return docs.flatMap(([doc, root, dx, dy]) => {
       const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT), found = [];
       for (let node; (node = walker.nextNode());) {
         const element = node.parentElement;
         if (!node.data.trim() || element.closest('style,svg,.risu-display-source,.yeyu-card-frontend,details:not([open]) > :not(summary)')) continue;
         const computed = getComputedStyle(element);
-        let opacity = 1;
-        for (let at = element; at; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity);
+        let opacity = 1, faded = false;
+        for (let at = element; at; at = at.parentElement) { opacity *= Number(getComputedStyle(at).opacity); faded = opacity < 1; }
         const range = doc.createRange();
         range.selectNodeContents(node);
         const rects = [...range.getClientRects()].map(rect => [rect.left + dx, rect.top + dy, rect.width, rect.height])
-          .filter(rect => rect[2] > 3 && rect[1] >= top.top && rect[1] + rect[3] <= top.bottom);
+          .filter(rect => rect[2] > 3 && rect[1] >= top.top && rect[1] + rect[3] <= top.bottom && rect[0] >= sides.left - 1 && rect[0] + rect[2] <= sides.right + 1);
         if (rects.length && computed.visibility === 'visible' && opacity > 0.05) {
           const ink = rgba(computed.webkitTextFillColor);
-          found.push({text: node.data.trim().slice(0, 12), ink: ink.slice(0, 3), alpha: ink[3] * opacity, halo: computed.textShadow !== 'none', rects});
+          found.push({text: node.data.trim().slice(0, 12), ink: ink.slice(0, 3), alpha: ink[3] * opacity, faded, halo: computed.textShadow !== 'none', rects});
         }
       }
       return found;
     });
-  });
+  }, from);
   const withText = (await page.screenshot()).toString('base64');
   await page.evaluate(() => [document, ...[...document.querySelectorAll('.risu-display-frame')].map(frame => frame.contentDocument)].forEach(doc => {
     doc.head.append(Object.assign(doc.createElement('style'), {id: 'without-text', textContent:
@@ -93,8 +97,20 @@ async function readTexts(page) {
       }
       return near.length < 40 ? null : contrast(bright, near.reduce((sum, value) => sum + value, 0) / near.length);
     };
+    // A faded element lets the picture through its text and its backing alike, so its text is read off the screen: the
+    // solid core of its strokes along the whole line against the line's ground.
+    const asDrawn = (x, y, width, height) => {
+      const shown = drawn.getImageData(x, y, width, height).data, ground = bare.getImageData(x, y, width, height).data, strokes = [];
+      for (let at = 0; at < shown.length; at += 4) strokes.push(contrast(luminance(shown, at), luminance(ground, at)));
+      return strokes.sort((left, right) => right - left)[8];
+    };
     const prose = [], low = [];
     texts.forEach(row => row.rects.forEach(([left, top, width, height]) => {
+      if (row.faded && !row.halo) {
+        const value = asDrawn(...[left, top, width, height].map(size => Math.max(1, Math.round(size * SCALE))));
+        if (value < 4.5) low.push([row.text, value]);
+        return;
+      }
       for (let x = left; x < left + width - 2; x += 16) {
         const box = [x, top, Math.min(16, left + width - x), height].map(value => Math.max(1, Math.round(value * SCALE)));
         const value = (row.halo ? alongStrokes : onGround)(row, ...box);
@@ -136,7 +152,7 @@ async function readTexts(page) {
     const frame = document.querySelector('.risu-display-frame'), root = frame ? frame.contentDocument.getElementById('risu-root') : document.querySelector('#chat .msg.char .yeyu-rich-content');
     const look = element => { const style = getComputedStyle(element); return [style.webkitTextFillColor, style.textShadow, style.boxShadow]; };
     return {
-      bar: [...document.querySelectorAll('#chat .yeyu-card-frontend-bar :is(.yeyu-card-frontend-label, .yeyu-card-frontend-fullscreen-toggle, .yeyu-card-frontend-stop)')].map(look),
+      bar: [...document.querySelectorAll('#chat .yeyu-card-frontend-bar :is(.yeyu-card-frontend-fullscreen-toggle, .yeyu-card-frontend-stop) > .ui-icon')].map(icon => [getComputedStyle(icon).color, getComputedStyle(icon).filter]),
       solid: look([...root.querySelectorAll('div')].find(element => element.textContent === '自带实底的卡片')),
       title: look(root.querySelector('summary')),
       code: getComputedStyle(root.querySelector('details[open] pre')).fontWeight,
@@ -144,22 +160,22 @@ async function readTexts(page) {
       marked: root.ownerDocument.querySelectorAll('[data-yeyu-card-block],[data-yeyu-ink],[data-yeyu-mono]').length,
     };
   });
-  // Mean colour of the picture as shown, near its top and near its bottom edge.
-  const edges = async () => {
+  // Colour of the picture as shown at two heights.
+  const edges = async (heights = [0.2, 0.97]) => {
     await page.evaluate(() => {
       const style = Object.assign(document.createElement('style'), {id: 'picture-only', textContent: 'body *{visibility:hidden!important;transition:none!important}.bg-layer{visibility:visible!important}'});
       document.head.append(style);
     });
     const shot = (await page.screenshot({scale: 'css'})).toString('base64');
-    return page.evaluate(async shot => {
+    return page.evaluate(async ([shot, heights]) => {
       document.getElementById('picture-only').remove();
       const image = new Image();
       image.src = 'data:image/png;base64,' + shot;
       await image.decode();
       const canvas = Object.assign(document.createElement('canvas'), {width: image.width, height: image.height}), pen = canvas.getContext('2d');
       pen.drawImage(image, 0, 0);
-      return [20, image.height - 20].map(y => Array.from(pen.getImageData(image.width / 2 | 0, y, 1, 1).data.slice(0, 3)));
-    }, shot);
+      return heights.map(share => Array.from(pen.getImageData(image.width / 2 | 0, image.height * share | 0, 1, 1).data.slice(0, 3)));
+    }, [shot, heights]);
   };
   // A card turns a tab on by an attribute its own styles read.
   const turnOn = () => page.evaluate(async () => {
@@ -182,8 +198,8 @@ async function readTexts(page) {
       const middle = picture === pale ? 3.2 : 4.5;
       assert(median >= middle && fifth >= 2.3, `${name}：笔画边一圈的对比度中位须到 ${middle}、最低 5% 须到 2.3，实得 ${median.toFixed(2)}、${fifth.toFixed(2)}`);
       assert.deepStrictEqual(low, [], `${name}：卡片自己上色的文字对垫底须达到 4.5:1`);
-      assert.strictEqual(seen.bar.length, risu ? 0 : 3);
-      seen.bar.forEach(([ink, halo]) => assert(halo !== 'none' && ink.match(/\d+/g).slice(0, 3).every(value => value > 200), `${name}：前端块顶栏在图上用浅色字与暗影，实得 ${ink} ${halo}`));
+      assert.strictEqual(seen.bar.length, risu ? 0 : 2);
+      seen.bar.forEach(([ink, halo]) => assert(halo !== 'none' && ink.match(/\d+/g).slice(0, 3).every(value => value > 200), `${name}：前端块的图标在图上是浅色并带暗影，实得 ${ink} ${halo}`));
       assert.deepStrictEqual(seen.solid, ['rgb(91, 70, 54)', 'none', 'none'], `${name}：自带实底的卡片内容保持原配色，不带沉浸阴影`);
       assert.strictEqual(seen.title[1], 'none', `${name}：卡片自定样式的内容不带沉浸阴影`);
       assert.strictEqual(seen.code, '400', `${name}：等宽内容不加粗，中英文粗细一致`);
@@ -192,15 +208,131 @@ async function readTexts(page) {
       assert.notStrictEqual(off, 'rgb(90, 95, 115)', `${name}：未选中的暗色标签已提亮`);
       assert.strictEqual(on, 'rgb(32, 24, 10)', `${name}：选中后有了实底，立即恢复卡片自己的配色`);
     }
-    // The picture keeps its colours and is turned down evenly: white to 0.7, a dark one by a light dim only.
-    for (const [name, colour, least, most] of [['白图', '#ffffff', 0.69, 0.72], ['蓝图', '#3b6ea5', 0.75, 0.82], ['暗图', '#241c2e', 0.75, 0.82]]) {
-      await show([colour]);
-      const given = colour.match(/\w\w/g).map(value => parseInt(value, 16));
-      (await edges()).forEach(seen => seen.forEach((value, at) => assert(value >= given[at] * least - 2 && value <= given[at] * most + 2,
-        `${name}：整张图按 ${least}–${most} 保色压暗，实得 ${seen}`)));
+    for (const [name, picture] of [['近白图', pale], ['花图', busy], ['暗图', dark]]) {
+      await show(picture, {themeMode: 'light'});
+      for (const [surface, open, shut] of [['chat-tools-panel', 'toggleChatTools()', 'closeChatTools(false)'], ['sidebar', 'setSidebarOpen(true)', 'setSidebarOpen(false)'], ['app-prompt-modal', "void appConfirm('清空后不能恢复。', '清空当前对话？', '清空')", 'handleNativeBack()']]) {
+        await page.evaluate(open);
+        await page.waitForTimeout(450);
+        const {count, low} = await readTexts(page, surface);
+        assert(count >= 2 && !low.length, `${name}：${surface} 的文字须达到 4.5:1，实得 ${count} 处 ${JSON.stringify(low)}`);
+        await page.evaluate(shut);
+        await page.waitForTimeout(350);
+      }
     }
+    // The picture keeps its own light; only the foot of the page, under the composer, sinks into shade.
+    for (const [name, colour] of [['白图', '#ffffff'], ['蓝图', '#3b6ea5'], ['暗图', '#241c2e']]) {
+      await show([colour]);
+      const given = colour.match(/\w\w/g).map(value => parseInt(value, 16)), [upper, foot] = await edges();
+      upper.forEach((value, at) => assert(Math.abs(value - given[at]) <= 8, `${name}：画面不压暗，实得 ${upper}`));
+      foot.forEach((value, at) => assert(value < given[at] * 0.6 + 2, `${name}：底部沉入暗处，实得 ${foot}`));
+    }
+    // About half a screen is lit around the message being read, which stands a little nearer; the light moves with the
+    // reader. A card on screen or an open message is lit itself and leaves the light around it as it was.
+    await page.evaluate(() => {
+      const char = getChar(), session = getActiveSession(char.id);
+      session.msgs = Array.from({length: 14}, (_, i) => ({role: i % 2 ? 'assistant' : 'user', seq: i + 1, time: 1700000000000 + i, content: `第${i + 1}句。` + '山路上的晚风。'.repeat(12)}));
+      session.nextMessageSeq = 15;
+      renderChat();
+    });
+    // Prose is parted at every line break, and a mark that spans lines holds in each part.
+    assert.deepStrictEqual(await page.evaluate(() => {
+      const box = document.createElement('div');
+      box.innerHTML = markdownInlineHtml('开头。\n~~删去一\n\n删去二~~', 'assistant');
+      return [...box.children].map(node => [node.className, node.textContent, node.querySelector('del')?.textContent || '']);
+    }), [['passage', '开头。', ''], ['passage', '删去一', '删去一'], ['passage', '删去二', '删去二']], '跨行的删除线在每一段都在');
+    const light = top => page.evaluate(async top => {
+      const ct = document.getElementById('chat');
+      ct.scrollTop = top < 0 ? ct.scrollHeight : top;
+      await new Promise(resolve => setTimeout(resolve, 700));
+      const rows = [...ct.querySelectorAll(':scope > .msg')], lit = rows.filter(node => Number(getComputedStyle(node).opacity) === 1);
+      const nearer = rows.filter(node => [...node.querySelectorAll('.mes_text, .mes_text *')].some(part => Number(getComputedStyle(part).scale) > 1.03)), share = lit.reduce((sum, node) => sum + node.offsetHeight, 0) / chatReadableHeight(ct);
+      return {lit: lit.map(node => Number(node.getAttribute('mesid'))), nearer: nearer.map(node => Number(node.getAttribute('mesid'))), share, all: lit.length === rows.length};
+    }, top);
+    const last = await light(-1), first = await light(0), middle = await light(700);
+    assert.deepStrictEqual([last.nearer, first.nearer, middle.nearer.length], [[13], [0], 1], '正在读的那条略微放大，停在两端时是最末与最前一条：' + JSON.stringify([last, first, middle]));
+    [last, first, middle].forEach(seen => assert(!seen.all && seen.lit.includes(seen.nearer[0]) && seen.share > 0.3 && seen.share < 0.75, '短消息约亮半屏：' + JSON.stringify(seen)));
+    assert(!middle.lit.includes(0) && !middle.lit.includes(13), '点亮的位置随阅读移动：' + JSON.stringify(middle));
+    // A message longer than the screen is lit all through and only its passage in the middle stands nearer. Scrolling
+    // through it writes nothing to the page, which is what keeps it smooth, and a redraw does not put the light out.
+    // A reply still being written is left at its size until it is whole.
+    const long = await page.evaluate(async () => {
+      const ct = document.getElementById('chat'), main = document.getElementById('main'), session = getActiveSession(getChar().id), row = () => ct.querySelector('[mesid="5"]');
+      const kept = session.msgs[5].content, frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      session.msgs[5].content = Array(12).fill('山路上的晚风。'.repeat(20)).join('\n\n');
+      renderChat();
+      ct.scrollTop = row().offsetTop + 900;
+      await new Promise(resolve => setTimeout(resolve, 700));
+      const box = ct.getBoundingClientRect(), passages = [...row().querySelectorAll('.passage')].map(node => ({at: (node.getBoundingClientRect().top + node.offsetHeight / 2 - box.top) / box.height, scale: Number(getComputedStyle(node).scale) || 1}));
+      const seen = {opacity: getComputedStyle(row()).opacity, others: getComputedStyle(ct.querySelector('[mesid="3"]')).opacity, nearer: passages.filter(node => node.scale > 1.03).map(node => node.at)};
+      let writes = 0;
+      const count = records => { writes += records.filter(record => !record.target.closest('#chat-rail')).length; }, watch = new MutationObserver(count);
+      watch.observe(main, {subtree: true, attributes: true, childList: true});
+      for (let i = 0; i < 20; i++) { ct.scrollTop += 12; await frame(); }
+      await frame();
+      count(watch.takeRecords());
+      watch.disconnect();
+      row().replaceWith(row().cloneNode(true));
+      await frame();
+      await frame();
+      const redrawn = getComputedStyle(row()).opacity;
+      const near = () => [...ct.querySelectorAll('[mesid="13"] :is(.mes_text, .mes_text *)')].filter(node => Number(getComputedStyle(node).scale) > 1.03).length;
+      const bubble = ct.querySelector('[mesid="13"] .msg-bubble');
+      bubble.classList.add('stream-active-bubble');
+      ct.scrollTop = ct.scrollHeight;
+      await new Promise(resolve => setTimeout(resolve, 700));
+      const whole = [near()];
+      bubble.classList.remove('stream-active-bubble');
+      await new Promise(resolve => setTimeout(resolve, 500));
+      whole.push(near());
+      session.msgs[5].content = kept;
+      renderChat();
+      return {...seen, writes, redrawn, whole};
+    });
+    assert(long.opacity === '1' && Number(long.others) < 0.6 && long.nearer.length === 1 && long.nearer[0] > 0.3 && long.nearer[0] < 0.7, '长消息整条点亮，只有视线处的那一段放大：' + JSON.stringify(long));
+    assert.deepStrictEqual([long.writes, long.redrawn, long.whole], [0, '1', [0, 1]], '在长消息里滚动不改页面，重绘后仍然亮着，回复写完才放大：' + JSON.stringify(long));
+    // With portraits on stage the list starts lower on the page, and the shade goes with it.
+    const stage = await page.evaluate(async () => {
+      const node = document.getElementById('expression-stage');
+      node.hidden = false;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const tops = ['reading-shade', 'chat'].map(id => document.getElementById(id).offsetTop);
+      node.hidden = true;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      return tops;
+    });
+    assert(stage[0] === stage[1] && stage[1] > 60, '立绘在场时暗影与正文对齐：' + stage);
+    const beside = (id, content) => page.evaluate(async ([id, content]) => {
+      const ct = document.getElementById('chat'), session = getActiveSession(getChar().id), look = () => ({
+        span: document.getElementById('reading-shade').dataset.span, dim: [...ct.querySelectorAll(':scope > .msg')].filter(node => Number(getComputedStyle(node).opacity) < 0.6).length});
+      if (content) session.msgs[id].content += content;
+      else toggleMessageActions(id);
+      if (content) renderChat();
+      const row = ct.querySelector(`[mesid="${id}"]`);
+      ct.scrollTop = row.offsetTop + row.offsetHeight + 40;
+      await new Promise(resolve => setTimeout(resolve, 700));
+      const away = look();
+      // Scrolled back until just the end of it shows at the top.
+      ct.scrollTop = row.offsetTop + row.offsetHeight - 60;
+      await new Promise(resolve => setTimeout(resolve, 700));
+      return {away, shown: look(), opacity: getComputedStyle(row).opacity};
+    }, [id, content]);
+    for (const [name, seen] of [['点开的消息', await beside(4)], ['卡片前端', await beside(7, FRONTEND)]])
+      assert(seen.opacity === '1' && seen.shown.span !== 'all' && seen.shown.span === seen.away.span && seen.shown.dim > 0, `${name}滑进屏幕时自己点亮，周围的明暗照旧：` + JSON.stringify(seen));
+    // A picture that arrives after the conversation is drawn turns the light on without a scroll.
+    assert.deepStrictEqual(await page.evaluate(async () => {
+      const dim = () => Number(getComputedStyle(document.querySelector('#chat [mesid="0"]')).opacity) < 0.6;
+      getActiveSession(getChar().id).msgs[7].content = getActiveSession(getChar().id).msgs[13].content = '她停下脚步。';
+      renderChat();
+      document.getElementById('chat').scrollTop = document.getElementById('chat').scrollHeight;
+      markBackgroundPresence(false);
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const without = dim();
+      markBackgroundPresence(true);
+      await new Promise(resolve => setTimeout(resolve, 700));
+      return {without, dimmed: dim(), lit: getComputedStyle(document.querySelector('#chat [mesid="13"]')).opacity};
+    }), {without: false, dimmed: true, lit: '1'}, '背景晚到时点亮随之就位');
     await show(['#ffffff'], {immersiveBackgroundBlur: 0});
-    assert.deepStrictEqual(await edges(), [[255, 255, 255], [255, 255, 255]], '模糊为 0 时显示原图');
+    assert.deepStrictEqual(await edges([0.02, 0.97]), [[255, 255, 255], [255, 255, 255]], '模糊为 0 时显示原图');
     await show(bright, {messageStyle: 'bubble'});
     const bubble = await state();
     assert.deepStrictEqual([bubble.title[0], bubble.title[2]], ['rgb(122, 127, 147)', 'none'], '气泡模式保持卡片原样');

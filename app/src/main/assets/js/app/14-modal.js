@@ -7,11 +7,8 @@ function appPageForModal(id) {
     return appPageIds[page] === id;
   });
 }
-// The chat page carries the character's backdrop with it; the other pages are opaque surfaces.
-function appPageLayers(page) {
-  return page === 'chat'
-    ? [$('app')].concat(Array.from(document.querySelectorAll('.bg-layer')))
-    : [$(appPageIds[page])];
+function appPageSurface(page) {
+  return page === 'chat' ? $('app') : $(appPageIds[page]);
 }
 function currentAppPage() {
   return document.body.dataset.page || 'chat';
@@ -21,6 +18,10 @@ function switchAppPage(page) {
   var previousPage = currentAppPage();
   if (previousPage === 'settings' && page !== 'settings' && typeof cancelProviderProbes === 'function')
     cancelProviderProbes();
+  if (page !== 'settings') {
+    previewThemeMode('');
+    previewSoundVolume(null);
+  }
   if (previousPage === 'presets' && page !== 'presets' && typeof hidePresetRoundPreview === 'function')
     hidePresetRoundPreview();
   var nav = $('bottom-nav'),
@@ -54,7 +55,13 @@ function switchAppPage(page) {
     var order = Array.from(buttons, function (button) {
       return button.dataset.page;
     });
-    turnUiPages(indicator, order.map(appPageLayers), order.indexOf(previousPage), order.indexOf(page), commit);
+    turnUiPages(
+      indicator,
+      { pages: order.map(appPageSurface), ground: $('page-ground') },
+      order.indexOf(previousPage),
+      order.indexOf(page),
+      commit
+    );
   } else commit();
   var target = $(appPageIds[page]);
   if (target) {
@@ -73,7 +80,9 @@ function switchAppPage(page) {
     }
     scheduleAutoGrowTextareas(target);
     if (typeof syncAppSelects === 'function') syncAppSelects(target);
-    target.querySelector('.modal-hd').focus({ preventScroll: true });
+    if (page === 'settings') syncSettingsPage();
+    var section = page === 'settings' && openSettingsSectionNode();
+    (section || target).querySelector('.modal-hd').focus({ preventScroll: true });
   }
   if (page === 'chat' && typeof risuRefreshFrameAppearance === 'function')
     requestAnimationFrame(function () {
@@ -298,6 +307,7 @@ function openModal(id) {
   }
   scheduleAutoGrowTextareas($(id));
   if (typeof syncAppSelects === 'function') syncAppSelects($(id));
+  syncFieldRows($(id));
   rememberUnsavedEditorBaseline(id);
 }
 function getTopOpenModal() {
@@ -379,7 +389,8 @@ function unsavedEditorState(id) {
   if (!form) return '';
   var values = Array.from(form.querySelectorAll('input, textarea, select'))
     .filter(function (node) {
-      return node.type !== 'file';
+      // A slider only mirrors the field beside it.
+      return node.type !== 'file' && node.type !== 'range';
     })
     .map(function (node) {
       return node.type === 'checkbox' || node.type === 'radio' ? node.checked : node.value;
@@ -563,7 +574,9 @@ function appInput(message, defaultValue, title, label, options) {
     appPromptMultiline = !!(options && options.multiline);
     appPromptChoice = !!(options && options.choices && options.choices.length);
     $('app-prompt-field').style.display = '';
+    // The title says what is asked, so the field's name shows as its placeholder and is read out.
     $('app-prompt-label').textContent = label || '内容';
+    $('app-prompt-input').placeholder = $('app-prompt-textarea').placeholder = label || '';
     $('app-prompt-input').style.display = appPromptMultiline || appPromptChoice ? 'none' : '';
     $('app-prompt-textarea').style.display = appPromptMultiline && !appPromptChoice ? '' : 'none';
     $('app-prompt-choice').hidden = !appPromptChoice;

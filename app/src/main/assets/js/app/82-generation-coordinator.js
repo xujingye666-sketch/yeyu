@@ -285,6 +285,7 @@ var {
         submittedMessage: null,
         releaseOperation: null,
       };
+    playSound('send');
     generationTarget = bindGenerationTargetOwnership(target, sess);
     followChatBottomForSend();
     turn.releaseOperation = beginGenerationSessionOperation(target, sess);
@@ -926,6 +927,7 @@ var doAPICall = (function () {
       );
       call.checkCancelled();
       assertGenerationTargetOwnership(target, call.sess);
+      if (options.interactive === true) playSound('done');
       if (!target.postCommitTask && !target.presetAfterAiQueued) await notifyPresetTaskAfterAi(target);
       return risuAfterGeneration(target, options, manualContinuation ? committed : result.display);
     } finally {

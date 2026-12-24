@@ -252,6 +252,87 @@ let browser, server;
     return {error:/SAVE_FAIL/.test(String(error)),rolledBack:session.msgs.length===before,kept:_risuDisplayCache===cache,renders};
   });
   assert.deepStrictEqual(unsavedOutputReload,{error:true,rolledBack:true,kept:true,renders:0},'回复保存失败时输出触发器的刷新不清显示缓存也不重绘');
+  // What cards write in loops, branches and functions, as RisuAI's own engine renders it
+  // (tools/probes/risu_cbs_reference.js compares the two at large).
+  const rendered=await page.evaluate(cases=>cases.map(([template])=>{
+    const variables={};
+    const text=YeyuRisuCBS.evaluate(template,{runVar:true,getChatVar:name=>variables[name],setChatVar:(name,value)=>{variables[name]=value;},
+      character:{firstMessage:'欢迎{{user}}。'},firstMessageIndex:-1,userName:'旅人',messages:[{role:'user',data:'你好'}]});
+    return [template,text,variables];
+  }),[
+    ['{{#each ["甲","乙"] as x}}{{slot::x}}{{br}}{{/each}}完'],
+    ['{{#each ["甲","乙"] as x}}\n  - {{slot::x}}\n{{/each}}完'],
+    ['{{#each [] as x}}{{slot::x}}{{/each}}完'],
+    ['{{#when::1}}{{setvar::走::甲}}{{:else}}{{setvar::走::乙}}{{setvar::多余::1}}{{/when}}{{getvar::走}}'],
+    ['{{#when::1}} 甲 {{/when}}完'],
+    ['{{#when::keep::1}}\n甲\n  {{:else}}\n乙\n{{/when}}完'],
+    ['{{#func 标签}}[{{arg::1}}]{{/func}}{{#each {{range::[30]}} as i}}{{call::标签::{{slot::i}}}}{{/each}}'],
+    ['{{#func 倒数}}{{#when::{{arg::1}}::>::0}}{{arg::1}} {{call::倒数::{{calc::{{arg::1}}-1}}}}{{/when}}{{/func}}{{call::倒数::30}}'],
+    ['{{#func 无底}}{{call::无底}}{{/func}}前{{call::无底}}后'],
+    ['{{date::YYYY-MM-DD::1700000000000}}'],
+    ['{{history}}'],
+    ['{{history::role}}'],
+  ]);
+  const count=(from,to,mark)=>Array.from({length:Math.abs(to-from)+1},(_,i)=>mark(from+(to<from?-i:i))).join('');
+  assert.deepStrictEqual(rendered.map(row=>row.slice(1)),[
+    ['甲\n乙\n完',{}],
+    ['- 甲- 乙完',{}],
+    ['完',{}],
+    ['甲',{走:'甲'}],
+    [' 甲 完',{}],
+    ['\n甲完',{}],
+    [count(0,29,i=>'['+i+']'),{}],
+    [count(30,1,i=>i+' '),{}],
+    ['ERROR: Call stack limit reached',{}],
+    [await page.evaluate(()=>new Date(1700000000000).toLocaleDateString('sv-SE')),{}],
+    ['["{\\"role\\":\\"char\\",\\"data\\":\\"欢迎旅人。\\"}","{\\"role\\":\\"user\\",\\"data\\":\\"你好\\"}"]',{}],
+    ['["user: 你好"]',{}],
+  ]);
+  const engine=await page.evaluate(()=>{
+    const run=(template,extra)=>{
+      const variables={n:'1'},trace=[],errors=[];
+      const text=YeyuRisuCBS.evaluate(template,Object.assign({runVar:true,getChatVar:name=>variables[name],
+        setChatVar:(name,value)=>{variables[name]=value;},outputTrace:trace,onError:error=>errors.push(error.code),
+        character:{firstMessage:'默认'},firstMessageIndex:-1,messages:[]},extra));
+      return {text,variables,trace,errors};
+    };
+    const deep=(depth,body)=>depth?'{{#when::1}}'+deep(depth-1,body)+'{{/when}}':body;
+    const runaway=[
+      '{{#func f}}{{? {{call::f}}}}{{? {{call::f}}}}{{/func}}前{{call::f}}',
+      '{{#func f}}'+deep(8,'{{call::f}}{{call::f}}')+'{{/func}}{{#when::1}}前{{/when}}{{call::f}}',
+    ].map(template=>{
+      const result=run(template);
+      return [result.text,result.errors,result.trace.map(row=>row.text),YeyuRisuCBS.visibleSpans(template,{messages:[]})];
+    });
+    const returned=run('{{#func f}}{{setvar::n::9}}{{/func}}{{call::f::{{return::好}}}}');
+    const opening=run('{{history}}{{call::g}}',{character:{firstMessage:'{{addvar::n::1}}{{#func g}}漏{{/func}}开场'}});
+    const loop='{{#each [1,0] as i}}{{#when::{{slot::i}}}}甲{{:else}}乙{{/when}}{{/each}}';
+    const edited='头{{#each [1] as x}}\n    甲乙丙\n      丁{{slot::x}}\n{{/each}}尾',original=run(edited);
+    return {
+      runaway,returned:[returned.text,returned.variables.n],opening:[opening.text,opening.variables.n],
+      spans:YeyuRisuCBS.visibleSpans(loop,{messages:[]}).map(span=>loop.slice(span.start,span.end)),
+      edits:[text=>text.replace('乙','改'),text=>text.replace('丁','戊丁'),text=>text.replace('丙\n','')].map(change=>{
+        const after=change(original.text);
+        const template=window.YeyuRisuHistory.retainTemplate(original.text,after,original.trace);
+        return [run(template).text===after,template.includes('{{slot::x}}')];
+      }),
+    };
+  });
+  const stopped='ERROR: Call stack limit reached';
+  assert.deepStrictEqual(engine.runaway,[[stopped,['CALL_DEPTH'],[stopped],[]],[stopped,['CALL_DEPTH'],[stopped],[]]],
+    '函数停不下来时整段换成官方错误，不留下半截来源记录，也不重试另一支');
+  assert.deepStrictEqual(engine.returned,['好','1'],'参数里 {{return}} 之后外层函数不再执行');
+  assert.deepStrictEqual(engine.opening,['["{\\"role\\":\\"char\\",\\"data\\":\\"开场\\"}"]{{call::g}}','1'],
+    '{{history}} 不重放开场白写过的变量，也不带出它定义的函数');
+  assert.deepStrictEqual(engine.spans,['甲','乙'],'循环里两支都显示过，两支都算可见');
+  assert.deepStrictEqual(engine.edits,[[true,true],[true,true],[true,true]],'改动带缩进的循环内容后仍能还原模板');
+  const greeting=await page.evaluate(async()=>{
+    const char={id:'risu-greeting-index',name:'Greeting',first_mes:'默认',alternate_greetings:['','第三个'],extensions:{risuai:{}}};
+    const reply={role:'assistant',content:'{{firstmsgindex}} {{lastcharmessage}}',seq:2};
+    const session={id:'greeting-session',msgs:[{role:'assistant',opening:true,openingIndex:1,content:'第三个',seq:1},reply]};
+    return risuRenderCBSInWorker('{{firstmsgindex}} {{lastcharmessage}}',char,session,{message:reply,role:'assistant'});
+  });
+  assert.strictEqual(greeting,'1 第三个','普通消息读到的是这段对话实际选用的开场白');
   assert.deepStrictEqual(errors,[]);
   const filePage=await browser.newPage();
   await filePage.goto(require('url').pathToFileURL(path.resolve(__dirname,'../../app/src/main/assets/index.html')).href);

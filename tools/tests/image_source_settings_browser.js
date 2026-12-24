@@ -6,18 +6,16 @@ const path = require('path');
 const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 const {waitForAppReady} = require('./helpers/app-ready');
+const {fillSetting, openSettings, saveBar, showSetting} = require('./helpers/settings-page');
 
 const root = path.resolve(__dirname, '../..');
 const assetsRoot = path.join(root, 'app/src/main/assets');
-const summaryInput = '#image-assistant-prompt-imageGeneration-summary';
+const summaryInput = 'image-assistant-prompt-imageGeneration-summary';
 let browser;
 let server;
 
 async function openImageTab(page) {
-  await page.evaluate(() => {
-    switchAppPage('settings');
-    switchSettingsTab('image', Array.from(document.querySelectorAll('#settings-modal .tabs button')).find((b) => b.textContent === '生图'));
-  });
+  await openSettings(page, 'image');
 }
 async function saveAndReload(page) {
   await page.evaluate(() => saveSettings());
@@ -46,15 +44,15 @@ async function saveAndReload(page) {
   await page.evaluate(() => { addImageSource(); });
   await page.locator('#app-prompt-choice label', {hasText: '自定义图片接口'}).click();
   await page.locator('#app-prompt-ok').click();
-  await page.locator('#image-source-url').fill('https://images.example.test/v1/');
-  await page.locator('#image-source-key').fill('synthetic-image-key');
-  await page.locator('#image-source-model').fill('sd-model');
-  await page.locator('#image-source-size').fill('768x1024');
+  await fillSetting(page, 'image-source-url', 'https://images.example.test/v1/');
+  await fillSetting(page, 'image-source-key', 'synthetic-image-key');
+  await fillSetting(page, 'image-source-model', 'sd-model');
+  await fillSetting(page, 'image-source-size', '768x1024');
   await page.evaluate(() => {
     document.getElementById('image-source-count').value = '3';
     document.getElementById('image-source-prompt-mode').value = 'desensitize';
   });
-  await page.locator(summaryInput).fill('自定义直接总结提示词');
+  await fillSetting(page, summaryInput, '自定义直接总结提示词');
   await saveAndReload(page);
   const saved = await page.evaluate(() => ({
     sources: D.settings.imageSources.map(({id, ...row}) => ({active: id === D.settings.activeImageSourceId, ...row})),
@@ -81,12 +79,12 @@ async function saveAndReload(page) {
   // 修改后点取消：草稿丢弃，已保存的设置不变。
   await openImageTab(page);
   assert.strictEqual(await page.locator('#image-source-model').inputValue(), 'sd-model');
-  await page.locator('#image-source-model').fill('changed-model');
-  await page.locator(summaryInput).fill('不应保存');
+  await fillSetting(page, 'image-source-model', 'changed-model');
+  await fillSetting(page, summaryInput, '不应保存');
   await page.evaluate(() => { addImageSource(); });
   await page.locator('#app-prompt-choice label', {hasText: 'Grok 订阅'}).click();
   await page.locator('#app-prompt-ok').click();
-  await page.locator('#settings-modal .modal-ft .btn.text').click();
+  await saveBar(page).locator('.text').click();
   const cancelled = await page.evaluate(() => ({
     count: D.settings.imageSources.length,
     model: D.settings.imageSources[0].model,
@@ -96,9 +94,11 @@ async function saveAndReload(page) {
 
   // 同一自定义来源可切为 Gemini，地址及画幅随草稿保存；旧来源仍默认 OpenAI。
   await openImageTab(page);
+  await showSetting(page, 'image-source-format');
   await page.locator('#image-source-format').selectOption('gemini');
-  await page.locator('#image-source-url').fill('https://uuapi.cc/v1beta');
-  await page.locator('#image-source-model').fill('gemini-3.1-flash-image-preview');
+  await fillSetting(page, 'image-source-url', 'https://uuapi.cc/v1beta');
+  await fillSetting(page, 'image-source-model', 'gemini-3.1-flash-image-preview');
+  await showSetting(page, 'image-source-aspect');
   await page.locator('#image-source-aspect').selectOption('16:9');
   await saveAndReload(page);
   assert.deepStrictEqual(await page.evaluate(() => {

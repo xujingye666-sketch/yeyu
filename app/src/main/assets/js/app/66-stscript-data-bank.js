@@ -153,44 +153,109 @@ async function dataBankEditDialog(context, source, file, controller) {
   if (file) await dataBankUpdate(context, source, [file.url], text.value);
   else await dataBankAdd(context, source, name.value, text.value);
 }
+function dataBankSizeText(bytes) {
+  var size = Number(bytes) || 0;
+  return size < 1024
+    ? size + ' B'
+    : size < 1048576
+      ? (size / 1024).toFixed(1) + ' KB'
+      : (size / 1048576).toFixed(1) + ' MB';
+}
+function dataBankFieldHtml(key, label, control, hint) {
+  return fieldRowHtml(label, 'data-bank-' + key, control + (hint ? '<div class="hint">' + hint + '</div>' : ''));
+}
+function dataBankNumberHtml(key, label, min, max) {
+  return dataBankFieldHtml(
+    key,
+    label,
+    '<input type="number" inputmode="numeric" id="data-bank-' +
+      key +
+      '" data-bank-setting="' +
+      key +
+      '" aria-label="' +
+      label +
+      '" min="' +
+      min +
+      '"' +
+      (max == null ? '' : ' max="' + max + '"') +
+      '>'
+  );
+}
+function dataBankChoiceHtml(key, label, options) {
+  return dataBankFieldHtml(
+    key,
+    label,
+    '<select data-control="options" id="data-bank-' +
+      key +
+      '" data-bank-setting="' +
+      key +
+      '" aria-label="' +
+      label +
+      '">' +
+      options
+        .map(function (option) {
+          return '<option value="' + option[0] + '">' + option[1] + '</option>';
+        })
+        .join('') +
+      '</select>'
+  );
+}
+function dataBankManagerHtml() {
+  return (
+    '<select data-control="segment" data-bank-source aria-label="附件归属"><option value="global">全局</option><option value="character">当前角色</option><option value="chat">当前对话</option></select>' +
+    '<div class="data-bank-tools"><button type="button" class="btn" data-bank-upload>导入文件</button><button type="button" class="btn" data-bank-add>新建文本</button></div>' +
+    '<input data-bank-files type="file" multiple hidden accept=".txt,.md,.markdown,.json,.csv,.xml,.html,.htm,.pdf,.epub">' +
+    '<div class="session-manager-search" data-bank-filter-box>' +
+    uiIcon('search') +
+    '<input data-bank-filter type="text" aria-label="搜索附件名称" placeholder="搜索附件名称"></div>' +
+    '<div data-bank-list></div><p class="hint" data-bank-status role="status"></p>' +
+    '<section class="ui-section"><h3 class="ui-group-title">检索</h3><div class="ui-group field-group">' +
+    speechSwitchField('data-bank-enabled', '生成时检索附件', false, '用设置里的嵌入接口，只发送命中的片段。') +
+    fieldRowHtml(
+      '试一次检索',
+      '',
+      '<input data-bank-query aria-label="检索内容" placeholder="输入要找的内容"><div class="data-bank-tools"><button type="button" class="btn" data-bank-search>检索</button><button type="button" class="btn danger" data-bank-stop hidden>停止</button></div><pre class="data-bank-result" data-bank-result></pre>'
+    ) +
+    '</div><div class="data-bank-tools"><button type="button" class="btn" data-bank-ingest>建立索引</button><button type="button" class="btn danger" data-bank-purge>清除索引</button></div></section>' +
+    '<section class="ui-section"><h3 class="ui-group-title">检索设置</h3><div class="ui-group field-group">' +
+    dataBankNumberHtml('sizeThreshold', '超过多大才分块（KB）', 0) +
+    dataBankNumberHtml('chunkSize', '每块字符数', 1) +
+    dataBankNumberHtml('chunkCount', '最多片段数', 1) +
+    dataBankNumberHtml('overlap', '重叠比例（%）', 0, 99) +
+    dataBankChoiceHtml('position', '注入位置', [
+      ['before_prompt', '主提示词前'],
+      ['in_prompt', '主提示词后'],
+      ['in_chat', '聊天中'],
+      ['none', '不注入'],
+    ]) +
+    dataBankNumberHtml('depth', '聊天深度', 0, 100) +
+    dataBankChoiceHtml('role', '消息角色', [
+      ['system', '系统'],
+      ['user', '用户'],
+      ['assistant', '助手'],
+    ]) +
+    dataBankFieldHtml(
+      'template',
+      '片段模板',
+      '<textarea id="data-bank-template" data-bank-setting="template" aria-label="片段模板" rows="3"></textarea>',
+      '{{text}} 替换为命中片段；相似度阈值使用世界书的向量检索设置。'
+    ) +
+    speechSwitchField('data-bank-shouldScan', '片段参与世界书扫描', false) +
+    '</div><div class="data-bank-tools"><button type="button" class="btn" data-bank-save>保存检索设置</button></div></section>'
+  );
+}
+// One library at a time: its fields are found by id.
+var _dataBankDialog = null;
 function openDataBank(context, abortController) {
+  if (_dataBankDialog) return _dataBankDialog;
   context = context || dataBankCurrent();
   var root = document.createElement('div'),
     running = null,
     closed = false;
   root.className = 'data-bank-manager';
-  root.innerHTML =
-    '<div class="fg-row"><div class="fg"><label>附件归属<select data-bank-source><option value="global">全局</option><option value="chat">当前对话</option><option value="character">当前角色</option></select></label></div><div class="fg"><label>筛选名称<input data-bank-filter type="search"></label></div></div>' +
-    '<div class="fg-row"><button class="btn" data-bank-add>新建文本</button><button class="btn" data-bank-upload>导入文件</button></div><input data-bank-files type="file" multiple hidden accept=".txt,.md,.markdown,.json,.csv,.xml,.html,.htm,.pdf,.epub"><div data-bank-list></div>' +
-    '<details><summary>检索设置</summary><div class="fg"><label><input type="checkbox" data-bank-enabled> 生成时检索附件</label></div><p class="hint">使用设置中的嵌入接口。只发送检索命中的片段。</p><div data-bank-fields></div>' +
-    '<div class="fg"><label><input type="checkbox" data-bank-setting="shouldScan"> 片段参与世界书扫描</label></div><button class="btn" data-bank-save>保存检索设置</button></details>' +
-    '<div class="fg"><label>检索内容<input data-bank-query></label></div><div class="fg-row"><button class="btn" data-bank-search>检索</button><button class="btn" data-bank-ingest>建立索引</button><button class="btn" data-bank-purge>清除索引</button><button class="btn" data-bank-stop hidden>停止</button></div><p data-bank-status role="status"></p><pre data-bank-result style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>';
-  var fields = root.querySelector('[data-bank-fields]');
-  [
-    ['sizeThreshold', '分块阈值（KB）', 0],
-    ['chunkSize', '每块字符数', 1],
-    ['chunkCount', '最多片段数', 1],
-    ['overlap', '重叠比例（%）', 0, 99],
-    ['depth', '聊天深度', 0, 100],
-  ].forEach(function (row) {
-    var field = document.createElement('div');
-    field.className = 'fg';
-    field.innerHTML =
-      '<label>' +
-      row[1] +
-      '<input type="number" data-bank-setting="' +
-      row[0] +
-      '" min="' +
-      row[2] +
-      '"' +
-      (row[3] == null ? '' : ' max="' + row[3] + '"') +
-      '></label>';
-    fields.append(field);
-  });
-  fields.insertAdjacentHTML(
-    'beforeend',
-    '<div class="fg"><label>注入位置<select data-bank-setting="position"><option value="before_prompt">主提示词前</option><option value="in_prompt">主提示词后</option><option value="in_chat">聊天中</option><option value="none">不注入</option></select></label></div><div class="fg"><label>消息角色<select data-bank-setting="role"><option value="system">系统</option><option value="user">用户</option><option value="assistant">助手</option></select></label></div><div class="fg"><label>片段模板<textarea data-bank-setting="template" rows="3"></textarea></label><div class="hint">{{text}} 替换为命中片段；相似度阈值使用世界书的向量检索设置。</div></div>'
-  );
+  root.innerHTML = dataBankManagerHtml();
+  root.querySelector('#data-bank-enabled').dataset.bankEnabled = '';
+  root.querySelector('#data-bank-shouldScan').dataset.bankSetting = 'shouldScan';
   var source = root.querySelector('[data-bank-source]'),
     list = root.querySelector('[data-bank-list]'),
     status = root.querySelector('[data-bank-status]'),
@@ -199,6 +264,12 @@ function openDataBank(context, abortController) {
   Array.from(source.options).forEach(function (option) {
     option.disabled = option.value === 'chat' ? !context.session : option.value === 'character' ? !context.char : false;
   });
+  function refresh() {
+    if (closed) return;
+    root.querySelector('#data-bank-depth').closest('.fg').hidden =
+      root.querySelector('#data-bank-position').value !== 'in_chat';
+    syncFieldRows(root);
+  }
   function settings() {
     var values = dataBankSettings();
     root.querySelector('[data-bank-enabled]').checked = values.enabled;
@@ -230,38 +301,40 @@ function openDataBank(context, abortController) {
       root.querySelectorAll('button:not([data-bank-stop])').forEach(function (button) {
         button.disabled = false;
       });
+      // Some of them were unavailable before the work began.
+      refresh();
     }
   }
   function render() {
-    list.replaceChildren();
     var filter = root.querySelector('[data-bank-filter]').value.toLowerCase(),
-      rows = dataBankRows(context, source.value, true).filter(function (row) {
+      all = dataBankRows(context, source.value, true),
+      rows = all.filter(function (row) {
         return row.file.name.toLowerCase().includes(filter);
       });
-    if (!rows.length) {
-      var empty = document.createElement('p');
-      empty.className = 'hint';
-      empty.textContent = '没有附件';
-      list.append(empty);
-    }
+    root.querySelector('[data-bank-filter-box]').hidden = !all.length;
+    list.className = rows.length ? 'ui-group' : '';
+    list.innerHTML = rows.length
+      ? ''
+      : '<p class="ui-empty">' + (all.length ? '没有名称包含这个词的附件' : '这里还没有附件') + '</p>';
     rows.forEach(function (row) {
       var box = document.createElement('div');
-      box.className = 'fg';
-      var title = document.createElement('strong');
-      title.textContent = row.file.name;
-      var info = document.createElement('div');
-      info.className = 'hint';
-      info.textContent = (row.file.disabled ? '已停用 · ' : '') + row.file.size + ' 字节';
-      var actions = document.createElement('div');
-      actions.className = 'fg-row';
+      box.className = 'data-bank-row';
+      box.innerHTML =
+        '<strong>' +
+        esc(row.file.name) +
+        '</strong><small>' +
+        (row.file.disabled ? '已停用 · ' : '') +
+        dataBankSizeText(row.file.size) +
+        '</small><div class="session-manager-actions"></div>';
       function button(label, action) {
         var btn = document.createElement('button');
-        btn.className = label === '删除' ? 'btn danger' : 'btn';
+        btn.type = 'button';
+        btn.className = 'btn text sm' + (label === '删除' ? ' danger' : '');
         btn.textContent = label;
         btn.onclick = function () {
           work(action);
         };
-        actions.append(btn);
+        box.lastElementChild.append(btn);
       }
       button(row.file.disabled ? '启用' : '停用', function () {
         return dataBankSetDisabled(context, row.source, row.file.url, !row.file.disabled);
@@ -282,7 +355,6 @@ function openDataBank(context, abortController) {
         if (controller.signal.aborted) throw vectorRetrievalAbortError();
         if (confirmed) await dataBankDelete(context, row.source, row.file.url);
       });
-      box.append(title, info, actions);
       list.append(box);
     });
   }
@@ -319,6 +391,7 @@ function openDataBank(context, abortController) {
       });
       await dataBankSaveSettings(patch, root.querySelector('[data-bank-enabled]').checked);
       settings();
+      refresh();
     });
   };
   root.querySelector('[data-bank-search]').onclick = function () {
@@ -344,12 +417,18 @@ function openDataBank(context, abortController) {
   };
   settings();
   render();
-  return scriptDialog('附件资料库', root, [{ label: '关闭', value: true }], {
+  root.addEventListener('input', refresh);
+  root.addEventListener('change', refresh);
+  // The controls find their fields by id, so they are drawn once the dialog holds them.
+  requestAnimationFrame(refresh);
+  _dataBankDialog = scriptDialog('附件资料库', root, [{ label: '关闭', value: true }], {
     wide: true,
     large: true,
     abortController: abortController,
   }).finally(function () {
+    _dataBankDialog = null;
     closed = true;
     if (running) running.abort();
   });
+  return _dataBankDialog;
 }

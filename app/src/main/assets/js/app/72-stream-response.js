@@ -79,10 +79,17 @@ function removeStreamCursor(root) {
 }
 function placeStreamCursor(slot) {
   if (!slot) return;
+  // The last thing drawn, skipping blank text; words after an element end the text there, not inside it.
+  function lastDrawn(parent) {
+    var node = parent.lastChild;
+    while (node && (node.nodeType === 8 || (node.nodeType === 3 && !node.data.trim()))) node = node.previousSibling;
+    return node;
+  }
   var host = slot;
-  for (var depth = 0, last = slot.lastElementChild; depth < 32; depth++, last = host.lastElementChild) {
+  for (var depth = 0, last = lastDrawn(slot); depth < 32; depth++, last = lastDrawn(host)) {
     if (
       !last ||
+      last.nodeType !== 1 ||
       !STREAM_CURSOR_INLINE_HOSTS.test(last.tagName) ||
       last.classList.contains('yeyu-card-frontend') ||
       last.classList.contains('risu-display-host') ||
@@ -94,7 +101,15 @@ function placeStreamCursor(slot) {
   var cursor = document.createElement('span');
   cursor.className = 'stream-cursor';
   cursor.setAttribute('aria-hidden', 'true');
-  host.appendChild(cursor);
+  // In front of the line breaks the text ends with for now: behind them it would take a line that comes and goes.
+  var end = null;
+  for (
+    var node = host.lastChild;
+    node && (node.nodeName === 'BR' || (node.nodeType === 3 && !node.data.trim()));
+    node = node.previousSibling
+  )
+    if (node.nodeName === 'BR') end = node;
+  host.insertBefore(cursor, end);
 }
 function completionReasoningSignature(message) {
   var details = Array.isArray(message.reasoning_details) ? message.reasoning_details : [],
@@ -474,6 +489,10 @@ var streamNodesCompatible = (function () {
       image = next.querySelector('img[data-yeyu-src],img[src]');
     return !!(failed && image && sameStreamMediaSource(failed, image));
   }
+  function streamTextContinues(currentText, nextText) {
+    if (currentText.length < 4 || nextText.length < 4) return true;
+    return nextText.indexOf(currentText) >= 0 || currentText.indexOf(nextText) >= 0;
+  }
   return function streamNodesCompatible(current, next) {
     if (!current || !next || current.nodeType !== next.nodeType) return false;
     if (current.nodeType === 1 && streamMissingMediaMatches(current, next)) return true;
@@ -482,13 +501,34 @@ var streamNodesCompatible = (function () {
     var roleIdentity = streamRoleIdentity(current, next);
     if (roleIdentity !== null) return roleIdentity;
     if (current.querySelector && next.querySelector && streamWrapperKeepsLiveContent(current, next)) return true;
-    var currentText = String(current.textContent || ''),
-      nextText = String(next.textContent || '');
-    if (currentText.length >= 4 && nextText.length >= 4)
-      return nextText.indexOf(currentText) >= 0 || currentText.indexOf(nextText) >= 0;
-    return true;
+    // What holds a live document is not made over into something without one.
+    if (holdsLiveDocument(current) && !holdsLiveDocument(next)) return false;
+    return streamTextContinues(String(current.textContent || ''), String(next.textContent || ''));
   };
 })();
+// A document in a frame starts over when its node is moved any other way than by moveBefore.
+function holdsLiveDocument(node) {
+  var live = '.yeyu-card-frontend, .risu-display-host, iframe';
+  return node.nodeType === 1 && (node.matches(live) || !!node.querySelector(live));
+}
+// Brings a node up to the place of an earlier sibling. One with a live document stays, and what stands before it goes,
+// unless that is another live document.
+function bringStreamNodeForward(parent, node, place) {
+  var before = [];
+  for (var sibling = place; sibling !== node; sibling = sibling.nextSibling) before.push(sibling);
+  if (holdsLiveDocument(node) && !before.some(holdsLiveDocument)) return before.forEach(dropStreamNode);
+  var tracks =
+    node.nodeType === 1
+      ? Array.from(node.querySelectorAll('.message-image-track'), function (track) {
+          return [track, track.scrollLeft];
+        })
+      : [];
+  if (typeof parent.moveBefore === 'function') parent.moveBefore(node, place);
+  else parent.insertBefore(node, place);
+  tracks.forEach(function (pair) {
+    if (pair[1]) pair[0].scrollLeft = pair[1];
+  });
+}
 function reconcileStreamChildren(parent, nextChildren) {
   var desired = Array.from(nextChildren || []);
   for (var i = 0; i < desired.length; i++) {
@@ -505,18 +545,7 @@ function reconcileStreamChildren(parent, nextChildren) {
       }
     }
     if (match) {
-      if (match !== existing) {
-        var tracks =
-          match.nodeType === 1 && match.querySelectorAll
-            ? Array.from(match.querySelectorAll('.message-image-track'), function (track) {
-                return [track, track.scrollLeft];
-              })
-            : [];
-        parent.insertBefore(match, existing || null);
-        tracks.forEach(function (pair) {
-          if (pair[1]) pair[0].scrollLeft = pair[1];
-        });
-      }
+      if (match !== existing) bringStreamNodeForward(parent, match, existing);
       reconcileStreamNode(match, desired[i]);
       continue;
     }
@@ -577,10 +606,11 @@ function scriptRowMarks(part, attribute) {
 function isScriptRowNode(node) {
   return node.nodeType === 1 && node.hasAttribute('data-yeyu-frontend-owner');
 }
+// The actions the reader has opened stay open through a redraw, so candidates can be gone through one after another.
 function reconcileRowAttributes(current, next) {
   var classes = Array.from(next.classList).concat(
     Array.from(current.classList).filter(function (name) {
-      return !MESSAGE_ROW_CLASSES.test(name) && !next.classList.contains(name);
+      return (name === 'actions-open' || !MESSAGE_ROW_CLASSES.test(name)) && !next.classList.contains(name);
     })
   );
   Array.from(current.attributes).forEach(function (attribute) {

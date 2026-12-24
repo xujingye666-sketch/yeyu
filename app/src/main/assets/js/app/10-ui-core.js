@@ -648,6 +648,15 @@ function greetingCardIndex(char, choiceIndex) {
 function openingAlternateGreetingIndex(char, message) {
   return message && message.opening ? storedGreetingSlot(char, Number(message.openingIndex) || 0) - 1 : -1;
 }
+// The same of the greeting a conversation opened with.
+function sessionAlternateGreetingIndex(char, session) {
+  return openingAlternateGreetingIndex(
+    char,
+    ((session && session.msgs) || []).find(function (message) {
+      return message.opening;
+    })
+  );
+}
 let greetingResolver = null,
   greetingSelected = 0,
   greetingOverviewCache = {},
@@ -2231,27 +2240,53 @@ function semanticSegmentBody(raw, type) {
     } else if (raw[0] === '`') raw = raw.slice(1).replace(/`$/, '');
   }
   var body = esc(raw);
-  if (type === 'plain') body = body.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  // Struck line by line: a line break may end the passage it stands in.
+  if (type === 'plain')
+    body = body.replace(/~~([^~]+)~~/g, function (_, struck) {
+      return '<del>' + struck.replace(/[\r\n]+/g, '</del>$&<del>') + '</del>';
+    });
   return body.replace(/\r\n?|\n/g, '<br>');
 }
 function markdownInlineHtml(text, role, closeOpenMarkers) {
   var linked = window.YeyuPure.markdownLinks(text, closeOpenMarkers === true),
     segments = window.YeyuPure.semanticSegments(linked.text, closeOpenMarkers === true),
-    output = '',
+    // Each paragraph, with the blank lines after it, stands in a passage, which changes nothing by itself; reading light
+    // brings them nearer one by one (93). A line break inside a marked stretch closes the mark and opens it again in
+    // the next passage.
+    passages = [''],
     isAssistant = role === 'assistant';
+  function write(html) {
+    passages[passages.length - 1] += html;
+  }
   segments.forEach(function (seg) {
     var type = seg.type || 'plain',
       cls = type === 'bracket' ? (isAssistant ? 'tone-invalid-directive' : 'tone-bracket') : 'tone-' + type;
     if (type === 'code') {
       var code = semanticSegmentBody(seg.text, type);
-      output +=
+      write(
         seg.marker === '`'
           ? '<code class="semantic-inline-code">' + code + '</code>'
-          : '<pre><code>' + code + '</code></pre>';
+          : '<pre><code>' + code + '</code></pre>'
+      );
       return;
     }
-    output += '<span class="' + cls + '">' + semanticSegmentBody(seg.text, type) + '</span>';
+    var html = semanticSegmentBody(seg.text, type);
+    html.split(/(?<=<br>)(?!\s*<br>)/).forEach(function (body, index) {
+      if (index) passages.push('');
+      if (body) write('<span class="' + cls + '">' + body + '</span>');
+    });
+    // Splitting finds nothing after a break that ends the stretch.
+    if (/<br>\s*$/.test(html)) passages.push('');
   });
+  if (!passages[passages.length - 1]) passages.pop();
+  var output =
+    passages.length < 2
+      ? passages.join('')
+      : passages
+          .map(function (html) {
+            return '<span class="passage">' + html + '</span>';
+          })
+          .join('');
   return output.replace(/(\d+)/g, function (slot, index) {
     var link = linked.links[Number(index)];
     if (!link) return slot;

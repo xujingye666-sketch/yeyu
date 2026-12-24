@@ -121,7 +121,7 @@ function serve(req, res) {
     assert.strictEqual(placed.mode, 'reading');
     assert.strictEqual(placed.follow, false);
     await queueSse(CONTINUE_TEXT);
-    await page.locator('button[aria-label="继续生成"]').click();
+    await page.locator('#reply-continue').click();
     await page.waitForFunction(() => _generationState !== 'idle'
       && document.querySelector('[mesid="6"] .stream-active-bubble')?.textContent.includes('续写'));
     assert.strictEqual(await page.evaluate(() => window.__readingMarkerVisible()), true,

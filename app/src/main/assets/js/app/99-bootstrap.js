@@ -20,7 +20,7 @@ function setupComposerMetrics() {
   }
   requestAnimationFrame(syncComposerMetrics);
 }
-// The chat header popovers share one dismissal contract: a press outside, Escape and the native back
+// The chat page's popovers share one dismissal contract: a press outside, Escape and the native back
 // key close them alike. `inside` is the surface plus the controls that toggle it, whose own handlers
 // decide a press there; focus inside returns to `trigger` when a key closes the popover.
 var CHAT_HEADER_POPOVERS = [
@@ -41,23 +41,20 @@ var CHAT_HEADER_POPOVERS = [
     close: closeChatTools,
   },
   {
-    inside: '#chat-anchor-panel, #chat-nav-tools, #chat-navigation-reveal',
+    inside: '#chat-anchor-panel, #chat-navigation-reveal',
     trigger: 'chat-navigation-reveal',
     isOpen: function () {
-      return $('chat-anchor-panel').classList.contains('open');
+      return _chatNavigation.open;
     },
-    close: function () {
-      toggleAnchorPanel(false);
-    },
+    close: closeChatNavigation,
   },
   {
-    inside: '#chat-nav-tools, #chat-navigation-reveal',
-    trigger: 'chat-navigation-reveal',
+    inside: '#composer-menu, #composer-menu-toggle',
+    trigger: 'composer-menu-toggle',
     isOpen: function () {
-      var tools = $('chat-nav-tools');
-      return tools.style.display !== 'none' && !tools.classList.contains('is-auto-hidden');
+      return !$('composer-menu').hidden;
     },
-    close: hideChatNavigation,
+    close: closeComposerMenu,
   },
   {
     inside: '#card-bgm-panel, #ch-avatar-shell',
@@ -85,10 +82,6 @@ function dismissOutsidePress(target) {
   CHAT_HEADER_POPOVERS.forEach(function (popover) {
     if (popover.isOpen() && !target.closest(popover.inside)) popover.close();
   });
-  if (!target.closest('.tokens-details')) {
-    var details = document.querySelector('.tokens-details');
-    if (details) details.open = false;
-  }
 }
 document.addEventListener('pointerdown', function (event) {
   dismissOutsidePress(event.target);
@@ -174,6 +167,21 @@ window.__yeyuImeInsets = function (visible, imeBottomPx, currentViewHeightPx, ba
     syncComposerMetrics();
   });
 };
+// What the keyboard types into. A card's page sits in a frame, and the document only names the frame.
+function focusedElement() {
+  var element = document.activeElement;
+  while (element && element.tagName === 'IFRAME') {
+    var page = null;
+    try {
+      page = element.contentDocument;
+    } catch {
+      // Another origin's page keeps its focus to itself.
+    }
+    if (!page || !page.activeElement || page.activeElement === page.body) break;
+    element = page.activeElement;
+  }
+  return element;
+}
 function keyboardEditableElement(element) {
   if (!element) return false;
   var tag = String(element.tagName || '').toUpperCase(),
@@ -252,7 +260,7 @@ function syncKeyboardViewport() {
   }
   document.documentElement.style.setProperty('--app-visual-viewport-height', viewportHeight + 'px');
   document.documentElement.style.setProperty('--app-visual-viewport-top', viewportTop + 'px');
-  var editableFocused = keyboardEditableElement(document.activeElement),
+  var editableFocused = keyboardEditableElement(focusedElement()),
     nativeOpen = editableFocused && _nativeImeState.visible;
   if (nativeOpen) {
     var nativeOffset = nativeImeResidualCss(_nativeImeState, window.devicePixelRatio, window.innerHeight),
@@ -274,6 +282,7 @@ function syncKeyboardViewport() {
     finishUiMotions();
   document.body.classList.toggle('keyboard-open', open);
   document.body.classList.toggle('chat-keyboard-open', chatOpen);
+  if (open) setChatChromeAway(false);
   if (typeof positionAppSelect === 'function') positionAppSelect();
   if (_imeFocusFrame) cancelAnimationFrame(_imeFocusFrame);
   _imeFocusFrame = requestAnimationFrame(function () {
@@ -290,11 +299,6 @@ window.handleNativeBack = function () {
     return true;
   }
   if (modalTaskRunning()) return true;
-  const wheelSpin = $('wheel-scheme-spin-modal');
-  if (wheelSpin && wheelSpin.classList.contains('open')) {
-    closeWheelSchemeSpin();
-    return true;
-  }
   const wheelGame = $('wheel-game-view');
   if (wheelGame && wheelGame.classList.contains('open')) {
     closeWheelSchemeGame();
@@ -306,17 +310,8 @@ window.handleNativeBack = function () {
     dismissModalLayer(modal.id);
     return true;
   }
-  if (currentAppPage() !== 'chat') {
-    switchAppPage('chat');
-    return true;
-  }
+  if (leaveAppPage()) return true;
   if (closeTopChatHeaderPopover()) return true;
-  var tokenDetails = document.querySelector('.tokens-details[open]');
-  if (tokenDetails) {
-    tokenDetails.open = false;
-    tokenDetails.querySelector('summary')?.focus({ preventScroll: true });
-    return true;
-  }
   const sidebar = $('sidebar');
   if (window.innerWidth <= 768 && sidebar && !sidebar.classList.contains('hidden')) {
     setSidebarOpen(false);
@@ -325,6 +320,12 @@ window.handleNativeBack = function () {
   if (closeOpenMessageActions()) return true;
   return false;
 };
+// Steps back within the settings page first, then out of whichever page is up.
+function leaveAppPage() {
+  if (currentAppPage() === 'chat') return false;
+  if (currentAppPage() !== 'settings' || !closeSettingsSection()) switchAppPage('chat');
+  return true;
+}
 // A message toolbar opens inline under its message and survives presses elsewhere, so every floating
 // layer opened after it sits above it: back folds it only once those are closed.
 function closeOpenMessageActions() {
@@ -396,6 +397,14 @@ function init() {
   setupComposerMetrics();
   setupAutoGrowTextareas();
   setupAppSelects();
+  setupSidebar();
+  setupChatNavigation();
+  setupChatChrome();
+  setupWBManager();
+  setupFieldRowDialogs();
+  setupSettingsPage();
+  setupMemoryManager();
+  setupPromptManager();
   setupUiMotion();
   if (typeof qrPerformAuto === 'function')
     qrPerformAuto('executeOnStartup').catch(function (error) {

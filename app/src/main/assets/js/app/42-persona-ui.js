@@ -176,22 +176,23 @@ function renderPersonaList() {
       '<div class="ui-empty"><strong>还没有人格</strong><p>人格是你在对话里扮演的身份。新建后，可设为全局默认或绑定到指定角色。</p></div>';
     return;
   }
-  let h = '';
-  D.personas.forEach((p) => {
-    const act = p.id === D.activePersonaId ? ' active' : '';
-    const personaSrc =
-      typeof displayImageSrc === 'function' ? displayImageSrc(p, 'avatar_image') : safeImage(p.avatar_image, true);
-    const av = personaSrc ? '<img src="' + escAttr(personaSrc) + '" alt="">' : '';
-    const desc = (p.desc || '').slice(0, 50);
-    h += `<div class="char-item persona-item${act}" onclick="selectPersona(${jsArg(p.id)})">
+  const used = getChar() ? getActivePersona() : null,
+    rows = (persona) => personaRowHtml(persona, persona === used || (!used && persona.id === D.activePersonaId));
+  ct.innerHTML = sidebarGroupsHtml(
+    used ? [rows(used)] : [],
+    D.personas.filter((persona) => persona !== used).map(rows)
+  );
+}
+function personaRowHtml(p, active) {
+  const src = displayImageSrc(p, 'avatar_image'),
+    desc = (p.desc || '').slice(0, 50);
+  return `<div class="char-item persona-item${active ? ' active' : ''}" tabindex="0" onclick="selectPersona(${jsArg(p.id)})">
 <details class="char-tools" onclick="event.stopPropagation()"><summary aria-label="人格操作" title="人格操作">${uiIcon('more')}</summary><div class="char-actions">
 <button class="btn text sm" onclick="event.stopPropagation();bindPersonaScope(${jsArg(p.id)})">使用范围</button>
 <button class="btn text sm" onclick="event.stopPropagation();editPersona(${jsArg(p.id)})" title="编辑">编辑</button>
 <button class="btn text sm danger" onclick="event.stopPropagation();deletePersona(${jsArg(p.id)})">删除</button></div></details>
-<div class="char-avatar p-avatar">${av}</div>
+<div class="char-avatar p-avatar">${src ? '<img src="' + escAttr(src) + '" alt="">' : ''}</div>
 <div class="char-info persona-item-info"><div class="char-title"><span class="cname">${esc(p.name)}</span></div><div class="cmeta"><span class="persona-scope-label">${esc(personaScopeText(p))}</span>${desc ? ' · ' + esc(desc) : ''}</div></div></div>`;
-  });
-  ct.innerHTML = h;
 }
 async function selectPersona(id) {
   if (blockDuringGeneration('切换人格')) return;
@@ -236,11 +237,8 @@ async function bindPersonaScope(personaId) {
     var selected = document.querySelector('input[name="persona-bind-mode"]:checked'),
       list = $('persona-bind-character-list'),
       enabled = selected && selected.value === 'selected';
-    if (list) list.classList.toggle('disabled', !enabled);
-    if (list)
-      list.querySelectorAll('input').forEach(function (input) {
-        input.disabled = !enabled;
-      });
+    if (list) list.hidden = !enabled;
+    document.querySelector('.wb-bind-advice').hidden = !enabled;
   };
   document.querySelectorAll('input[name="persona-bind-mode"]').forEach(function (input) {
     input.addEventListener('change', sync);
@@ -356,6 +354,7 @@ function beginPersonaCrop(dataUrl, target) {
     personaCrop.y = (c.height - img.naturalHeight * personaCrop.scale) / 2;
     const slider = $('persona-crop-scale');
     slider.value = 1;
+    syncVisualControls($('persona-crop-modal'));
     drawPersonaCrop();
     openModal('persona-crop-modal');
   };
@@ -364,16 +363,22 @@ function beginPersonaCrop(dataUrl, target) {
   };
   img.src = dataUrl;
 }
-function updatePersonaCropScale(v) {
+function updatePersonaCropScale(input, done) {
   const c = $('persona-crop-canvas'),
-    img = personaCrop.img;
+    img = personaCrop.img,
+    zoom = numberFieldValue(input);
   if (!c || !img) return;
-  const cx = (c.width / 2 - personaCrop.x) / personaCrop.scale,
-    cy = (c.height / 2 - personaCrop.y) / personaCrop.scale;
-  personaCrop.scale = personaCrop.minScale * Number(v);
-  personaCrop.x = c.width / 2 - cx * personaCrop.scale;
-  personaCrop.y = c.height / 2 - cy * personaCrop.scale;
-  drawPersonaCrop();
+  if (zoom != null) {
+    const cx = (c.width / 2 - personaCrop.x) / personaCrop.scale,
+      cy = (c.height / 2 - personaCrop.y) / personaCrop.scale;
+    personaCrop.scale = personaCrop.minScale * zoom;
+    personaCrop.x = c.width / 2 - cx * personaCrop.scale;
+    personaCrop.y = c.height / 2 - cy * personaCrop.scale;
+    drawPersonaCrop();
+  }
+  if (!done) return;
+  input.value = String(Math.round((personaCrop.scale / personaCrop.minScale) * 100) / 100);
+  syncVisualControls($('persona-crop-modal'));
 }
 function personaCropPoint(e) {
   const t = e.touches && e.touches[0];

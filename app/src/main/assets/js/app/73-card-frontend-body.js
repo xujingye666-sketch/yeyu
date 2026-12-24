@@ -461,6 +461,15 @@ function cardFrontendFrameBody(token) {
       });
     return { width: width, height: height };
   }
+  // Rounded as scrollHeight is: a card that sizes its own frame from that, as upstream does, gets the same number.
+  // Only a document that has not laid out reports 0.
+  function normalContentHeight(doc, body) {
+    var tall = Math.max(
+      doc && doc.getBoundingClientRect ? doc.getBoundingClientRect().height : 0,
+      body && body.getBoundingClientRect ? body.getBoundingClientRect().height : 0
+    );
+    return tall > 0 ? Math.max(1, Math.round(tall)) : 0;
+  }
   function measure() {
     heightQueued = false;
     syncHostFixedOverflow(hostFullscreen && hostFullscreenMode === 'desktop');
@@ -469,14 +478,7 @@ function cardFrontendFrameBody(token) {
       body = document.body,
       fullscreen = document.fullscreenElement || hostFullscreen,
       extent = fullscreen ? documentLayoutExtent() : null,
-      height = fullscreen
-        ? extent.height
-        : Math.ceil(
-            Math.max(
-              doc && doc.getBoundingClientRect ? doc.getBoundingClientRect().height : 0,
-              body && body.getBoundingClientRect ? body.getBoundingClientRect().height : 0
-            )
-          ),
+      height = fullscreen ? extent.height : normalContentHeight(doc, body),
       contentWidth = fullscreen
         ? extent.width
         : Math.ceil(Math.max(sizeOf(doc, 'scrollWidth'), sizeOf(body, 'scrollWidth')));
@@ -1973,10 +1975,10 @@ function cardFrontendFrameBody(token) {
     return '1.20.1';
   }
   function getTavernHelperVersion() {
-    return '4.13.1';
+    return '4.13.2';
   }
   function getFrontendVersion() {
-    return '4.13.1';
+    return '4.13.2';
   }
   function updateFrontendVersion() {
     throw new Error('酒馆助手由夜欲内置，不提供在线更新接口');

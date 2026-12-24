@@ -39,7 +39,7 @@
  * What a caller hands evaluate: host values, readers and writers, and optional traces. Absent fields fall
  * back to defaults or to resolveHostMacro.
  * @typedef {Object} RisuCBSContext
- * @property {{count: number}} [_cbsCalls]  Shared by nested function calls.
+ * @property {number} [_cbsDepth]  How many function calls this evaluation is inside; absent for the caller's own.
  * @property {Record<string, RisuCBSFunction>} [_cbsFunctions]
  * @property {RisuHistoryTraceRow[] | null} [outputTrace]  Filled with what each source node rendered.
  * @property {RisuCBSBranchRow[]} [branchTrace]  Filled with the branch each root block adopted.
@@ -122,8 +122,9 @@
  * @property {(name: unknown, value: unknown) => void} setChatVar
  * @property {(name: unknown) => string} getGlobalVar
  * @property {(role: string) => string} prior
- * @property {(role: string, prefixRole: boolean, depth: number) => string} jsonHistory
- * @property {(value: unknown, depth: number) => string} evalEmbedded
+ * @property {() => string} opening  The opening message in use.
+ * @property {(rows: OpenRecord[], depth: number) => string} jsonHistory
+ * @property {(value: unknown, depth: number) => string} hostText
  * @property {(name: string, args: string[], node: RisuCBSMacroNode) => string} hostValue
  * @property {() => Date} currentDate
  * @property {(format: unknown, timestamp: number) => string} dateTimeFormat
@@ -198,6 +199,10 @@ function installYeyuRisuCBS(g) {
     'screenwidth',
     'screenheight',
   ]);
+  // How deep function calls may nest; upstream bounds only the depth too, at what its own stack allows.
+  var CALL_DEPTH = 200;
+  // An #each header that keeps its body's whitespace.
+  var EACH_KEEP = /^\s*#each\s*::keep\s/;
   var DOC_ONLY = Object.freeze(['position']);
   var /** @type {readonly string[]} */ UNSUPPORTED = Object.freeze([]);
   var /** @type {readonly string[]} */ UNSUPPORTED_PARSER = Object.freeze([]);
@@ -574,12 +579,28 @@ function installYeyuRisuCBS(g) {
       .trim();
   }
 
-  /** @param {string} value */
-  function trimWhen(value) {
-    var lines = String(value).split('\n');
-    while (lines.length && lines[0].trim() === '') lines.shift();
-    while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
-    return lines.join('\n');
+  // The text of an #each body as upstream repeats it: trimmed, and no line indented. It is trimmed as written, before
+  // anything in it is rendered, so line breaks and spaces that macros put there stay.
+  /** @param {RisuCBSNode[]} nodes */
+  function trimRepeated(nodes) {
+    /** @param {string} text */
+    function unindent(text) {
+      return text.replace(/\n[^\S\n]+/g, '\n');
+    }
+    (function unindentAll(/** @type {RisuCBSNode[]} */ level) {
+      level.forEach(function (node) {
+        if (node.type === 'text') node.value = unindent(node.value);
+        else node.tag = unindent(node.tag);
+        if (node.type !== 'block') return;
+        node.bodyRaw = unindent(node.bodyRaw);
+        unindentAll(node.body);
+        unindentAll(node.alternate);
+      });
+    })(nodes);
+    var first = nodes[0],
+      last = nodes[nodes.length - 1];
+    if (first && first.type === 'text') first.value = first.value.trimStart();
+    if (last && last.type === 'text') last.value = last.value.trimEnd();
   }
 
   // Pairs every "{{" with its "}}" in one pass, like upstream's parser stack (parser.svelte.ts:1673-1813):
@@ -748,6 +769,7 @@ function installYeyuRisuCBS(g) {
           end: result.pos,
         });
       } else {
+        if (pending.kind === '#each' && !EACH_KEEP.test(pending.tag)) trimRepeated(first.nodes);
         parent.nodes.push({
           type: 'block',
           kind: pending.kind,
@@ -1136,7 +1158,7 @@ function installYeyuRisuCBS(g) {
    * @param {unknown} value
    */
   function embed(x, m, value) {
-    return x.evalEmbedded(String(value || ''), m.depth);
+    return x.hostText(value || '', m.depth);
   }
 
   // A macro answered from a context field, or by the host when the field is absent.
@@ -1340,9 +1362,7 @@ function installYeyuRisuCBS(g) {
           ? now.getHours() + ':' + now.getMinutes() + ':' + now.getSeconds()
           : now.getFullYear() + '-' + (now.getMonth() + 1) + '-' + now.getDate();
       }
-      var timestamp = a[1] ? Number(a[1]) / 1000 : 0;
-      if (isNaN(timestamp)) timestamp = 0;
-      return x.dateTimeFormat(a[0], timestamp);
+      return x.dateTimeFormat(a[0], Number(a[1]) || 0);
     },
     isotime: function (a, x) {
       var now = x.currentDate();
@@ -1404,9 +1424,21 @@ function installYeyuRisuCBS(g) {
     lastmessage: (a, x, m) => (m.rows.length ? messageData(m.rows[m.rows.length - 1]) : ''),
     'lastmessageid lastmessageindex': (a, x, m) => String(m.rows.length - 1),
     previouschatlog: (a, x, m) => (m.rows[Number(a[0])] ? messageData(m.rows[Number(a[0])]) : 'Out of range'),
-    'history messages': (a, x, m) => x.jsonHistory('', a.indexOf('role') >= 0, m.depth),
-    'userhistory usermessages': (a, x, m) => x.jsonHistory('user', false, m.depth),
-    'charhistory charmessages': (a, x, m) => x.jsonHistory('char', false, m.depth),
+    // Without arguments the opening message comes first; with any, the rows are plain text.
+    'history messages': (a, x, m) =>
+      a.length
+        ? makeArray(m.rows.map((row) => (a.includes('role') ? String(row.role || '') + ': ' : '') + messageData(row)))
+        : x.jsonHistory([/** @type {OpenRecord} */ ({ role: 'char', data: x.opening() })].concat(m.rows), m.depth),
+    'userhistory usermessages': (a, x, m) =>
+      x.jsonHistory(
+        m.rows.filter((row) => row.role === 'user'),
+        m.depth
+      ),
+    'charhistory charmessages': (a, x, m) =>
+      x.jsonHistory(
+        m.rows.filter((row) => row.role === 'char'),
+        m.depth
+      ),
     emotionlist: (a, x) => listNames(x.context.emotions),
     assetlist: (a, x) => listNames(x.context.assets),
     chardisplayasset: (a, x, m) =>
@@ -1489,7 +1521,7 @@ function installYeyuRisuCBS(g) {
     startswith: (a) => flag(String(a[0]).startsWith(a[1])),
     endswith: (a) => flag(String(a[0]).endsWith(a[1])),
     contains: (a) => flag(String(a[0]).includes(a[1])),
-    replace: (a) => String(a[0]).split(String(a[1])).join(a[2]),
+    replace: (a) => String(a[0]).replaceAll(String(a[1]), a[2]),
     split: (a) => makeArray(String(a[0]).split(a[1])),
     join: (a) => parseArray(a[0]).join(a[1]),
     spread: (a) => parseArray(a[0]).join('::'),
@@ -1520,7 +1552,8 @@ function installYeyuRisuCBS(g) {
         .join(''),
     'fixnum fixnumber': (a) => Number(a[0]).toFixed(Number(a[1])),
     fromhex: (a) => String(Number.parseInt(a[0], 16)),
-    tohex: (a) => Number.parseInt(a[0], 10).toString(16),
+    // Without a radix, so 0x is read as upstream reads it.
+    tohex: (a) => Number.parseInt(a[0]).toString(16),
     'makearray array a': (a) => makeArray(a),
     'makedict dict d makeobject object o': function (a) {
       var /** @type {Record<string, string>} */ obj = {};
@@ -1727,19 +1760,74 @@ function installYeyuRisuCBS(g) {
     return escapeBrackets(node.tag.trim().indexOf('::keep') >= 0 ? node.bodyRaw : node.bodyRaw.trim());
   }
 
-  // Applies #when's whitespace mode to the adopted branch's text.
+  // Applies #when's whitespace mode to the adopted branch's text: text on one line stays as it is, an {{:else}} alone on
+  // its line takes that line with it, and blank lines at either end go unless the mode keeps them.
   /**
    * @param {RisuCBSBlockNode} node
    * @param {{truthy: boolean, mode: string}} condition
    * @param {string} text
    */
   function whenText(node, condition, text) {
-    if (condition.mode === 'keep') {
-      if (node.alternate && node.alternate.length)
-        return condition.truthy ? text.replace(/\n$/, '') : text.replace(/^\n/, '');
-      return text;
+    if (condition.mode === 'legacy') return trimLegacy(text);
+    var lines = text.split('\n');
+    if (lines.length < 2) return text;
+    if (node.alternateStart >= 0) {
+      if (condition.truthy && !lines[lines.length - 1].trim()) lines.pop();
+      else if (!condition.truthy && !lines[0].trim()) lines.shift();
     }
-    return condition.mode === 'legacy' ? trimLegacy(text) : trimWhen(text);
+    if (condition.mode !== 'keep') {
+      while (lines.length && !lines[0].trim()) lines.shift();
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    }
+    return lines.join('\n');
+  }
+
+  // The error that ends the whole evaluation, or null when only the macro that raised it fails. The JavaScript stack can
+  // run out before CALL_DEPTH when each call sits in many blocks; a regular expression then fails to compile, so the
+  // message is searched without one.
+  /**
+   * @param {unknown} error
+   * @returns {RisuCBSError | null}
+   */
+  function fatalError(error) {
+    if (error instanceof RisuCBSError) return error;
+    var message = String((error && /** @type {Error} */ (error).message) || '');
+    return message.indexOf('call stack') >= 0 || message.indexOf('Stack overflow') >= 0 ? callDepthError() : null;
+  }
+  function callDepthError() {
+    return new RisuCBSError('CALL_DEPTH', 'ERROR: Call stack limit reached');
+  }
+
+  /**
+   * Makes the whole text one row of the trace.
+   * @param {RisuHistoryTraceRow[]} trace
+   * @param {string} source
+   * @param {string} text
+   */
+  function traceWhole(trace, source, text) {
+    trace.length = 0;
+    trace.push({ source: source, text: text, macro: true, start: 0, end: source.length, children: [] });
+  }
+
+  /**
+   * @param {unknown} text
+   * @param {RisuCBSContext} [context]
+   * @returns {string}
+   */
+  function evaluate(text, context) {
+    context = context || {};
+    try {
+      return evaluateText(text, context);
+    } catch (error) {
+      var fatal = fatalError(error);
+      if (!fatal || fatal.code !== 'CALL_DEPTH' || context.strict) throw fatal || error;
+      // Functions that never stop calling one another leave nothing of the text worth showing. Variables written
+      // before stay written, as upstream.
+      if (typeof context.onError === 'function')
+        context.onError({ code: fatal.code, message: fatal.message, macro: '', position: 0 });
+      if (Array.isArray(context.outputTrace)) traceWhole(context.outputTrace, String(text), fatal.message);
+      return fatal.message;
+    }
   }
 
   /**
@@ -1747,11 +1835,9 @@ function installYeyuRisuCBS(g) {
    * @param {RisuCBSContext} context
    * @returns {string}
    */
-  function evaluate(text, context) {
-    context = context || {};
-    var calls = context._cbsCalls || { count: 0 };
-    calls.count++;
-    var outputTrace = Array.isArray(context.outputTrace) && calls.count === 1 ? context.outputTrace : null,
+  function evaluateText(text, context) {
+    var callDepth = context._cbsDepth || 0,
+      outputTrace = Array.isArray(context.outputTrace) && !callDepth ? context.outputTrace : null,
       /** @type {RisuHistoryTraceRow | null} */ traceParent = null,
       tracedNodes = outputTrace || Number.isFinite(context.historyEffectStart) ? new Set() : null,
       historyWriteAllowed = true;
@@ -1831,30 +1917,31 @@ function installYeyuRisuCBS(g) {
             ? /** @type {number} */ (context.chatIndex) - 1
             : rows.length - 1;
       for (var i = from; i >= 0; i--) if (rows[i] && rows[i].role === role) return messageData(rows[i]);
-      if (role === 'char') {
-        var chara = context.character || {},
-          fm = Number(context.firstMessageIndex);
-        if (fm >= 0) return String((chara.alternateGreetings || chara.alternate_greetings || [])[fm] || '');
-        return String(chara.firstMessage || chara.first_mes || '');
-      }
-      return '';
+      return role === 'char' ? opening() : '';
+    }
+    function opening() {
+      var chara = context.character || {},
+        fm = Number(context.firstMessageIndex);
+      if (fm >= 0) return String((chara.alternateGreetings || chara.alternate_greetings || [])[fm] || '');
+      return String(chara.firstMessage || chara.first_mes || '');
     }
     /**
-     * @param {string} role  Empty for every message.
-     * @param {boolean} prefixRole  Rows read `role: text` instead of message JSON.
+     * Messages as JSON rows, their text rendered. What they write to variables they wrote when they were sent.
+     * @param {OpenRecord[]} rows
      * @param {number} depth
      */
-    function jsonHistory(role, prefixRole, depth) {
-      return makeArray(
-        messages()
-          .filter(function (/** @type {OpenRecord} */ row) {
-            return !role || row.role === role;
+    function jsonHistory(rows, depth) {
+      var writable = historyWriteAllowed;
+      if (context.runVar) historyWriteAllowed = false;
+      try {
+        return makeArray(
+          rows.map(function (row) {
+            return JSON.stringify(Object.assign({}, row, { data: hostText(messageData(row), depth) }));
           })
-          .map(function (/** @type {OpenRecord} */ row) {
-            if (prefixRole) return String(row.role || '') + ': ' + messageData(row);
-            return JSON.stringify(Object.assign({}, row, { data: evalEmbedded(messageData(row), depth) }));
-          })
-      );
+        );
+      } finally {
+        historyWriteAllowed = writable;
+      }
     }
 
     // Tags and host text such as descriptions or history rows, which upstream passes through
@@ -1867,6 +1954,20 @@ function installYeyuRisuCBS(g) {
     function evalEmbedded(value, depth) {
       if (!hasMacros(value)) return String(value);
       return evalNodes(parseSource(value), depth + 1);
+    }
+    // Text of the card's or the chat's own inside this one. Functions it defines end with it.
+    /**
+     * @param {unknown} value
+     * @param {number} depth
+     */
+    function hostText(value, depth) {
+      var functions = state.functions;
+      state.functions = Object.assign(Object.create(null), functions);
+      try {
+        return evalEmbedded(String(value), depth);
+      } finally {
+        state.functions = functions;
+      }
     }
 
     /**
@@ -1917,7 +2018,7 @@ function installYeyuRisuCBS(g) {
 
     /**
      * @param {unknown} format
-     * @param {number} timestamp  Seconds; 0 for now.
+     * @param {number} timestamp  Milliseconds; 0 for now.
      */
     function dateTimeFormat(format, timestamp) {
       var date = timestamp === undefined || timestamp === null || timestamp === 0 ? currentDate() : new Date(timestamp);
@@ -2020,15 +2121,15 @@ function installYeyuRisuCBS(g) {
       var callArgs = raw.split('::').slice(1),
         definition = state.functions[callArgs[0]];
       if (!definition) return node.raw;
-      if (calls.count > 20) return 'ERROR: Call stack limit reached';
+      if (callDepth >= CALL_DEPTH) throw callDepthError();
       var functionText = definition.data;
       for (var argumentIndex = 0; argumentIndex < callArgs.length; argumentIndex++)
         functionText = functionText.replaceAll('{{arg::' + argumentIndex + '}}', callArgs[argumentIndex]);
-      return evaluate(
+      return evaluateText(
         functionText,
         Object.assign({}, context, {
           _cbsFunctions: state.functions,
-          _cbsCalls: calls,
+          _cbsDepth: callDepth + 1,
           tempVariables: undefined,
           historyEffectStart: undefined,
           rmVar: context.rmVar || !historyWriteAllowed,
@@ -2043,16 +2144,19 @@ function installYeyuRisuCBS(g) {
      */
     function inline(node, depth) {
       if (node.tag.indexOf('? ') === 0) {
+        var expression = evalEmbedded(node.tag.slice(2), depth);
         try {
-          return String(calculate(evalEmbedded(node.tag.slice(2), depth), getChatVar, getGlobalVar));
+          return String(calculate(expression, getChatVar, getGlobalVar));
         } catch {
           return '0';
         }
       }
       var parsed = splitTag(node.tag, depth),
         name = parsed.name;
+      // A {{return}} inside the tag ends the text before the macro runs.
+      if (state.returned) return '';
       // Whatever leaves this macro standing leaves it as upstream does, with the macros inside it rendered.
-      if (parsed.raw !== node.tag) node = Object.assign({}, node, { raw: '{{' + parsed.raw + '}}' });
+      if ('{{' + parsed.raw + '}}' !== node.raw) node = Object.assign({}, node, { raw: '{{' + parsed.raw + '}}' });
       // // is doc_only in the fixed upstream registry. The parser preserves
       // its text (after nested CBS evaluation); it is not a closing tag.
       if (parsed.raw.trimStart().indexOf('//') === 0) return '{{' + parsed.raw + '}}';
@@ -2066,16 +2170,29 @@ function installYeyuRisuCBS(g) {
       if (deferredName) return deferred(node, deferredName, parsed);
       if (named(UNSUPPORTED, name) || named(UNSUPPORTED_PARSER, name) || node.tag.trim().indexOf('call::') === 0)
         return fail('UNSUPPORTED_MACRO', 'Unsupported Risu CBS macro: ' + node.tag.trim(), node);
-      var call = {
+      if (!MACROS[name]) return fail('UNKNOWN_MACRO', 'Unknown Risu CBS macro: ' + node.tag.trim(), node);
+      return runMacro({
         name: name,
         parsed: parsed,
         node: node,
         depth: depth,
         chara: context.character || {},
         rows: messages(),
-      };
-      if (!MACROS[name]) return fail('UNKNOWN_MACRO', 'Unknown Risu CBS macro: ' + node.tag.trim(), node);
-      return MACROS[name](parsed.args, x, call);
+      });
+    }
+
+    /**
+     * @param {RisuCBSMacroCall} call
+     * @returns {string}
+     */
+    function runMacro(call) {
+      try {
+        return MACROS[call.name](call.parsed.args, x, call);
+      } catch (error) {
+        var fatal = fatalError(error);
+        if (fatal) throw fatal;
+        return fail('EVALUATION_ERROR', String((error && /** @type {Error} */ (error).message) || error), call.node);
+      }
     }
 
     /**
@@ -2114,25 +2231,14 @@ function installYeyuRisuCBS(g) {
      */
     function whenBlock(node, depth) {
       var condition = whenState(evalEmbedded(node.tag, depth), x);
-      if (condition.mode === 'legacy' && node.alternate && node.alternate.length) {
+      if (condition.mode === 'legacy' && node.alternateStart >= 0) {
         traceBranch(node, condition.truthy ? 'both' : 'none');
         return condition.truthy
           ? trimLegacy(evalNodes(node.body, depth + 1) + '{{:else}}' + evalNodes(node.alternate, depth + 1))
           : '';
       }
       traceBranch(node, condition.truthy ? 'body' : 'alternate');
-      // Upstream's streaming parser evaluates inline CBS while collecting the
-      // whole #when body, before blockEndMatcher selects a branch. Preserve
-      // that observable runVar/tempvar/return order: body, then :else.
-      var traceBranchStart = traceParent ? traceParent.children.length : 0;
-      var truthyOut = evalNodes(node.body, depth + 1);
-      var traceBranchEnd = traceParent ? traceParent.children.length : 0;
-      var falsyOut = evalNodes(node.alternate, depth + 1);
-      if (traceParent) {
-        if (condition.truthy) traceParent.children.splice(traceBranchEnd);
-        else traceParent.children.splice(traceBranchStart, traceBranchEnd - traceBranchStart);
-      }
-      return whenText(node, condition, condition.truthy ? truthyOut : falsyOut);
+      return whenText(node, condition, evalNodes(condition.truthy ? node.body : node.alternate, depth + 1));
     }
 
     /**
@@ -2140,24 +2246,25 @@ function installYeyuRisuCBS(g) {
      * @param {number} depth
      */
     function eachBlock(node, depth) {
-      var header = evalEmbedded(node.tag, depth).slice(5).trim(),
-        keep = false;
-      if (header.indexOf('::keep ') === 0) {
-        keep = true;
-        header = header.slice(7).trim();
-      }
-      var as = header.lastIndexOf(' as '),
-        cut = as >= 0 ? as : header.lastIndexOf(' '),
-        slotKey = '__slot_' + (cut >= 0 ? header.slice(cut + (as >= 0 ? 4 : 1)).trim() : 'slot');
-      var loopArray = parseArray(cut >= 0 ? header.slice(0, cut) : header);
+      // The list, then the name its items go by, with or without `as` between them.
+      var header = evalEmbedded(node.tag, depth)
+          .trim()
+          .slice(5)
+          .trim()
+          .replace(/^::keep\s+/, '')
+          .replace(/^as\s+/, ''),
+        as = header.lastIndexOf(' as '),
+        cut = as >= 0 ? as : header.lastIndexOf(' ');
+      if (cut < 0) return '';
+      var slotKey = '__slot_' + header.slice(cut + (as >= 0 ? 4 : 1)).trim(),
+        loopArray = parseArray(header.slice(0, cut));
       if (loopArray.length) traceBranch(node, 'body');
       var output = '';
       for (var j = 0; j < loopArray.length; j++) {
         var old = own(state.temp, slotKey) ? state.temp[slotKey] : undefined,
           had = own(state.temp, slotKey);
         state.temp[slotKey] = valueString(loopArray[j]);
-        var iteration = evalNodes(node.body, depth + 1);
-        output += keep ? iteration : trimLegacy(iteration);
+        output += evalNodes(node.body, depth + 1);
         if (had) state.temp[slotKey] = /** @type {string} */ (old);
         else delete state.temp[slotKey];
         if (state.returned) break;
@@ -2233,7 +2340,8 @@ function installYeyuRisuCBS(g) {
         var nodeOutput = nodeText(node, depth);
         frame.output += nodeOutput;
       } catch (error) {
-        if (error instanceof RisuCBSError) throw error;
+        var fatal = fatalError(error);
+        if (fatal) throw fatal;
         frame.output += fail(
           'EVALUATION_ERROR',
           String((error && /** @type {Error} */ (error).message) || error),
@@ -2277,8 +2385,9 @@ function installYeyuRisuCBS(g) {
       setChatVar: setChatVar,
       getGlobalVar: getGlobalVar,
       prior: prior,
+      opening: opening,
       jsonHistory: jsonHistory,
-      evalEmbedded: evalEmbedded,
+      hostText: hostText,
       hostValue: hostValue,
       currentDate: currentDate,
       dateTimeFormat: dateTimeFormat,
@@ -2287,26 +2396,15 @@ function installYeyuRisuCBS(g) {
       },
     };
 
-    if (calls.count > 20) return 'ERROR: Call stack limit reached';
     var sourceText = String(text === undefined || text === null ? '' : text),
       rootNodes = parseSource(sourceText);
     if (branchTrace) collectNodes(rootNodes, (rootBlocks = new Set()), true);
     if (tracedNodes) collectNodes(rootNodes, tracedNodes, false);
     var result = evalNodes(rootNodes, 1);
-    if (state.returned && outputTrace) {
-      outputTrace.length = 0;
-      outputTrace.push({
-        source: sourceText,
-        text: state.returnValue,
-        macro: true,
-        start: 0,
-        end: sourceText.length,
-        children: [],
-      });
-    }
+    if (state.returned && outputTrace) traceWhole(outputTrace, sourceText, state.returnValue);
     var output = state.returned ? state.returnValue : result;
-    // Function calls share the caller's counter and stay escaped until the outermost evaluation.
-    if (context._cbsCalls) return output;
+    // What a function returns stays escaped until the outermost evaluation.
+    if (callDepth) return output;
     if (outputTrace)
       (function restore(/** @type {RisuHistoryTraceRow[]} */ rows) {
         rows.forEach(function (row) {
@@ -2472,10 +2570,21 @@ function installYeyuRisuCBS(g) {
       tree = parseSource(source);
     if (!templateBlockCount(tree)) return null;
     var /** @type {RisuCBSBranchRow[]} */ trace = [];
-    evaluate(source, Object.assign({}, context || {}, { branchTrace: trace }));
+    try {
+      evaluateText(source, Object.assign({}, context || {}, { branchTrace: trace }));
+    } catch (error) {
+      var fatal = fatalError(error);
+      // The reader sees the error, and nothing of the text.
+      if (fatal && fatal.code === 'CALL_DEPTH') return [];
+      throw error;
+    }
     var /** @type {Record<string, RisuCBSBranch>} */ adopted = Object.create(null);
     trace.forEach(function (row) {
-      adopted[row.start + ':' + row.end] = row.branch;
+      // A block inside a loop may take a different branch each time round.
+      var key = row.start + ':' + row.end,
+        before = adopted[key];
+      if (!before || before === 'none') adopted[key] = row.branch;
+      else if (row.branch !== 'none' && row.branch !== before) adopted[key] = 'both';
     });
     var earlierText = typeof earlier === 'string' ? earlier : '',
       earlierTree = earlierText && earlierText !== source ? parseSource(earlierText) : null,

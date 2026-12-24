@@ -97,6 +97,7 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 | --- | --- |
 | `builtin`、扩展安装/管理员管理 | 不透传 ST 内部函数、不建扩展服务器。`isAdmin/getExtensionType/getExtensionStatus/isInstalledExtension/installExtension/uninstallExtension/reinstallExtension/updateExtension` 等服务端入口不提供。 |
 | 版本更新 | 回报 `tools/fixtures/upstream_references.json` 登记的酒馆与酒馆助手版本；在线更新明确拒绝，不假成功。 |
+| 楼层渲染修补 | 上游的渲染恢复、深度 0 扫描和代码折叠重绑都在修酒馆页面，夜欲自己绘制消息，不提供这些开关。 |
 | 世界书绑定脚本 | 书对当前角色生效且用户允许后，与其他脚本共用常驻脚本库；询问与开关见[脚本实体](DATA_MODEL.md#211-脚本实体注入与变量界面)。允许记录跟书走，改名保留（上游按书名记，改名后重新询问）；不提供在书里新增、编辑脚本的界面。 |
 | 酒馆文件读写 | `getTavernFile`、`uploadTavernFile`、`deleteTavernFile` 对应酒馆服务器的用户文件目录，手机上没有等价存储，不提供。 |
 | `importRawChat` | 不支持。角色/raw 预设/世界书/Regex 走现有导入所有者；同名角色覆盖及本地状态保留清单见[脚本实体](DATA_MODEL.md#211-脚本实体注入与变量界面)。随卡书按 ownerCharId 配对，只替换旧卡条目并保留用户条目；新卡无 world 时仍用 boundCharIds 绑定（ST 按旧 world 整本覆盖）。 |

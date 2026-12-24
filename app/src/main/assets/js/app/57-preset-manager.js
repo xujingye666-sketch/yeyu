@@ -467,14 +467,26 @@ function completionPresetSyncDraftRows(name) {
       rows.splice(at, 0, row);
     });
   }
+  // Whether the shown preset is about to take in a write: its form is then stale, and what was typed there has to
+  // reach the draft before the merge, or the next capture would write the old text over the new.
+  function takesWrite() {
+    var base = named(known, active),
+      row = presetNamedRow(active);
+    if (!active || !base || !row || !named(drafts, active) || (name != null && active !== name)) return false;
+    return !completionPresetDraftValueEqual(base.preset, row.preset);
+  }
   // The page keeps its draft while another one is shown, so it is brought up to date either way.
   function show(name) {
-    if (_completionPresetDraftActive === name) return listed && completionPresetRenderSelect();
+    if (_completionPresetDraftActive === name) {
+      if (stale) return completionPresetRenderFields();
+      return listed && completionPresetRenderSelect();
+    }
     _completionPresetDraftActive = name;
     if ($('prompt-entry-modal').classList.contains('open')) closeModal('prompt-entry-modal');
     completionPresetRenderFields();
   }
-  if (active && named(known, active) && !presetNamedRow(active)) completionPresetCaptureFields();
+  var stale = takesWrite();
+  if (stale || (active && named(known, active) && !presetNamedRow(active))) completionPresetCaptureFields();
   presetRows().forEach(function (row) {
     var draft = named(drafts, row.name),
       base = named(known, row.name);
@@ -496,6 +508,8 @@ function completionPresetSyncDraftRows(name) {
   show(active && !named(drafts, active) ? '' : active);
   var shown = _completionPresetDraftActive;
   return function () {
+    // What was typed since goes to the draft first; undoing takes back only the write.
+    if (stale && _completionPresetDraftActive === shown) completionPresetCaptureFields();
     undo.reverse().forEach(function (restore) {
       restore();
     });
@@ -508,8 +522,9 @@ function completionPresetMergeIntoDraft(draft, draftKey, base, baseKey, saved) {
     beforeBase = base[baseKey];
   draft[draftKey] = presetMergeChanges(beforeBase, beforeDraft, saved);
   base[baseKey] = cloneData(saved);
+  var merged = draft[draftKey] === beforeDraft ? null : cloneData(draft[draftKey]);
   return function () {
-    draft[draftKey] = beforeDraft;
+    if (merged) draft[draftKey] = presetMergeChanges(merged, draft[draftKey], beforeDraft);
     base[baseKey] = beforeBase;
   };
 }
@@ -1964,6 +1979,7 @@ function presetSquashSystemMessages(messages) {
       !boundary.includes(previous.identifier)
     ) {
       previous.content = String(previous.content || '') + '\n' + content;
+      copyConversationNumber(previous, row);
     } else result.push(row);
   });
   return result;
@@ -1977,7 +1993,7 @@ function presetOutboundMessages(messages) {
       var row = { role: message.role, content: message.content };
       if (message.name) row.name = message.name;
       if (message._yeyuGenerationImageKey) row._yeyuGenerationImageKey = String(message._yeyuGenerationImageKey);
-      return row;
+      return copyConversationNumber(row, message);
     });
 }
 function presetContinuationNudge(template, content) {
@@ -2222,7 +2238,6 @@ var _completionPresetDraftRows = null,
   // 回复开头也可由 /start-reply-with 在页面打开期间改写；只有用户改过编辑框时保存才回写它。
   _completionPresetStartReplyEdited = false,
   _completionPresetTasksEnabledDraft = false,
-  _completionPresetTab = 'manage',
   _completionPresetDraftChangeQueued = false,
   _completionPresetDraftChangeBound = false,
   _completionPresetReorderBound = false;
@@ -2270,6 +2285,7 @@ function completionPresetDraftProjection(settings) {
     authorNotePosition: source.authorNotePosition || 'chat',
     authorNoteRole: source.authorNoteRole || 'system',
     styleAuditEnabled: source.styleAuditEnabled === true,
+    startReplyWith: String(source.startReplyWith || ''),
     systemPromptProfiles: cloneData(Array.isArray(source.systemPromptProfiles) ? source.systemPromptProfiles : []),
     activeSystemPromptProfileId: String(source.activeSystemPromptProfileId || ''),
     systemPromptEnabled: source.systemPromptEnabled === true,
@@ -2315,19 +2331,20 @@ function completionPresetDraftChanged() {
     completionPresetDraftProjection(candidate)
   );
 }
-function completionPresetRenderDraftHint() {
-  var hint = $('pm-draft-hint');
-  var hidden = !completionPresetDraftChanged();
-  if (hint && hint.hidden !== hidden) hint.hidden = hidden;
+function syncPromptManager() {
+  syncFieldRows($('prompt-manager-modal'));
+  $('pm-author-note-chat-fields').classList.toggle('is-open', $('pm-author-note-position').value === 'chat');
+  $('pm-author-note-chat-fields').inert = $('pm-author-note-position').value !== 'chat';
+  syncSaveBar('prompt-manager-modal', completionPresetDraftChanged() ? '改动未保存' : '');
 }
 // The single signal that the manager's draft (or the saved state it is compared with) changed. Coalesced per task,
-// it refreshes everything derived from the draft: the unsaved-changes hint and the expanded round preview.
+// it refreshes everything derived from the draft: row values, the save bar and the expanded round preview.
 function completionPresetNotifyDraftChanged() {
   if (_completionPresetDraftChangeQueued) return;
   _completionPresetDraftChangeQueued = true;
   Promise.resolve().then(function () {
     _completionPresetDraftChangeQueued = false;
-    completionPresetRenderDraftHint();
+    syncPromptManager();
     if (typeof schedulePresetRoundPreview === 'function') schedulePresetRoundPreview();
   });
 }
@@ -2455,6 +2472,10 @@ function completionPresetRenderSelect() {
       })
       .join('');
   select.value = _completionPresetDraftActive;
+  $('pm-preset-name').textContent = _completionPresetDraftActive || YEYU_DEFAULT_PRESET_NAME;
+  // An import's note speaks of the draft as it was loaded; any other selection or a discard ends it.
+  $('prompt-import-status').textContent = '';
+  if ($('preset-picker-modal').classList.contains('open')) renderPresetPicker();
   var external = !completionPresetIsDefault();
   ['pm-rename-preset', 'pm-delete-preset'].forEach(function (id) {
     var node = $(id);
@@ -2765,6 +2786,27 @@ var completionPresetRenderPrompts = (function () {
       '</div></details>'
     );
   }
+  // The order as a strip of bars, one a prompt: longer text stands taller, what is off lies flat, and the
+  // conversation is the wide block it is sent as.
+  function renderPromptSpine(prompts, rows) {
+    var spine = $('pm-spine');
+    while (spine.children.length > rows.length) spine.lastChild.remove();
+    while (spine.children.length < rows.length) spine.appendChild(document.createElement('i'));
+    spine.classList.toggle('is-dense', rows.length > 60);
+    rows.forEach(function (item, position) {
+      var prompt =
+          prompts.find(function (value) {
+            return String((value && value.identifier) || '') === String(item.identifier || '');
+          }) || {},
+        bar = spine.children[position],
+        chat = item.identifier === 'chatHistory',
+        // Text runs from a line to thousands of characters, so height follows its order of magnitude.
+        height = prompt.marker ? 0.3 : Math.log10(10 + String(prompt.content || '').length) / 4;
+      bar.className = item.enabled === false ? 'is-off' : chat ? 'is-chat' : prompt.marker ? 'is-slot' : '';
+      bar.dataset.role = String(prompt.role || 'system');
+      bar.style.setProperty('--bar', String(chat ? 1 : Math.max(0.16, Math.min(1, height))));
+    });
+  }
   return function completionPresetRenderPrompts() {
     var row = completionPresetDraftRow(),
       raw = row && row.preset,
@@ -2780,6 +2822,18 @@ var completionPresetRenderPrompts = (function () {
       visibleIndexes = completionPresetVisibleOrderIndexes(raw),
       count = $('pm-order-count');
     if (count) count.textContent = visibleIndexes.length + ' 条';
+    $('pm-preset-meta').textContent =
+      '启用 ' +
+      visibleIndexes.filter(function (index) {
+        return order[index].enabled !== false;
+      }).length +
+      ' 条提示词';
+    renderPromptSpine(
+      prompts,
+      visibleIndexes.map(function (index) {
+        return order[index];
+      })
+    );
     box.innerHTML =
       '<div class="ui-group preset-prompt-group">' +
       order
@@ -2793,32 +2847,56 @@ var completionPresetRenderPrompts = (function () {
     completionPresetNotifyDraftChanged();
   };
 })();
+var COMPLETION_PRESET_TABS = ['manage', 'order', 'note', 'utility'];
 function switchCompletionPresetTab(tab) {
-  var previous = document.querySelector('[data-preset-tab].active');
   completionPresetCaptureFields();
-  _completionPresetTab = ['manage', 'order', 'note', 'utility'].includes(tab) ? tab : 'manage';
-  var next = document.querySelector('[data-preset-tab="' + _completionPresetTab + '"]');
-  document.querySelectorAll('[data-preset-tab]').forEach(function (button) {
-    var active = button === next;
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-selected', active ? 'true' : 'false');
-  });
-  var target;
-  document.querySelectorAll('[data-preset-panel]').forEach(function (panel) {
-    panel.hidden = panel.dataset.presetPanel !== _completionPresetTab;
-    if (!panel.hidden && !target) target = panel;
-  });
-  revealUiTab(previous, next, target);
-  if (typeof scheduleAutoGrowTextareas === 'function') scheduleAutoGrowTextareas($('prompt-manager-modal'));
+  pageDeck('prompt-manager-modal').show(COMPLETION_PRESET_TABS.indexOf(tab), currentAppPage() !== 'presets');
+}
+function setupPromptManager() {
+  createPageDeck('prompt-manager-modal', completionPresetCaptureFields);
 }
 function switchPromptPreset(name) {
   completionPresetCaptureFields();
   _completionPresetDraftActive = String(name || '');
   completionPresetRenderFields();
 }
+function renderPresetPicker() {
+  $('preset-picker-list').innerHTML = [YEYU_DEFAULT_PRESET_NAME]
+    .concat(
+      (_completionPresetDraftRows || []).map(function (row) {
+        return row.name;
+      })
+    )
+    .map(function (name, index) {
+      var value = index ? name : '';
+      return (
+        '<button type="button" class="choice-option" role="radio" aria-checked="' +
+        (value === _completionPresetDraftActive) +
+        '" onclick="pickPromptPreset(' +
+        jsArg(value) +
+        ')">' +
+        esc(name) +
+        '</button>'
+      );
+    })
+    .join('');
+}
+function openPresetPicker() {
+  completionPresetCaptureFields();
+  renderPresetPicker();
+  openModal('preset-picker-modal');
+}
+function pickPromptPreset(name) {
+  closeModal('preset-picker-modal');
+  if (name !== _completionPresetDraftActive) switchPromptPreset(name);
+}
+function discardPromptManager() {
+  loadPromptManager();
+  scheduleAutoGrowTextareas($('prompt-manager-modal'));
+}
 // Asks for the name of a preset about to be added to the draft; null when cancelled, empty or already taken.
-async function completionPresetAskNewName(message, suggestion, title, okText) {
-  var name = await appInput(message, suggestion, title, '预设名称', { okText: okText });
+async function completionPresetAskNewName(suggestion, title, okText) {
+  var name = await appInput('', suggestion, title, '预设名称', { okText: okText });
   if (name === null) return null;
   name = String(name).trim();
   if (!name) return null;
@@ -2838,8 +2916,9 @@ function completionPresetAddDraftRow(name, raw) {
   completionPresetRenderFields();
 }
 async function createPromptPreset() {
+  closeModal('preset-picker-modal');
   completionPresetCaptureFields();
-  var name = await completionPresetAskNewName('输入新预设名称', '新预设', '新建聊天补全预设', '新建预设');
+  var name = await completionPresetAskNewName('新预设', '新建聊天补全预设', '新建预设');
   if (name) completionPresetAddDraftRow(name, presetRawSkeleton());
 }
 async function duplicatePromptPreset() {
@@ -2847,7 +2926,6 @@ async function duplicatePromptPreset() {
   var source = completionPresetDraftRow();
   if (!source) return;
   var name = await completionPresetAskNewName(
-    '输入副本名称',
     (source.name || YEYU_DEFAULT_PRESET_NAME) + ' 副本',
     '复制预设',
     '复制预设'
@@ -2857,7 +2935,7 @@ async function duplicatePromptPreset() {
 async function renamePromptPreset() {
   var row = completionPresetDraftRow();
   if (!row) return;
-  var name = await appInput('输入新的预设名称', row.name, '重命名预设', '预设名称', { okText: '保存名称' });
+  var name = await appInput('', row.name, '重命名预设', '预设名称', { okText: '保存名称' });
   if (name === null) return;
   name = String(name).trim();
   if (!name || name === row.name) return;
@@ -2877,7 +2955,10 @@ async function deletePromptPreset() {
   var row = completionPresetDraftRow();
   if (!row) return;
   if (!(await appConfirm('确定删除“' + row.name + '”？完整预设数据会从本机移除。', '删除预设', '删除'))) return;
-  _completionPresetDraftRows.splice(_completionPresetDraftRows.indexOf(row), 1);
+  // A script may have removed or replaced it while the question was up.
+  var index = _completionPresetDraftRows.indexOf(row);
+  if (index < 0) return;
+  _completionPresetDraftRows.splice(index, 1);
   _completionPresetDraftActive = '';
   completionPresetRenderFields();
 }
@@ -2908,6 +2989,7 @@ async function importPromptPresetFile(event) {
       notices = completionPresetImportRaw(name, raw, _completionPresetDraftRows).notices;
     _completionPresetDraftActive = name;
     completionPresetRenderFields();
+    closeModal('preset-picker-modal');
     if (status) status.textContent = ['已载入 ' + name + '，保存后生效'].concat(notices).join('；');
     toast(notices.length ? '预设已载入：' + notices.join('；') : '预设已完整载入', 'ok');
   } catch (error) {
@@ -3042,15 +3124,27 @@ function openCompletionPresetPromptEditor(prompt, index) {
 function syncCompletionPresetEntryPosition() {
   if ($('pm-entry-position-fields')) $('pm-entry-position-fields').hidden = $('pm-entry-position').value !== 'in_chat';
 }
+// The prompt the editor was opened on. A script may have moved or removed rows since, so its place alone is not proof.
+function completionPresetEditedPrompt(raw) {
+  var prompts = (raw && raw.prompts) || [],
+    identifier = $('pm-entry-id').value;
+  function matches(prompt) {
+    return !!prompt && String(prompt.identifier || '') === identifier;
+  }
+  if (!matches(prompts[_completionPresetPromptIndex]))
+    _completionPresetPromptIndex = identifier ? prompts.findIndex(matches) : -1;
+  return prompts[_completionPresetPromptIndex];
+}
 function saveCompletionPresetPrompt() {
   var row = completionPresetDraftRow(),
     raw = row && row.preset,
     pending = _completionPresetPromptPending,
     // A new entry can only be saved into a definition list.
-    prompt = pending
-      ? Array.isArray(raw && raw.prompts) && pending
-      : raw && raw.prompts && raw.prompts[_completionPresetPromptIndex];
-  if (!prompt) return;
+    prompt = pending ? Array.isArray(raw && raw.prompts) && pending : completionPresetEditedPrompt(raw);
+  if (!prompt) {
+    toast('这条提示词已不在预设里，内容还留在这里，可复制后另存', 'err');
+    return;
+  }
   var shown = completionPresetEntryFormValues(prompt),
     changed = function (id) {
       return completionPresetFormValueChanged(shown[id], $(id).value);
@@ -3112,7 +3206,6 @@ function loadPromptManager() {
   completionPresetBindDraftChanges();
   completionPresetBindPromptReorder();
   completionPresetRenderFields();
-  switchCompletionPresetTab('manage');
   if (typeof resetPresetRoundPreview === 'function') resetPresetRoundPreview();
   completionPresetNotifyDraftChanged();
   if (typeof stscriptPromptFeatureRenderUi === 'function') stscriptPromptFeatureRenderUi();
@@ -3189,6 +3282,7 @@ async function savePromptManager() {
   if (blockDuringGeneration('保存提示词预设')) return;
   var name = _completionPresetDraftActive || YEYU_DEFAULT_PRESET_NAME,
     patch;
+  lockSaveBar('prompt-manager-modal', true);
   try {
     await completionPresetApplySettings(function () {
       completionPresetSyncDraftRows();
@@ -3198,6 +3292,8 @@ async function savePromptManager() {
     completionPresetNotifyDraftChanged();
     toast('没保存成功，刚才的改动还在，可以再试一次：' + error.message, 'err');
     return;
+  } finally {
+    lockSaveBar('prompt-manager-modal', false);
   }
   // A script may have saved presets of its own while this save announced the change.
   completionPresetSyncDraftRows();
@@ -3206,7 +3302,8 @@ async function savePromptManager() {
   completionPresetRenderTasks();
   completionPresetNotifyDraftChanged();
   if (typeof renderStyleAuditStatus === 'function') renderStyleAuditStatus();
-  toast(_completionPresetDraftActive ? '预设已保存并切换，已立即生效' : '夜欲默认已保存，已立即生效', 'ok');
+  $('prompt-import-status').textContent = '';
+  confirmSaveBar('prompt-manager-modal', completionPresetNotifyDraftChanged);
 }
 Object.assign(window, {
   isPresetNormalPrompt: isPresetNormalPrompt,

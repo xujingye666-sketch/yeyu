@@ -113,7 +113,7 @@ function Wait-UiNode {
     do {
         $document = Get-UiHierarchy
         $nodes = @($document.SelectNodes('//node') | Where-Object {
-            ($Text -eq "" -or $_.text -eq $Text) -and
+            ($Text -eq "" -or $_.text -like $Text) -and
             ($Class -eq "" -or $_.class -eq $Class) -and
             $_.enabled -eq "true" -and $_.bounds -match '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$' -and
             [int]$Matches[3] -gt [int]$Matches[1] -and [int]$Matches[4] -gt [int]$Matches[2]
@@ -123,6 +123,14 @@ function Wait-UiNode {
         Start-Sleep -Milliseconds 400
     } while ((Get-Date) -lt $deadline)
     throw "UI node not found: text='$Text' class='$Class'"
+}
+
+function Invoke-UiTap {
+    param($Node)
+    if ($Node.bounds -notmatch '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') { throw "UI node bounds are unavailable" }
+    $x = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
+    $y = [int](([int]$Matches[2] + [int]$Matches[4]) / 2)
+    Invoke-Adb shell input tap $x $y | Out-Null
 }
 
 try {
@@ -211,11 +219,9 @@ try {
     }
     if (-not $settingsOpened) { throw "Settings modal did not open" }
     $settingsScreenshot = Capture-Screen "settings-safe-bottom"
-    $inputNode = Wait-UiNode -Class "android.widget.EditText"
-    if ($inputNode.bounds -notmatch '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') { throw "Input bounds are unavailable" }
-    $inputX = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
-    $inputY = [int](([int]$Matches[2] + [int]$Matches[4]) / 2)
-    Invoke-Adb shell input tap $inputX $inputY | Out-Null
+    Invoke-UiTap (Wait-UiNode -Text "供应商与连接*" -Class "android.widget.Button")
+    Invoke-UiTap (Wait-UiNode -Text "名称 *")
+    Invoke-UiTap (Wait-UiNode -Class "android.widget.EditText")
     Start-Sleep -Seconds 2
     $imeScreenshot = Capture-Screen "settings-ime"
 

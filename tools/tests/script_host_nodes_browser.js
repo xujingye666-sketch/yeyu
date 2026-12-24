@@ -46,7 +46,7 @@ window.add = () => {
   // An app node passing through a box built in the frame, one taken out and put back, its HTML changed in part.
   const box = document.createElement('div');
   box.className = 'left';
-  box.append(doc.querySelector('#chat-nav-tools'));
+  box.append(doc.querySelector('#chat-anchor-panel'));
   body.append(box);
   const slot = doc.querySelector('#quick-reply-bar').parentNode, taken = Array.from(slot.childNodes);
   slot.replaceChildren();
@@ -96,7 +96,7 @@ window.addEventListener('pagehide', () => {
     return {
       left: document.querySelectorAll('.left, [data-yeyu-frontend-owner]').length, words: document.body.innerText.includes('脚本文字'),
       spacing: getComputedStyle(text).letterSpacing, words2: [getComputedStyle(text).wordSpacing, getComputedStyle(text).textIndent],
-      app: ['chat-nav-tools', 'quick-reply-bar', 'user-input', 'generation-status-text'].map(id => document.getElementById(id) && document.getElementById(id).parentElement.id), title: document.querySelector('#empty-home-title').innerHTML, head: Array.from(document.head.children, node => node.tagName + (node.id || node.getAttribute('src') || node.getAttribute('href') || '')),
+      app: ['chat-anchor-panel', 'quick-reply-bar', 'user-input', 'generation-status-text'].map(id => document.getElementById(id) && document.getElementById(id).parentElement.id), title: document.querySelector('#empty-home-title').innerHTML, head: Array.from(document.head.children, node => node.tagName + (node.id || node.getAttribute('src') || node.getAttribute('href') || '')),
       bar: document.querySelector('#typing').outerHTML, composer: document.querySelector('#composer-action-btn').parentElement.className,
     };
   });

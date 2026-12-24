@@ -1023,6 +1023,17 @@ function discardProviderDraft() {
   if (typeof cancelProviderProbes === 'function') cancelProviderProbes();
   _providerDraft = null;
   _providerDraftBaseline = null;
+  // What a probe found belonged to the draft; the next form starts without it.
+  _editedProviderKey = '';
+}
+// A finished save starts a fresh draft, unless the form moved on while the write ran: then only the
+// baseline follows, and what came after stays unsaved.
+function settleProviderDraft(submitted) {
+  if (!_providerDraft || providerDraftSameValue(capturedProviderDraft(), submitted)) beginProviderDraft();
+  else rebaseProviderDraft();
+}
+function rebaseProviderDraft() {
+  if (_providerDraft) _providerDraftBaseline = providerDraftSlice(D.settings);
 }
 // 表单的读写目标：设置页打开时是草稿，页面没打开时（脚本、启动流程）就是运行中的设置。
 function providerFormSettings() {
@@ -1181,6 +1192,20 @@ function captureProviderForm(providerId) {
   settings.activeProviderId = provider.id;
   return provider;
 }
+// The draft as the open form would leave it, without writing anything back into it.
+function capturedProviderDraft() {
+  var draft = _providerDraft;
+  if (!draft) return null;
+  _providerDraft = copyJsonData(draft);
+  try {
+    captureProviderForm();
+    captureModelPresetForm();
+    captureImageSourceForm();
+    return _providerDraft;
+  } finally {
+    _providerDraft = draft;
+  }
+}
 function routeProviderOptions(selected) {
   var options = '<option value="">跟随主对话供应商</option>',
     settings = providerFormSettings();
@@ -1291,6 +1316,12 @@ function captureModelPresetForm() {
     else delete preset.routes[def.key];
   });
 }
+function modelRouteSummary(settings, route) {
+  var provider = (settings.providers || []).find(function (row) {
+    return row.id === route.providerId;
+  });
+  return route.model || (provider ? provider.name : route.reasoningEffort ? '单独设置思考' : '跟随主对话');
+}
 function renderModelPresetForm() {
   if (!D || !D.settings || !$('s-model-preset-select')) return;
   syncProviderDraftWithSettings();
@@ -1314,6 +1345,10 @@ function renderModelPresetForm() {
   if ($('s-model-preset-name')) $('s-model-preset-name').value = preset.name;
   var box = $('s-model-routes');
   if (!box) return;
+  // Changing a route draws the list again; the rows being edited stay unfolded.
+  var open = Array.from(box.querySelectorAll('details[open]'), function (row) {
+    return row.dataset.route;
+  });
   box.innerHTML = MODEL_ROUTE_DEFINITIONS.map(function (def) {
     var route = (preset.routes && preset.routes[def.key]) || {},
       providerId = String(route.providerId || ''),
@@ -1327,9 +1362,15 @@ function renderModelPresetForm() {
           '</select>'
         : '<span class="model-route-thinking-fixed">思考固定关闭</span>';
     return (
-      '<div class="model-route-row"><div class="model-route-hd"><strong>' +
+      '<details class="fg field-row" data-route="' +
+      escAttr(def.key) +
+      '"' +
+      (open.includes(def.key) ? ' open' : '') +
+      '><summary><span class="field-row-name">' +
       esc(def.label) +
-      '</strong><div class="ui-actions"><button type="button" id="s-route-' +
+      '</span><span class="field-row-value">' +
+      esc(modelRouteSummary(settings, route)) +
+      '</span></summary><div class="field-row-body"><div class="ui-actions"><button type="button" id="s-route-' +
       def.key +
       '-detect" class="btn text sm accent" data-probe-slot="' +
       escAttr(def.key) +
@@ -1341,7 +1382,7 @@ function renderModelPresetForm() {
       escAttr(def.key) +
       '" onclick="testRouteConnectivity(' +
       jsArg(def.key) +
-      ')">测试</button></div></div><div class="model-route-controls"><select id="s-route-' +
+      ')">测试</button></div><div class="model-route-controls"><select id="s-route-' +
       def.key +
       '-provider" class="model-route-provider" onchange="changeRouteProvider(' +
       jsArg(def.key) +
@@ -1359,7 +1400,7 @@ function renderModelPresetForm() {
       thinking +
       '</div><small class="model-route-status" id="s-route-' +
       def.key +
-      '-status" aria-live="polite"></small></div>'
+      '-status" aria-live="polite"></small></div></details>'
     );
   }).join('');
   if (typeof syncProviderProbeButtons === 'function') syncProviderProbeButtons();
@@ -1369,6 +1410,7 @@ function selectProviderForEditing() {
   var settings = providerFormSettings(),
     previous = settings && settings.activeProviderId;
   captureProviderForm(previous);
+  captureModelPresetForm();
   settings.activeProviderId = $('s-provider-select').value;
   renderProviderEditor();
   renderModelPresetForm();
@@ -1497,7 +1539,7 @@ function changeProviderProtocol() {
 async function addApiProvider() {
   if (blockDuringGeneration('新增供应商')) return;
   captureProviderForm();
-  var name = await appInput('给新的 API 供应商起一个名称。', '新供应商', '新增 API 供应商', '供应商名称', {
+  var name = await appInput('', '新供应商', '新增 API 供应商', '供应商名称', {
     okText: '添加供应商',
   });
   if (!name) return;
@@ -1566,13 +1608,7 @@ async function addModelPreset() {
   if (blockDuringGeneration('新增模型路由预设')) return;
   captureProviderForm();
   captureModelPresetForm();
-  var name = await appInput(
-    '给这套路由起一个名称，例如“低成本辅助任务”。',
-    '新路由预设',
-    '新增模型路由预设',
-    '预设名称',
-    { okText: '添加预设' }
-  );
+  var name = await appInput('', '新方案', '新增任务模型方案', '方案名称', { okText: '添加方案' });
   if (!name) return;
   var settings = providerFormSettings(),
     preset = { id: 'preset_' + uid(), name: name, routes: {} };
@@ -1589,7 +1625,7 @@ async function deleteModelPreset() {
     return;
   }
   var preset = activeModelPresetForSettings(settings);
-  if (!(await appConfirm('删除路由预设“' + preset.name + '”？', '删除模型路由预设', '删除'))) return;
+  if (!(await appConfirm('删除方案“' + preset.name + '”？', '删除任务模型方案', '删除'))) return;
   settings = providerFormSettings();
   settings.modelPresets = settings.modelPresets.filter(function (p) {
     return p.id !== preset.id;
@@ -1667,6 +1703,7 @@ function defaults() {
       themeMode: 'auto',
       messageStyle: 'bubble',
       immersiveBackgroundBlur: IMMERSIVE_BACKGROUND_BLUR_DEFAULT,
+      soundVolume: SOUND_VOLUME_DEFAULT,
       styleAuditEnabled: false,
       worldBookLocalizationBatchSize: WORLD_BOOK_LOCALIZATION_BATCH_SIZE.fallback,
       lastRequestUsage: null,

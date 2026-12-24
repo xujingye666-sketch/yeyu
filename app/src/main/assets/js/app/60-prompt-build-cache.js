@@ -106,7 +106,7 @@ async function updateTokensBar(char) {
     summarized = Number(built.summarized) || 0,
     summaryTrimmed = built.summaryTrimmed === true;
   var visibleBar = $('tokens-bar');
-  if (visibleBar) visibleBar.style.display = 'flex';
+  if (visibleBar) visibleBar.style.display = '';
   var lastUsage = D.settings.lastRequestUsage,
     sess = getActiveSession(char.id),
     lastExact =
@@ -123,7 +123,6 @@ async function updateTokensBar(char) {
     hasSummary = !!(store && store.historySummary && store.historySummary.active !== false),
     details = visibleBar && visibleBar.querySelector('.tokens-detail-list');
   $('tokens-text').textContent = max > 0 ? '约 ' + used + ' / ' + max : '约 ' + used + ' / 不限';
-  $('tokens-text').title = '点一下查看本轮上下文明细';
   var requestCount = lastExact ? Math.max(1, Number(lastUsage && lastUsage.requestCount) || 1) : 1,
     requestSummary = requestCount > 1 ? requestCount + ' 次请求合计' : '上一轮接口记录',
     cacheRequestCount = cacheUsage ? Math.max(1, Number(cacheUsage.requestCount) || 1) : 1;
@@ -164,4 +163,5 @@ async function updateTokensBar(char) {
   $('tokens-fill').className = 't-fill-inner' + (max > 0 && pct > 80 ? (pct > 90 ? ' danger' : ' warn') : '');
   $('tokens-pct').textContent = max > 0 ? '已用 ' + pct + '%' : '';
   $('tokens-usage').hidden = max <= 0;
+  syncContextRing(max > 0 ? pct : 0);
 }

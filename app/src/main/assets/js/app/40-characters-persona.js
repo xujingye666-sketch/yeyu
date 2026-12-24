@@ -749,117 +749,170 @@ function applyCharacterRename(char, previous, name) {
   );
   char.participantRegistryVersion = 0;
 }
-function renderCharList() {
-  if (typeof syncEmptyHomeCopy === 'function') syncEmptyHomeCopy();
-  const q = ($('char-search')?.value || '').toLowerCase();
-  var chars = D.characters.filter(function (c) {
-    if (!c) return false;
-    var searchable = [c.name, c.localizedName]
-      .concat(c.nameAliases || [])
-      .join(' ')
-      .toLowerCase();
-    return (
-      !q ||
-      searchable.includes(q) ||
-      (c.tags || []).some(function (t) {
-        return t.toLowerCase().includes(q);
-      }) ||
-      cardFieldText(c.description).toLowerCase().includes(q)
-    );
-  });
-  // Sort: favorites first, then by name
-  chars.sort(function (a, b) {
-    if ((a.favorite || false) !== (b.favorite || false)) return b.favorite || false ? 1 : -1;
-    return canonicalCharacterName(a).localeCompare(canonicalCharacterName(b));
-  });
-
-  // Collect all unique tags for filter chips
-  var allTags = [];
-  var seen = {};
-  D.characters.forEach(function (c) {
-    if (!c) return;
-    (c.tags || []).forEach(function (t) {
-      if (!seen[t.toLowerCase()]) {
-        seen[t.toLowerCase()] = true;
-        allTags.push(t);
-      }
+// A character stands for itself by its picture: the chat background, or the portrait when there is none. Without
+// either the cover is a plain wash and its text keeps the page's own ink.
+function paintPortraitCover(cover, char) {
+  var src = char ? displayImageSrc(char, 'background_image') || displayImageSrc(char, 'avatar_image') : '',
+    image = cover.querySelector('img');
+  cover.classList.toggle('has-image', !!src);
+  if (!src) {
+    if (image) image.remove();
+    return;
+  }
+  if (!image) {
+    image = document.createElement('img');
+    image.alt = '';
+    cover.prepend(image);
+  }
+  if (image.getAttribute('src') !== src) image.src = src;
+}
+// A character's background is read from storage after the character is shown, so covers already on screen follow it.
+function syncPortraitCovers(char) {
+  var lead = document.querySelector('#char-list .char-item.is-lead');
+  if (lead && lead.dataset.charId === String(char.id)) paintPortraitCover(lead.querySelector('.portrait-cover'), char);
+  if (getChar() === char) paintPortraitCover($('mm-cover'), char);
+}
+// Switching or renaming the conversation changes the cover's second line only.
+function syncLeadSessionName(char, name) {
+  var lead = document.querySelector('#char-list .char-item.is-lead');
+  if (lead && lead.dataset.charId === String(char.id)) setTextIfChanged(lead.querySelector('.cmeta'), name);
+}
+function characterMatches(char, query) {
+  return (
+    [char.name, char.localizedName].concat(char.nameAliases || []).join(' ').toLowerCase().includes(query) ||
+    (char.tags || []).some(function (tag) {
+      return tag.toLowerCase().includes(query);
+    }) ||
+    cardFieldText(char.description).toLowerCase().includes(query)
+  );
+}
+// One line of tags to filter by; the chosen one leads it, so it is in sight and can be taken back.
+function characterTagsHtml(query) {
+  var tags = new Map();
+  D.characters.forEach(function (char) {
+    ((char && char.tags) || []).forEach(function (tag) {
+      if (!tags.has(tag.toLowerCase())) tags.set(tag.toLowerCase(), tag);
     });
   });
-
-  const ct = $('char-list');
-  if (!chars.length) {
-    ct.innerHTML = q
+  if (!tags.size) return '';
+  var chosen = tags.get(query);
+  tags.delete(query);
+  function chip(tag, active) {
+    return (
+      '<button type="button" class="tag-chip' +
+      (active ? ' active' : '') +
+      '" aria-pressed="' +
+      active +
+      '" onclick="filterCharacters(' +
+      jsArg(active ? '' : tag) +
+      ')">' +
+      esc(tag) +
+      (active ? uiIcon('close') : '') +
+      '</button>'
+    );
+  }
+  return (
+    '<div class="tag-chips">' +
+    (chosen ? chip(chosen, true) : '') +
+    Array.from(tags.values(), function (tag) {
+      return chip(tag, false);
+    }).join('') +
+    '</div>'
+  );
+}
+function filterCharacters(query) {
+  $('char-search').value = query;
+  renderCharList();
+}
+function characterToolsHtml(char) {
+  var id = jsArg(char.id);
+  function action(label, call, danger) {
+    return (
+      '<button class="btn text sm' +
+      (danger ? ' danger' : '') +
+      '" title="' +
+      label +
+      '" onclick="event.stopPropagation();' +
+      call +
+      '">' +
+      label +
+      '</button>'
+    );
+  }
+  return (
+    '<details class="char-tools" onclick="event.stopPropagation()"><summary aria-label="角色操作" title="角色操作">' +
+    uiIcon('more') +
+    '</summary><div class="char-actions">' +
+    action(char.favorite ? '取消收藏' : '收藏', 'toggleFavorite(' + id + ');renderCharList()') +
+    action('编辑', 'editCharacter(' + id + ')') +
+    action('复制', 'duplicateCharacter(' + id + ')') +
+    action('删除', 'deleteCharacter(' + id + ')', true) +
+    '</div></details>'
+  );
+}
+// The character of the open conversation is a cover with the conversation's name; the others are rows.
+function characterRowHtml(char, lead) {
+  var version = String(char.character_version || '').trim(),
+    session = lead ? getActiveSession(char.id) : null,
+    avatar = displayImageSrc(char, 'avatar_image'),
+    title =
+      '<div class="char-title">' +
+      (char.favorite ? '<span class="char-favorite" title="已收藏">' + uiIcon('star') + '</span>' : '') +
+      '<span class="cname">' +
+      esc(canonicalCharacterName(char)) +
+      '</span>' +
+      (version ? '<span class="char-version">' + esc(/^v/i.test(version) ? version : 'v' + version) + '</span>' : '') +
+      '</div><div class="cmeta">' +
+      esc(lead ? (session && session.name) || '' : cardFieldText(char.description || char.personality).slice(0, 45)) +
+      '</div>';
+  return (
+    '<div class="char-item' +
+    (char.id === D.currentCharId ? ' active' : '') +
+    (lead ? ' is-lead' : '') +
+    '" tabindex="0" data-char-id="' +
+    escAttr(char.id) +
+    '" onclick="selectCharacter(' +
+    jsArg(char.id) +
+    ')">' +
+    characterToolsHtml(char) +
+    (lead
+      ? '<div class="portrait-cover"><div class="portrait-copy">' + title + '</div></div>'
+      : '<div class="char-avatar">' +
+        (avatar ? '<img src="' + escAttr(avatar) + '" alt="">' : '') +
+        '</div><div class="char-info">' +
+        title +
+        '</div>') +
+    '</div>'
+  );
+}
+function renderCharList() {
+  if (typeof syncEmptyHomeCopy === 'function') syncEmptyHomeCopy();
+  var query = ($('char-search')?.value || '').toLowerCase(),
+    list = $('char-list'),
+    lead = query ? null : getChar(),
+    chars = D.characters
+      .filter(function (char) {
+        return char && char !== lead && (!query || characterMatches(char, query));
+      })
+      .sort(function (a, b) {
+        if (!a.favorite !== !b.favorite) return a.favorite ? -1 : 1;
+        return canonicalCharacterName(a).localeCompare(canonicalCharacterName(b));
+      });
+  if (!lead && !chars.length) {
+    list.innerHTML = query
       ? '<div class="ui-empty"><strong>没有匹配的角色</strong><p>换个名称、标签或简介里的词再搜。</p></div>'
       : '<div class="ui-empty"><strong>还没有角色</strong><p>导入角色卡，或从空白创建一个角色。</p></div>';
     return;
   }
-  // Tag filter chips
-  var h = '';
-  if (allTags.length > 0) {
-    h += '<div class="tag-chips">';
-    allTags.forEach(function (t) {
-      h +=
-        '<button type="button" class="tag-chip' +
-        (q === t.toLowerCase() ? ' active' : '') +
-        '" onclick="event.stopPropagation();$(\'char-search\').value=' +
-        jsArg(t) +
-        ';renderCharList()">' +
-        esc(t) +
-        '</button>';
-    });
-    if (q)
-      h +=
-        '<button type="button" class="tag-chip tag-chip-clear" onclick="event.stopPropagation();$(\'char-search\').value=\'\';renderCharList()">清除筛选</button>';
-    h += '</div>';
-  }
-  chars.forEach(function (c) {
-    var act = c.id === D.currentCharId ? ' active' : '';
-    var avatarSrc =
-      typeof displayImageSrc === 'function' ? displayImageSrc(c, 'avatar_image') : safeImage(c.avatar_image, true);
-    var av = avatarSrc ? '<img src="' + escAttr(avatarSrc) + '" alt="">' : '',
-      version = String(c.character_version || '').trim();
-    h +=
-      '<div class="char-item' +
-      act +
-      '" data-char-id="' +
-      escAttr(c.id) +
-      '" onclick="selectCharacter(' +
-      jsArg(c.id) +
-      ')">' +
-      '<details class="char-tools" onclick="event.stopPropagation()"><summary aria-label="角色操作" title="角色操作">' +
-      uiIcon('more') +
-      '</summary><div class="char-actions">' +
-      '<button class="btn text sm" onclick="event.stopPropagation();toggleFavorite(' +
-      jsArg(c.id) +
-      ');renderCharList()" title="' +
-      (c.favorite ? '取消收藏' : '收藏') +
-      '">' +
-      (c.favorite ? '取消收藏' : '收藏') +
-      '</button>' +
-      '<button class="btn text sm" onclick="event.stopPropagation();editCharacter(' +
-      jsArg(c.id) +
-      ')" title="编辑">编辑</button>' +
-      '<button class="btn text sm" onclick="event.stopPropagation();duplicateCharacter(' +
-      jsArg(c.id) +
-      ')" title="复制">复制</button>' +
-      '<button class="btn text sm danger" onclick="event.stopPropagation();deleteCharacter(' +
-      jsArg(c.id) +
-      ')" title="删除">删除</button>' +
-      '</div></details>' +
-      '<div class="char-avatar">' +
-      av +
-      '</div>' +
-      '<div class="char-info"><div class="char-title">' +
-      (c.favorite ? '<span class="char-favorite" title="已收藏">' + uiIcon('star') + '</span>' : '') +
-      '<span class="cname">' +
-      esc(canonicalCharacterName(c)) +
-      '</span>' +
-      (version ? '<span class="char-version">' + esc(/^v/i.test(version) ? version : 'v' + version) + '</span>' : '') +
-      '</div><div class="cmeta">' +
-      esc(cardFieldText(c.description || c.personality).slice(0, 45)) +
-      '</div></div></div>';
-  });
-  ct.innerHTML = h;
+  list.innerHTML =
+    (lead ? characterRowHtml(lead, true) : '') +
+    characterTagsHtml(query) +
+    chars
+      .map(function (char) {
+        return characterRowHtml(char, false);
+      })
+      .join('');
+  if (lead) paintPortraitCover(list.querySelector('.portrait-cover'), lead);
 }
 
 async function toggleFavorite(id) {
@@ -979,12 +1032,13 @@ async function selectCharacter(id) {
     toast('角色切换保存失败：' + error.message, 'err');
     return;
   }
-  document.querySelectorAll('#char-list .char-item[data-char-id]').forEach(function (el) {
-    el.classList.toggle('active', el.dataset.charId === String(id));
-  });
+  // The drawer leaves as it was tapped and is redrawn when it next opens; beside the chat it is redrawn now.
   if (window.innerWidth <= 768) {
+    document.querySelectorAll('#char-list .char-item[data-char-id]').forEach(function (el) {
+      el.classList.toggle('active', el.dataset.charId === String(id));
+    });
     setSidebarOpen(false);
-  }
+  } else renderSidebarLists();
   const ch = getChar();
   if (ch)
     applyCharBackground(ch).catch(function (error) {
@@ -1069,6 +1123,7 @@ async function selectCharacter(id) {
       // A card without greetings begins its conversation here, so its script library starts now.
       if (D.currentCharId === id && typeof syncCardScriptLibrary === 'function') syncCardScriptLibrary(ch);
     }
+    offerRisuOnboarding(ch, sess);
   }
   if (typeof qrPerformAuto === 'function') await qrPerformAuto('executeOnChatChange');
 }

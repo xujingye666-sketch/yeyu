@@ -6,6 +6,8 @@
 
 只读参考为 [RisuAI](https://github.com/kwaroran/RisuAI) 的本地检出（下称 `<对照目录>`），提交见 `tools/fixtures/upstream_references.json`；不得修改它。容器来源为 `src/ts/process/modules.ts` 的 exportModuleLegacy/readModule，字节替换来源为 `src/ts/rpack/rpack_js.js` 和 rpack_map.bin。
 
+上游默认用 `@panpka/rapidcbs` 解析宏，版本随同一文件登记；旧的 JavaScript 解析器只在用户换设置时使用，宏的语义以前者为准。
+
 本地解码器为 `core/risu-module.js`，只解码不执行；容器字段和 API 返回形状直接读实现。需特别保留的上游边界：资产载荷按索引对应 module.assets 三元组 `[名称,持久化引用,类型]`，官方允许元数据多于载荷，多出项保留但无字节；结束标记后的数据不属模块。浏览器用经典脚本映射，不 fetch file URL。
 
 512 字节互逆映射 SHA-256 为 `428e939c41617140ef2fad0420d9163cc80ce7c9b2f5e620223a25acc8afd498`。解码器按格式重写，未复制 rpack_js.js；上游说明 RPack.js 在 RisuAI 外适用 AGPL-3.0，许可证登记见[发行依赖](THIRD_PARTY.md)。
@@ -29,6 +31,7 @@
 | 探针 | 触发与命令 |
 | --- | --- |
 | `risu_reference.js` | 改解码器/映射或核对模块时：`node tools/probes/risu_reference.js <对照目录> <Vi 的 charx> <Adelheid 的 charx>`。必须按序恰好两张同时含 card.json/module.risum 的 CHARX；比较官方映射、独立读取器与本地解码器的 JSON、资产字节、容器结束位置及 CHARX 长度/CRC。 |
+| `risu_cbs_reference.js` | 改 `core/risu-cbs.js` 或上游宏引擎更新时：先在空目录 `npm pack @panpka/rapidcbs@<登记版本>` 并解包，再 `node tools/probes/risu_cbs_reference.js <解包出的 package 目录> [条数] [种子]`。Risu 默认用这个引擎，探针把随机模板分别交给它和本地实现，比较文字与写下的聊天变量，须零差异。该引擎是 GPL-3.0，只作裁判，不进应用。 |
 | `risu_card_import.js` | 改导入、持久化、媒体或体系归属时：`node tools/probes/risu_card_import.js [--generation [--lore-regex-probe]] <原卡路径> [原卡路径...]`。真实文件选择/确认/导入及重载；generation 核对出站 CBS、回复修复、原文和重载 pick。 |
 | `risu_display_browser.js` | 改显示链、选项、情绪舞台或背景时：`node tools/probes/risu_display_browser.js <原卡路径> [原卡路径...]`。核对显示、原卡正则、隔离帧、选项分支、手动触发与重载；截图只在 `.tmp/risu-display/` 供人工查看。 |
 
@@ -46,7 +49,7 @@
 
 ## CBS 核心与宿主集成
 
-精确名称以 `YeyuRisuCBS.capabilities` 为准，hostContextMacros 不代表卡外服务存在。资产 `raw` 是 path 别名，`#func/call/#code` 是 parser 结构，不重复统计主名称。CBS 在可终止 Worker 中求值，不执行任意 JS/DOM/网络；不额外设操作数、展开数或深度门槛，失控计算用超时/取消终止，保留官方累计 20 次调用限制。
+精确名称以 `YeyuRisuCBS.capabilities` 为准，hostContextMacros 不代表卡外服务存在。资产 `raw` 是 path 别名，`#func/call/#code` 是 parser 结构，不重复统计主名称。CBS 在可终止 Worker 中求值，不执行任意 JS/DOM/网络；不额外设操作数、展开数或深度门槛，失控计算用超时/取消终止，函数调用只限嵌套深度。
 
 | 固定参考的坑 | 维护约定 |
 | --- | --- |
@@ -54,8 +57,8 @@
 | inlay 标记 | inlay/inlayed/inlayeddata 只按上游 inlayTokenRegex 识别：名称小写、id 不跨行；显示、引用、删图、检索剥除、隔离帧判断、CBS 与发送一致，其他拼写原样作文本。其余资产宏名称不分大小写、可跨行。 |
 | 宏边界 | parser.svelte.ts 的栈只配对双花括号，单双引号不形成字符串状态，因此 JSON/字符串内连续 `}}` 也结束宏；不能改用 JS 字符串解析器。根层未配对 `{{` 留原文，之后宏仍求值；块内差异见后表。 |
 | user/char/bot 占位 | 每次解析含 call 重入和宿主文本都先不分大小写改成宏，pure 块也如此；仅改求值副本，偏移须映射原文。 |
-| 函数与 code | arg::0 是函数名，实际参数从 1；含入口在内累计调用超过 20 返回官方错误。只有精确 #code 开块，先 CBS 再去真实换行/制表并解转义，不执行代码。 |
-| 数学与条件 | calc/问号表达式保留官方 RPN 左结合乘方、逻辑返操作数、缺操作数/非有限数边界；不要按 JS 算术直觉修正。假 #when 仍运行内联 matcher 并按原顺序处理 body/else，假 #if 不执行 body；以固定上游 parser 路径取证为准。 |
+| 函数与 code | arg::0 是函数名，实际参数从 1；调用只限嵌套深度，不限次数：上游新引擎到 10000 层才停，夜欲到 200 层就把整段换成官方错误文字，免得 Worker 栈溢出。角色描述等宿主文本里定义的函数，出了那段文本就失效。只有精确 #code 开块，先 CBS 再去真实换行/制表并解转义，不执行代码。 |
+| 数学与条件 | calc/问号表达式保留官方 RPN 左结合乘方、逻辑返操作数、缺操作数/非有限数边界；不要按 JS 算术直觉修正。#when 与 #if 只执行被选中的分支，另一支里的变量写入不发生。#when 单行内容原样保留空格；{{:else}} 独占一行时连行去掉，首尾空行在非 keep 时去掉。#each 先把循环体按原文去首尾空白和行首缩进，再逐项求值，宏产生的换行与空格都留下。#if 里的 {{:else}} 上游当正文输出，夜欲按另一支处理。 |
 | 注释 | `{{// note}}`、`{{//::note}}` 都不是条件结束标签；固定官方仅 doc-only，先求内部宏再保留注释文本，Prompt/显示无统一剥除，不可顺手删除。 |
 | pick | 固定 pickHashRand/sfc32；本地种子为持久角色 id＋session id，推进为普通消息数 mod 1000，开场不计。显示位置/裁剪不改种子，同身份和消息数下重绘/重载一致；增加消息可变，相差 1000 重复。不新增缓存。random/randint 不固定。 |
 | 转义与别名 | 转义使用 U+E9B8–U+E9BF 占位到最外层还原，防止嵌套时当分隔符；`:each` 是 doc-only，只有 #each 开循环，前者保留求值嵌套后的文本、不报未知宏。 |
@@ -109,6 +112,7 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 | triggercode | 固定官方有类型但无执行分支，本地同样不执行任意 JS。 |
 | 旧 `{#if 条件 内容#}` | 官方仍支持 deprecated 语法，夜欲不实现、原样输出；上游把 `{#` 也算开栈，含此语法的双花括号配对可能不同。 |
 | 块内未配对 `{{` | 夜欲保留原文、后续结束标签照常关闭；上游导致块不闭合，末尾以 `<` 加已求值块体拼回、块头丢失，此怪癖不复制。 |
+| 开场引导（onboarding） | 问卷、卡片自带页面、提示条、菜单项和悬浮按钮按上游 `onboarding.ts`、`OnboardingModal.svelte`，实现为 `37-risu-onboarding.js`。有意不同：新对话选完开场白后自动打开一次，上游只等用户点提示条；问卷中途关掉，已选答案留到应用退出；没有自定义外观的悬浮按钮收进聊天顶栏；卡片页面放在无脚本隔离帧，选中的元素类名就是 `selected`，不加上游的 `x-risu-` 前缀。 |
 | 语音/TTS/VITS | 固定上游 `process/command.ts` 的 `/speak` 接夜欲当前角色云端声音（包括 V1/V2 触发器调用命令）；卡内 VITS 模型保真但不播放，默认空 vits 不是实际依赖。 |
 | 演出 toggle | 上游默认数据库全局（只有 locally 模式改聊天），夜欲只属会话。新建/清空/newchat 从当前会话只继承 toggle_；分支/检查点复制全部 Risu 状态，导入不继承，保存规则见[消息会话](DATA_MODEL.md#4-消息会话与派生显示)。两边无默认初始化，未设置读的是字符串 null，所以 tis::键::null 成立、tis::N 不成立；初次全由这些条件构成的开场可为空。 |
 | 触发器局部变量层级 | 只认非负整数层（或其规范数字文本），其他 indent 不建层；层表和变量表都没有原型。上游任何 indent 都直接当对象键，`__proto__`、`constructor` 会写进 JS 原型，这个缺陷不复制。 |

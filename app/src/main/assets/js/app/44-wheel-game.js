@@ -1,20 +1,21 @@
 // ===== Deterministic wheel scheme game =====
 var WHEEL_SCHEME_SPIN_MS = 2400,
+  // How long the wheel rests on its result before the road goes on.
+  WHEEL_SCHEME_REST_MS = 900,
   WHEEL_SCHEME_LABEL_MIN_SWEEP = 18,
+  WHEEL_SCHEME_LABEL_RADIUS = 106,
   WHEEL_SCHEME_SOUND_WAIT_MS = 400,
-  WHEEL_SCHEME_SOUND_CLIPS = [
-    { name: 'tick', path: 'audio/wheel/tick.wav' },
-    { name: 'settle', path: 'audio/wheel/settle.wav' },
-  ],
   _wheelSchemeGameId = '',
   _wheelSchemeBusy = false,
-  _wheelSchemeModalState = null,
+  _wheelSchemeSpin = null,
   _wheelSchemeRequestController = null,
   _wheelSchemeRequestItem = null,
   _wheelSchemeBiographyLive = wheelSchemeBiographyLiveState(),
   _wheelSchemeStatsExpanded = false,
   // The feed markup last written and how many turns it showed (-1 right after opening the game).
   _wheelSchemeFeedHtml = '',
+  _wheelSchemeStageHtml = '',
+  _wheelSchemeShownLive = false,
   _wheelSchemeStatsMarkup = '',
   _wheelSchemeShownTurns = -1,
   _wheelSchemeFeedView = {
@@ -56,8 +57,9 @@ function wheelSchemePoint(angle, radius) {
 }
 // Existing schemes keep their identity-hue ring. New schemes cycle their saved source colours after
 // spreading near-identical hues, preserving the same colour families as the scheme surface.
-function wheelSchemePalette(count, sourceColors) {
-  var rgb = getComputedStyle($('wheel-scheme-spin-modal'))
+// `scope` is the element that carries the scheme's palette.
+function wheelSchemePalette(count, sourceColors, scope) {
+  var rgb = getComputedStyle(scope)
       .getPropertyValue('--accent-rgb')
       .match(/[\d.]+/g),
     pure = pureApi(),
@@ -77,10 +79,7 @@ function wheelSchemePalette(count, sourceColors) {
   for (var index = 0; index < count; index++) {
     var lightness = 0.76,
       chroma = 0.085,
-      hue =
-        multi.length >= 3
-          ? multiHues[index % multiHues.length]
-          : source.H + (360 * index) / count;
+      hue = multi.length >= 3 ? multiHues[index % multiHues.length] : source.H + (360 * index) / count;
     if (multiHues.length > 1 && index === count - 1 && count > multiHues.length && index % multiHues.length === 0)
       hue = multiHues[1];
     if (count > 8) {
@@ -120,7 +119,7 @@ function wheelSchemeSvgHtml(options, weightResolver, palette) {
     total = weights.reduce(function (sum, weight) {
       return sum + weight;
     }, 0),
-    colors = palette || wheelSchemePalette(rows.length),
+    colors = palette,
     style = getComputedStyle(document.documentElement),
     fontSize = parseFloat(style.getPropertyValue('--type-control')),
     measure = document.createElement('canvas').getContext('2d'),
@@ -133,11 +132,11 @@ function wheelSchemeSvgHtml(options, weightResolver, palette) {
       end = wheelSchemePoint(angle + sweep, 156),
       large = sweep > 180 ? 1 : 0,
       mid = angle + sweep / 2,
-      labelPoint = wheelSchemePoint(mid, 96),
+      labelPoint = wheelSchemePoint(mid, WHEEL_SCHEME_LABEL_RADIUS),
       rotation = mid > 90 && mid < 270 ? mid + 180 : mid,
       // Keep the label between the center button and rim. Narrow wedges move its inner edge outward.
-      innerRadius = Math.max(40, (fontSize / 2 + 4) / Math.tan((Math.min(sweep, 180) * Math.PI) / 360)),
-      maxWidth = Math.min(104, 2 * (96 - innerRadius)),
+      innerRadius = Math.max(60, (fontSize / 2 + 4) / Math.tan((Math.min(sweep, 180) * Math.PI) / 360)),
+      maxWidth = 2 * (WHEEL_SCHEME_LABEL_RADIUS - innerRadius),
       label = String(option.text || '');
     var attributes =
       ' class="wheel-scheme-sector" data-sweep="' +
@@ -264,57 +263,6 @@ function wheelSchemeLatestTurnChanges(scheme, progress) {
   });
   return changes;
 }
-function wheelSchemeTurnLabel(number) {
-  return '第 ' + Math.max(1, Number(number) || 1) + ' 转';
-}
-// Changes read as one line of plain text: each stat's name, then its signed delta in accent ink.
-function wheelSchemeRecordChangesHtml(record) {
-  var changes = Array.isArray(record.changedStats)
-    ? record.changedStats.filter(function (stat) {
-        return stat && Number.isFinite(Number(stat.delta));
-      })
-    : null;
-  if (!changes) return record.changedStatsText ? '<p>' + esc(String(record.changedStatsText)) + '</p>' : '';
-  if (!changes.length) return '';
-  return (
-    '<ul class="wheel-game-record-changes">' +
-    changes
-      .map(function (stat) {
-        return (
-          '<li>' +
-          esc(String(stat.name || stat.id || '')) +
-          ' <b>' +
-          esc(wheelSchemeDeltaText(Number(stat.delta))) +
-          '</b></li>'
-        );
-      })
-      .join('') +
-    '</ul>'
-  );
-}
-function wheelSchemeRecordHtml(record) {
-  record = record || {};
-  return (
-    '<div class="wheel-game-record"><h3 class="wheel-game-record-result"><span>' +
-    esc(String(record.wheelName || record.wheelId || '转盘')) +
-    '</span><strong>' +
-    esc(String(record.label || record.optionId || '结果')) +
-    '</strong></h3>' +
-    (record.note ? '<p>' + esc(String(record.note)) + '</p>' : '') +
-    wheelSchemeRecordChangesHtml(record) +
-    '</div>'
-  );
-}
-// One chronicle entry per turn: a light turn number, then each wheel's result, note and changes.
-function wheelSchemeTurnHtml(turn) {
-  return (
-    '<article class="wheel-game-turn"><span class="wheel-game-turn-no">' +
-    wheelSchemeTurnLabel(turn && turn.number) +
-    '</span>' +
-    ((turn && turn.records) || []).map(wheelSchemeRecordHtml).join('') +
-    '</article>'
-  );
-}
 // A figure that abbreviates to 万/亿 carries both forms; the panel's expanded state picks which one shows,
 // so expanding swaps text without rebuilding the ledger.
 function wheelSchemeFigureHtml(compact, full) {
@@ -326,13 +274,18 @@ function wheelSchemeFigureHtml(compact, full) {
         esc(full) +
         '</span>';
 }
-// The stats are a ledger of name and value rows. The first WHEEL_SCHEME_STATS_COLLAPSED rows show until the
+// The stats are a ledger of name, value and a bar of its size. The first WHEEL_SCHEME_STATS_COLLAPSED rows show until the
 // panel is expanded; the latest turn's changes carry a signed delta in accent ink.
 var WHEEL_SCHEME_STATS_COLLAPSED = 6;
 function wheelSchemeStatsHtml(scheme, progress) {
   var stats = YeyuWheelScheme.visibleStats(scheme, progress.stats || {});
   if (!stats.length) return '<p class="wheel-game-stats-empty">这个方案没有可见数值</p>';
-  var changes = wheelSchemeLatestTurnChanges(scheme, progress),
+  var share = wheelStatScale(
+      stats.map(function (stat) {
+        return Math.abs(stat.value);
+      })
+    ),
+    changes = wheelSchemeLatestTurnChanges(scheme, progress),
     folds = stats.length > WHEEL_SCHEME_STATS_COLLAPSED,
     rows = stats
       .map(function (stat, index) {
@@ -354,7 +307,9 @@ function wheelSchemeStatsHtml(scheme, progress) {
             : '<span class="wheel-game-delta">' +
               wheelSchemeFigureHtml(wheelSchemeDeltaText(delta), wheelSchemeDeltaText(delta, true)) +
               '</span>') +
-          '</li>'
+          '<i style="--share:' +
+          (share(stat.value) * 100).toFixed(1) +
+          '%" aria-hidden="true"></i></li>'
         );
       })
       .join('');
@@ -463,6 +418,7 @@ function bindWheelSchemeFeedFollow(feed) {
     'scroll',
     function () {
       var top = feed.scrollTop;
+      moveWheelGameMap(top);
       if (view.writtenTop >= 0 && Math.abs(top - view.writtenTop) <= 1) {
         view.writtenTop = -1;
         view.lastTop = top;
@@ -516,7 +472,11 @@ function paintWheelSchemeBiographyLive() {
   var text = $('wheel-game-biography-live-text'),
     slot = $('wheel-game-biography-live-reasoning'),
     status = $('wheel-game-biography-live-status');
-  if (text) text.textContent = _wheelSchemeBiographyLive.content;
+  if (text) {
+    var parts = wheelBookParts(_wheelSchemeBiographyLive.content, $('wheel-game-title').textContent);
+    text.textContent = parts.body;
+    $('wheel-book-title').textContent = parts.title;
+  }
   if (slot) paintWheelSchemeBiographyReasoning(slot);
   if (status) status.textContent = wheelSchemeBiographyStatusText();
   pinWheelSchemeFeed();
@@ -532,7 +492,32 @@ function paintWheelSchemeBiographyProgress(state) {
   if (typeof requestAnimationFrame === 'function') live.frame = requestAnimationFrame(paintWheelSchemeBiographyLive);
   else paintWheelSchemeBiographyLive();
 }
-function wheelSchemeStageHtml(scheme, progress) {
+// Where the road stops without a wheel: what happened and the one thing left to do.
+function wheelSchemeNoticeHtml(title, text, action) {
+  var write = 'id="wheel-game-regenerate-biography" onclick="regenerateWheelSchemeBiography()"';
+  return (
+    '<div class="wheel-game-notice">' +
+    (title ? '<strong>' + title + '</strong>' : '') +
+    '<p>' +
+    esc(text) +
+    '</p>' +
+    (action
+      ? '<button type="button" class="btn primary" ' + (action.attributes || write) + '>' + action.label + '</button>'
+      : '') +
+    '</div>'
+  );
+}
+// Why the last biography is missing; null when nothing about one is pending.
+function wheelSchemeBiographyNotice(progress) {
+  if (!progress.pendingBiography) return null;
+  var error = String(progress.biographyError || '');
+  return wheelSchemeNoticeHtml(
+    progress.automaticError ? '方案无法继续' : '对局已结束',
+    error ? '上次人物志生成没有完成：' + error + (/[。！？!?]$/.test(error) ? '' : '。') : '人物志生成曾被中断。',
+    { label: '重新生成人物志' }
+  );
+}
+function wheelSchemeStageHtml(item, scheme, progress) {
   // While the biography is written, the stage is its only status line; the feed shows just the text.
   if (progress.pendingBiography && _wheelSchemeBusy)
     return (
@@ -540,87 +525,69 @@ function wheelSchemeStageHtml(scheme, progress) {
       wheelSchemeBiographyStatusText() +
       '</span></div>'
     );
-  if (progress.pendingBiography)
-    return (
-      '<div class="wheel-game-recovery"><strong>' +
-      (progress.automaticError ? '方案无法继续' : '对局已结束') +
-      '</strong><p>' +
-      (progress.biographyError
-        ? '上次人物志生成没有完成：' +
-          esc(progress.biographyError) +
-          (/[。！？!?]$/.test(String(progress.biographyError || '')) ? '' : '。')
-        : '人物志生成曾被中断。') +
-      '</p><button type="button" class="btn primary" id="wheel-game-regenerate-biography" onclick="regenerateWheelSchemeBiography()">重新生成人物志</button></div>'
+  var notice = wheelSchemeBiographyNotice(progress);
+  if (notice) return notice;
+  // The book carries its own actions.
+  if (progress.biography) return '';
+  if (progress.automaticError) {
+    var walked = Number(progress.turnCount) > 0;
+    return wheelSchemeNoticeHtml(
+      '方案无法继续',
+      wheelSchemeAutomaticErrorText(progress.automaticError) +
+        '请检查方案文件。' +
+        (walked ? '已经走过的这几转仍可写成人物志。' : ''),
+      walked && { label: '生成人物志' }
     );
-  if (progress.biography)
-    return (
-      '<div class="wheel-game-finished"><p>对局已结束，人物志在上方。</p><button type="button" class="btn" onclick="restartActiveWheelSchemeGame()"' +
-      (_wheelSchemeBusy ? ' disabled' : '') +
-      '>再开一局</button></div>'
-    );
-  if (progress.automaticError)
-    return (
-      '<div class="wheel-game-recovery"><strong>方案无法继续</strong><p>' +
-      esc(wheelSchemeAutomaticErrorText(progress.automaticError)) +
-      '请检查方案文件。' +
-      (Number(progress.turnCount) > 0 ? '已经走过的这几转仍可写成人物志。' : '') +
-      '</p>' +
-      (Number(progress.turnCount) > 0
-        ? '<button type="button" class="btn primary" id="wheel-game-regenerate-biography" onclick="regenerateWheelSchemeBiography()"' +
-          (_wheelSchemeBusy ? ' disabled' : '') +
-          '>生成人物志</button>'
-        : '') +
-      '</div>'
-    );
+  }
   if (progress.status === 'finished' || !progress.currentWheelId)
-    return (
-      '<div class="wheel-game-finished"><p>所有转盘都已走完。</p><button type="button" class="btn primary" id="wheel-game-regenerate-biography" onclick="regenerateWheelSchemeBiography()"' +
-      (_wheelSchemeBusy ? ' disabled' : '') +
-      '>生成人物志</button></div>'
-    );
-  var wheel = YeyuWheelScheme.wheelById(scheme, progress.currentWheelId),
-    rows = wheel ? wheelSchemeAvailableRows(scheme, wheel, progress) : [];
-  if (!wheel)
-    return '<div class="wheel-game-recovery"><strong>当前轮盘不存在</strong><p>方案无法继续，请重新开始这局。</p></div>';
+    return wheelSchemeNoticeHtml('', '所有转盘都已走完。', { label: '生成人物志' });
+  var wheel = YeyuWheelScheme.wheelById(scheme, progress.currentWheelId);
+  if (!wheel) return wheelSchemeNoticeHtml('当前轮盘不存在', '方案无法继续，请重新开始这局。');
+  var rows = wheelSchemeAvailableRows(scheme, wheel, progress);
   if (!rows.length)
-    return (
-      '<div class="wheel-game-finished"><p>“' +
-      esc(wheel.name || wheel.id) +
-      '”没有剩余结果。</p><button type="button" class="btn primary" onclick="finishWheelSchemeWithoutOption()"' +
-      (_wheelSchemeBusy ? ' disabled' : '') +
-      '>结束并生成人物志</button></div>'
-    );
-  var total = rows.reduce(function (sum, row) {
+    return wheelSchemeNoticeHtml('', '“' + (wheel.name || wheel.id) + '”没有剩余结果。', {
+      label: '结束并生成人物志',
+      attributes: 'onclick="finishWheelSchemeWithoutOption()"',
+    });
+  return wheelSchemeWheelHtml(item, wheel, rows);
+}
+// The wheel itself at the end of the road, its name and, since narrow sectors carry no words, every result with its
+// colour and chance.
+function wheelSchemeWheelHtml(item, wheel, rows) {
+  var palette = wheelSchemePalette(rows.length, wheelSchemePaletteColors(item), $('wheel-game-view')),
+    total = rows.reduce(function (sum, row) {
       return sum + row.weight;
-    }, 0),
-    options = rows
-      .map(function (row) {
-        var chance = total > 0 ? (row.weight / total) * 100 : 0;
+    }, 0);
+  return (
+    '<div class="wheel-game-stage-card"><div class="wheel-scheme-stage"><span class="wheel-scheme-pointer" aria-hidden="true"></span><svg viewBox="0 0 320 320" aria-hidden="true"><g id="wheel-game-rotor">' +
+    wheelSchemeSvgHtml(
+      rows.map(function (row) {
+        return { text: row.option.label || row.option.id, weight: row.weight };
+      }),
+      function (option) {
+        return YeyuWheelScheme.positiveWeight(option && option.weight, 1);
+      },
+      palette
+    ) +
+    '</g></svg><button type="button" id="wheel-game-spin" onclick="spinWheelScheme()" aria-label="转动轮盘">转</button></div><h2 id="wheel-game-outcome" aria-live="polite">' +
+    esc(wheel.name || wheel.id) +
+    '</h2>' +
+    (wheel.description ? '<p>' + esc(wheel.description) + '</p>' : '') +
+    '<ul class="wheel-game-option-list edge-fade" aria-label="可能的结果与概率">' +
+    rows
+      .map(function (row, index) {
         return (
-          '<li style="--wheel-chance:' +
-          chance.toFixed(2) +
-          '%"><span>' +
+          '<li style="--wheel-sector-fill:' +
+          palette[index].fill +
+          '"><span>' +
           esc(row.option.label || row.option.id) +
-          '</span><span class="wheel-game-option-chance">' +
-          (chance < 1 ? '&lt;1' : Math.round(chance)) +
-          '%</span></li>'
+          '</span><b>' +
+          esc(wheelShareText(total > 0 ? row.weight / total : 0)) +
+          '</b></li>'
         );
       })
-      .join('');
-  return (
-    '<div class="wheel-game-stage-card"><div class="wheel-game-stage-hd"><h2>' +
-    esc(wheel.name || wheel.id) +
-    '</h2><span>' +
-    wheelSchemeTurnLabel(Number(progress.turnCount) + 1) +
-    '</span></div><p>' +
-    esc(wheel.description || '转动后由本机决定这一转的结果。') +
-    '</p><ul class="wheel-game-option-list" aria-label="本轮可能结果与概率">' +
-    options +
-    '</ul><button type="button" class="btn primary" id="wheel-game-spin" onclick="spinWheelScheme()"' +
-    (_wheelSchemeBusy ? ' disabled' : '') +
-    '>' +
-    (_wheelSchemeBusy ? '正在保存结果…' : '转动轮盘') +
-    '</button></div>'
+      .join('') +
+    '</ul></div>'
   );
 }
 // The engine keeps a game going on a broken formula by using the fixed weight or value;
@@ -642,13 +609,6 @@ function noticeWheelSchemeFormulaIssues(item, scheme, progress) {
     'err'
   );
 }
-// The game page and its spin sheet take the scheme's saved colours, never the character background.
-function paintWheelSchemeGameColor(item) {
-  var colors = wheelSchemePaletteColors(item);
-  ['wheel-game-view', 'wheel-scheme-spin-modal'].forEach(function (id) {
-    applyPaletteScopeSeeds($(id), colors);
-  });
-}
 // Rewrites the ledger only when its markup changed and keeps the reader's place in it, so a spin does not
 // throw an expanded ledger back to its top.
 function writeWheelSchemeStats(panel, html) {
@@ -663,37 +623,43 @@ function writeWheelSchemeStats(panel, html) {
   }
   showWheelSchemeStatsExpansion(panel);
 }
-// Rewrites the feed only when its markup changed, so repaints that change nothing keep its nodes, and lets
-// a turn added to the open game enter with a light rise.
-function writeWheelSchemeFeed(feed, html, turnCount) {
-  var added = _wheelSchemeShownTurns >= 0 && turnCount > _wheelSchemeShownTurns;
+// Rewrites the road only when its markup changed, so repaints that change nothing keep its nodes. A turn added to the
+// open game arrives: its ring closes, its words rise and the road runs on to the next wheel (workflows.css .is-new).
+function writeWheelSchemeFeed(html, stageHtml, turnCount) {
+  var road = $('wheel-game-road'),
+    stage = $('wheel-game-stage'),
+    added = _wheelSchemeShownTurns >= 0 && turnCount > _wheelSchemeShownTurns;
   _wheelSchemeShownTurns = turnCount;
   if (html !== _wheelSchemeFeedHtml) {
-    finishUiMotions(feed);
-    feed.innerHTML = html;
+    finishUiMotions(road);
+    road.innerHTML = html;
     _wheelSchemeFeedHtml = html;
+    var newest = added && road.querySelector(':scope > .wheel-game-turn:last-child');
+    if (newest) {
+      newest.classList.add('is-new');
+      // With the way being drawn (workflows.css wheelWayIn).
+      playSound('road', { delay: 0.3 });
+    }
   }
-  var entering = added && Array.from(feed.querySelectorAll('.wheel-game-turn')).pop();
-  if (!entering) return;
-  runUiMotion(
-    entering,
-    [
-      {
-        node: entering,
-        frames: [
-          { opacity: 0, transform: 'translateY(6px)' },
-          { opacity: 1, transform: 'none' },
-        ],
-      },
-    ],
-    '--motion-normal'
-  );
+  // A wheel that is turning or resting on its result is left alone.
+  if (_wheelSchemeSpin || stageHtml === _wheelSchemeStageHtml) return;
+  stage.innerHTML = stageHtml;
+  stage.classList.toggle('is-new', added);
+  _wheelSchemeStageHtml = stageHtml;
+}
+function wheelSchemeProgressText(progress) {
+  var turns = Math.max(0, Number(progress.turnCount) || 0);
+  if (progress.status === 'finished' || !progress.currentWheelId)
+    return (progress.biography ? '人物志，共 ' : '已走完，共 ') + turns + ' 转';
+  return turns ? '已走 ' + turns + ' 转' : '尚未开始';
 }
 function renderWheelSchemeGame() {
   var item = activeWheelSchemeItem(),
     view = $('wheel-game-view');
   if (!item || !view) return false;
-  paintWheelSchemeGameColor(item);
+  // The game takes the scheme's saved colours, never the character background.
+  applyPaletteScopeSeeds(view, wheelSchemePaletteColors(item));
+  drawWheelGameMap(item);
   var scheme;
   try {
     scheme = normalizedWheelScheme(item);
@@ -704,44 +670,28 @@ function renderWheelSchemeGame() {
   item.progress = wheelSchemeNormalizedProgress(item, scheme);
   noticeWheelSchemeFormulaIssues(item, scheme, item.progress);
   var progress = item.progress,
-    turns = Math.max(0, Number(progress.turnCount) || 0),
     liveBiography = progress.pendingBiography && _wheelSchemeBusy,
     feed = $('wheel-game-feed'),
     readingTop = feed.scrollTop,
     reasoningCard = feed.querySelector('#wheel-game-biography-live-reasoning details.think-block');
   _wheelSchemeBiographyLive.reasoningTimer.readOpen(reasoningCard);
   $('wheel-game-title').textContent = scheme.title;
-  $('wheel-game-subtitle').textContent =
-    progress.status === 'finished' || !progress.currentWheelId
-      ? (progress.biography ? '人物志' : '对局已结束') + ' · 共 ' + turns + ' 转'
-      : turns
-        ? '已走 ' + turns + ' 转'
-        : '尚未开始';
-  $('wheel-game-restart').disabled = _wheelSchemeBusy;
+  $('wheel-game-subtitle').textContent = wheelSchemeProgressText(progress);
+  $('wheel-game-restart').disabled = _wheelSchemeBusy || !!_wheelSchemeSpin;
+  var book = liveBiography || !!progress.biography;
+  view.classList.toggle('is-book', book);
   writeWheelSchemeStats($('wheel-game-stats'), wheelSchemeStatsHtml(scheme, progress));
-  var html =
-    '<p class="wheel-game-opening">' +
-    esc(scheme.description || '转动每一轮，由结果共同写成这一次人生。') +
-    '</p>' +
-    (progress.turns || []).map(wheelSchemeTurnHtml).join('');
-  if (liveBiography) {
-    html +=
-      '<article class="wheel-game-biography wheel-game-biography-live" aria-busy="true"><h3>人物志</h3><div class="wheel-game-biography-thinking" id="wheel-game-biography-live-reasoning">' +
-      reasoningBlockHtml(_wheelSchemeBiographyLive.reasoning, null, _wheelSchemeBiographyLive.reasoningTimer.state()) +
-      '</div><div class="wheel-game-biography-text"><span id="wheel-game-biography-live-text">' +
-      esc(_wheelSchemeBiographyLive.content) +
-      '</span><span class="stream-cursor" aria-hidden="true"></span></div></article>';
-  } else if (progress.biography)
-    html +=
-      '<article class="wheel-game-biography"><h3>本局人物志</h3><div class="wheel-game-biography-text">' +
-      esc(progress.biography) +
-      '</div><div class="wheel-game-biography-actions"><button type="button" class="btn" onclick="copyWheelSchemeBiography()">复制人物志</button>' +
-      (progress.pendingBiography
-        ? ''
-        : '<button type="button" class="btn" id="wheel-game-regenerate-biography" onclick="regenerateWheelSchemeBiography()">重新生成</button>') +
-      '</div></article>';
-  writeWheelSchemeFeed(feed, html, (progress.turns || []).length);
-  $('wheel-game-stage').innerHTML = wheelSchemeStageHtml(scheme, progress);
+  // A book just finished stays open where it was being read, not at its last page.
+  if (_wheelSchemeShownLive && !liveBiography && progress.biography && !progress.pendingBiography)
+    _wheelSchemeFeedView.following = false;
+  _wheelSchemeShownLive = liveBiography;
+  writeWheelSchemeFeed(
+    book
+      ? wheelBookHtml(item, scheme, progress, liveBiography ? _wheelSchemeBiographyLive : null)
+      : wheelJourneyHtml(item, scheme, progress),
+    wheelSchemeStageHtml(item, scheme, progress),
+    (progress.turns || []).length
+  );
   // A released feed keeps the reader's place through the rebuild.
   if (_wheelSchemeFeedView.following) pinWheelSchemeFeed();
   else writeWheelSchemeFeedTop(feed, readingTop);
@@ -764,9 +714,14 @@ function openWheelSchemeGame(item) {
   if (_wheelSchemeGameId !== item.id) _wheelSchemeStatsExpanded = false;
   _wheelSchemeGameId = item.id;
   _wheelSchemeShownTurns = -1;
-  var view = $('wheel-game-view');
-  bindWheelSchemeFeedFollow($('wheel-game-feed'));
-  _wheelSchemeFeedView.following = true;
+  _wheelSchemeShownLive = false;
+  var view = $('wheel-game-view'),
+    feed = $('wheel-game-feed'),
+    finished = !!(item.progress && item.progress.biography && !item.progress.pendingBiography);
+  bindWheelSchemeFeedFollow(feed);
+  // A road opens at its end, a finished book at its cover.
+  _wheelSchemeFeedView.following = !finished;
+  if (finished) writeWheelSchemeFeedTop(feed, 0);
   transitionUiVisibility(
     view,
     true,
@@ -808,7 +763,7 @@ function continueWheelSchemeGame(id) {
 }
 async function restartWheelSchemeGame(id) {
   var item = wheelSchemeById(id);
-  if (!item || _wheelSchemeBusy) return false;
+  if (!item || _wheelSchemeBusy || _wheelSchemeSpin) return false;
   if (
     item.progress &&
     !(await appConfirm('重新开始会覆盖这个方案当前保存的对局和人物志。', '重新开始转盘对局', '重新开始'))
@@ -830,7 +785,7 @@ function restartActiveWheelSchemeGame() {
 function closeWheelSchemeGame() {
   if (_wheelSchemeRequestItem && _wheelSchemeRequestItem.id === _wheelSchemeGameId && _wheelSchemeRequestController)
     _wheelSchemeRequestController.abort();
-  if (_wheelSchemeModalState) closeWheelSchemeSpin();
+  cancelWheelSchemeSpin();
   var view = $('wheel-game-view');
   if (view) {
     transitionUiVisibility(
@@ -919,11 +874,7 @@ async function beginWheelSchemeBiography(item, replaceExisting) {
   renderWheelSchemeGame();
   try {
     if (!current()) return false;
-    var input = YeyuWheelScheme.buildBiographyInput(
-        scheme,
-        progress,
-        assistantPromptText('wheelScheme', 'biography')
-      ),
+    var input = YeyuWheelScheme.buildBiographyInput(scheme, progress, assistantPromptText('wheelScheme', 'biography')),
       biography = String(await wheelSchemeBiographyRequest(input, paintWheelSchemeBiographyProgress)).trim();
     if (!current()) return false;
     if (!biography) throw new Error('模型没有返回人物志');
@@ -941,6 +892,7 @@ async function beginWheelSchemeBiography(item, replaceExisting) {
       throw new Error('人物志保存失败：' + String((saveError && saveError.message) || saveError));
     }
     delete progress.biographyError;
+    playSound('book');
     return true;
   } catch (error) {
     if (!current()) return false;
@@ -988,207 +940,50 @@ async function finishWheelSchemeWithoutOption() {
   if (_wheelSchemeBusy) return false;
   var item = activeWheelSchemeItem();
   if (!item) return false;
-  item.progress.currentWheelId = '';
-  item.progress.status = 'finished';
-  item.progress.updatedAt = Date.now();
+  var before = item.progress;
+  item.progress = Object.assign({}, before, { currentWheelId: '', status: 'finished', updatedAt: Date.now() });
+  _wheelSchemeBusy = true;
   try {
     await saveData('wheels', { urgent: true });
   } catch {
+    item.progress = before;
     toast('结束状态保存失败，请重试', 'err');
     return false;
+  } finally {
+    _wheelSchemeBusy = false;
   }
   return await regenerateWheelSchemeBiography();
 }
+// Leaving the page while the wheel turns or rests takes the turn back: nothing has been written yet.
+function cancelWheelSchemeSpin() {
+  var state = _wheelSchemeSpin;
+  if (!state) return;
+  _wheelSchemeSpin = null;
+  // What stands there no longer matches any markup, so the next render replaces it.
+  _wheelSchemeStageHtml = null;
+  cancelAnimationFrame(state.frame);
+  clearTimeout(state.rest);
+}
 function spinWheelScheme() {
-  if (_wheelSchemeBusy || _wheelSchemeModalState) return false;
   var item = activeWheelSchemeItem(),
-    modal = $('wheel-scheme-spin-modal');
-  if (!item || !modal) return false;
+    rotor = $('wheel-game-rotor');
+  if (_wheelSchemeBusy || _wheelSchemeSpin || !item || !rotor) return false;
   var scheme = normalizedWheelScheme(item),
-    progress = (item.progress = wheelSchemeNormalizedProgress(item, scheme));
-  if (progress.pendingBiography || progress.status === 'finished') return false;
-  var wheel = YeyuWheelScheme.wheelById(scheme, progress.currentWheelId),
-    rows = wheel ? wheelSchemeAvailableRows(scheme, wheel, progress) : [];
-  if (!wheel) return false;
-  if (!rows.length) return finishWheelSchemeWithoutOption();
-  _wheelSchemeModalState = {
-    itemId: item.id,
-    scheme: scheme,
-    progress: wheelSchemeProgressCopy(progress),
-    wheel: wheel,
-    option: null,
-    spinning: false,
-  };
-  $('wheel-scheme-spin-title').textContent = wheel.name || wheel.id;
-  $('wheel-scheme-spin-turn').textContent = wheelSchemeTurnLabel(Number(progress.turnCount) + 1);
-  $('wheel-scheme-spin-result').textContent = '';
-  $('wheel-scheme-spin-result').hidden = true;
-  $('wheel-scheme-spin-confirm').hidden = true;
-  $('wheel-scheme-spin-button').textContent = '转';
-  $('wheel-scheme-spin-button').disabled = false;
-  var rotor = $('wheel-scheme-spin-rotor'),
-    palette = wheelSchemePalette(rows.length, wheelSchemePaletteColors(item));
-  rotor.innerHTML = wheelSchemeSvgHtml(
-    rows.map(function (row) {
-      return { text: row.option.label || row.option.id, weight: row.weight };
-    }),
-    function (option) {
-      return YeyuWheelScheme.positiveWeight(option && option.weight, 1);
-    },
-    palette
-  );
-  $('wheel-scheme-spin-legend').innerHTML = rows
-    .map(function (row, index) {
-      return (
-        '<li><i aria-hidden="true" style="--wheel-sector-fill:' +
-        palette[index].fill +
-        '"></i><span>' +
-        esc(row.option.label || row.option.id) +
-        '</span></li>'
-      );
-    })
-    .join('');
-  rotor.style.transition = 'none';
-  rotor.style.transform = 'rotate(0deg)';
-  prepareWheelSchemeSound();
-  openModal('wheel-scheme-spin-modal');
-  modal.setAttribute('aria-hidden', 'false');
-  return true;
-}
-registerModalClose('wheel-scheme-spin-modal', {
-  close: function () {
-    return closeWheelSchemeSpin();
-  },
-});
-function closeWheelSchemeSpin() {
-  var modal = $('wheel-scheme-spin-modal'),
-    state = _wheelSchemeModalState;
-  if (!modal) return false;
-  _wheelSchemeModalState = null;
-  if (state) {
-    cancelAnimationFrame(state.spinFrame);
-    releaseWheelSchemeSound();
-    var rotor = $('wheel-scheme-spin-rotor'),
-      transform = getComputedStyle(rotor).transform;
-    rotor.style.transition = 'none';
-    rotor.style.transform = transform;
-  }
-  hideModalSurface('wheel-scheme-spin-modal');
-  modal.setAttribute('aria-hidden', 'true');
-  return true;
-}
-// One interactive AudioContext serves the whole app session. It is created and resumed inside the
-// user's tap, and the recorded clips are decoded before the first spin, so each tick starts on the
-// next audio quantum instead of waiting for a fresh output device or IO.
-var _wheelSchemeSound = { context: null, buffers: null, loading: null, voices: new Set() };
-function wheelSchemeSoundAsset(path) {
-  return new Promise(function (resolve, reject) {
-    var request = new XMLHttpRequest();
-    request.open('GET', path);
-    request.responseType = 'arraybuffer';
-    request.onload = function () {
-      // Android serves file:///android_asset with status 0.
-      var ok = (request.status === 0 || request.status === 200) && request.response && request.response.byteLength;
-      if (ok) resolve(request.response);
-      else reject(new Error('Wheel sound unavailable: ' + path));
-    };
-    request.onerror = function () {
-      reject(new Error('Wheel sound unavailable: ' + path));
-    };
-    request.send();
-  });
-}
-function prepareWheelSchemeSound() {
-  var sound = _wheelSchemeSound,
-    Context = window.AudioContext || window.webkitAudioContext;
-  if (!Context) return Promise.resolve();
-  try {
-    if (!sound.context) sound.context = new Context({ latencyHint: 'interactive' });
-    var context = sound.context,
-      warmup = context.createBufferSource();
-    // A silent one-sample buffer opens the output stream while the tap still counts as activation.
-    warmup.buffer = context.createBuffer(1, 1, context.sampleRate);
-    warmup.connect(context.destination);
-    warmup.start();
-    var running = context.resume().then(function () {
-      if (!_wheelSchemeModalState || document.hidden) return context.suspend();
-    }).catch(function () {});
-    if (!sound.loading)
-      sound.loading = Promise.all(
-        WHEEL_SCHEME_SOUND_CLIPS.map(function (clip) {
-          return wheelSchemeSoundAsset(clip.path).then(function (data) {
-            return context.decodeAudioData(data);
-          });
-        })
-      ).then(
-        function (decoded) {
-          sound.buffers = {};
-          WHEEL_SCHEME_SOUND_CLIPS.forEach(function (clip, index) {
-            sound.buffers[clip.name] = decoded[index];
-          });
-        },
-        // Missing or undecodable clips leave the wheel silent; spinning never depends on sound.
-        function () {}
-      );
-    return Promise.all([running, sound.loading]).then(function () {});
-  } catch {
-    return Promise.resolve();
-  }
-}
-function playWheelSchemeSound(name) {
-  var sound = _wheelSchemeSound,
-    context = sound.context,
-    buffer = sound.buffers && sound.buffers[name];
-  if (!buffer || !context || context.state !== 'running' || document.hidden) return;
-  // A fresh tooth replaces its predecessor; settling silences the last tooth before the latch lands.
-  sound.voices.forEach(function (active) {
-    if (name === 'settle' || active._wheelSchemeName === 'tick') {
-      try { active.stop(); } catch { /* Best-effort teardown: the target may already be closed. */ }
-      sound.voices.delete(active);
-    }
-  });
-  var voice = context.createBufferSource();
-  voice.buffer = buffer;
-  voice._wheelSchemeName = name;
-  // The short clips are mastered with headroom; loudness follows the media volume.
-  voice.connect(context.destination);
-  voice.onended = function () {
-    sound.voices.delete(voice);
-    voice.disconnect();
-  };
-  sound.voices.add(voice);
-  voice.start();
-}
-function releaseWheelSchemeSound() {
-  var sound = _wheelSchemeSound;
-  sound.voices.forEach(function (voice) {
-    try {
-      voice.stop();
-    } catch {
-      // Best-effort teardown: the target may already be closed.
-    }
-  });
-  sound.voices.clear();
-  if (sound.context && sound.context.state === 'running') sound.context.suspend().catch(function () {});
-}
-document.addEventListener('visibilitychange', function () {
-  if (document.hidden) releaseWheelSchemeSound();
-  else if (_wheelSchemeModalState && _wheelSchemeSound.context)
-    _wheelSchemeSound.context.resume().catch(function () {});
-});
-function spinWheelSchemeModal() {
-  var state = _wheelSchemeModalState,
-    rotor = $('wheel-scheme-spin-rotor');
-  if (!state || state.spinning || state.option || !rotor) return false;
-  state.option = YeyuWheelScheme.chooseOption(state.scheme, state.wheel, state.progress, wheelSchemeRandom);
-  if (!state.option) return false;
-  state.spinning = true;
-  $('wheel-scheme-spin-button').textContent = '…';
-  $('wheel-scheme-spin-button').disabled = true;
-  var rotation = wheelSchemeRotationForOption(state.scheme, state.wheel, state.progress, state.option),
+    progress = (item.progress = wheelSchemeNormalizedProgress(item, scheme)),
+    wheel = YeyuWheelScheme.wheelById(scheme, progress.currentWheelId),
+    option =
+      progress.pendingBiography || progress.status === 'finished' || !wheel
+        ? null
+        : YeyuWheelScheme.chooseOption(scheme, wheel, progress, wheelSchemeRandom);
+  if (!option) return false;
+  var state = (_wheelSchemeSpin = { option: option, spinning: true, frame: 0, rest: 0 }),
+    rotation = wheelSchemeRotationForOption(scheme, wheel, progress, option),
     reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     duration = reduced ? 0 : Math.max(0, WHEEL_SCHEME_SPIN_MS),
-    soundReady = prepareWheelSchemeSound();
+    soundReady = wakeSound();
+  $('wheel-game-spin').disabled = true;
+  $('wheel-game-restart').disabled = true;
+  followWheelSchemeFeed();
   // Flush the initial transform before starting the CSS transition, including immediate repeated opens.
   getComputedStyle(rotor).transform;
   rotor.style.transition = 'transform ' + duration + 'ms cubic-bezier(.12,.75,.06,1)';
@@ -1208,17 +1003,22 @@ function spinWheelSchemeModal() {
     return a - b;
   });
   function finish() {
-    if (_wheelSchemeModalState !== state || !state.spinning) return;
-    cancelAnimationFrame(state.spinFrame);
+    if (_wheelSchemeSpin !== state || !state.spinning) return;
+    cancelAnimationFrame(state.frame);
     state.spinning = false;
-    playWheelSchemeSound('settle');
-    $('wheel-scheme-spin-button').textContent = '已停';
-    $('wheel-scheme-spin-result').textContent = '「' + (state.option.label || state.option.id) + '」';
-    $('wheel-scheme-spin-result').hidden = false;
-    $('wheel-scheme-spin-confirm').hidden = false;
+    playSound('settle');
+    showWheelSchemeOutcome(
+      option,
+      wheelSchemeAvailableRows(scheme, wheel, progress).findIndex(function (row) {
+        return row.option.id === option.id;
+      })
+    );
+    state.rest = setTimeout(function () {
+      commitWheelSchemeSpin(item, option.id);
+    }, WHEEL_SCHEME_REST_MS);
   }
   function sample() {
-    if (_wheelSchemeModalState !== state || !state.spinning) return;
+    if (_wheelSchemeSpin !== state || !state.spinning) return;
     // The browser supplies eased transition progress; it remains aligned with the rendered rotor.
     var progress = animation.effect.getComputedTiming().progress,
       angle = (progress == null ? 1 : progress) * rotation,
@@ -1227,12 +1027,13 @@ function spinWheelSchemeModal() {
       crossed = true;
       nextBoundary++;
     }
-    // Sub-frame crossings coalesce to one click; delayed/background frames never queue a burst of tones.
-    if (crossed && progress != null) playWheelSchemeSound('tick');
-    state.spinFrame = requestAnimationFrame(sample);
+    // Sub-frame crossings coalesce to one click; delayed/background frames never queue a burst of tones. A fast wheel
+    // purrs, and each peg it creeps over towards the end is heard on its own, a little fuller and lower.
+    if (crossed && progress != null) playSound('tick', { gain: 0.45 + 0.55 * progress, rate: 1.08 - 0.14 * progress });
+    state.frame = requestAnimationFrame(sample);
   }
   if (animation && duration > 0) {
-    state.spinFrame = requestAnimationFrame(sample);
+    state.frame = requestAnimationFrame(sample);
     animation.finished.then(finish, finish);
   } else {
     // Let the tap's resume and the clip decode settle before the single reduced-motion landing, but never
@@ -1246,14 +1047,19 @@ function spinWheelSchemeModal() {
   }
   return true;
 }
-async function confirmWheelSchemeSpin() {
-  var state = _wheelSchemeModalState;
-  if (!state || state.spinning || !state.option) return false;
-  var item = wheelSchemeById(state.itemId),
-    optionId = state.option.id;
-  if (!item || item.id !== activeWheelSchemeId()) return false;
-  closeWheelSchemeSpin();
-  return await commitWheelSchemeSpin(item, optionId);
+// The wheel at rest: its sector and its line in the list stand out, and the name below gives way to the result.
+function showWheelSchemeOutcome(option, index) {
+  var stage = $('wheel-game-stage'),
+    line = stage.querySelectorAll('.wheel-game-option-list > li')[index];
+  stage.querySelectorAll('.wheel-scheme-sector').forEach(function (sector, at) {
+    sector.classList.toggle('is-hit', at === index);
+  });
+  if (line) {
+    line.classList.add('is-hit');
+    line.parentElement.scrollTop = line.offsetTop - line.parentElement.offsetTop - 24;
+  }
+  stage.firstElementChild.classList.add('is-settled');
+  $('wheel-game-outcome').textContent = option.label || option.id;
 }
 async function commitWheelSchemeSpin(item, optionId) {
   if (_wheelSchemeBusy || !item) return false;
@@ -1262,12 +1068,11 @@ async function commitWheelSchemeSpin(item, optionId) {
     before = wheelSchemeProgressCopy(progress);
   _wheelSchemeBusy = true;
   _wheelSchemeFeedView.following = true;
-  renderWheelSchemeGame();
   try {
     var result = YeyuWheelScheme.commitSpin(scheme, progress, optionId, wheelSchemeRandom);
     item.progress = result.progress;
     await saveData('wheels', { urgent: true });
-    renderWheelSchemeGame();
+    cancelWheelSchemeSpin();
     // The biography starts right away and covers the stage's error panel, so say it here once.
     if (result.progress.automaticError)
       toast(
@@ -1282,6 +1087,7 @@ async function commitWheelSchemeSpin(item, optionId) {
     toast('这一转没有保存成功，请重新转动', 'err');
     return false;
   } finally {
+    cancelWheelSchemeSpin();
     _wheelSchemeBusy = false;
     renderWheelSchemeGame();
     renderWheelSchemeLibrary();

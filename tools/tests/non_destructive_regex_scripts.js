@@ -613,7 +613,8 @@ let server;
   assert.deepStrictEqual(worldBookExecution.scope, [true, true, true, true, false, false], '世界书只由 promptOnly 脚本改写，@D 条目按条目深度过滤、其余条目不按深度过滤');
 
   await page.getByRole('button', {name: '设置'}).last().click();
-  await page.getByRole('tab', {name: '正则脚本'}).click();
+  await page.getByRole('tab', {name: '扩展'}).click();
+  await page.locator('[data-section=regex]').click();
   await page.waitForFunction(() => document.querySelectorAll('#regex-script-list .regex-script-row').length === 11);
   const nestedRun = await page.evaluate(async () => {
     const char = getChar();

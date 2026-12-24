@@ -49,10 +49,19 @@ async function risuSetToggle(char, session, key, value) {
     context.state.globalVars['toggle_' + key] = String(value);
     context.state.changedGlobals.add('toggle_' + key);
   });
-  if (getChar() === char && getActiveSession(char.id) === session) {
-    renderChat();
-    scheduleTokensBar(char);
-  }
+  risuShowConversationChange(char, session);
+}
+// Repaints the conversation on screen after its variables changed.
+function risuShowConversationChange(char, session) {
+  if (getChar() !== char || getActiveSession(char.id) !== session) return;
+  renderChat();
+  scheduleTokensBar(char);
+}
+function risuElement(tag, className, text) {
+  var el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text != null) el.textContent = text;
+  return el;
 }
 function openRisuOptions() {
   var char = getChar(),
@@ -66,25 +75,19 @@ function openRisuOptions() {
     items = risuToggleItems(sources.card.toggles || sources.card.customModuleToggle || '');
   host.replaceChildren();
   modal.dataset.owner = char.id + ':' + session.id;
-  function element(tag, className, text) {
-    var el = document.createElement(tag);
-    if (className) el.className = className;
-    if (text != null) el.textContent = text;
-    return el;
-  }
   function appendItems(parent, rows) {
     rows.forEach(function (item) {
       if (item.type === 'group') {
         if (!item.children.length) return;
-        var group = element('details', 'risu-option-group');
-        group.append(element('summary', '', item.value));
+        var group = risuElement('details', 'risu-option-group');
+        group.append(risuElement('summary', '', item.value));
         appendItems(group, item.children);
         parent.append(group);
         return;
       }
       if (item.type === 'caption' || item.type === 'divider') {
         parent.append(
-          element(
+          risuElement(
             item.type === 'caption' ? 'p' : 'h3',
             item.type === 'caption' ? 'hint' : 'risu-option-divider',
             item.value
@@ -92,18 +95,18 @@ function openRisuOptions() {
         );
         return;
       }
-      var label = element('label', 'risu-option-row'),
-        title = element('span', '', item.value),
+      var label = risuElement('label', 'risu-option-row'),
+        title = risuElement('span', '', item.value),
         input;
       if (item.type === 'select') {
-        input = element('select');
+        input = risuElement('select');
         item.options.forEach(function (option, index) {
-          var entry = element('option', '', option);
+          var entry = risuElement('option', '', option);
           entry.value = String(index);
           input.append(entry);
         });
       } else {
-        input = element(item.type === 'textarea' ? 'textarea' : 'input');
+        input = risuElement(item.type === 'textarea' ? 'textarea' : 'input');
         if (item.type !== 'textarea') input.type = item.type === 'check' ? 'checkbox' : 'text';
       }
       input.dataset.risuToggle = item.key;
@@ -134,11 +137,11 @@ function openRisuOptions() {
     return trigger.type === 'manual' && trigger.comment;
   });
   if (triggers.length) {
-    host.append(element('h3', 'risu-option-divider', '卡片操作'));
-    var actions = element('div', 'risu-option-actions');
+    host.append(risuElement('h3', 'risu-option-divider', '卡片操作'));
+    var actions = risuElement('div', 'risu-option-actions');
     host.append(actions);
     triggers.forEach(function (trigger) {
-      var button = element('button', 'btn', trigger.comment);
+      var button = risuElement('button', 'btn', trigger.comment);
       button.type = 'button';
       button.dataset.risuManual = trigger.comment;
       button.addEventListener('click', async function () {
@@ -153,6 +156,6 @@ function openRisuOptions() {
       actions.append(button);
     });
   }
-  if (!items.length && !triggers.length) host.append(element('p', 'hint', '这张卡片没有额外选项。'));
+  if (!items.length && !triggers.length) host.append(risuElement('p', 'hint', '这张卡片没有额外选项。'));
   openModal('risu-options-modal');
 }

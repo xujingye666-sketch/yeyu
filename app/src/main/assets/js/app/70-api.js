@@ -486,6 +486,9 @@ function antiFilterHasMarker(text) {
   var value = String(text == null ? '' : text);
   return value.indexOf(WAVE_CONTEXT_BEGIN_MARKER) >= 0 || value.indexOf(WAVE_CONTEXT_END_MARKER) >= 0;
 }
+function copyPromptRow(row) {
+  return copyConversationNumber(copyJsonData(row), row);
+}
 function stripWaveContextMarkersFromMessages(messages) {
   var rows = Array.isArray(messages) ? messages : [];
   if (
@@ -499,12 +502,12 @@ function stripWaveContextMarkersFromMessages(messages) {
     if (!message || typeof message !== 'object') return;
     if (typeof message.content === 'string') {
       if (!antiFilterHasMarker(message.content)) {
-        out.push(copyJsonData(message));
+        out.push(copyPromptRow(message));
         return;
       }
       var cleaned = antiFilterStripMarkerText(message.content);
       if (!cleaned) return;
-      var copy = copyJsonData(message);
+      var copy = copyPromptRow(message);
       copy.content = cleaned;
       out.push(copy);
       return;
@@ -520,16 +523,16 @@ function stripWaveContextMarkersFromMessages(messages) {
         } else nextParts.push(copyJsonData(part));
       });
       if (!touched) {
-        out.push(copyJsonData(message));
+        out.push(copyPromptRow(message));
         return;
       }
       if (!nextParts.length) return;
-      var mediaCopy = copyJsonData(message);
+      var mediaCopy = copyPromptRow(message);
       mediaCopy.content = nextParts;
       out.push(mediaCopy);
       return;
     }
-    out.push(copyJsonData(message));
+    out.push(copyPromptRow(message));
   });
   return out;
 }
@@ -563,7 +566,7 @@ function splitMessagesByWaveMarkers(messages) {
   function pushWithText(target, source, text) {
     var trimmed = antiFilterStripMarkerText(text);
     if (!trimmed) return;
-    var row = copyJsonData(source);
+    var row = copyPromptRow(source);
     row.content = trimmed;
     target.push(row);
   }
@@ -619,6 +622,13 @@ function buildAntiFilterContextTool(name, entries) {
       },
     },
   };
+}
+// The material a context tool carries; null for any other tool.
+function antiFilterContextToolEntries(tool) {
+  var text = String((tool && tool.description) || '');
+  return text.indexOf(ANTI_FILTER_CONTEXT_TOOL_HEADER) === 0
+    ? JSON.parse(text.slice(ANTI_FILTER_CONTEXT_TOOL_HEADER.length))
+    : null;
 }
 function antiFilterContextDescriptionLength(entries) {
   return ANTI_FILTER_CONTEXT_TOOL_HEADER.length + JSON.stringify(entries).length;
@@ -708,42 +718,50 @@ function chunkAntiFilterContextEntries(contextEntries, maxDescChars) {
   flush();
   return chunks;
 }
+function lastRowIndex(rows, matches) {
+  for (var i = rows.length - 1; i >= 0; i--) if (rows[i] && matches(rows[i])) return i;
+  return -1;
+}
+// Where the turn that is asked for now begins: with the user's latest message, or, before they have written any, with
+// the reply being continued. -1 when nothing waits for an answer. A prompt built outside the pipeline has no numbered
+// conversation (58 PROMPT_CONVERSATION); there the last user row counts.
+function contextToolTurnIndex(rows, numbered, continuing) {
+  var at = lastRowIndex(rows, function (row) {
+    return row.role === 'user' && (!numbered || row[PROMPT_CONVERSATION]);
+  });
+  return at < 0 && continuing ? lastConversationIndex(rows) : at;
+}
+function lastConversationIndex(rows) {
+  return lastRowIndex(rows, function (row) {
+    return row[PROMPT_CONVERSATION];
+  });
+}
+// options: maxDescChars, continuing (the request goes on with the last reply).
 function splitMessagesForContextTool(messages, options) {
   options = options || {};
   var marked = splitMessagesByWaveMarkers(messages),
     contextEntries = [],
     kept = [],
     baseToolName = marked ? ANTI_FILTER_WAVE_CONTEXT_TOOL_NAME : ANTI_FILTER_CONTEXT_TOOL_NAME,
-    maxDescChars = Number(options.maxDescChars) || 0;
+    maxDescChars = Number(options.maxDescChars) || 0,
+    numbered = lastConversationIndex(messages) >= 0;
   if (marked) {
-    var hasUserAfter = marked.after.some(function (row) {
-        return row && row.role === 'user';
-      }),
-      lastUserInBetween = -1;
-    if (!hasUserAfter) {
-      for (var bi = marked.between.length - 1; bi >= 0; bi--) {
-        if (marked.between[bi] && marked.between[bi].role === 'user') {
-          lastUserInBetween = bi;
-          break;
-        }
-      }
-    }
+    var turnAt =
+      contextToolTurnIndex(marked.after, numbered, options.continuing) >= 0
+        ? -1
+        : contextToolTurnIndex(marked.between, numbered, options.continuing);
     kept.push.apply(kept, marked.before);
     marked.between.forEach(function (row, index) {
-      if (!antiFilterMessageIsTextOnly(row) || index === lastUserInBetween) kept.push(row);
+      var asked = index === turnAt || (turnAt >= 0 && index > turnAt && row[PROMPT_CONVERSATION]);
+      if (!antiFilterMessageIsTextOnly(row) || asked) kept.push(row);
       else contextEntries.push(antiFilterContextEntry(row));
     });
     kept.push.apply(kept, marked.after);
   } else {
     var cleaned = stripWaveContextMarkersFromMessages(messages),
-      lastUserIndex = -1;
-    for (var i = cleaned.length - 1; i >= 0; i--) {
-      if (cleaned[i] && cleaned[i].role === 'user') {
-        lastUserIndex = i;
-        break;
-      }
-    }
-    var splitAt = lastUserIndex > 0 ? lastUserIndex : lastUserIndex < 0 && cleaned.length > 1 ? cleaned.length - 1 : 0;
+      splitAt = contextToolTurnIndex(cleaned, numbered, options.continuing);
+    // Nothing waits for an answer: the whole conversation is reference, and what follows it stays.
+    if (splitAt < 0) splitAt = numbered ? lastConversationIndex(cleaned) + 1 : Math.max(0, cleaned.length - 1);
     cleaned.forEach(function (row, index) {
       if (index < splitAt && antiFilterMessageIsTextOnly(row)) contextEntries.push(antiFilterContextEntry(row));
       else kept.push(row);
@@ -768,7 +786,9 @@ function splitMessagesForContextTool(messages, options) {
     kept.unshift({
       role: 'system',
       content:
-        '请阅读 ' + toolNameLabel + ' 工具说明中的背景设定与历史对话资料，不要调用该工具，直接按本轮要求回应用户的最新消息。',
+        '请阅读 ' +
+        toolNameLabel +
+        ' 工具说明中的背景设定与历史对话资料，不要调用该工具，直接按本轮要求回应用户的最新消息。',
     });
   }
   if (
@@ -776,7 +796,10 @@ function splitMessagesForContextTool(messages, options) {
       return row && row.role === 'user';
     })
   ) {
-    kept.push({ role: 'user', content: '请阅读 ' + toolNameLabel + ' 工具说明中的资料并继续。' });
+    // A reply that is to go on, or begins with given words, has to stay last.
+    var end = kept.length;
+    while (end && kept[end - 1].role === 'assistant') end--;
+    kept.splice(end, 0, { role: 'user', content: '请阅读 ' + toolNameLabel + ' 工具说明中的资料并继续。' });
   }
   return {
     messages: kept,
@@ -800,14 +823,19 @@ function buildAntiFilterOutputTool() {
     },
   };
 }
-function applyAntiFilterTransport(messages, route, names, enabled) {
+function applyAntiFilterTransport(messages, route, prompt, target) {
   var tools = [],
     toolChoice = null,
     outputToolName = '',
-    working = messages;
+    working = messages,
+    names = prompt.names,
+    enabled = prompt.antiFilterEnabled;
   if (enabled && route && route.contextInToolDescription === true) {
     var maxDescChars = route.protocol === 'gemini' ? 0 : ANTI_FILTER_OPENAI_MAX_TOOL_DESC_CHARS,
-      split = splitMessagesForContextTool(messages, { maxDescChars: maxDescChars });
+      split = splitMessagesForContextTool(messages, {
+        maxDescChars: maxDescChars,
+        continuing: !!target && target.mode === 'continue',
+      });
     working = split.messages;
     if (split.contextTools && split.contextTools.length) tools.push.apply(tools, split.contextTools);
   } else {
@@ -884,7 +912,7 @@ function completionRequestMessages(messages, route, names) {
 }
 function completionWirePreview(messages, target, route, settings, options) {
   var prompt = prepareCompletionPrompt(messages, target, options, route, settings),
-    transport = applyAntiFilterTransport(prompt.messages, route, prompt.names, prompt.antiFilterEnabled),
+    transport = applyAntiFilterTransport(prompt.messages, route, prompt, target),
     body = {
       model: route.model,
       messages: transport.messages,
@@ -1021,12 +1049,7 @@ async function callDeepSeek(messages, target, options) {
           mainChatRequest && Array.isArray(D.settings && D.settings.customStoppingStrings)
             ? D.settings.customStoppingStrings.map(String)
             : [],
-        transport = applyAntiFilterTransport(
-          attemptMessages,
-          route,
-          preparedPrompt.names,
-          preparedPrompt.antiFilterEnabled
-        ),
+        transport = applyAntiFilterTransport(attemptMessages, route, preparedPrompt, target),
         finalMessages = transport.messages,
         body = stream
           ? { model: route.model, messages: finalMessages, stream: true, stream_options: { include_usage: true } }

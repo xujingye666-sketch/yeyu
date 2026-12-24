@@ -70,7 +70,13 @@ let server;
       toasts: [...document.querySelectorAll('#toasts .toast')].map(node => node.textContent)
     };
   });
+  // Every entry unfolded: its actions sit in the row's body.
   const row = text => page.locator('#mm-memory-structured .memory-row', {hasText: text});
+  await page.evaluate(() => {
+    const box = document.getElementById('mm-memory-structured'), unfold = () => box.querySelectorAll('.memory-row:not([open])').forEach(node => { node.open = true; });
+    new MutationObserver(unfold).observe(box, {childList: true});
+    unfold();
+  });
   const toastShown = text => page.waitForFunction(expected => [...document.querySelectorAll('#toasts .toast')].some(node => node.textContent.includes(expected)), text);
   const rememberToasts = () => page.evaluate(() => {
     window.__memorySeenToasts = new WeakSet(document.querySelectorAll('#toasts .toast'));
@@ -93,7 +99,7 @@ let server;
   await freshToastShown('保存失败，原记忆已恢复：本地存储写入失败');
   await rememberToasts();
   await page.locator('#mm-memory-structured').getByRole('button', {name: '新增辅助记忆'}).tap();
-  await page.fill('#app-prompt-input', '米拉记住了洛安的名字');
+  await page.fill('#app-prompt-textarea', '米拉记住了洛安的名字');
   await page.locator('#app-prompt-ok').tap();
   await page.waitForFunction(() => document.getElementById('app-prompt-choice') && !document.getElementById('app-prompt-choice').hidden);
   await page.locator('#app-prompt-ok').tap();
@@ -117,7 +123,7 @@ let server;
   await confirmPrompt();
   await page.waitForFunction(() => !document.querySelector('#mm-memory-structured').textContent.includes('米拉丢失了旧地图'));
   await page.locator('#mm-memory-structured').getByRole('button', {name: '新增辅助记忆'}).tap();
-  await page.fill('#app-prompt-input', '米拉记住了洛安的名字');
+  await page.fill('#app-prompt-textarea', '米拉记住了洛安的名字');
   await page.locator('#app-prompt-ok').tap();
   await page.waitForFunction(() => document.getElementById('app-prompt-choice') && !document.getElementById('app-prompt-choice').hidden);
   await page.locator('#app-prompt-ok').tap();
@@ -128,7 +134,7 @@ let server;
   // Repeated manual facts remain separately addressable through edit/delete, including a failed edit.
   await rememberToasts();
   await page.locator('#mm-memory-structured').getByRole('button', {name: '新增辅助记忆'}).tap();
-  await page.fill('#app-prompt-input', '米拉记住了洛安的名字');
+  await page.fill('#app-prompt-textarea', '米拉记住了洛安的名字');
   await page.locator('#app-prompt-ok').tap();
   await page.waitForFunction(() => document.getElementById('app-prompt-choice') && !document.getElementById('app-prompt-choice').hidden);
   await page.locator('#app-prompt-ok').tap();

@@ -112,15 +112,9 @@ function renderCardScriptStatus(char, force) {
   host.hidden = false;
   host.innerHTML =
     '<h3 class="ui-group-title">脚本运行</h3>' +
-    '<p class="card-script-state" data-state="' +
-    escAttr(summary.kind) +
-    '">状态：' +
-    esc(summary.label) +
-    '</p>' +
-    (library.kind !== 'none'
-      ? '<p class="card-script-state" data-state="' + escAttr(library.kind) + '">脚本库：' + esc(library.label) + '</p>'
-      : '') +
     '<div class="ui-group">' +
+    cardSettingsStateHtml('状态', 'card-script-state', summary.kind, summary.label) +
+    (library.kind !== 'none' ? cardSettingsStateHtml('脚本库', 'card-script-state', library.kind, library.label) : '') +
     cardSettingsSwitchHtml('card-script-enabled', '启用这张卡片的脚本', scriptsOn, 'toggleCardScripts(this.checked)') +
     cardSettingsSwitchHtml(
       'card-regex-enabled',
@@ -148,6 +142,19 @@ function renderCardScriptStatus(char, force) {
     (actions.length || stops.length
       ? '<div class="card-settings-actions">' + actions.join('') + stops.join('') + '</div>'
       : '');
+}
+function cardSettingsStateHtml(label, className, kind, text) {
+  return (
+    '<div class="card-state-row"><span>' +
+    esc(label) +
+    '</span><span class="' +
+    className +
+    '" data-state="' +
+    escAttr(kind) +
+    '">' +
+    esc(text) +
+    '</span></div>'
+  );
 }
 function cardSettingsSwitchHtml(id, label, checked, handler) {
   return (
@@ -198,17 +205,14 @@ function renderMvuRuntimeStatus(char, session) {
     local = status.kind !== 'external';
   host.hidden = false;
   host.innerHTML =
-    '<h3 class="ui-group-title">MVU 变量</h3><p class="mvu-runtime-state" data-state="' +
-    escAttr(status.kind || 'idle') +
-    '">状态：' +
-    esc(status.label || '尚未构建') +
-    '</p>' +
-    (status.error ? '<p class="card-script-error">' + esc(status.error) + '</p>' : '') +
+    '<h3 class="ui-group-title">MVU 变量</h3><div class="ui-group">' +
+    cardSettingsStateHtml('状态', 'mvu-runtime-state', status.kind || 'idle', status.label || '尚未构建') +
     '<details class="mvu-variable-details"' +
     (status.kind === 'failed' ? ' open' : '') +
     '><summary>查看当前变量</summary><pre>' +
     esc(stateText || '{}') +
-    '</pre></details>' +
+    '</pre></details></div>' +
+    (status.error ? '<p class="card-script-error">' + esc(status.error) + '</p>' : '') +
     (local
       ? '<div class="mvu-runtime-actions card-settings-actions"><button type="button" class="btn sm" onclick="rebuildCurrentMvuSession()"' +
         (running || !cardScriptsEnabled(target) ? ' disabled' : '') +

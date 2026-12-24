@@ -710,7 +710,7 @@ function renderExpressionManager() {
     images.appendChild(item);
     expressionPreviewSource(context.char, asset.id, button.querySelector('img'));
   });
-  if (typeof syncAppSelects === 'function') syncAppSelects($('expressions-modal'));
+  syncFieldRows($('expressions-modal'));
 }
 function expressionPreviewSource(char, id, image, retry) {
   image.dataset.expressionAsset = id;
@@ -759,7 +759,7 @@ function expressionPreviewSource(char, id, image, retry) {
 async function expressionNewGroup() {
   try {
     var context = expressionManagerContext(),
-      group = await appInput('输入名称后添加该组图片。', '', '新建素材组', '素材组名称', { okText: '选择图片' });
+      group = await appInput('', '', '新建素材组', '素材组名称', { okText: '选择图片' });
     if (group == null || !String(group).trim()) return;
     if (!expressionContextMatches(context)) return;
     expressionChooseFiles({ group: String(group).trim() });
@@ -840,12 +840,14 @@ async function expressionUpdateSettings(changedId) {
           hidden: !$('expression-visible').checked,
           vn: $('expression-vn-toggle').checked,
           auto: auto,
-          height: Number($('expression-height').value),
+          height: numberFieldValue($('expression-height')) || context.config.height,
           position: $('expression-position').value,
           fallback: $('expression-fallback').value,
         });
         if (changedId === 'expression-visible' && context.config.hidden) context.config.vn = false;
         if (context.config.vn) context.config.hidden = false;
+        $('expression-height').value = Number(context.config.height) || (context.config.vn ? 36 : 24);
+        syncFieldRows($('expressions-modal'));
         $('expression-visible').checked = !context.config.hidden;
         $('expression-vn-toggle').checked = !!context.config.vn;
         expressionResumeDisplay(context);

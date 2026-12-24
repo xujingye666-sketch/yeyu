@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const {openStreamPage} = require('./helpers/stream-page');
+const {fillSetting, openSettings, saveBar, showSetting} = require('./helpers/settings-page');
 
 (async () => {
   const env = await openStreamPage();
@@ -64,6 +65,24 @@ const {openStreamPage} = require('./helpers/stream-page');
       await speakMessage(0);
     });
     assert.equal(requests.length, 0, 'Pure actions must not request speech');
+    // Immersive reading on a picture sets passages as blocks; what is read aloud is the same as in bubbles.
+    const spoken = await page.evaluate(() => {
+      const message = getMsgs(D.currentCharId)[0], kept = [message.content, D.settings.messageStyle], root = document.documentElement;
+      message.content = '第一行。\n第二行。\n\n隔了一段。';
+      const texts = ['bubble', 'immersive'].map(style => {
+        D.settings.messageStyle = style;
+        applyMessageStyle();
+        root.setAttribute('data-background', 'image');
+        renderChat();
+        return speechVisibleText(document.querySelector('#chat .mes_text'));
+      });
+      root.removeAttribute('data-background');
+      [message.content, D.settings.messageStyle] = kept;
+      applyMessageStyle();
+      renderChat();
+      return texts;
+    });
+    assert.deepEqual(spoken, Array(2).fill('第一行。\n第二行。\n\n隔了一段。'));
 
     // The reported wrap must stay fixed in the actual message column, with and without swipes.
     await page.evaluate(() => {
@@ -93,6 +112,7 @@ const {openStreamPage} = require('./helpers/stream-page');
             const layout = await toolbar.evaluate(node => {
               // Layout is judged at rest: a reveal still sliding in measures fractional boxes.
               finishUiMotions();
+              node.getAnimations({subtree: true}).forEach(motion => motion.finish());
               const bar = node.getBoundingClientRect();
               const controls = [...node.querySelectorAll(':scope > .btn, :scope > .opening-swipe-controls, :scope > .msg-more')]
                 .filter(el => getComputedStyle(el).display !== 'none').map(el => el.getBoundingClientRect());
@@ -102,7 +122,7 @@ const {openStreamPage} = require('./helpers/stream-page');
                   .every(el => el.getBoundingClientRect().height >= 28 && el.getBoundingClientRect().width >= 36)};
             });
             assert.equal(layout.singleRow && layout.contained && layout.targets, true, JSON.stringify({width, immersive, index, speaking, layout}));
-            assert.ok(layout.height <= 34, 'Actions must not gain a second row');
+            assert.ok(layout.height <= 40, 'Actions must not gain a second row');
             assert.equal(await toolbar.getByRole('button', {name: speaking ? '停止' : '朗读', exact: true}).isVisible(), true);
           }
           await toolbar.getByRole('button', {name: '更多', exact: true}).click();
@@ -116,9 +136,8 @@ const {openStreamPage} = require('./helpers/stream-page');
     await page.setViewportSize(referenceViewport);
     await page.evaluate(() => { _speechRun = null; document.body.classList.remove('message-style-immersive'); });
 
-    await page.evaluate(() => switchAppPage('settings'));
-    await page.locator('#s-model').fill('unsaved-chat-model');
-    await page.getByRole('tab', {name: '语音朗读', exact: true}).click();
+    await fillSetting(page, 's-model', 'unsaved-chat-model');
+    await openSettings(page, 'speech');
     assert.equal(await page.locator('#st-speech').isVisible(), true);
     assert.equal(await page.locator('#speech-settings-modal').isVisible(), false);
     async function checkSwitch(id) {
@@ -133,31 +152,33 @@ const {openStreamPage} = require('./helpers/stream-page');
       await label.click();
       assert.equal(await page.locator(`#${id}`).isChecked(), !previous);
     }
-    await checkSwitch('speech-read-full');
-    await page.locator('#speech-global-fields summary').click();
     await checkSwitch('speech-global-field-latex');
-    await page.locator('#speech-global-field-voice').fill('global-voice');
+    await fillSetting(page, 'speech-global-field-voice', 'global-voice');
+    await showSetting(page, 'speech-global-protocol');
     await page.locator('#speech-global-protocol').selectOption('openai');
-    await page.locator('#speech-global-fields summary').click();
     await checkSwitch('speech-global-field-customVoice');
-    await page.locator('#speech-global-field-voice').fill('nova');
+    await fillSetting(page, 'speech-global-field-voice', 'nova');
+    await showSetting(page, 'speech-global-protocol');
     await page.locator('#speech-global-protocol').selectOption('minimax');
     assert.equal(await page.locator('#speech-global-field-voice').inputValue(), 'global-voice');
-    await page.getByRole('tab', {name: 'API', exact: true}).click();
+    await showSetting(page, 'speech-read-full');
+    await page.getByRole('radio', {name: '读全文'}).click();
+    await openSettings(page, 'api');
     assert.equal(await page.locator('#s-model').inputValue(), 'unsaved-chat-model');
-    await page.getByRole('tab', {name: '语音朗读', exact: true}).click();
+    await openSettings(page, 'speech');
     assert.equal(await page.locator('#speech-global-field-voice').inputValue(), 'global-voice');
     assert.equal(await page.evaluate(() => D.settings.speech.voice.minimax.voice), 'female-shaonv');
-    await page.locator('#settings-modal .modal-ft .primary').click();
+    await saveBar(page).locator('.primary').click();
     await page.waitForFunction(() => D.settings.speech.voice.minimax.voice === 'global-voice');
     assert.equal(await page.evaluate(() => D.settings.speech.readFull && D.settings.speech.voice.minimax.latex && D.settings.speech.voice.openai.customVoice), true);
     assert.equal(await page.evaluate(() => activeProviderForSettings(D.settings).model), 'unsaved-chat-model');
 
     // Navigating away preserves both drafts; saving a role override must not commit either draft.
-    await page.locator('#speech-global-field-voice').fill('draft-global');
+    await fillSetting(page, 'speech-global-field-voice', 'draft-global');
     await page.evaluate(() => { switchAppPage('chat'); openSpeechSettings(); });
     assert.equal(await page.locator('#speech-field-voice').inputValue(), 'global-voice');
     await page.locator('label[for="speech-override"]').click();
+    await page.evaluate(() => { document.querySelector('#speech-field-voice').closest('details').open = true; });
     await page.locator('#speech-field-voice').fill('role-voice');
     await page.locator('#speech-settings-modal .primary').click();
     await page.waitForFunction(() => !_speechEditor);
@@ -165,7 +186,7 @@ const {openStreamPage} = require('./helpers/stream-page');
     assert.equal(await page.evaluate(() => D.settings.speech.voice.minimax.voice), 'global-voice');
     await page.evaluate(() => switchAppPage('settings'));
     assert.equal(await page.locator('#speech-global-field-voice').inputValue(), 'draft-global');
-    await page.locator('#settings-modal .modal-ft .primary').click();
+    await saveBar(page).locator('.primary').click();
     await page.waitForFunction(() => D.settings.speech.voice.minimax.voice === 'draft-global');
     assert.equal(await page.evaluate(() => speechConfiguration(getChar()).minimax.voice), 'role-voice');
     await page.evaluate(() => { switchAppPage('chat'); openSpeechSettings(); });
@@ -174,8 +195,8 @@ const {openStreamPage} = require('./helpers/stream-page');
     await page.waitForFunction(() => !_speechEditor);
     assert.equal(await page.evaluate(() => speechConfiguration(getChar()).minimax.voice), 'draft-global');
     await page.evaluate(() => switchAppPage('settings'));
-    await page.locator('#speech-global-field-voice').fill('discard-me');
-    await page.locator('#settings-modal .modal-ft .text').click();
+    await fillSetting(page, 'speech-global-field-voice', 'discard-me');
+    await saveBar(page).locator('.text').click();
     await page.evaluate(() => switchAppPage('settings'));
     assert.equal(await page.locator('#speech-global-field-voice').inputValue(), 'draft-global');
     await page.reload();

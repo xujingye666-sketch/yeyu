@@ -347,6 +347,7 @@ var risuExecuteTransaction = (function () {
         // 本事务里出的图：随提交写入 session.risu.inlays，撤销或预览时一并丢弃。
         stagedInlays: {},
         stagedViewScreenImage: null,
+        onboardingDone: false,
       };
     tx.personaCopy = options.preview
       ? structuredClone((previewState && previewState.persona) || tx.persona)
@@ -528,12 +529,7 @@ var risuExecuteTransaction = (function () {
           (context.greetingIndex < 0 ? context.firstMessage : context.alternateGreetings[context.greetingIndex]) || ''
         );
       },
-      greetingIndex: openingAlternateGreetingIndex(
-        char,
-        (session.msgs || []).find(function (message) {
-          return message.opening;
-        })
-      ),
+      greetingIndex: sessionAlternateGreetingIndex(char, session),
     };
     return Object.assign(
       context,
@@ -580,6 +576,9 @@ var risuExecuteTransaction = (function () {
           characterCopy[key] = values[key];
           tx.dirtyCharacter.add(key);
         });
+      },
+      completeOnboarding: function () {
+        tx.onboardingDone = true;
       },
       requestRefresh: function (reloadDisplay) {
         tx.refreshRequest = reloadDisplay ? 'reload' : tx.refreshRequest || 'render';
@@ -760,7 +759,7 @@ var risuExecuteTransaction = (function () {
     session.risu = session.risu || {};
     mutation.capture(
       session.risu,
-      ['scriptstate', 'globalVariables', 'authorNote', 'localLore', 'inlays', 'viewScreenImage'],
+      ['scriptstate', 'globalVariables', 'authorNote', 'localLore', 'inlays', 'viewScreenImage', 'onboardingDone'],
       true
     );
     return session.risu;
@@ -826,7 +825,8 @@ var risuExecuteTransaction = (function () {
     if (typeof tx.options.onCommit === 'function') tx.options.onCommit(mutation.rollback);
     return mutation;
   }
-  // What the transaction keeps in session.risu: variables, author's note, local lorebook and staged images.
+  // What the transaction keeps in session.risu: variables, author's note, local lorebook, staged images and whether the
+  // card's onboarding is settled.
   function writeSessionRisu(tx, context, mutation) {
     var session = tx.session,
       state = tx.state;
@@ -849,6 +849,7 @@ var risuExecuteTransaction = (function () {
       inlayRisu.inlays = Object.assign({}, inlayRisu.inlays, tx.stagedInlays);
     }
     if (tx.stagedViewScreenImage) captureSessionRisu(session, mutation).viewScreenImage = tx.stagedViewScreenImage;
+    if (tx.onboardingDone) captureSessionRisu(session, mutation).onboardingDone = true;
   }
   // A display writes only its chat variables, saved on their own.
   async function commitDisplayVariables(tx) {
@@ -1321,7 +1322,7 @@ async function risuEvaluateDisplayMessages(char, session, messages, isCurrent, s
                   return Number(message.seq) > 0 && row.seq === message.seq;
                 }),
           firstMessage: !!message.opening,
-          firstMessageIndex: openingAlternateGreetingIndex(char, message),
+          firstMessageIndex: sessionAlternateGreetingIndex(char, session),
         },
       };
     });

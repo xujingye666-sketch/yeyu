@@ -1449,11 +1449,11 @@ async function stscriptAddApiKey() {
   stscriptCaptureConnectionForms();
   var provider = editingProviderRecord();
   if (!provider) return;
-  var label = await appInput('给这个密钥起一个便于识别的名称。', '备用密钥', '新增密钥', '密钥名称', {
+  var label = await appInput('', '备用密钥', '新增密钥', '密钥名称', {
     okText: '下一步',
   });
   if (!label) return;
-  var value = await appInput('输入 API Key。密钥只保存在本机。', '', '新增密钥', 'API Key', { okText: '添加密钥' });
+  var value = await appInput('只保存在本机。', '', '新增密钥', 'API Key', { okText: '添加密钥' });
   if (value == null) return;
   var id = 'key_' + stscriptUid();
   provider.apiKeys.push({ id: id, label: label, value: String(value).trim() });
@@ -1467,7 +1467,7 @@ async function stscriptRenameApiKey() {
   if (!provider) return;
   var row = stscriptSecretRow(provider, '');
   if (!row) return;
-  var label = await appInput('修改密钥名称。', row.label, '重命名密钥', '密钥名称', { okText: '保存名称' });
+  var label = await appInput('', row.label, '重命名密钥', '密钥名称', { okText: '保存名称' });
   if (!label) return;
   row.label = label;
   stscriptPromptFeatureRenderUi();
@@ -1724,7 +1724,7 @@ function stscriptSavePromptProfileEntry() {
 async function stscriptRenamePromptProfile(id) {
   var renaming = stscriptPromptProfileRow(id);
   if (!renaming) return;
-  var name = await appInput('修改名称。', renaming.name, stscriptPromptProfileGroup().title, '名称', {
+  var name = await appInput('', renaming.name, stscriptPromptProfileGroup().title, '名称', {
     okText: '保存名称',
   });
   if (!name || !name.trim()) return;

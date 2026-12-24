@@ -61,28 +61,14 @@
   padding: var(--space-2) 0;
   border-top: 1px solid var(--ui-line);
 }
-/* Entry editor: collapsible sections read as group titles, not nested cards. */
-.wb-add-context {
-  margin: 0 0 var(--space-4);
-  color: var(--t-dim);
-  font-size: var(--type-help);
-}
 #wb-add-status:empty {
   display: none;
 }
 #wb-add-status .status-line {
   margin: 0 0 var(--space-4);
 }
-.wb-section + .wb-section {
-  margin-top: var(--space-2);
-  border-top: 1px solid var(--ui-line);
-}
-.wb-switch-group {
+.wb-section > .wb-section-body > .ui-group {
   margin-bottom: 0;
-}
-.wb-switch-group > .switch-row {
-  min-height: var(--row-h);
-  padding: var(--space-3) 0;
 }
 #wb-settings .field-error {
   color: var(--danger);
@@ -91,20 +77,13 @@
   border-color: var(--danger);
   box-shadow: 0 0 0 3px var(--red-bg);
 }
-.wb-settings-save {
-  margin-top: var(--space-8);
-}
-.wb-settings-save > .btn {
-  width: 100%;
-  --press-scale: var(--press-scale-wide);
-}
 #wb-settings-status .status-line {
   justify-content: center;
 }
 #wb-import > .btn {
   margin-top: var(--space-1);
 }
-.wb-paste-field {
+#wb-import > .wb-paste-field {
   margin-top: var(--space-6);
 }
 .import-card-avatar.is-book {
@@ -531,9 +510,6 @@
   background: var(--surface-soft);
   transition: opacity var(--motion-fast) var(--motion-ease);
 }
-.wb-bind-character-list.disabled {
-  opacity: 0.45;
-}
 .wb-bind-character {
   display: flex;
   align-items: center;
@@ -707,21 +683,30 @@
 .wheel-scheme-import-status .btn {
   margin: var(--space-2) var(--space-2) 0 0;
 }
-/* Each scheme's local palette colours its title marker. */
-.wheel-scheme-swatch {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-fill);
+/* A scheme's first wheel in miniature, with its hub and the pointer above it. */
+.wheel-scheme-disc {
+  position: relative;
+  overflow: visible;
 }
-.wheel-scheme-swatch.wheel-multicolor {
-  background: linear-gradient(135deg, var(--accent), var(--accent-2), var(--accent-3));
+.wheel-scheme-disc::before {
+  content: '';
+  position: absolute;
+  inset: 36%;
+  border-radius: 50%;
+  background: var(--bg-panel);
 }
-/* Game page, a narrative ledger: a plain header, the stats ledger, the chronicle of turns and the current
-   wheel stack top to bottom on the scheme's own surface. Stats and the wheel area shrink and scroll on their
-   own so the chronicle always keeps reading room. Nothing inside paints an opaque base over the scheme's
-   ambient glow; everything reads the scheme's palette-scope tokens (DESIGN.md 转盘配色). */
+.wheel-scheme-disc::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: calc(50% - 4px);
+  border: solid transparent;
+  border-width: 7px 4px 0;
+  border-top-color: var(--t-bright);
+}
+/* Game page: a road over a map. The header and the stats stay on top; below them one scroller holds the road, a stop
+   for every turn, and the wheel where the road goes on. The map is the scheme's own terrain (43-wheel-journey.js) in
+   the scheme's palette-scope tokens (DESIGN.md 转盘配色). With a biography the page is that book instead. */
 .wheel-game-view {
   position: fixed;
   inset: 0;
@@ -729,7 +714,8 @@
   display: grid;
   /* One column held to the screen, so a long scheme name truncates instead of widening the page. */
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, auto) minmax(16dvh, 1fr) minmax(0, auto);
+  grid-template-rows: auto minmax(0, auto) minmax(40dvh, 1fr);
+  overflow: hidden;
   visibility: hidden;
   opacity: 0;
   background: var(--bg-base);
@@ -739,6 +725,28 @@
   transition:
     opacity var(--motion-normal) var(--motion-ease),
     visibility var(--motion-normal);
+}
+.wheel-game-map {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  opacity: 0.5;
+  pointer-events: none;
+  will-change: transform;
+  transition: opacity var(--motion-theme) var(--motion-ease);
+}
+:root[data-theme='light'] .wheel-game-map {
+  opacity: 0.62;
+}
+.wheel-game-view.is-book {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.wheel-game-view.is-book > .wheel-game-map {
+  opacity: 0.16;
+}
+.wheel-game-view > :not(.wheel-game-map) {
+  position: relative;
 }
 .wheel-game-view.open {
   visibility: visible;
@@ -786,16 +794,18 @@
   font: 500 var(--type-meta) / 1.4 var(--font);
   font-variant-numeric: tabular-nums;
 }
-/* Stats: a hairline ledger in two columns (three on wide screens), each row a name and a tabular value.
-   The title row stays put while the rows scroll beneath it. A change is not judged good or bad, so its
-   signed delta takes accent ink, never the success or danger colours. */
+/* Stats: three to a row, each a name, a tabular value and a bar of its size. The title row stays put while the rows
+   scroll beneath it. A change is not judged good or bad, so its signed delta takes accent ink, never the success or
+   danger colours. The book tells the stats itself. */
 .wheel-game-stats {
   display: flex;
   flex-direction: column;
   min-height: 0;
   max-height: 44dvh;
   padding: 0 var(--space-6) var(--space-4);
-  border-bottom: 1px solid var(--ui-line);
+}
+.wheel-game-view.is-book > .wheel-game-stats {
+  display: none;
 }
 .wheel-game-stats > * {
   box-sizing: border-box;
@@ -854,25 +864,33 @@
 }
 .wheel-game-ledger {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-content: start;
-  column-gap: var(--space-8);
+  gap: var(--space-4) var(--space-6);
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  margin: 0;
+  margin: var(--space-1) 0 0;
   padding: 0;
   list-style: none;
 }
+.wheel-game-stats[data-expanded] .wheel-game-ledger {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 .wheel-game-ledger > li {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--space-2);
+  gap: 3px var(--space-1);
   min-width: 0;
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--ui-line);
   font-size: var(--type-help);
   line-height: var(--line-compact);
+}
+.wheel-game-ledger > li > i {
+  flex: 0 0 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent-ink) var(--share), var(--ui-line-bright) var(--share));
 }
 .wheel-game-ledger > li > span:first-child {
   flex: 1;
@@ -886,7 +904,7 @@
   flex: none;
   max-width: 60%;
   color: var(--t-bright);
-  font: 600 var(--type-item) / var(--line-compact) var(--font);
+  font: 600 var(--type-help) / var(--line-compact) var(--font);
   font-variant-numeric: tabular-nums;
   text-align: right;
   overflow-wrap: anywhere;
@@ -913,62 +931,180 @@
   color: var(--t-dim);
   font-size: var(--type-help);
 }
-/* Chronicle: each turn is a full-width entry under a hairline, led by a light turn number. A record is the
-   wheel and its result on one line, the option note below and its changes as one line of text. */
+/* The road. Every stop's line leaves it straight down past its words and crosses only in the open strip below them,
+   so the road never runs through text. --x is where a stop stands across the page, --ink the colour it landed on. */
 .wheel-game-feed {
+  --stop: 46px;
+  --way: 76px;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: var(--space-6);
+  padding: var(--space-3) 0 calc(var(--space-6) + var(--safe-bottom));
+  mask-image: linear-gradient(transparent, #000 18px);
 }
-.wheel-game-feed > * {
-  box-sizing: border-box;
-  width: min(720px, 100%);
+.wheel-game-road,
+.wheel-game-stage {
+  width: min(560px, 100%);
   margin-inline: auto;
 }
-.wheel-game-opening {
-  margin-block: 0 var(--space-5);
+.wheel-game-opening > p {
+  margin: 0;
+  padding: var(--space-6) var(--space-8) var(--space-3);
   color: var(--t-dim);
   font-size: var(--type-help);
-  line-height: 1.6;
+  line-height: 1.7;
+  text-align: center;
   overflow-wrap: anywhere;
 }
-.wheel-game-turn {
-  padding-block: var(--space-5);
-  border-top: 1px solid var(--ui-line);
-}
-.wheel-game-turn-no {
+.wheel-way {
   display: block;
-  margin-bottom: var(--space-1);
-  color: var(--t-dim);
-  font: 500 var(--type-meta) / 1.4 var(--font);
+  width: 100%;
+  height: var(--way);
+  overflow: visible;
+}
+.wheel-way path {
+  fill: none;
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+.wheel-way .wheel-way-verge {
+  stroke-width: 7;
+  opacity: 0.2;
+}
+.wheel-game-turn {
+  position: relative;
+  isolation: isolate;
+}
+/* The straight part of the road, the same verge and line as the crossings. */
+.wheel-game-turn::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: calc(var(--way) - 0.5px);
+  left: calc(var(--x) - 3.5px);
+  z-index: -1;
+  width: 7px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ink) 20%, transparent) 2.7px,
+    var(--ink) 2.7px 4.3px,
+    color-mix(in srgb, var(--ink) 20%, transparent) 4.3px
+  );
+}
+.wheel-stop {
+  position: absolute;
+  top: 0;
+  left: calc(var(--x) - var(--stop) / 2);
+  display: grid;
+  place-items: center;
+  width: var(--stop);
+  height: var(--stop);
+  border-radius: 50%;
+  background: var(--bg-base);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--ink) 13%, transparent);
+}
+.wheel-stop > svg {
+  position: absolute;
+  inset: 0;
+  rotate: -90deg;
+}
+.wheel-stop circle {
+  fill: color-mix(in srgb, var(--ink) 14%, transparent);
+  stroke: color-mix(in srgb, var(--ink) 34%, transparent);
+  stroke-width: 1;
+}
+/* As far round as the result was likely. */
+.wheel-stop circle + circle {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+}
+.wheel-stop > b {
+  color: var(--t-bright);
+  font: 600 var(--type-control) / 1 var(--font);
   font-variant-numeric: tabular-nums;
 }
+.wheel-stop-text {
+  min-height: calc(var(--stop) + var(--space-2));
+  padding: 1px var(--space-6) var(--space-3) calc(var(--x) + var(--stop) / 2 + var(--space-5));
+}
+.wheel-game-turn.is-right > .wheel-stop-text {
+  padding: 1px calc(100% - var(--x) + var(--stop) / 2 + var(--space-5)) var(--space-3) var(--space-6);
+  text-align: right;
+}
+/* A paragraph is read from its left edge whichever side it stands on. */
+.wheel-game-turn.is-right.is-long .wheel-game-record > p {
+  text-align: left;
+}
+/* The roads not taken. */
+.wheel-twigs {
+  position: absolute;
+  bottom: calc(var(--way) - 46px);
+  left: calc(var(--x) - 30px);
+  z-index: -1;
+  width: 32px;
+  height: 48px;
+  overflow: visible;
+  color: var(--t-dim);
+  opacity: 0.6;
+}
+.wheel-game-turn.is-right > .wheel-twigs {
+  left: calc(var(--x) - 2px);
+  scale: -1 1;
+}
+.wheel-twigs > path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+.wheel-twigs > circle {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
 .wheel-game-record {
+  position: relative;
   overflow-wrap: anywhere;
 }
 .wheel-game-record + .wheel-game-record {
-  margin-top: var(--space-4);
+  margin-top: var(--space-5);
 }
-.wheel-game-record-result {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 var(--space-3);
-  margin: 0;
-  font: inherit;
-  line-height: var(--line-compact);
+/* A wheel that turned by itself is a bead on the road below its stop. */
+.wheel-game-record + .wheel-game-record::before {
+  content: '';
+  position: absolute;
+  top: 5px;
+  left: calc(-1 * (var(--stop) / 2 + var(--space-5) + 4.5px));
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border: 1.6px solid var(--ink);
+  border-radius: 50%;
+  background: var(--bg-base);
 }
-.wheel-game-record-result > span {
+.wheel-game-turn.is-right .wheel-game-record + .wheel-game-record::before {
+  right: calc(-1 * (var(--stop) / 2 + var(--space-5) + 4.5px));
+  left: auto;
+}
+.wheel-game-record > small {
+  display: block;
   color: var(--t-dim);
-  font-size: var(--type-help);
+  font: 400 var(--type-meta) / 1.5 var(--font);
 }
-.wheel-game-record-result > strong {
+.wheel-game-record > small > span {
+  margin-left: var(--space-3);
+  color: var(--t);
+  font-variant-numeric: tabular-nums;
+}
+.wheel-game-record > h3 {
+  margin: 0;
   color: var(--t-bright);
-  font: 600 var(--type-item) / var(--line-compact) var(--font);
+  font: 600 var(--type-item) / 1.4 var(--font);
 }
 .wheel-game-record > p {
-  margin: var(--space-1) 0 0;
+  margin: 2px 0 0;
   color: var(--t);
   font-size: var(--type-help);
   line-height: 1.6;
@@ -976,33 +1112,226 @@
 .wheel-game-record-changes {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 var(--space-5);
-  margin: var(--space-2) 0 0;
+  gap: 0 var(--space-4);
+  margin: var(--space-1) 0 0;
   padding: 0;
   list-style: none;
   color: var(--t-dim);
   font-size: var(--type-meta);
   line-height: 1.6;
 }
+.is-right .wheel-game-record-changes {
+  justify-content: flex-end;
+}
 .wheel-game-record-changes b {
   color: var(--accent-ink);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.wheel-game-biography {
-  margin-block: 0 var(--space-6);
-  padding-top: var(--space-6);
-  border-top: 1px solid var(--ui-line);
+/* The turn just spun arrives in the order it happened: the stop, its words, the road on, the next wheel. */
+.wheel-game-turn.is-new > .wheel-stop {
+  animation: wheelStopIn var(--motion-panel) var(--motion-panel-ease) backwards;
 }
-.wheel-game-biography h3 {
+.wheel-game-turn.is-new circle + circle {
+  animation: wheelArcIn 620ms var(--motion-panel-ease) backwards 120ms;
+}
+.wheel-game-turn.is-new > .wheel-stop-text {
+  animation: wheelRiseIn var(--motion-panel) var(--motion-ease) backwards 160ms;
+}
+.wheel-game-turn.is-new > .wheel-way {
+  animation: wheelWayIn 520ms var(--motion-ease) backwards 320ms;
+}
+.wheel-game-turn.is-new > .wheel-twigs {
+  animation: wheelRiseIn var(--motion-panel) var(--motion-ease) backwards 620ms;
+}
+.wheel-game-stage.is-new > .wheel-game-stage-card {
+  animation: wheelStopIn var(--motion-panel) var(--motion-panel-ease) backwards 560ms;
+}
+@keyframes wheelStopIn {
+  from {
+    opacity: 0;
+    scale: 0.72;
+  }
+}
+@keyframes wheelArcIn {
+  from {
+    stroke-dasharray: 0 100;
+  }
+}
+@keyframes wheelRiseIn {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+}
+@keyframes wheelWayIn {
+  from {
+    clip-path: inset(0 -10px 100%);
+  }
+  to {
+    clip-path: inset(0 -10px 0);
+  }
+}
+/* The book: the title set vertically as on a spine, the prose in the serif with its first letter as the opening,
+   then where every stat began and ended and the road folded away. */
+.wheel-game-biography {
+  padding: var(--space-5) var(--space-8) 0;
+}
+.wheel-book-cover {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-6);
+  min-height: 216px;
+  margin-bottom: var(--space-8);
+}
+.wheel-book-cover > h2 {
+  order: 1;
+  max-height: 300px;
+  margin: 0;
+  color: var(--t-bright);
+  font: 600 var(--type-display, 32px) / 1.35 var(--font-serif);
+  letter-spacing: 0.14em;
+  writing-mode: vertical-rl;
+}
+.wheel-book-cover > p {
+  margin: 0;
+  color: var(--t-dim);
+  font: 400 var(--type-help) / 1.9 var(--font);
+  overflow-wrap: anywhere;
+}
+.wheel-game-biography-text {
+  color: var(--t);
+  font: 600 var(--type-body) / 2 var(--font-serif);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wheel-game-biography-text::first-letter {
+  float: left;
+  margin: 6px var(--space-3) 0 0;
+  color: var(--accent-ink);
+  font-size: 3.3em;
+  line-height: 1;
+}
+.wheel-book-stats {
+  margin-top: calc(2 * var(--space-8));
+}
+.wheel-book-stats > h3 {
   margin: 0 0 var(--space-4);
   color: var(--t-bright);
   font: 600 var(--type-section) / 1.4 var(--font);
 }
-.wheel-game-biography-text {
-  color: var(--t);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.wheel-book-stats > ul {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wheel-book-stats li {
+  display: grid;
+  grid-template-columns: minmax(0, 5em) minmax(0, 1fr) 3.2em 3.6em;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--type-help);
+  line-height: 1.4;
+}
+.wheel-book-stats li > span {
+  overflow: hidden;
+  color: var(--t-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wheel-book-stats li > :is(small, b) {
+  font-size: var(--type-help);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.wheel-book-stats li > small {
+  color: var(--t-dim);
+}
+.wheel-book-stats li > b {
+  color: var(--t-bright);
+  font-weight: 600;
+}
+/* The stretch it went, brighter towards where it ended, and a point there. */
+.wheel-book-stats li > i::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: var(--end);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-ink);
+  translate: -50% -50%;
+}
+.wheel-book-stats li > i {
+  position: relative;
+  height: 4px;
+  border-radius: 2px;
+  background:
+    linear-gradient(
+      90deg,
+      transparent var(--from),
+      color-mix(in srgb, var(--accent-ink) 25%, transparent) var(--from),
+      var(--accent-ink) var(--to),
+      transparent var(--to)
+    ),
+    var(--ui-line-bright);
+}
+.wheel-book-stats li > i.is-down {
+  background:
+    linear-gradient(
+      90deg,
+      transparent var(--from),
+      var(--accent-ink) var(--from),
+      color-mix(in srgb, var(--accent-ink) 25%, transparent) var(--to),
+      transparent var(--to)
+    ),
+    var(--ui-line-bright);
+}
+.wheel-book-journey {
+  margin: var(--space-8) calc(-1 * var(--space-8)) 0;
+}
+.wheel-book-journey > summary {
+  display: flex;
+  justify-content: space-between;
+  padding: var(--space-4) var(--space-8);
+  color: var(--t-bright);
+  font: 600 var(--type-section) / 1.4 var(--font);
+  list-style: none;
+  cursor: pointer;
+}
+.wheel-book-journey > summary::-webkit-details-marker {
+  display: none;
+}
+.wheel-book-journey > summary > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--t-dim);
+  font: 400 var(--type-help) / 1.4 var(--font);
+}
+.wheel-book-journey > summary > span::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin-top: -4px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  rotate: 45deg;
+  transition: rotate var(--motion-normal) var(--motion-ease);
+}
+.wheel-book-journey[open] > summary > span::after {
+  margin-top: 4px;
+  rotate: 225deg;
+}
+/* The road in the book ends there; no wheel stands after it. */
+.wheel-book-journey .wheel-game-turn:last-child > .wheel-way,
+.wheel-book-journey .wheel-game-turn:last-child::before,
+.wheel-book-journey .wheel-game-turn:last-child > .wheel-twigs {
+  display: none;
 }
 .wheel-game-biography-actions {
   display: flex;
@@ -1020,85 +1349,73 @@
 .wheel-game-biography-thinking .think-block {
   overflow-wrap: anywhere;
 }
-/* Current wheel: its name and turn, a note, the outcomes as a list of names and right-aligned chances,
-   each over a thin bar of its share, then the one primary action. */
-.wheel-game-stage {
-  min-height: 0;
-  max-height: 46dvh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: var(--space-5) var(--space-6) calc(var(--space-5) + var(--safe-bottom));
-  border-top: 1px solid var(--ui-line);
-}
+/* The wheel at the end of the road, its name and what it holds: every result with its sector's colour and chance. */
 .wheel-game-stage-card {
-  width: min(720px, 100%);
-  margin: 0 auto;
+  display: grid;
+  justify-items: center;
+  padding: 0 var(--space-6);
 }
-.wheel-game-stage-hd {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-4);
-  min-width: 0;
-}
-.wheel-game-stage-hd h2 {
-  min-width: 0;
-  margin: 0;
+.wheel-game-stage-card > h2 {
+  margin: var(--space-6) 0 0;
   color: var(--t-bright);
   font: 600 var(--type-section) / 1.4 var(--font);
+  text-align: center;
   overflow-wrap: anywhere;
 }
-.wheel-game-stage-hd > span {
-  flex: none;
-  color: var(--t-dim);
-  font-size: var(--type-meta);
-  font-variant-numeric: tabular-nums;
+.wheel-game-stage-card.is-settled > h2 {
+  color: var(--accent-ink);
+  animation: wheelRiseIn var(--motion-normal) var(--motion-ease);
 }
 .wheel-game-stage-card > p {
-  margin: var(--space-1) 0 var(--space-3);
+  margin: var(--space-1) 0 0;
   color: var(--t-dim);
   font-size: var(--type-help);
-  line-height: 1.55;
+  line-height: 1.6;
+  text-align: center;
   overflow-wrap: anywhere;
 }
-/* About four and a half rows, so a cut-off row shows the list scrolls. */
 .wheel-game-option-list {
-  max-height: 152px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2) var(--space-6);
+  max-height: 104px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  margin: 0 0 var(--space-5);
+  margin: var(--space-5) 0 0;
   padding: 0;
   list-style: none;
 }
-.wheel-game-option-list li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+.wheel-game-option-list > li {
+  display: flex;
   align-items: baseline;
-  gap: var(--space-1) var(--space-4);
-  padding: var(--space-2) 0;
-  color: var(--t);
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--t-dim);
   font-size: var(--type-help);
   line-height: var(--line-compact);
+  transition: opacity var(--motion-normal) var(--motion-ease);
 }
-.wheel-game-option-list li > span:first-child {
+.wheel-game-option-list > li::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wheel-sector-fill);
+}
+.wheel-game-option-list > li > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.wheel-game-option-list li::after {
-  content: '';
-  grid-column: 1 / -1;
-  height: 2px;
-  border-radius: var(--radius-pill);
-  background: linear-gradient(90deg, var(--accent-fill) var(--wheel-chance), var(--ui-line) var(--wheel-chance));
-}
-.wheel-game-option-chance {
-  color: var(--t-bright);
-  font-weight: 600;
+.wheel-game-option-list > li > b {
+  color: var(--t);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
-.wheel-game-stage-card > .btn.primary {
-  width: 100%;
-  --press-scale: var(--press-scale-wide);
+.is-settled :is(.wheel-game-option-list > li, .wheel-scheme-sector):not(.is-hit) {
+  opacity: 0.32;
 }
 /* The single status line while the biography is written; the feed above only shows its text. */
 .wheel-game-live {
@@ -1133,44 +1450,34 @@
     transform: scale(0.7);
   }
 }
-.wheel-game-recovery,
-.wheel-game-finished {
-  box-sizing: border-box;
-  width: min(620px, 100%);
-  margin: 0 auto;
+.wheel-game-notice {
+  padding: var(--space-3) var(--space-8) 0;
   color: var(--t-dim);
   font-size: var(--type-help);
-  line-height: 1.55;
+  line-height: 1.6;
   text-align: center;
   overflow-wrap: anywhere;
 }
-.wheel-game-recovery strong {
+.wheel-game-notice > strong {
   display: block;
   color: var(--t-bright);
   font: 600 var(--type-section) / 1.4 var(--font);
 }
-.wheel-game-recovery p,
-.wheel-game-finished p {
-  margin: var(--space-1) 0 var(--space-4);
+.wheel-game-notice > p {
+  margin: var(--space-1) 0 var(--space-5);
 }
-.wheel-game-finished p:only-child {
-  margin: 0 auto;
-}
-.wheel-game-recovery .btn,
-.wheel-game-finished .btn {
+.wheel-game-notice > .btn {
   min-width: 60%;
-}
-@media (min-width: 560px) {
-  .wheel-game-ledger {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .wheel-game-view,
   .wheel-game-stats-toggle::after {
     transition: none;
   }
-  .wheel-game-live > i {
+  .wheel-game-live > i,
+  .is-new :is(.wheel-stop, .wheel-stop circle, .wheel-stop-text, .wheel-way, .wheel-twigs),
+  .wheel-game-stage.is-new > .wheel-game-stage-card,
+  .wheel-game-stage-card.is-settled > h2 {
     animation: none;
   }
 }
@@ -1205,6 +1512,49 @@
   height: var(--button-h);
   margin: var(--space-3) 0;
 }
+/* Data bank */
+.data-bank-manager > .session-manager-search {
+  margin: 0 0 var(--space-5);
+}
+.data-bank-manager > .ui-section {
+  margin-top: var(--space-8);
+}
+.data-bank-tools {
+  display: flex;
+  gap: var(--space-3);
+  margin: var(--space-5) 0;
+}
+.data-bank-tools > .btn {
+  flex: 1;
+}
+.data-bank-row {
+  padding: var(--space-4) 0 var(--space-2);
+}
+.data-bank-row + .data-bank-row {
+  border-top: 1px solid var(--ui-line);
+}
+.data-bank-row > strong {
+  display: block;
+  color: var(--t-bright);
+  font: 500 var(--type-item) / 1.4 var(--font);
+  overflow-wrap: anywhere;
+}
+.data-bank-row > small {
+  color: var(--t-dim);
+  font: 400 var(--type-help) / 1.5 var(--font);
+}
+.data-bank-row > .session-manager-actions {
+  margin-left: calc(-1 * var(--space-3));
+}
+.data-bank-result {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.data-bank-result:empty,
+[data-bank-status]:empty {
+  display: none;
+}
 /* Expression manager */
 .expression-switches {
   margin-bottom: var(--space-6);
@@ -1213,15 +1563,11 @@
   min-height: var(--row-h);
   padding: var(--space-3) 0;
 }
-.expression-manager .range-field > input {
-  width: 100%;
-  margin-top: var(--space-2);
-}
 .expression-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin: 0 0 var(--space-6);
+  margin: var(--space-5) 0 var(--space-6);
 }
 .expression-actions > .btn.danger {
   margin-left: auto;
@@ -1418,23 +1764,10 @@
   text-align: center;
 }
 .persona-crop-zoom {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
   width: min(100%, 360px);
   margin: 0 auto;
-  color: var(--t-dim);
-  font-size: var(--type-help);
-}
-.persona-crop-zoom input {
-  flex: 1;
-  min-width: 0;
 }
 /* Card import preview: each pending card is a section; choices sit in one soft group each. */
-/* Removing a pending card must not shift the remaining text when the scrollbar appears or goes. */
-#import-modal .modal-body {
-  scrollbar-gutter: stable;
-}
 .import-choice-group > h4 {
   margin-bottom: var(--space-3);
 }
@@ -1807,71 +2140,44 @@
 .story-direction-add:focus-visible {
   outline-offset: -2px;
 }
-/* 转盘方案抽取: the turn and a one-line hint, the wheel under a slim pointer with a hairline rim, a compact
-   legend, then the result and its confirm button once the wheel stops. */
-.modal.wheel-scheme-dialog {
-  width: min(390px, 100%);
-}
-#wheel-scheme-spin-modal.wheel-multicolor .modal.wheel-scheme-dialog {
-  background: var(--panel-ambient);
-}
-.wheel-scheme-body {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-5);
-}
-.wheel-scheme-intro {
-  margin: 0;
-  color: var(--t-dim);
-  font-size: var(--type-help);
-  line-height: 1.55;
-}
-#wheel-scheme-spin-turn {
-  margin-right: var(--space-3);
-  color: var(--t-bright);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
+/* The wheel: its sectors inside a hairline rim, a slim pointer where the road comes in, and the button at its hub. */
 .wheel-scheme-stage {
   position: relative;
-  align-self: center;
   box-sizing: border-box;
-  width: min(300px, 100%);
+  width: min(268px, 72vw);
   aspect-ratio: 1;
-  flex: none;
   margin-top: var(--space-2);
-  padding: var(--space-1);
+  padding: 7px;
   border: 1px solid var(--ui-line-bright);
-  border-radius: var(--radius-pill);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bg-base) 72%, transparent);
 }
 .wheel-scheme-stage > svg {
   display: block;
   width: 100%;
   height: 100%;
 }
-/* A slim notch over the rim in the strongest text colour, readable on every sector colour beneath it. */
 .wheel-scheme-pointer {
   position: absolute;
   z-index: 3;
-  top: -6px;
-  left: 50%;
-  width: 16px;
-  height: 20px;
-  transform: translateX(-50%);
+  top: -10px;
+  left: calc(50% - 6px);
+  width: 12px;
+  height: 26px;
   background: var(--t-bright);
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  clip-path: polygon(50% 100%, 0 26%, 14% 8%, 50% 0, 86% 8%, 100% 26%);
   pointer-events: none;
 }
 .wheel-scheme-sector {
   fill: var(--wheel-sector-fill);
-  stroke: var(--bg-panel);
+  stroke: var(--bg-base);
   stroke-width: 1.5;
+  transition: opacity var(--motion-normal) var(--motion-ease);
 }
-#wheel-scheme-spin-rotor {
+#wheel-game-rotor {
   transform-origin: 160px 160px;
 }
-#wheel-scheme-spin-rotor text {
+#wheel-game-rotor text {
   fill: var(--wheel-sector-ink);
   font-size: var(--type-control);
   font-weight: 600;
@@ -1879,104 +2185,34 @@
   dominant-baseline: middle;
   pointer-events: none;
 }
-.wheel-scheme-stage > #wheel-scheme-spin-button {
+#wheel-game-spin {
   position: absolute;
   z-index: 4;
-  top: 50%;
-  left: 50%;
+  inset: 0;
   display: grid;
   place-items: center;
-  width: calc(var(--control-h) + var(--button-small-h));
-  height: calc(var(--control-h) + var(--button-small-h));
+  width: 74px;
+  height: 74px;
+  margin: auto;
   padding: 0;
-  transform: translate(-50%, -50%);
-  /* The press scale applies after the centring translate, so it scales about the corner that translate
-     brings to the visual centre. */
-  transform-origin: 0 0;
-  border: 1px solid var(--ui-line-bright);
-  border-radius: var(--radius-pill);
-  background: var(--surface-raised);
-  color: var(--t-bright);
+  border: 0;
+  border-radius: 50%;
+  background: var(--t-bright);
+  box-shadow: 0 0 0 6px var(--bg-base);
+  color: var(--bg-base);
   font: 600 var(--type-section) / 1 var(--font);
   cursor: pointer;
-  transition: scale var(--press-transition);
+  transition:
+    scale var(--press-transition),
+    color var(--motion-normal) var(--motion-ease);
 }
-.wheel-scheme-stage > #wheel-scheme-spin-button:active:not(:disabled) {
+#wheel-game-spin:active:not(:disabled) {
   scale: var(--press-scale);
   transition-duration: var(--motion-fast);
 }
-.wheel-scheme-stage > #wheel-scheme-spin-button:disabled {
+#wheel-game-spin:disabled {
   opacity: 1;
-  color: var(--t-dim);
-}
-.wheel-scheme-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-5);
-  max-height: 84px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.wheel-scheme-legend li {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  min-width: 0;
-  max-width: 100%;
-  color: var(--t-dim);
-  font-size: var(--type-help);
-  line-height: var(--line-compact);
-}
-.wheel-scheme-legend i {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  background: var(--wheel-sector-fill);
-}
-.wheel-scheme-legend span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-/* Once the wheel stops, the outcome rises in under a hairline: the result and the button that records it. */
-.wheel-scheme-outcome {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  min-width: 0;
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--ui-line);
-  animation: wheelSchemeOutcomeIn var(--motion-normal) var(--motion-ease);
-}
-.wheel-scheme-outcome:not(:has(> :not([hidden]))) {
-  display: none;
-}
-.wheel-scheme-outcome > strong {
-  flex: 1;
-  min-width: 0;
-  color: var(--t-bright);
-  font: 600 var(--type-section) / 1.4 var(--font);
-  overflow-wrap: anywhere;
-}
-.wheel-scheme-outcome > .btn {
-  flex: none;
-}
-@keyframes wheelSchemeOutcomeIn {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  #wheel-scheme-spin-rotor {
-    transition-duration: 0.01ms !important;
-  }
-  .wheel-scheme-outcome {
-    animation: none;
-  }
+  color: color-mix(in srgb, var(--bg-base) 45%, transparent);
 }
 .yeyu-card-frontend {
   box-sizing: border-box;
@@ -1984,9 +2220,7 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  margin: 0.6em 0;
-  border: 1px solid var(--ui-line-bright);
-  border-radius: var(--radius-sm);
+  margin: 0 0 0.6em;
   contain: layout style;
 }
 /* The words around a frontend come from data-label, so .mes_text holds the message's own text only. */
@@ -1995,28 +2229,38 @@
 .yeyu-card-frontend-truncated > summary::after {
   content: attr(data-label);
 }
+/* A frontend stands in the message as it is, under one thin rule; what the reader can do with it sits in the rule. */
 .yeyu-card-frontend-bar {
   box-sizing: border-box;
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-1) var(--space-3);
-  border-bottom: 1px solid var(--ui-line-bright);
+  gap: var(--space-1);
+  height: var(--chat-action-h);
 }
-.yeyu-card-frontend-label {
+.yeyu-card-frontend-bar::before,
+.yeyu-card-frontend-bar::after {
+  content: '';
+  width: var(--space-4);
+  height: 1px;
+  background: var(--frontend-rule, var(--ui-line-bright));
+}
+.yeyu-card-frontend-bar::before {
   flex: 1;
-  min-width: 0;
-  color: var(--t-dim);
-  font-size: var(--type-meta);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .yeyu-card-frontend-bar .btn {
-  min-height: var(--button-small-h);
-  padding: 0 var(--space-4);
+  min-width: var(--chat-action-h);
+  min-height: var(--chat-action-h);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--t-dim);
   font-size: var(--type-meta);
+}
+.yeyu-card-frontend-bar .btn > .ui-icon {
+  width: 14px;
+  height: 14px;
+  margin: 0;
 }
 .yeyu-card-frontend-slot,
 .yeyu-card-frontend-canvas {
@@ -2412,14 +2656,6 @@
   overflow-wrap: anywhere;
 }
 .card-settings-dialog .ui-group,
-.mvu-variable-details {
-  margin: var(--space-3) 0 0;
-}
-.mvu-variable-details {
-  padding: 0 var(--space-6);
-  border-radius: var(--radius);
-  background: var(--surface-soft);
-}
 .card-settings-dialog .ui-group > .switch-row {
   min-height: var(--row-h);
 }
@@ -2727,7 +2963,44 @@ button.prompt-choice:active {
   background: var(--accent-tint);
 }
 .prompt-choice:has(input:checked) {
+  background: var(--accent-wash);
   color: var(--t-bright);
+  font-weight: 500;
+}
+.import-mode-option:has(input[type='radio']) {
+  position: relative;
+  padding-right: var(--space-8);
+}
+/* A single choice is marked by a tick at the end of its row, like the option lists on the pages. */
+:is(.prompt-choice, .import-mode-option) > input[type='radio'] {
+  position: absolute !important;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0;
+  opacity: 0;
+}
+.prompt-choice:has(> input[type='radio']) {
+  position: relative;
+}
+:is(.prompt-choice, .import-mode-option) > input[type='radio']:checked + span::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: var(--space-5);
+  width: 10px;
+  height: 5px;
+  margin-top: -5px;
+  border: solid var(--accent-ink);
+  border-width: 0 0 2px 2px;
+  transform: rotate(-45deg);
+}
+.import-mode-option > input[type='radio']:checked + span::after {
+  right: 2px;
+}
+:is(.prompt-choice, .import-mode-option):has(> input[type='radio']:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 .prompt-choice > span {
   min-width: 0;
@@ -2984,14 +3257,6 @@ a.nav-row {
   cursor: default;
   opacity: 0.5;
 }
-.check-inline {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: var(--space-7);
-}
-.check-inline > .check-row {
-  padding: 0;
-}
 .check-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3022,11 +3287,683 @@ a.nav-row {
 .memory-inactive > .hint.ui-group-hint {
   margin-bottom: var(--space-3);
 }
-/* Settings · API */
-.settings-dialog .modal-body {
+/* Settings · categories, cards and sections */
+.app-page .modal-body {
   overflow-x: hidden;
 }
-.fg > .api-test-status {
+.settings-pages {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  /* Home and sections reach the foot of the screen, so each is lit exactly as the page they stand on. */
+  margin-bottom: calc(-1 * var(--page-foot));
+  overflow: clip;
+}
+.settings-home,
+.settings-sub {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--page-foot);
+  background: var(--bg-ambient);
+}
+.settings-home.is-under {
+  visibility: hidden;
+}
+.settings-sub {
+  z-index: 1;
+  box-shadow: -12px 0 32px var(--shadow-color);
+}
+:is(.settings-home, .settings-sub) > .modal-hd {
+  justify-content: flex-start;
+  gap: var(--space-1);
+  min-height: calc(var(--page-header-h) + var(--safe-top));
+  padding: calc(var(--space-3) + var(--safe-top)) var(--space-6) var(--space-3);
+}
+.settings-sub > .modal-hd h3 {
+  color: var(--t-bright);
+  font: 600 var(--type-page-title) / 1.35 var(--font);
+}
+.settings-back {
+  display: grid;
+  place-items: center;
+  width: var(--icon-button);
+  height: var(--icon-button);
+  margin-left: calc(var(--space-3) * -1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--t);
+  cursor: pointer;
+}
+.settings-back > .ui-icon {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+.settings-sub > .modal-body {
+  padding-top: var(--space-3);
+}
+.page-categories {
+  position: relative;
+  display: grid;
+  flex: 0 0 auto;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  margin: 0 var(--space-6);
+  box-shadow: inset 0 -1px 0 var(--ui-line);
+}
+.page-categories > button {
+  min-height: 38px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-dim);
+  font: 500 var(--type-item) / 1.4 var(--font);
+  cursor: pointer;
+  transition: color var(--motion-normal) var(--motion-ease);
+}
+.page-categories > button[aria-selected='true'] {
+  color: var(--t-bright);
+}
+.page-categories > button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+/* Follows the deck's scroll position, so it moves with the finger. */
+.page-category-line {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: calc(100% / var(--category-count));
+  height: 2px;
+  pointer-events: none;
+}
+.page-category-line::before {
+  content: '';
+  display: block;
+  width: 28px;
+  height: 100%;
+  margin-inline: auto;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent-ink), var(--accent-ink-2));
+}
+.page-deck {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: clip;
+}
+/* Moved by 13-destination-page.js: a finger drags it, a tap turns it. Vertical scrolling stays with the leaves. */
+.page-strip {
+  display: flex;
+  height: 100%;
+  touch-action: pan-y;
+}
+.page-strip > .page-leaf {
+  flex: 0 0 100%;
+  padding: var(--space-6);
+  touch-action: pan-y;
+}
+.app-page .page-leaf > * {
+  margin: 0;
+}
+.app-page .page-leaf > * + * {
+  margin-top: var(--space-5);
+}
+.app-page .page-leaf > * + :is(.ui-section, .assistant-prompt-settings, .page-tail) {
+  margin-top: var(--space-8);
+}
+.page-card {
+  position: relative;
+  padding: var(--space-6);
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+}
+.page-card.is-lead {
+  background: var(--accent-wash);
+}
+.page-card-label {
+  margin-bottom: var(--space-4);
+  color: var(--t);
+  font: 500 var(--type-item) / 1.4 var(--font);
+}
+.page-card > :is(.hint, .ui-actions) {
+  margin-top: var(--space-4);
+}
+.page-card .slider-field {
+  margin: var(--space-7) 0 0;
+}
+.page-card > .slider-field:first-child {
+  margin-top: 0;
+}
+/* What a page is about leads it, each in its own picture: how deep the model thinks, how the preset is laid out,
+   how far memory reaches into the conversation. A name with a chevron is changed by tapping it. */
+.lead-name {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-bright);
+  font: 600 var(--type-feature) / 1.3 var(--font);
+  text-align: left;
+  cursor: pointer;
+  transition: opacity var(--motion-fast) var(--motion-ease);
+}
+.lead-name > strong {
+  min-width: 0;
+  font-weight: inherit;
+  overflow-wrap: anywhere;
+}
+.lead-name > .ui-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  color: var(--t-dim);
+}
+.lead-name:active {
+  opacity: 0.7;
+}
+.lead-name:focus-visible,
+.prompt-spine:focus-visible {
+  border-radius: var(--radius-xs);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 4px;
+}
+.lead-meta {
+  position: relative;
+  display: block;
+  margin-top: 2px;
+  color: var(--t-dim);
+  font: 400 var(--type-control) / 1.4 var(--font);
+}
+.lead-meta + .page-card-label {
+  position: relative;
+  margin-top: var(--space-7);
+}
+/* Rings spread as the model is asked to think harder; left to the model they are only sketched. */
+.model-card {
+  overflow: hidden;
+}
+.thought-rings {
+  position: absolute;
+  top: -46px;
+  right: -34px;
+  width: 180px;
+  height: 180px;
+  pointer-events: none;
+}
+.thought-rings > circle {
+  fill: none;
+  stroke: var(--accent-ink);
+  stroke-width: 1.5;
+  opacity: 0.1;
+  scale: 0.86;
+  transform-origin: center;
+  transition:
+    opacity var(--motion-theme) var(--motion-panel-ease),
+    scale var(--motion-theme) var(--motion-panel-ease);
+}
+.thought-rings > circle:first-child {
+  fill: var(--accent-ink);
+  stroke: none;
+  opacity: 0.35;
+}
+.thought-rings > circle:nth-child(3) {
+  transition-delay: 40ms;
+}
+.thought-rings > circle:nth-child(4) {
+  transition-delay: 80ms;
+}
+.thought-rings > circle:nth-child(5) {
+  transition-delay: 120ms;
+}
+.model-card:not([data-thinking='off'], [data-thinking='auto']) circle:nth-child(-n + 2),
+.model-card:is([data-thinking='medium'], [data-thinking='high'], [data-thinking='max']) circle:nth-child(3),
+.model-card:is([data-thinking='high'], [data-thinking='max']) circle:nth-child(4),
+.model-card[data-thinking='max'] circle:nth-child(5) {
+  opacity: 0.55;
+  scale: 1;
+}
+.model-card[data-thinking='auto'] circle:not(:first-child) {
+  stroke-dasharray: 2 6;
+  opacity: 0.4;
+  scale: 1;
+}
+/* The preset's order seen from the side. */
+.prompt-spine {
+  display: block;
+  width: 100%;
+  margin-top: var(--space-5);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-dim);
+  font: 400 var(--type-control) / 1.4 var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+.prompt-spine:active {
+  opacity: 0.7;
+}
+.spine-bars > .is-slot {
+  opacity: 0.35;
+}
+.spine-bars > .is-off {
+  opacity: 0.25;
+  scale: 1 0.05;
+}
+.spine-bars > .is-chat {
+  flex-grow: 4;
+  max-width: 64px;
+  background: repeating-linear-gradient(
+    0deg,
+    var(--accent-ink) 0 3px,
+    transparent 3px 9px
+  );
+  opacity: 0.45;
+}
+.prompt-spine-meta {
+  display: block;
+  margin-top: var(--space-3);
+}
+/* A picture with its name written over the dark at its foot. */
+.portrait-cover {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+.portrait-cover.has-image {
+  min-height: 156px;
+}
+.portrait-cover > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 22%;
+}
+.portrait-cover.has-image::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(transparent 24%, rgba(0, 0, 0, 0.66) 66%, rgba(0, 0, 0, 0.78));
+}
+.portrait-copy {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  width: 100%;
+  padding: var(--space-6);
+}
+.portrait-copy > strong {
+  color: var(--t-bright);
+  font: 600 var(--type-feature) / 1.3 var(--font);
+  overflow-wrap: anywhere;
+}
+.portrait-copy > small {
+  color: var(--t-dim);
+  font: 400 var(--type-control) / 1.4 var(--font);
+}
+.portrait-copy > small:empty {
+  display: none;
+}
+.portrait-cover.has-image .portrait-copy > strong {
+  color: #fff;
+}
+.portrait-cover.has-image .portrait-copy > small {
+  color: rgba(255, 255, 255, 0.82);
+}
+.memory-card {
+  padding: 0;
+  overflow: hidden;
+}
+.memory-card > .portrait-cover:not(.has-image) > .portrait-copy {
+  padding-bottom: 0;
+}
+.memory-reach {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-5);
+  align-items: center;
+  padding: var(--space-7) var(--space-6) var(--space-6);
+}
+.memory-reach-rail {
+  position: relative;
+  display: flex;
+  grid-column: 1 / -1;
+  gap: 2px;
+  height: 6px;
+}
+.memory-reach-rail > span {
+  flex: 0 1 0;
+  min-width: 0;
+  border-radius: 3px;
+  transition: flex-grow var(--motion-panel) var(--motion-panel-ease);
+}
+.memory-reach-rail > .is-told {
+  background: var(--accent-grad);
+}
+.memory-reach-rail > .is-waiting {
+  background: var(--accent-line);
+}
+.memory-reach-rail > .is-recent,
+.memory-reach-rail.is-empty {
+  border-radius: 3px;
+  background: var(--ui-line-bright);
+}
+#mm-reach-marks > i {
+  position: absolute;
+  bottom: 9px;
+  width: 4px;
+  height: 4px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: var(--accent-ink);
+}
+.memory-reach-note {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  color: var(--t);
+  font: 500 var(--type-control) / 1.4 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.memory-reach-note > strong {
+  font-weight: inherit;
+}
+.memory-reach-note > small {
+  color: var(--t-dim);
+  font: 400 var(--type-help) / 1.5 var(--font);
+}
+.memory-reach-note > small:empty {
+  display: none;
+}
+.page-card > .ui-actions {
+  margin-left: calc(var(--space-3) * -1);
+}
+.page-card > .hint:empty {
+  display: none;
+}
+.page-card .reveal .page-card-label {
+  padding-top: var(--space-6);
+}
+.action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+  min-height: var(--row-h);
+  color: var(--t);
+  font: 500 var(--type-item) / 1.4 var(--font);
+}
+.field-group > .slider-field {
+  padding: var(--space-5) 0 var(--space-6);
+}
+.slider-field > .hint {
+  margin-top: var(--space-2);
+}
+.page-leaf .nav-row {
+  min-height: 48px;
+  gap: var(--space-5);
+}
+.page-leaf .nav-row > strong {
+  flex: 0 0 auto;
+  color: var(--t);
+  font: 500 var(--type-item) / 1.4 var(--font);
+}
+.page-leaf .nav-row > strong:only-child {
+  flex: 1;
+}
+.page-leaf .nav-row:active > * {
+  opacity: 0.7;
+}
+/* What gets read aloud lights up. */
+.speech-sample {
+  margin: 0 0 var(--space-6);
+  color: var(--t);
+  font: 400 var(--type-chat) / 1.9 var(--font);
+}
+.speech-sample > span {
+  padding: 2px 0;
+  border-radius: 4px;
+  background: linear-gradient(var(--accent-tint), var(--accent-tint)) no-repeat 0 50% / 0% 100%;
+  opacity: 0.5;
+  transition:
+    background-size var(--motion-theme) var(--motion-panel-ease),
+    opacity var(--motion-normal) var(--motion-ease);
+}
+.speech-sample > .is-dialogue {
+  color: var(--accent-ink);
+}
+.speech-sample > .is-dialogue,
+.speech-sample.is-full > span {
+  background-size: 100% 100%;
+  opacity: 1;
+}
+/* Message styles as small scenes: a picture in the background's colours with the text the style draws. */
+.style-tiles {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-5);
+}
+.style-tile {
+  display: grid;
+  gap: var(--space-3);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--t-dim);
+  font: 500 var(--type-control) / 1.4 var(--font);
+  cursor: pointer;
+  transition:
+    color var(--motion-normal) var(--motion-ease),
+    scale var(--press-transition);
+}
+.style-tile:active {
+  scale: var(--press-scale-wide);
+}
+.style-tile[aria-checked='true'] {
+  color: var(--t-bright);
+}
+.style-tile:focus-visible {
+  outline: none;
+}
+.style-tile:focus-visible > .style-tile-scene {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+.style-tile-scene {
+  position: relative;
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  height: 124px;
+  padding: 0 var(--space-5);
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--tile-sky);
+}
+.style-tile-art {
+  position: absolute;
+  inset: -8px;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+}
+.style-tile-art > circle {
+  fill: var(--tile-moon);
+}
+.style-tile-art > path {
+  fill: var(--tile-hill);
+}
+.style-tile-art > path:last-child {
+  fill: var(--tile-ground);
+}
+.style-tile-scene.is-immersive > .style-tile-art {
+  filter: blur(var(--tile-blur));
+}
+/* The two lines being read stand in the light, the ones before them step back. */
+.style-tile-scene.is-immersive::after {
+  content: '';
+  position: absolute;
+  inset: 50% 0 0;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.5) 45%, rgba(0, 0, 0, 0.62));
+}
+.style-tile-scene i {
+  position: relative;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--tile-ink);
+}
+.style-tile-scene.is-immersive > i {
+  z-index: 1;
+  background: #f1efea;
+  box-shadow: 0 0 5px rgba(0, 0, 0, 0.6);
+}
+.style-tile-scene.is-immersive > i:nth-of-type(-n + 3) {
+  opacity: 0.42;
+}
+.style-tile-scene > i:nth-of-type(even) {
+  width: 72%;
+}
+.style-tile-scene > i:nth-of-type(3) {
+  justify-self: end;
+  width: 40%;
+  margin: 6px 0;
+}
+.style-tile-scene > i:nth-of-type(4) {
+  width: 100%;
+}
+.style-tile-scene > i:nth-of-type(5) {
+  width: 72%;
+}
+.style-tile-bubble {
+  position: relative;
+  display: grid;
+  gap: 5px;
+  width: 68%;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--tile-bubble);
+}
+.style-tile-bubble > i:nth-child(2) {
+  width: 60%;
+}
+.style-tile-bubble.is-user {
+  justify-self: end;
+  width: 46%;
+  background: var(--accent-grad);
+}
+.style-tile-bubble.is-user > i {
+  background: var(--on-accent);
+}
+.style-tile-ring {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc((100% - var(--space-5)) / 2);
+  height: 124px;
+  border: 2px solid var(--accent-ink);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+  transition: translate var(--motion-panel) var(--motion-panel-ease);
+}
+.style-tiles.is-immersive > .style-tile-ring {
+  translate: calc(100% + var(--space-5)) 0;
+}
+/* Opens and folds with its content's own height. */
+.reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--motion-panel) var(--motion-panel-ease),
+    opacity var(--motion-normal) var(--motion-ease),
+    visibility 0s var(--motion-panel);
+}
+.reveal > div {
+  min-height: 0;
+  overflow: hidden;
+}
+.reveal.is-open {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--motion-panel) var(--motion-panel-ease),
+    opacity var(--motion-normal) var(--motion-ease),
+    visibility 0s;
+}
+/* The save bar is there only while there is something to save. */
+.app-page > .modal > .modal-ft.save-bar {
+  position: relative;
+  z-index: 2;
+  flex-wrap: nowrap;
+  height: 0;
+  padding-block: 0;
+  overflow: hidden;
+  border-top-width: 0;
+  visibility: hidden;
+  transition:
+    height var(--motion-panel) var(--motion-panel-ease),
+    visibility 0s var(--motion-panel);
+}
+.app-page > .modal > .modal-ft.save-bar.is-open {
+  height: 53px;
+  border-top-width: 1px;
+  visibility: visible;
+  transition:
+    height var(--motion-panel) var(--motion-panel-ease),
+    visibility 0s;
+}
+.save-bar > .save-bar-note {
+  flex: 1;
+  color: var(--t-dim);
+  font: 400 var(--type-control) / 1.4 var(--font);
+}
+.save-bar > .btn.primary {
+  min-width: 76px;
+}
+.save-bar.is-saved > .btn.text {
+  visibility: hidden;
+}
+.save-bar.is-saved > .btn {
+  pointer-events: none;
+}
+/* Model picker */
+#model-picker-search {
+  margin-bottom: var(--space-3);
+}
+.picker-list {
+  margin-inline: calc(var(--space-4) * -1);
+}
+.picker-list > .choice-option {
+  min-height: var(--row-h);
+  font-size: var(--type-item);
+}
+.model-picker-provider {
+  padding: var(--space-5) var(--space-4) var(--space-1);
+  color: var(--t-dim);
+  font: 500 var(--type-help) / 1.5 var(--font);
+}
+:is(#model-picker-modal, #preset-picker-modal) .modal-ft > .btn {
+  flex: 1;
+  min-height: 40px;
+}
+/* Settings · API */
+.field-row-body > .api-test-status {
   margin-top: var(--space-2);
 }
 .api-test-status {
@@ -3089,25 +4026,6 @@ a.nav-row {
   color: var(--accent-ink);
   font-weight: 600;
 }
-.model-route-row {
-  padding: var(--space-4) 0;
-}
-.model-route-hd {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-height: var(--button-small-h);
-  margin-bottom: var(--space-2);
-}
-.model-route-hd strong {
-  min-width: 0;
-  color: var(--t);
-  font: 500 var(--type-item) / 1.4 var(--font);
-}
-.model-route-hd > .btn.text {
-  margin-right: calc(var(--space-3) * -1);
-}
 .model-route-controls {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -3146,9 +4064,6 @@ a.nav-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr);
     grid-template-areas: 'provider model thinking';
   }
-}
-.vector-retrieval-settings > .ui-group {
-  margin-top: var(--space-6);
 }
 /* Settings · regex scripts */
 .regex-script-runtime {
@@ -3310,34 +4225,6 @@ a.nav-row {
   margin-top: var(--space-6);
 }
 /* Presets */
-#prompt-manager-modal .prompt-manager-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  padding: 0;
-  overflow: hidden;
-}
-.preset-tab-panels {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-.preset-tab-panel {
-  box-sizing: border-box;
-  height: 100%;
-  min-width: 0;
-  padding: var(--space-6) var(--space-6) var(--space-8);
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.preset-draft-hint {
-  margin-right: auto;
-  color: var(--warning);
-  font: 500 var(--type-help) / 1.4 var(--font);
-}
-.preset-file-actions {
-  margin-bottom: 0;
-}
 .preset-compatibility {
   margin: 0;
   padding-left: 1.2em;
@@ -3346,9 +4233,6 @@ a.nav-row {
 }
 .preset-compatibility li + li {
   margin-top: var(--space-1);
-}
-.preset-task-panel > .notice {
-  margin-bottom: var(--space-4);
 }
 .preset-prompt-row {
   min-height: var(--row-h);
@@ -3461,22 +4345,31 @@ button.preset-prompt-main:active {
   margin-top: var(--space-8);
 }
 /* Memory */
-.memory-session {
-  margin: 0 0 var(--space-6);
-  color: var(--t-dim);
-  font: 400 var(--type-help) / 1.5 var(--font);
-}
-.memory-row {
+/* A folded row shows two lines of what is remembered, an open one all of it. */
+.memory-row > summary {
   padding: var(--space-4) 0;
 }
-.memory-row-hd {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--button-small-h);
+.memory-row-copy {
+  flex: 1 1 auto;
+  min-width: 0;
 }
-.memory-row-hd > .ui-actions {
-  margin-left: auto;
+.memory-row-copy > .state-tag {
+  margin-left: var(--space-3);
+}
+.memory-row:not([open]) .memory-row-content {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.memory-row .meta-list {
+  margin-top: 0;
+}
+.memory-summary {
+  padding: var(--space-5) 0;
+}
+.memory-summary > .memory-row-content {
+  margin-top: 0;
 }
 .memory-kind {
   color: var(--accent-ink);
@@ -3497,13 +4390,6 @@ button.preset-prompt-main:active {
   margin-top: var(--space-2);
   color: var(--t-dim);
   font: 400 var(--type-meta) / 1.5 var(--font);
-}
-.memory-row-details {
-  margin-top: var(--space-2);
-}
-.memory-row-details > summary {
-  color: var(--t-dim);
-  font: 400 var(--type-meta) / 1.6 var(--font);
 }
 .meta-list {
   display: grid;
@@ -3600,69 +4486,140 @@ button.preset-prompt-main:active {
 }
 /* ---------- Characters, personas and world books ---------- */
 /* Image fields: copy and actions on the leading side, the thumbnail on the trailing edge. */
-.media-field {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  min-width: 0;
-  margin: 0 0 var(--space-6);
+/* Character and persona editors open on the pictures as they are shown: the background with the portrait at its
+   foot, each changed by tapping it. */
+.portrait-editor {
+  position: relative;
+  margin-bottom: var(--space-3);
 }
-.media-field-copy {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.media-field-copy > strong {
-  color: var(--t);
-  font: 500 var(--type-label) / 1.4 var(--font);
-}
-.media-field-copy > small {
-  color: var(--t-dim);
-  font: 400 var(--type-help) / 1.55 var(--font);
-}
-.media-field-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
-}
-.media-thumb {
+.portrait-editor-cover {
   position: relative;
   display: grid;
-  flex: 0 0 auto;
   place-items: center;
-  overflow: hidden;
-  order: 1;
-  height: 72px;
+  width: 100%;
+  height: 168px;
   padding: 0;
+  overflow: hidden;
   border: 0;
-  background: var(--bg-input);
-  color: var(--t-faint);
+  border-radius: var(--radius);
+  background: var(--accent-wash);
+  color: var(--t-dim);
+  font: 500 var(--type-control) / 1.4 var(--font);
   cursor: pointer;
 }
-.media-thumb.is-round {
-  width: 72px;
+.portrait-editor-cover > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.portrait-editor-cover .ui-icon {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+.portrait-editor-avatar {
+  position: absolute;
+  bottom: 0;
+  left: var(--space-6);
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 88px;
+  padding: 0;
+  border: 4px solid var(--bg-panel);
   border-radius: 50%;
+  background: var(--surface-raised);
+  color: var(--t-dim);
+  cursor: pointer;
 }
-.media-thumb.is-wide {
-  width: 128px;
-  border-radius: var(--radius-sm);
+.portrait-editor-avatar .ui-icon {
+  width: 28px;
+  height: 28px;
+  margin: 0;
 }
-.media-thumb img {
+:is(.portrait-editor-cover, .portrait-editor-avatar) > img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
-.media-thumb-empty .ui-icon {
-  width: 22px;
-  height: 22px;
+.portrait-editor-cover > img {
+  object-position: 50% 22%;
 }
-.media-field:not(:has(.media-thumb img)) .media-when-set,
-.media-field:has(.media-thumb img) .media-when-empty {
+.portrait-editor-avatar > img {
+  border-radius: 50%;
+}
+.portrait-editor .portrait-editor-badge {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: 1;
   display: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+}
+.portrait-editor-avatar > .portrait-editor-badge {
+  top: auto;
+  right: -2px;
+  bottom: -2px;
+}
+.portrait-editor :has(> img) > .portrait-editor-badge {
+  display: grid;
+}
+.portrait-editor .portrait-editor-badge > .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+.assistant-prompt-settings + .ui-group {
+  margin-top: var(--space-5);
+}
+:is(.portrait-editor-cover, .portrait-editor-avatar):active {
+  opacity: 0.8;
+}
+.portrait-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  min-height: 44px;
+  padding-top: var(--space-2);
+}
+.portrait-editor:not(:has(#character-avatar-preview img)) #c-avatar-clear,
+.portrait-editor:not(:has(#bg-preview img)) #c-bg-clear {
+  display: none;
+}
+.portrait-editor-hint {
+  margin: 0 0 var(--space-7);
+}
+.portrait-editor.is-persona {
+  display: grid;
+  justify-items: center;
+  margin: var(--space-3) 0 var(--space-7);
+}
+.portrait-editor.is-persona > .portrait-editor-avatar {
+  position: relative;
+  left: auto;
+  width: 112px;
+  height: 112px;
+  border: 0;
+  background: var(--accent-wash);
+}
+.card-state-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-5);
+  padding: var(--space-4) 0;
+  color: var(--t);
+  font: 500 var(--type-item) / 1.4 var(--font);
+}
+.card-state-row > span:last-child {
+  text-align: right;
+}
+.card-state-row + * {
+  border-top: 1px solid var(--ui-line);
 }
 /* Character editor */

@@ -46,7 +46,7 @@
       "name": "DEFAULT_WHEEL_SCHEME_BIOGRAPHY_PROMPT",
       "sourcePath": "app/src/main/assets/js/app/00-defaults.js",
       "authorizationSource": "user-direct",
-      "sha256": "31708c7fd6fa97c19eb79f6bb655fbac195e57a5d820aa1d3f0b412da60eb205",
+      "sha256": "c9884052661c10b87d0677a9ee35403cff53bd81baa73b89b5ff3898f5b44df5",
       "editor": {
         "surface": "wheel-manager",
         "key": "wheelScheme.biography"

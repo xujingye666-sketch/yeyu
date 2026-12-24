@@ -467,6 +467,7 @@ async function deleteMessage(idx) {
   if (choice === 'primary') {
     try {
       await deleteMessageSwipeCandidate(activeSwipe, { messageIndex: idx });
+      playSound('drop');
     } catch (error) {
       toast(error.message, 'err');
     }
@@ -498,6 +499,7 @@ async function deleteMessage(idx) {
     toast('消息删除保存失败，原消息已恢复：' + error.message, 'err');
     return;
   }
+  playSound('drop');
   await markStreamDraftsStaleForSession(charId, sess.id, 'base_changed');
   // renderChat captures the current DOM immediately before reconciliation; seq
   // identifies the remaining message even after indexes shift during the save.
@@ -555,6 +557,7 @@ async function switchOpeningGreeting(idx, step, options) {
   // After the validity checks, so an out-of-range step or a message without candidates stays silent
   // instead of blaming the background task for a call that would have done nothing anyway.
   if (blockDuringGenerationOrPostCommit('切换开场白', sess, options)) return false;
+  playSound('flip');
   var target = messageTransactionTarget(idx),
     hydrate = hydrateIndex(choice.model, next);
   if (hydrate >= 0) await queueOpeningMediaHydration(char, hydrate);
@@ -875,6 +878,7 @@ async function switchMessageSwipe(idx, step, options) {
   if (next < 0 || next >= model.swipes.length || next === model.active) return false;
   // After the validity checks, so an out-of-range or no-op switch stays silent.
   if (blockDuringGenerationOrPostCommit('切换回复候选', sess, options)) return false;
+  playSound('flip');
   var before = beginMessageMutation(char, sess, message);
   message.swipes = model.swipes;
   message.swipeId = model.active;

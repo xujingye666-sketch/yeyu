@@ -189,7 +189,9 @@ const TOTAL = 320,
     assert.strictEqual(await page.evaluate(() => getVisibleMessageIndex()), TALL_INDEX, '当前可见楼层是窗口第一条');
     // The jump renders synchronously, so this reads the window it chose before any later batch.
     const previousWindow = await page.evaluate((idx) => {
-      jumpRelativeMessage(-1);
+      toggleChatNavigation();
+      stepChatNavigation(-1);
+      closeChatNavigation();
       return {
         start: getHistoryRenderStart(getActiveSession(getChar().id), getMsgs(getChar().id)),
         rendered: !!document.querySelector('[mesid="' + idx + '"]'),
@@ -278,9 +280,9 @@ const TOTAL = 320,
     );
     await page.waitForTimeout(300);
     await page.evaluate(() => {
-      void confirmJumpConversationStart();
+      toggleChatNavigation();
     });
-    await page.locator('#app-prompt-ok').click();
+    await page.locator('[aria-label="跳到开头"]').click();
     await page.waitForFunction(() => document.querySelector('[mesid="0"]'));
     await page.waitForTimeout(500);
     const start = await page.evaluate(() => {
@@ -303,15 +305,8 @@ const TOTAL = 320,
 
     // ⑧ Returning to the end gives the window back. The whole log is loaded at this point, and every
     // later redraw — and every send — would keep paying for it with no way for the reader to say so.
-    await page.evaluate(async () => {
-      const original = appConfirm;
-      appConfirm = async () => true;
-      try {
-        await confirmJumpConversationEnd();
-      } finally {
-        appConfirm = original;
-      }
-    });
+    await page.evaluate(() => toggleChatNavigation());
+    await page.locator('[aria-label="跳到最新"]').click();
     await page.waitForTimeout(600);
     const backAtEnd = await sessionState();
     const endGap = await page.evaluate(() => {

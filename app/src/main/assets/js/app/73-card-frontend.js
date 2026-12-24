@@ -600,9 +600,7 @@ function cardFrontendFullscreenActionsHtml(key) {
   if (!key) return '';
   var safe = escAttr(key);
   return (
-    '<div class="msg-more yeyu-card-frontend-fullscreen-menu"><button type="button" class="btn sm msg-more-toggle yeyu-card-frontend-fullscreen-toggle" aria-expanded="false" title="选择卡片全屏方式"' +
-    cardFrontendLabel('全屏') +
-    '>' +
+    '<div class="msg-more yeyu-card-frontend-fullscreen-menu"><button type="button" class="btn sm msg-more-toggle yeyu-card-frontend-fullscreen-toggle" aria-expanded="false" title="全屏" aria-label="全屏">' +
     uiIcon('expand') +
     '</button><div class="msg-more-menu">' +
     '<button type="button" class="btn sm yeyu-card-frontend-fullscreen-action" data-frontend-key="' +
@@ -1095,15 +1093,15 @@ function cardFrontendPlaceholderHtml(frame) {
     '<div class="yeyu-card-frontend" data-frontend-key="' +
     escAttr(frame.key) +
     '">' +
-    '<div class="yeyu-card-frontend-bar"><span class="yeyu-card-frontend-label"' +
-    cardFrontendLabel('卡片前端') +
-    '></span>' +
+    '<div class="yeyu-card-frontend-bar">' +
     cardFrontendFullscreenActionsHtml(frame.key) +
-    '<button type="button" class="btn sm yeyu-card-frontend-stop"' +
-    cardFrontendLabel('停止') +
-    '></button><button type="button" class="btn sm yeyu-card-frontend-reload" hidden' +
+    '<button type="button" class="btn sm yeyu-card-frontend-stop" title="停止" aria-label="停止">' +
+    uiIcon('stop') +
+    '</button><button type="button" class="btn sm yeyu-card-frontend-reload" hidden' +
     cardFrontendLabel('重新载入') +
-    '></button></div>' +
+    '>' +
+    uiIcon('refresh') +
+    '</button></div>' +
     '<div class="yeyu-card-frontend-slot"></div>' +
     '<p class="yeyu-card-frontend-note" hidden></p></div>'
   );
@@ -1628,7 +1626,7 @@ function cardFrontendConfig(char, session, owner, token, library) {
 }
 function cardFrontendViewportHeight() {
   var host = cardFrontendChatHost(),
-    available = Math.floor(Number(host && host.clientHeight) || 0),
+    available = host ? Math.floor(chatReadableHeight(host)) : 0,
     fallback = Math.floor(
       Number(window.innerHeight || (document.documentElement && document.documentElement.clientHeight)) || 1
     );
@@ -2540,6 +2538,10 @@ function cardFrontendTouchHeight(hash, record) {
     _cardFrontendHeights.delete(_cardFrontendHeights.keys().next().value);
   return record;
 }
+// What the frame takes up in the chat, which its card may have set itself.
+function cardFrontendTakenHeight(live) {
+  return (!live.fullscreenMode && !live.fullscreenActive && live.frame.offsetHeight) || live.contentHeight;
+}
 function cardFrontendRememberHeight(key, height, width) {
   var hash = cardFrontendHtmlHash(key),
     measured = cardFrontendWholeNumber(height),
@@ -2574,10 +2576,9 @@ function cardFrontendNormalMode() {
 // Every mounted instance has its frame and block (the library's block is its panel shell); only message
 // frames have a slot.
 function cardFrontendMeasureNormalGeometry(live) {
-  var host = cardFrontendChatHost(),
-    frame = live.frame,
+  var frame = live.frame,
     node = live.node,
-    availableHeight = Math.max(1, Math.floor(Number(host && host.clientHeight) || cardFrontendViewportHeight())),
+    availableHeight = cardFrontendViewportHeight(),
     frameHeight = Math.max(0, Number(frame.getBoundingClientRect().height) || Number(frame.offsetHeight) || 0),
     nodeHeight = Math.max(
       frameHeight,
@@ -2618,7 +2619,10 @@ function cardFrontendApplyNormalGeometry(live, height, deliver) {
     live.layoutViewport = following ? null : captureChatViewportLayout();
     live.layoutGrowth = following ? null : captureChatViewportBlock(live.node);
   }
-  if (applied !== previous || live.frame.style.height !== applied + 'px') live.frame.style.height = applied + 'px';
+  // Between reports the height a card gave its own frame stands. Taking it back resizes the frame, which has the card
+  // set it again, without end.
+  if (applied !== previous || (incoming > 0 && live.frame.style.height !== applied + 'px'))
+    live.frame.style.height = applied + 'px';
   live.appliedHeight = applied;
   live.normalGeometry = geometry;
   var geometryChanged =
@@ -3191,7 +3195,8 @@ function cardFrontendResetFullscreen(live) {
   if (hadMode) cardFrontendNativeFullscreenMode('');
   cardFrontendSend(live, 'fullscreenLayout', { active: false });
   if (hadMode) {
-    var normal = cardFrontendApplyNormalGeometry(live, 0, true);
+    // The card may have sized its frame for the fullscreen it leaves.
+    var normal = cardFrontendApplyNormalGeometry(live, live.contentHeight, true);
     if (normal.layoutChanged) cardFrontendNotifyLayout(live);
     live.normalHostStyleSnapshot = cardFrontendHostStyleSnapshot(live);
     cardFrontendRestoreFullscreenHostScroll(live, true);
@@ -4166,7 +4171,11 @@ function cardFrontendRetire(row) {
   // Only a height the frame actually reported is worth remembering; the box a frame that never
   // laid out was holding is the placeholder estimate, not its content.
   if (live.heightReady)
-    cardFrontendRememberHeight(row.key, live.contentHeight, live.normalGeometry && live.normalGeometry.width);
+    cardFrontendRememberHeight(
+      row.key,
+      cardFrontendTakenHeight(live),
+      live.normalGeometry && live.normalGeometry.width
+    );
   cardFrontendDispose(row.key);
   if (_cardFrontendMountingKey === row.key) cardFrontendReleaseMountGate(false);
   cardFrontendShowPending(row.node, row.key);
@@ -4307,7 +4316,7 @@ function cardFrontendRebuild(char, live) {
 function cardFrontendReplaceInstance(char, live) {
   var key = live.key;
   if (live.heightReady)
-    cardFrontendRememberHeight(key, live.contentHeight, live.normalGeometry && live.normalGeometry.width);
+    cardFrontendRememberHeight(key, cardFrontendTakenHeight(live), live.normalGeometry && live.normalGeometry.width);
   cardFrontendDispose(key, true);
   // The old frame unloads only after its successor has started, which must not find what the old one left.
   _cardFrontendReplaced.add(live);

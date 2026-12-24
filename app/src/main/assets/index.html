@@ -44,6 +44,7 @@
 
 <div id="bg-layer-a" class="bg-layer active"></div>
 <div id="bg-layer-b" class="bg-layer"></div>
+<div id="page-ground" aria-hidden="true"></div>
 <div id="theme-transition" class="theme-transition" aria-live="polite"><div class="theme-transition-card"><span>正在加载角色</span><i></i></div></div>
 <div class="sidebar-backdrop" id="sidebar-backdrop" onclick="toggleSidebar()"></div>
 
@@ -57,13 +58,15 @@
       <button type="button" class="btn text accent sm sidebar-about" onclick="openAboutDialog()">关于</button>
       <button type="button" class="sidebar-close" onclick="toggleSidebar()" aria-label="关闭侧栏"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button>
     </div>
-    <div class="sidebar-tabs tabs" role="tablist" aria-label="侧栏内容">
-      <button type="button" role="tab" aria-selected="true" data-tab="chars" class="active" onclick="switchTab('chars')">角色</button>
-      <button type="button" role="tab" aria-selected="false" data-tab="personas" onclick="switchTab('personas')">人格</button>
-      <button type="button" role="tab" aria-selected="false" data-tab="worldbook" onclick="switchTab('worldbook')">世界书</button>
-      <button type="button" role="tab" aria-selected="false" data-tab="wheels" onclick="switchTab('wheels')">转盘</button>
+    <div class="sidebar-tabs page-categories" role="tablist" aria-label="侧栏内容">
+      <button type="button" role="tab" aria-selected="true" data-tab="chars">角色</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="personas">人格</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="worldbook">世界书</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="wheels">转盘</button>
+      <span class="page-category-line" aria-hidden="true"></span>
     </div>
-    <div class="tab-panel active" id="tab-chars">
+    <div class="page-deck"><div class="page-strip">
+    <div class="tab-panel" role="tabpanel" id="tab-chars" aria-label="角色">
       <div class="sidebar-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search" xlink:href="#i-search"></use></svg><input type="text" id="char-search" aria-label="搜索角色" placeholder="搜索角色名、标签或简介" oninput="scheduleListRender('characters')"></div>
       <div class="char-list" id="char-list"></div>
       <div class="sidebar-ft">
@@ -71,19 +74,19 @@
         <button class="btn" onclick="openCharacterCreator()">创建角色</button>
       </div>
     </div>
-    <div class="tab-panel" id="tab-personas">
+    <div class="tab-panel" role="tabpanel" id="tab-personas" aria-label="人格">
       <div class="char-list" id="persona-list"></div>
       <div class="sidebar-ft">
         <button class="btn primary" onclick="openModal('persona-modal')">新建人格</button>
       </div>
     </div>
-    <div class="tab-panel" id="tab-worldbook">
+    <div class="tab-panel" role="tabpanel" id="tab-worldbook" aria-label="世界书">
       <div class="char-list" id="wb-sidebar-list"></div>
       <div class="sidebar-ft">
         <button class="btn primary" onclick="openModal('wb-modal')">管理世界书</button>
       </div>
     </div>
-    <div class="tab-panel" id="tab-wheels">
+    <div class="tab-panel" role="tabpanel" id="tab-wheels" aria-label="转盘">
       <div id="wheel-scheme-list" class="char-list wheel-scheme-list"></div>
       <div id="wheel-scheme-import-status" class="wheel-scheme-import-status" aria-live="polite"></div>
       <div class="sidebar-ft">
@@ -93,6 +96,7 @@
         <a class="btn text accent wheel-library-source" href="https://cnmeme.wiki/wheel/schemes">获取方案</a>
       </div>
     </div>
+    </div></div>
   </aside>
 
   <main id="main">
@@ -105,9 +109,10 @@
     <div class="session-manager-panel chat-popover" id="session-manager-panel" aria-hidden="true" aria-label="全部对话" tabindex="-1">
       <div class="session-manager-heading"><h2>全部对话</h2><span id="session-count"></span><button type="button" class="btn text accent sm" onclick="addSession()">新建对话</button></div>
       <div class="session-manager-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search" xlink:href="#i-search"></use></svg><input type="text" id="session-manager-search" aria-label="搜索对话名称" placeholder="搜索对话名称" oninput="scheduleSessionManagerRender()"></div>
-      <div class="session-manager-list" id="session-manager-list"></div>
+      <div class="session-manager-list edge-fade" id="session-manager-list"></div>
     </div>
     <div class="chat-header" id="chat-header">
+      <div class="chat-capsule chat-identity">
       <button type="button" class="ch-avatar-shell" id="ch-avatar-shell" onclick="toggleCardBgmPanel(event)" aria-controls="card-bgm-panel" aria-expanded="false" disabled>
         <span class="char-avatar" id="ch-avatar"></span>
       </button>
@@ -115,8 +120,12 @@
         <span class="ch-name" id="ch-name"></span>
         <span class="chat-session-line"><span id="session-current"></span><span class="chat-typing-status">正在输入…</span><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-down" xlink:href="#i-chevron-down"></use></svg></span>
       </button>
-      <button type="button" class="chat-header-icon chat-navigation-reveal" id="chat-navigation-reveal" onclick="showChatNavigation()" title="阅读导航" aria-label="阅读导航" style="display:none" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-compass" xlink:href="#i-compass"></use></svg></button>
+      </div>
+      <div class="chat-capsule">
+      <button type="button" class="chat-header-icon" id="risu-onboarding-shortcut" onclick="openRisuOnboarding()" title="开场引导" aria-label="开场引导" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-clipboard" xlink:href="#i-clipboard"></use></svg></button>
+      <button type="button" class="chat-header-icon chat-navigation-reveal" id="chat-navigation-reveal" onclick="toggleChatNavigation()" title="阅读导航" aria-label="阅读导航" aria-controls="chat-anchor-panel" aria-expanded="false" style="display:none" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-compass" xlink:href="#i-compass"></use></svg></button>
       <button type="button" class="chat-header-icon" id="chat-tools-toggle" onclick="toggleChatTools()" aria-label="对话工具" aria-controls="chat-tools-panel" aria-expanded="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-more" xlink:href="#i-more"></use></svg></button>
+      </div>
     </div>
     <section class="chat-tools-panel chat-popover" id="chat-tools-panel" role="dialog" aria-label="对话工具" tabindex="-1" hidden>
       <p class="ch-meta" aria-label="当前角色与上下文">
@@ -131,6 +140,7 @@
         <button type="button" class="chat-menu-item" onclick="closeChatTools();openSpeechSettings()"><svg class="ui-icon" aria-hidden="true"><use href="#i-volume"></use></svg>角色声音</button>
         <button type="button" class="chat-menu-item" id="card-settings-btn" onclick="closeChatTools();openCardSettings()" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-settings" xlink:href="#i-settings"></use></svg>卡片设置</button>
         <button type="button" class="chat-menu-item" id="risu-options-btn" onclick="openRisuOptions()" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-sliders" xlink:href="#i-sliders"></use></svg>演出选项</button>
+        <button type="button" class="chat-menu-item" id="risu-onboarding-item" onclick="openRisuOnboarding()" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-clipboard" xlink:href="#i-clipboard"></use></svg>开场引导</button>
         <button type="button" class="chat-menu-item" id="expression-manager-btn" onclick="closeChatTools();openExpressionManager()"><svg class="ui-icon" aria-hidden="true"><use href="#i-user" xlink:href="#i-user"></use></svg>立绘表情</button>
       </div>
       <button type="button" class="chat-menu-item danger chat-clear" onclick="closeChatTools();clearChat()"><svg class="ui-icon" aria-hidden="true"><use href="#i-trash" xlink:href="#i-trash"></use></svg>清空当前对话</button>
@@ -142,9 +152,9 @@
         <strong class="card-bgm-track" id="card-bgm-track">未选择音频</strong>
         <input class="card-bgm-progress" id="card-bgm-progress" type="range" min="0" max="0" value="0" step="0.1" oninput="seekCardAudio('bgm',this.value)" aria-label="背景音乐播放进度">
         <div class="card-bgm-times"><span id="card-bgm-current">0:00</span><span id="card-bgm-duration">0:00</span></div>
+        <div class="slider-field"><div class="slider-hd"><span>音量</span><input class="slider-number" type="number" id="card-bgm-volume" aria-label="背景音乐音量" min="0" max="100" step="1" onchange="setCardAudioVolume('bgm',this,true)" oninput="setCardAudioVolume('bgm',this)"></div><div class="slider" data-slider-for="card-bgm-volume" data-step="1"></div></div>
         <div class="card-audio-controls">
           <select id="card-bgm-mode" onchange="setCardAudioMode('bgm',this.value)" aria-label="背景音乐播放模式"><option value="repeat_all">列表循环</option><option value="repeat_one">单曲循环</option><option value="shuffle">随机播放</option><option value="play_one_and_stop">播完停止</option></select>
-          <label>音量 <input id="card-bgm-volume" type="range" min="0" max="100" value="50" oninput="setCardAudioVolume('bgm',this.value)" aria-label="背景音乐音量"></label>
           <button type="button" class="btn sm" id="card-bgm-mute" onclick="toggleCardAudioMute('bgm')" aria-pressed="false">静音</button>
           <button type="button" class="btn sm card-bgm-pause" id="card-bgm-pause" onclick="toggleCardAudioPause('bgm')" disabled>播放</button>
         </div>
@@ -154,9 +164,9 @@
         <strong class="card-bgm-track" id="card-ambient-track">未选择音频</strong>
         <input class="card-bgm-progress" id="card-ambient-progress" type="range" min="0" max="0" value="0" step="0.1" oninput="seekCardAudio('ambient',this.value)" aria-label="环境音播放进度">
         <div class="card-bgm-times"><span id="card-ambient-current">0:00</span><span id="card-ambient-duration">0:00</span></div>
+        <div class="slider-field"><div class="slider-hd"><span>音量</span><input class="slider-number" type="number" id="card-ambient-volume" aria-label="环境音音量" min="0" max="100" step="1" onchange="setCardAudioVolume('ambient',this,true)" oninput="setCardAudioVolume('ambient',this)"></div><div class="slider" data-slider-for="card-ambient-volume" data-step="1"></div></div>
         <div class="card-audio-controls">
           <select id="card-ambient-mode" onchange="setCardAudioMode('ambient',this.value)" aria-label="环境音播放模式"><option value="play_one_and_stop">播完停止</option><option value="repeat_all">列表循环</option><option value="repeat_one">单曲循环</option><option value="shuffle">随机播放</option></select>
-          <label>音量 <input id="card-ambient-volume" type="range" min="0" max="100" value="50" oninput="setCardAudioVolume('ambient',this.value)" aria-label="环境音音量"></label>
           <button type="button" class="btn sm" id="card-ambient-mute" onclick="toggleCardAudioMute('ambient')" aria-pressed="false">静音</button>
           <button type="button" class="btn sm card-bgm-pause" id="card-ambient-pause" onclick="toggleCardAudioPause('ambient')" disabled>播放</button>
         </div>
@@ -198,60 +208,78 @@
       <img id="expression-image" alt="">
       <div class="expression-stage-tools"><button type="button" class="btn sm" onclick="openExpressionManager()" id="expression-label">立绘</button><button type="button" class="btn sm" onclick="expressionUiVn(false)" id="expression-exit-vn">退出视觉小说</button><button type="button" class="btn sm" onclick="expressionUiVisibility(true)">隐藏</button></div>
     </section>
+    <div id="reading-shade" aria-hidden="true"></div>
     <div id="chat"></div>
-    <div id="chat-nav-tools" class="chat-nav-tools chat-popover" aria-label="对话导航"><button type="button" onclick="toggleAnchorPanel()" title="搜索对话与选择楼层" aria-label="搜索对话与选择楼层" id="chat-anchor-toggle" aria-controls="chat-anchor-panel" aria-expanded="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-search" xlink:href="#i-search"></use></svg></button><div class="chat-nav-divider" role="separator"></div><button type="button" onclick="confirmJumpConversationStart()" title="跳转到对话开始（二次确认）" aria-label="跳转到对话开始（二次确认）"><svg class="ui-icon" aria-hidden="true"><use href="#i-up-double" xlink:href="#i-up-double"></use></svg></button><button type="button" onclick="jumpRelativeMessage(-1)" title="上一条对话" aria-label="上一条对话"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-up" xlink:href="#i-arrow-up"></use></svg></button><button type="button" onclick="jumpRelativeMessage(1)" title="下一条对话" aria-label="下一条对话"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-down" xlink:href="#i-arrow-down"></use></svg></button><button type="button" onclick="confirmJumpConversationEnd()" title="跳转到对话底部（二次确认）" aria-label="跳转到对话底部（二次确认）"><svg class="ui-icon" aria-hidden="true"><use href="#i-down-double" xlink:href="#i-down-double"></use></svg></button></div><div id="chat-anchor-panel" class="chat-anchor-panel chat-popover"></div>
+    <button type="button" id="risu-onboarding-float" class="risu-onboarding-float" onclick="openRisuOnboarding()" hidden></button>
+    <div class="chat-rail" id="chat-rail" aria-hidden="true"><div class="chat-rail-ticks"></div><output></output></div>
+    <section id="chat-anchor-panel" class="chat-anchor-panel chat-popover" role="dialog" aria-label="阅读导航" tabindex="-1">
+      <div class="session-manager-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search" xlink:href="#i-search"></use></svg><input type="text" id="chat-anchor-search" autocomplete="off" aria-label="搜索这段对话" placeholder="搜索这段对话"><button type="button" id="chat-anchor-clear" class="chat-anchor-clear" aria-label="清空关键词" onclick="clearChatSearchKeyword()" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
+      <div id="chat-anchor-rail" class="chat-anchor-rail" role="slider" tabindex="0" aria-label="拖动选择消息" aria-valuemin="1"><div id="chat-anchor-bars" class="spine-bars"></div></div>
+      <div class="chat-anchor-steps">
+        <button type="button" id="chat-anchor-fold" class="chat-anchor-fold" aria-controls="chat-anchor-list" aria-expanded="true" onclick="toggleChatNavigationList()"><span id="chat-anchor-place"></span><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-down" xlink:href="#i-chevron-down"></use></svg></button>
+        <button type="button" class="chat-header-icon" aria-label="跳到开头" onclick="goToChatStart()"><svg class="ui-icon" aria-hidden="true"><use href="#i-up-double" xlink:href="#i-up-double"></use></svg></button>
+        <button type="button" class="chat-header-icon" aria-label="上一条" onclick="stepChatNavigation(-1)"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-up" xlink:href="#i-arrow-up"></use></svg></button>
+        <button type="button" class="chat-header-icon" aria-label="下一条" onclick="stepChatNavigation(1)"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-down" xlink:href="#i-arrow-down"></use></svg></button>
+        <button type="button" class="chat-header-icon" aria-label="跳到最新" onclick="goToChatEnd()"><svg class="ui-icon" aria-hidden="true"><use href="#i-down-double" xlink:href="#i-down-double"></use></svg></button>
+      </div>
+      <button type="button" id="chat-anchor-return" class="btn text accent sm" onclick="returnToChatFloor()" hidden></button>
+      <div id="chat-anchor-list" class="chat-anchor-list edge-fade"></div>
+    </section>
     <button type="button" id="chat-new-content" class="chat-new-content" hidden onclick="jumpChatToNewContent()" title="回到最新内容" aria-label="回到最新内容"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-down" xlink:href="#i-arrow-down"></use></svg></button>
     <div id="typing"><div class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></div><span id="generation-status-text">正在生成</span></div>
     <div class="chat-input-wrap" id="chat-input-wrap">
+      <button type="button" id="risu-onboarding-bar" class="risu-onboarding-bar" onclick="openRisuOnboarding()" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-clipboard" xlink:href="#i-clipboard"></use></svg><span><strong id="risu-onboarding-bar-title"></strong><small>先做几个选择，故事照着展开</small></span><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-right" xlink:href="#i-chevron-right"></use></svg></button>
       <div id="stream-draft-recovery-slot" class="stream-draft-recovery-slot" aria-live="polite" hidden></div>
       <div id="quick-reply-bar" class="quick-reply-bar" hidden></div>
       <div id="stscript-run-status" class="stscript-run-status" hidden><span id="stscript-run-label"></span><button type="button" class="btn sm danger" onclick="stopStscriptRun()">停止</button></div>
+      <div class="reply-actions" id="reply-actions" aria-label="最新回复">
+        <button type="button" id="reply-regenerate" onclick="regenerateLast()"><svg class="ui-icon" aria-hidden="true"><use href="#i-refresh" xlink:href="#i-refresh"></use></svg><span>重新生成</span></button>
+        <button type="button" id="reply-continue" onclick="continueGeneration()"><svg class="ui-icon" aria-hidden="true"><use href="#i-forward-double" xlink:href="#i-forward-double"></use></svg>续写</button>
+        <button type="button" id="composer-image-btn" title="为最新 AI 回复生图" aria-label="为最新 AI 回复生图" onclick="generateLatestMessageImage()"><svg class="ui-icon" aria-hidden="true"><use href="#i-palette" xlink:href="#i-palette"></use></svg></button>
+      </div>
       <div class="chat-input-inner">
-        <textarea id="user-input" placeholder="说点什么…或用【】控制走向" rows="1" enterkeyhint="enter" onkeydown="handleKey(event)"></textarea>
-        <button type="button" class="primary composer-action-btn" id="composer-action-btn" onclick="handleComposerAction()" aria-label="发送消息"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-up" xlink:href="#i-arrow-up"></use></svg></button>
+        <button type="button" class="composer-self" id="composer-menu-toggle" aria-label="我的操作" aria-controls="composer-menu" aria-expanded="false" onclick="toggleComposerMenu()"><span id="composer-self-avatar"></span></button>
+        <textarea id="user-input" placeholder="说点什么…" rows="1" enterkeyhint="enter" onkeydown="handleKey(event)"></textarea>
+        <button type="button" class="composer-pair" aria-label="插入全角方头括号" onpointerdown="event.preventDefault()" onclick="insertComposerPair('【','】')"><svg class="ui-icon" aria-hidden="true"><use href="#i-pair-corner" xlink:href="#i-pair-corner"></use></svg></button>
+        <span class="composer-send"><svg class="context-ring" id="context-ring" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18.5"/><circle cx="20" cy="20" r="18.5" pathLength="100"/></svg><button type="button" class="primary composer-action-btn" id="composer-action-btn" onclick="handleComposerAction()" aria-label="发送消息"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-up" xlink:href="#i-arrow-up"></use></svg></button></span>
       </div>
-      <div class="composer-accessories">
+      <section class="composer-menu chat-popover" id="composer-menu" role="dialog" aria-label="我的操作" tabindex="-1" hidden>
+        <button type="button" class="chat-menu-item" title="生成一条用户回复草稿" onclick="closeComposerMenu();impersonateUser()"><svg class="ui-icon" aria-hidden="true"><use href="#i-edit" xlink:href="#i-edit"></use></svg>替我写一条</button>
+        <button type="button" class="chat-menu-item" onclick="closeComposerMenu();insertComposerPair('【','】')"><svg class="ui-icon" aria-hidden="true"><use href="#i-pair-corner" xlink:href="#i-pair-corner"></use></svg>用【】控制走向</button>
+        <button type="button" class="chat-menu-item" onclick="closeComposerMenu();openSidebarTab('personas')"><svg class="ui-icon" aria-hidden="true"><use href="#i-user" xlink:href="#i-user"></use></svg>切换人格</button>
+        <button type="button" class="chat-menu-item" id="speech-auto-btn" aria-pressed="false" onclick="toggleAutoSpeech()"><svg class="ui-icon" aria-hidden="true"><use href="#i-volume" xlink:href="#i-volume"></use></svg><span>自动朗读</span><span class="switch-control" aria-hidden="true"></span></button>
         <div class="tokens-bar" id="tokens-bar">
-          <details class="tokens-details">
-            <summary title="查看上下文估算与明细" aria-label="上下文估算与明细"><span class="tokens-label">上下文</span><strong id="tokens-text">估算中…</strong><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-down" xlink:href="#i-chevron-down"></use></svg></summary>
-            <div class="tokens-detail-popover">
-              <div class="tokens-detail-list"></div>
-              <span id="tokens-cache" hidden></span>
-              <div class="tokens-usage" id="tokens-usage" hidden><div class="t-fill"><div class="t-fill-inner" id="tokens-fill" style="width:0%"></div></div><span id="tokens-pct"></span></div>
-            </div>
-          </details>
+          <div class="tokens-head"><span>上下文</span><strong id="tokens-text">估算中…</strong></div>
+          <div class="tokens-usage" id="tokens-usage" hidden><div class="t-fill"><div class="t-fill-inner" id="tokens-fill" style="width:0%"></div></div><span id="tokens-pct"></span></div>
+          <div class="tokens-detail-list"></div>
+          <span id="tokens-cache" hidden></span>
         </div>
-        <div class="composer-pair-toolbar" aria-label="生成与成对符号快捷操作">
-          <button type="button" title="重新生成" aria-label="重新生成" onclick="regenerateLast()"><svg class="ui-icon" aria-hidden="true"><use href="#i-refresh" xlink:href="#i-refresh"></use></svg></button>
-          <button type="button" id="speech-auto-btn" title="开启自动朗读" aria-label="开启自动朗读" aria-pressed="false" onclick="toggleAutoSpeech()"><svg class="ui-icon" aria-hidden="true"><use href="#i-volume"></use></svg></button>
-          <button type="button" title="继续生成" aria-label="继续生成" onclick="continueGeneration()"><svg class="ui-icon" aria-hidden="true"><use href="#i-forward-double" xlink:href="#i-forward-double"></use></svg></button>
-          <button type="button" class="composer-impersonate" title="生成一条用户回复草稿" aria-label="扮演用户" onclick="impersonateUser()"><svg class="ui-icon" aria-hidden="true"><use href="#i-user" xlink:href="#i-user"></use></svg></button>
-          <button type="button" id="composer-image-btn" title="为最新 AI 回复生图" aria-label="为最新 AI 回复生图" onclick="generateLatestMessageImage()"><svg class="ui-icon" aria-hidden="true"><use href="#i-palette" xlink:href="#i-palette"></use></svg></button>
-          <button type="button" aria-label="插入全角方头括号" onpointerdown="event.preventDefault()" onclick="insertComposerPair('【','】')"><svg class="ui-icon" aria-hidden="true"><use href="#i-pair-corner" xlink:href="#i-pair-corner"></use></svg></button>
-        </div>
-      </div>
+      </section>
     </div>
   </main>
 </div>
 
 <section id="wheel-game-view" class="wheel-game-view palette-scope" aria-hidden="true" aria-label="转盘对局">
+  <canvas id="wheel-game-map" class="wheel-game-map" aria-hidden="true"></canvas>
   <header class="wheel-game-header">
     <button type="button" class="btn icon text wheel-game-back" onclick="closeWheelSchemeGame()" aria-label="返回转盘方案库"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-left" xlink:href="#i-arrow-left"></use></svg></button>
     <div class="wheel-game-heading"><h1 id="wheel-game-title">转盘对局</h1><span id="wheel-game-subtitle"></span></div>
     <button type="button" class="btn" id="wheel-game-restart" onclick="restartActiveWheelSchemeGame()" title="重新开始这局"><svg class="ui-icon" aria-hidden="true"><use href="#i-refresh" xlink:href="#i-refresh"></use></svg>重开</button>
   </header>
   <div id="wheel-game-stats" class="wheel-game-stats" aria-label="当前状态"></div>
-  <main id="wheel-game-feed" class="wheel-game-feed" tabindex="0"></main>
-  <footer id="wheel-game-stage" class="wheel-game-stage"></footer>
+  <main id="wheel-game-feed" class="wheel-game-feed" tabindex="0">
+    <div id="wheel-game-road" class="wheel-game-road"></div>
+    <div id="wheel-game-stage" class="wheel-game-stage"></div>
+  </main>
 </section>
 
 <div id="bottom-nav">
   <div class="bn-inner">
     <span class="bn-indicator" aria-hidden="true"></span>
-    <button class="active" data-page="chat" aria-current="page" onclick="switchAppPage('chat')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chat" xlink:href="#i-chat"></use></svg></span>对话</button>
-    <button data-page="presets" onclick="switchAppPage('presets')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-spark" xlink:href="#i-spark"></use></svg></span>预设</button>
-    <button data-page="memory" onclick="switchAppPage('memory')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-brain" xlink:href="#i-brain"></use></svg></span>记忆</button>
-    <button data-page="settings" onclick="switchAppPage('settings')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-settings" xlink:href="#i-settings"></use></svg></span>设置</button>
+    <button class="active" data-page="chat" aria-current="page" onclick="switchAppPage('chat')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-chat" xlink:href="#i-chat"></use></svg></span><span class="bn-label">对话</span></button>
+    <button data-page="presets" onclick="switchAppPage('presets')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-spark" xlink:href="#i-spark"></use></svg></span><span class="bn-label">预设</span></button>
+    <button data-page="memory" onclick="switchAppPage('memory')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-brain" xlink:href="#i-brain"></use></svg></span><span class="bn-label">记忆</span></button>
+    <button data-page="settings" onclick="switchAppPage('settings')"><span class="bn-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-settings" xlink:href="#i-settings"></use></svg></span><span class="bn-label">设置</span></button>
   </div>
 </div>
 <!-- ====== MODALS ====== -->
@@ -260,27 +288,76 @@
 <div class="modal-overlay" id="speech-settings-modal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="speech-settings-title"><div class="modal-hd"><h2 id="speech-settings-title">语音朗读</h2><button type="button" class="modal-close" aria-label="关闭语音设置" onclick="closeModal('speech-settings-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><div class="modal-body" id="speech-settings-fields"></div><div class="modal-ft"><button type="button" class="btn text" onclick="closeModal('speech-settings-modal')">取消</button><button type="button" class="btn" onclick="previewSpeechVoice()">试听</button><button type="button" class="btn text" onclick="stopSpeech()">停止</button><button type="button" class="btn primary" onclick="saveSpeechSettings()">保存</button></div></div></div>
 
 <div class="modal-overlay" id="settings-modal">
-  <div class="modal settings-dialog">
-    <div class="modal-hd"><h2>设置</h2></div>
-    <nav class="tabs page-tabs settings-tabs" role="tablist" aria-label="设置分区">
-      <button class="active" role="tab" aria-selected="true" onclick="switchSettingsTab('api',this)">API</button>
-      <button role="tab" aria-selected="false" onclick="switchSettingsTab('routes',this)">任务模型</button>
-      <button role="tab" aria-selected="false" onclick="switchSettingsTab('retrieval',this)">语义检索</button>
-      <button role="tab" aria-selected="false" onclick="switchSettingsTab('params',this)">参数</button>
-      <button role="tab" aria-selected="false" onclick="switchSettingsTab('translation',this)">翻译</button>
-      <button role="tab" aria-selected="false" onclick="switchSettingsTab('image',this)">生图</button>
-      <button role="tab" aria-selected="false" onclick="switchSettingsTab('speech',this)">语音朗读</button>
-      <button role="tab" aria-selected="false" onclick="switchSettingsTab('appearance',this)">外观</button>
-      <button role="tab" aria-selected="false" onclick="switchSettingsTab('regex',this)">正则脚本</button>
-      <button role="tab" aria-selected="false" onclick="switchSettingsTab('qr',this)">快捷栏</button>
-    </nav>
-    <div class="modal-body">
-      <div id="st-api">
+  <div class="modal">
+    <div class="settings-pages">
+    <div class="settings-home">
+      <div class="modal-hd"><h2>设置</h2></div>
+      <div class="page-categories" role="tablist" aria-label="设置分类">
+        <button type="button" role="tab" aria-selected="true">模型</button><button type="button" role="tab" aria-selected="false">内容</button><button type="button" role="tab" aria-selected="false">外观</button><button type="button" role="tab" aria-selected="false">扩展</button>
+        <span class="page-category-line" aria-hidden="true"></span>
+      </div>
+      <div class="page-deck"><div class="page-strip">
+        <div class="modal-body page-leaf" role="tabpanel" aria-label="模型">
+          <section class="page-card is-lead model-card" id="settings-lead">
+            <svg class="thought-rings" viewBox="0 0 180 180" aria-hidden="true"><circle cx="90" cy="90" r="5"/><circle cx="90" cy="90" r="22"/><circle cx="90" cy="90" r="42"/><circle cx="90" cy="90" r="64"/><circle cx="90" cy="90" r="88"/></svg>
+            <button type="button" class="lead-name" title="更换模型" onclick="openModelPicker()"><strong id="settings-model-name"></strong><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-down" xlink:href="#i-chevron-down"></use></svg></button>
+            <small class="lead-meta" id="settings-provider-name"></small>
+            <div class="page-card-label">思考强度</div>
+            <select data-control="segment" aria-label="思考强度" id="s-reasoning-effort"><option value="auto">自动</option><option value="off">关闭</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="max">最大</option></select>
+            <div class="hint" id="s-reasoning-off-hint" hidden>会尽力停用思考；模型名自带思考模式（如 <code>-thinking</code>）时关不掉，请换用不带思考的模型。</div>
+          </section>
+          <div class="ui-group field-group">
+            <div class="fg switch-field"><label class="switch-row" for="s-stream-output"><span class="switch-copy"><strong>流式输出</strong></span><input type="checkbox" id="s-stream-output"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <div class="fg switch-field"><label class="switch-row" for="s-show-thinking"><span class="switch-copy"><strong>显示思考过程</strong></span><input type="checkbox" id="s-show-thinking"><span class="switch-control" aria-hidden="true"></span></label></div>
+          </div>
+          <div class="ui-group"><button type="button" class="nav-row" data-section="api" onclick="openSettingsSection('api')"><strong>供应商与连接</strong><span class="nav-row-value"></span></button><button type="button" class="nav-row" data-section="params" onclick="openSettingsSection('params')"><strong>参数</strong><span class="nav-row-value"></span></button><button type="button" class="nav-row" data-section="routes" onclick="openSettingsSection('routes')"><strong>任务模型</strong><span class="nav-row-value"></span></button></div>
+        </div>
+        <div class="modal-body page-leaf" role="tabpanel" aria-label="内容">
+          <section class="page-card">
+            <div class="page-card-label">朗读范围</div>
+            <p class="speech-sample" id="speech-read-sample" aria-hidden="true"><span class="is-dialogue">“好呀。”</span><span>她把步子放慢，与你并肩。</span><span class="is-dialogue">“灯塔就快到了。”</span></p>
+            <select id="speech-read-full" data-control="segment" aria-label="朗读范围"><option value="dialogue">只读对白</option><option value="full">读全文</option></select>
+            <div class="fg slider-field"><div class="slider-hd"><span>语速</span><input class="slider-number" aria-label="语速" type="number" id="speech-global-field-speed" step="0.01"></div><div class="slider" data-slider-for="speech-global-field-speed" data-step="0.05" data-rest="1"></div><div class="slider-ends" aria-hidden="true"><span>慢</span><span>快</span></div></div>
+          </section>
+          <div class="ui-group"><button type="button" class="nav-row" data-section="speech" onclick="openSettingsSection('speech')"><strong>语音朗读</strong><span class="nav-row-value"></span></button><button type="button" class="nav-row" data-section="translation" onclick="openSettingsSection('translation')"><strong>翻译与汉化</strong><span class="nav-row-value"></span></button><button type="button" class="nav-row" data-section="image" onclick="openSettingsSection('image')"><strong>生图</strong><span class="nav-row-value"></span></button></div>
+        </div>
+        <div class="modal-body page-leaf" role="tabpanel" aria-label="外观">
+          <section class="page-card">
+            <div class="page-card-label">消息样式</div>
+            <select class="native-only" data-control="tiles" tabindex="-1" aria-hidden="true" id="s-message-style"><option value="bubble">气泡</option><option value="immersive">全宽沉浸</option></select>
+            <div class="style-tiles" id="message-style-tiles" role="radiogroup" aria-label="消息样式">
+              <button type="button" class="style-tile" role="radio" data-value="bubble"><span class="style-tile-scene"><svg class="style-tile-art" viewBox="0 0 160 124" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><circle cx="118" cy="34" r="15"></circle><path d="M0 84 34 56l22 18 30-30 40 40 34-18v58H0z"></path><path d="M0 104c30-16 56-12 84-2s52 6 76-8v30H0z"></path></svg><span class="style-tile-bubble"><i></i><i></i></span><span class="style-tile-bubble is-user"><i></i></span></span>气泡</button>
+              <button type="button" class="style-tile" role="radio" data-value="immersive"><span class="style-tile-scene is-immersive"><svg class="style-tile-art" viewBox="0 0 160 124" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><circle cx="118" cy="34" r="15"></circle><path d="M0 84 34 56l22 18 30-30 40 40 34-18v58H0z"></path><path d="M0 104c30-16 56-12 84-2s52 6 76-8v30H0z"></path></svg><i></i><i></i><i></i><i></i><i></i></span>全宽沉浸</button>
+              <span class="style-tile-ring" aria-hidden="true"></span>
+            </div>
+            <div class="reveal" id="s-immersive-blur-field"><div>
+              <div class="fg slider-field"><div class="slider-hd"><span>背景模糊</span><input class="slider-number" aria-label="背景模糊" type="number" id="s-immersive-blur" inputmode="numeric" min="0" max="100" step="1"></div><div class="slider" data-slider-for="s-immersive-blur" data-step="1"></div><div class="slider-ends" aria-hidden="true"><span>清晰</span><span>模糊</span></div></div>
+            </div></div>
+          </section>
+          <section class="page-card">
+            <div class="page-card-label">主题</div>
+            <select data-control="segment" aria-label="主题" id="s-theme-mode"><option value="auto">跟随背景</option><option value="dark">深色</option><option value="light">浅色</option></select>
+          </section>
+          <section class="page-card">
+            <div class="fg slider-field"><div class="slider-hd"><span>音效</span><input class="slider-number" aria-label="音效" type="number" id="s-sound-volume" inputmode="numeric" min="0" max="100" step="1"></div><div class="slider" data-slider-for="s-sound-volume" data-step="5"></div><div class="slider-ends" aria-hidden="true"><span>关</span><span>响</span></div></div>
+          </section>
+          <div class="ui-group"><button type="button" class="nav-row" onclick="openCurrentCharacterGallery()"><strong>角色图库与背景</strong></button></div>
+        </div>
+        <div class="modal-body page-leaf" role="tabpanel" aria-label="扩展">
+          <div class="ui-group"><button type="button" class="nav-row" data-section="retrieval" onclick="openSettingsSection('retrieval')"><strong>语义检索</strong><span class="nav-row-value"></span></button><button type="button" class="nav-row" data-section="regex" onclick="openSettingsSection('regex')"><strong>正则脚本</strong><span class="nav-row-value"></span></button><button type="button" class="nav-row" data-section="qr" onclick="openSettingsSection('qr')"><strong>快捷栏</strong><span class="nav-row-value"></span></button></div>
+        </div>
+      </div></div>
+    </div>
+    <section class="settings-sub" id="st-api" aria-labelledby="st-api-title" hidden>
+      <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-api-title">供应商与连接</h3></div>
+      <div class="modal-body">
         <section class="ui-section">
           <div class="ui-group-hd"><h3 class="ui-group-title">供应商</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="addApiProvider()">新增</button><button type="button" class="btn text sm danger" onclick="deleteApiProvider()">删除</button></div></div>
-          <div class="fg"><select id="s-provider-select" onchange="selectProviderForEditing()" aria-label="主对话供应商"></select><div class="hint">主对话使用这里选中的供应商，对所有角色生效；其他任务可在「任务模型」里另选。</div></div>
-          <div class="fg"><label for="s-provider-name">名称</label><input type="text" id="s-provider-name" placeholder="例如：主力 API"></div>
-          <div class="fg"><label for="s-provider-protocol">供应商类型</label><select id="s-provider-protocol" onchange="changeProviderProtocol()"></select><div class="hint">Gemini 不支持回复开头预填、Claude 开思考时不支持</div></div>
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">当前供应商</span><span class="field-row-value" data-value-of="s-provider-select"></span></summary><div class="field-row-body"><select data-control="options" id="s-provider-select" onchange="selectProviderForEditing()" aria-label="当前供应商"></select><div class="hint">主对话使用这里选中的供应商，对所有角色生效；其他任务可在「任务模型」里另选。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">名称</span><span class="field-row-value" data-value-of="s-provider-name"></span></summary><div class="field-row-body"><input aria-label="名称" type="text" id="s-provider-name" placeholder="例如：主力 API"></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">供应商类型</span><span class="field-row-value" data-value-of="s-provider-protocol"></span></summary><div class="field-row-body"><select data-control="options" aria-label="供应商类型" id="s-provider-protocol" onchange="changeProviderProtocol()"></select><div class="hint">Gemini 不支持回复开头预填、Claude 开思考时不支持</div></div></details>
+          </div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">连接</h3>
@@ -288,134 +365,168 @@
             <div class="grok-login" data-grok-login></div>
             <div class="hint">与 Grok 网页共用订阅额度；账号登录和退出立即生效。Grok 4.7 不能关闭思考，“最大”对应最高档。</div>
           </div>
-          <div class="fg"><label for="s-api-url">API 地址</label><input type="text" id="s-api-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1"><div class="hint" id="s-api-url-hint">填到版本路径为止，例如 https://api.example.com/v1。</div></div>
-          <div class="fg"><label for="s-api-key">API Key</label><input type="password" id="s-api-key" autocomplete="off" placeholder="sk-..."><div class="hint">只保存在本机。</div></div>
-          <div class="fg" id="s-api-key-manager"><div class="ui-field-hd"><label for="s-api-key-select">已存密钥</label><div class="ui-actions"><button type="button" class="btn text sm accent" id="s-api-key-add" onclick="stscriptAddApiKey()">新增</button><button type="button" class="btn text sm accent" id="s-api-key-rename" onclick="stscriptRenameApiKey()">重命名</button><button type="button" class="btn text sm danger" id="s-api-key-delete" onclick="stscriptDeleteApiKey()">删除</button></div></div><select id="s-api-key-select" onchange="stscriptSelectApiKey()"></select><div class="hint" id="s-api-key-hint"></div></div>
+          <div class="ui-group field-group" id="s-connection-fields">
+            <details class="fg field-row"><summary><span class="field-row-name">API 地址</span><span class="field-row-value" data-value-of="s-api-url"></span></summary><div class="field-row-body"><input aria-label="API 地址" type="text" id="s-api-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1"><div class="hint" id="s-api-url-hint">填到版本路径为止，例如 https://api.example.com/v1。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">API Key</span><span class="field-row-value" data-value-of="s-api-key"></span></summary><div class="field-row-body"><input aria-label="API Key" type="password" id="s-api-key" autocomplete="off" placeholder="sk-..."><div class="hint">只保存在本机。</div></div></details>
+            <details class="fg field-row" id="s-api-key-manager"><summary><span class="field-row-name">已存密钥</span><span class="field-row-value" data-value-of="s-api-key-select"></span></summary><div class="field-row-body"><select data-control="options" aria-label="已存密钥" id="s-api-key-select" onchange="stscriptSelectApiKey()"></select><div class="hint" id="s-api-key-hint"></div><div class="ui-actions"><button type="button" class="btn text sm accent" id="s-api-key-add" onclick="stscriptAddApiKey()">新增</button><button type="button" class="btn text sm accent" id="s-api-key-rename" onclick="stscriptRenameApiKey()">重命名</button><button type="button" class="btn text sm danger" id="s-api-key-delete" onclick="stscriptDeleteApiKey()">删除</button></div></div></details>
+          </div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">模型</h3>
-          <div class="fg"><div class="ui-field-hd"><label for="s-model">默认模型</label><div class="ui-actions"><button type="button" class="btn text sm accent" id="api-detect-btn" data-probe-slot="provider" onclick="detectApiModels()">检测模型</button><button type="button" class="btn text sm accent" id="api-connectivity-btn" data-probe-slot="provider" onclick="testProviderFormConnectivity()">测试</button></div></div><input type="text" id="s-model" autocomplete="off" spellcheck="false" placeholder="例如：deepseek-v4-flash"><div id="api-test-status" class="api-test-status" aria-live="polite">尚未检测</div><div id="api-model-results" class="api-model-results" style="display:none"></div><div class="hint">检测后可直接点选；供应商不提供模型列表时手动填写。「测试」按当前填写的地址、Key、模型和思考强度发一条最短请求。</div></div>
-          <div class="fg"><label for="s-prompt-post-processing">提示后处理</label><select id="s-prompt-post-processing"><option value="none">不处理（默认）</option><option value="merge">合并相邻同角色消息</option><option value="semi">半严格：中途系统消息改为用户</option><option value="strict">严格：再补上开头的用户消息</option><option value="single">单条用户消息：末条必须是用户</option></select><div class="hint">默认原样发送；接口报消息格式错误时再改选。</div></div>
-          <div id="s-provider-antifilter-panel">
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">默认模型</span><span class="field-row-value" data-value-of="s-model"></span></summary><div class="field-row-body"><input aria-label="默认模型" type="text" id="s-model" autocomplete="off" spellcheck="false" placeholder="例如：deepseek-v4-flash"><div id="api-test-status" class="api-test-status" aria-live="polite">尚未检测</div><div id="api-model-results" class="api-model-results" style="display:none"></div><div class="hint">检测后可直接点选；供应商不提供模型列表时手动填写。「测试」按当前填写的地址、Key、模型和思考强度发一条最短请求。</div><div class="ui-actions"><button type="button" class="btn text sm accent" id="api-detect-btn" data-probe-slot="provider" onclick="detectApiModels()">检测模型</button><button type="button" class="btn text sm accent" id="api-connectivity-btn" data-probe-slot="provider" onclick="testProviderFormConnectivity()">测试</button></div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">提示后处理</span><span class="field-row-value" data-value-of="s-prompt-post-processing"></span></summary><div class="field-row-body"><select data-control="options" aria-label="提示后处理" id="s-prompt-post-processing"><option value="none">不处理（默认）</option><option value="merge">合并相邻同角色消息</option><option value="semi">半严格：中途系统消息改为用户</option><option value="strict">严格：再补上开头的用户消息</option><option value="single">单条用户消息：末条必须是用户</option></select><div class="hint">默认原样发送；接口报消息格式错误时再改选。</div></div></details>
+          </div>
+          <div class="ui-group field-group" id="s-provider-antifilter-panel">
             <div class="fg switch-field"><label class="switch-row" for="s-context-in-tool"><span class="switch-copy"><strong>上下文搬进工具说明</strong><small>把设定与较早对话放进工具说明，消息区保留最后一条用户输入。</small></span><input type="checkbox" id="s-context-in-tool"><span class="switch-control" aria-hidden="true"></span></label></div>
             <div class="fg switch-field"><label class="switch-row" for="s-tool-output-channel"><span class="switch-copy"><strong>工具参数输出正文</strong><small>让模型通过工具参数交回正文并自动还原。</small></span><input type="checkbox" id="s-tool-output-channel"><span class="switch-control" aria-hidden="true"></span></label></div>
           </div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">回复</h3>
-          <div class="fg switch-field"><label class="switch-row" for="s-stream-output"><span class="switch-copy"><strong>流式输出</strong><small>主对话边生成边显示；关闭后整段返回再显示。</small></span><input type="checkbox" id="s-stream-output"><span class="switch-control" aria-hidden="true"></span></label></div>
-          <div class="fg switch-field"><label class="switch-row" for="s-show-thinking"><span class="switch-copy"><strong>显示思考过程</strong><small>在回复上方显示模型返回的思考内容。</small></span><input type="checkbox" id="s-show-thinking"><span class="switch-control" aria-hidden="true"></span></label></div>
-          <div class="fg switch-field"><label class="switch-row" for="s-auto-continue-truncation"><span class="switch-copy"><strong>截断后自动补写一次</strong><small>回复因过滤、长度上限或流中断截断时自动续写一次。</small></span><input type="checkbox" id="s-auto-continue-truncation"><span class="switch-control" aria-hidden="true"></span></label></div>
-          <div class="fg" id="s-reasoning-template-panel"><div class="ui-field-hd"><label for="s-reasoning-template-select">思考标签模板</label><button type="button" class="btn text sm accent" id="s-reasoning-template-manage" onclick="stscriptOpenPromptProfileManager('reasoning')">管理</button></div><select id="s-reasoning-template-select" onchange="stscriptSelectReasoningTemplate()"></select><div class="hint">用来识别正文里的思考块，脚本格式化思考与正文时也用它。</div></div>
-          <div class="fg"><label for="s-reasoning-effort">思考强度</label><select id="s-reasoning-effort"><option value="auto">自动</option><option value="off">关闭</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="max">最大</option></select><div class="hint">主对话和选「跟随全局」的任务使用这一档。「关闭」会尽力停用思考；模型名自带思考模式（如 <code>-thinking</code>）时关不掉，请换用不带思考的模型。</div></div>
+          <div class="ui-group field-group">
+            <div class="fg switch-field"><label class="switch-row" for="s-auto-continue-truncation"><span class="switch-copy"><strong>截断后自动补写一次</strong><small>回复因过滤、长度上限或流中断截断时自动续写一次。</small></span><input type="checkbox" id="s-auto-continue-truncation"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <details class="fg field-row" id="s-reasoning-template-panel"><summary><span class="field-row-name">思考标签模板</span><span class="field-row-value" data-value-of="s-reasoning-template-select"></span></summary><div class="field-row-body"><select data-control="options" aria-label="思考标签模板" id="s-reasoning-template-select" onchange="stscriptSelectReasoningTemplate()"></select><div class="hint">用来识别正文里的思考块，脚本格式化思考与正文时也用它。</div><div class="ui-actions"><button type="button" class="btn text sm accent" id="s-reasoning-template-manage" onclick="stscriptOpenPromptProfileManager('reasoning')">管理</button></div></div></details>
+          </div>
         </section>
       </div>
-      <div id="st-routes" style="display:none">
-        <section class="ui-section">
-          <div class="ui-group-hd"><h3 class="ui-group-title">任务模型</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="addModelPreset()">新增方案</button><button type="button" class="btn text sm danger" onclick="deleteModelPreset()">删除</button></div></div>
-          <p class="hint ui-group-hint">为翻译、汉化、记忆整理等任务单独指定供应商和模型；未指定的跟随主对话。</p>
-          <div class="fg-row"><div class="fg"><label for="s-model-preset-select">当前方案</label><select id="s-model-preset-select" onchange="selectModelPresetForEditing()"></select></div><div class="fg"><label for="s-model-preset-name">方案名称</label><input type="text" id="s-model-preset-name" placeholder="例如：翻译轻量"></div></div>
-          <div id="s-model-routes" class="ui-group model-routes"></div>
-        </section>
-      </div>
-      <div id="st-retrieval" style="display:none">
-        <section class="ui-section vector-retrieval-settings">
-          <h3 class="ui-group-title">语义检索</h3>
-          <p class="hint ui-group-hint">用嵌入接口按意思查找相关的世界书条目和辅助记忆；接口不可用时照常按关键词和记忆规则对话。</p>
-          <div class="fg switch-field"><label class="switch-row" for="s-embedding-enabled"><span class="switch-copy"><strong>启用语义检索</strong><small>从下一次发送起生效。</small></span><input type="checkbox" id="s-embedding-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
-          <div class="fg switch-field"><label class="switch-row" for="s-vector-chats-enabled"><span class="switch-copy"><strong>检索长记忆</strong><small>按当前对话含义查找相关的辅助记忆。</small></span><input type="checkbox" id="s-vector-chats-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
-          <div class="fg switch-field"><label class="switch-row" for="s-vector-worldbook-enabled"><span class="switch-copy"><strong>检索向量世界书</strong><small>只查找标记为「向量」的世界书条目。</small></span><input type="checkbox" id="s-vector-worldbook-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
-          <div class="fg"><label for="s-embedding-api-url">嵌入 API 地址</label><input type="text" id="s-embedding-api-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1"><div class="hint">OpenAI 兼容接口，请求发往其下的 <code>/embeddings</code>。</div></div>
-          <div class="fg"><label for="s-embedding-api-key">嵌入 API Key</label><input type="password" id="s-embedding-api-key" autocomplete="off" placeholder="只保存在本机"></div>
-          <div class="fg-row"><div class="fg"><label for="s-embedding-model">嵌入模型</label><input type="text" id="s-embedding-model" autocomplete="off" spellcheck="false" placeholder="未配置，例如 embedding-3"></div><div class="fg"><label for="s-embedding-dimensions">向量维度 <span class="ui-meta">可选</span></label><input type="number" id="s-embedding-dimensions" min="0" step="1" placeholder="模型默认"><div class="hint">服务支持自定义维度时再填。</div></div></div>
-          <div class="fg"><div class="status-field"><span class="status-field-label">检索状态</span><span id="s-embedding-status" class="api-test-status" role="status" aria-live="polite">保存后在下一次发送时检查</span></div></div>
-          <div class="ui-group"><button type="button" class="nav-row" onclick="openDataBank()"><span class="nav-row-copy"><strong>附件资料库</strong><small>管理语义检索可以查阅的附件资料</small></span></button></div>
-        </section>
-      </div>
-      <div id="st-params" style="display:none">
+    </section>
+    <section class="settings-sub" id="st-params" aria-labelledby="st-params-title" hidden>
+      <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-params-title">参数</h3></div>
+      <div class="modal-body">
         <section class="ui-section">
           <h3 class="ui-group-title">长度</h3>
-          <div class="fg-row">
-            <div class="fg"><label for="s-max-context">上下文上限 <span class="ui-meta">Token</span></label><input type="number" id="s-max-context" min="0" max="1048576" step="4096"><div class="hint">设定、世界书、记忆和聊天合计。0 为不限；超出时先整理较早对话，仍超出再裁剪。</div></div>
-            <div class="fg"><label for="s-max-tokens">回复长度上限 <span class="ui-meta">Token</span></label><input type="number" id="s-max-tokens" step="1024"><div class="hint">0 由供应商决定。思考也计入，过小可能没有正文。</div></div>
+          <div class="ui-group field-group">
+            <div class="fg slider-field"><div class="slider-hd"><span>上下文上限</span><input class="slider-number" aria-label="上下文上限" placeholder="不限" type="number" id="s-max-context" min="0" max="1048576" step="4096"></div><div class="slider" data-slider-for="s-max-context" data-stops="8000,16000,32000,64000,128000,200000,500000,1000000,0"></div><div class="slider-ends" aria-hidden="true"><span>8 千 Token</span><span>不限</span></div><div class="hint">设定、世界书、记忆和聊天合计；超出时先整理较早对话，仍超出再裁剪。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>回复长度上限</span><input class="slider-number" aria-label="回复长度上限" placeholder="供应商决定" type="number" id="s-max-tokens" step="1024"></div><div class="slider" data-slider-for="s-max-tokens" data-stops="512,1024,2048,4096,8192,16384,32768,0"></div><div class="slider-ends" aria-hidden="true"><span>512 Token</span><span>供应商决定</span></div><div class="hint">思考也计入，过小可能没有正文。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>文风检查上限</span><input class="slider-number" aria-label="文风检查上限" placeholder="供应商决定" type="number" id="s-style-audit-max-tokens" step="128"></div><div class="slider" data-slider-for="s-style-audit-max-tokens" data-stops="512,1024,2048,4096,8192,0"></div><div class="slider-ends" aria-hidden="true"><span>512 Token</span><span>供应商决定</span></div><div class="hint">过小可能拿不到完整判断。</div></div>
           </div>
-          <div class="fg"><label for="s-style-audit-max-tokens">文风检查输出上限 <span class="ui-meta">Token</span></label><input type="number" id="s-style-audit-max-tokens" step="128" placeholder="0 或留空为不限"><div class="hint">后台文风检查使用。0 或留空由供应商决定；过小可能拿不到完整判断。</div></div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">采样</h3>
-          <p class="hint ui-group-hint">四项都只在关闭思考时发送，留空则不发送；供应商不接受的项会自动停发。</p>
-          <div class="fg-row">
-            <div class="fg"><label for="s-temperature">随机程度 <span class="ui-meta">temperature</span></label><input type="number" id="s-temperature" step="0.05" placeholder="留空不发送"><div class="hint">0–2，常用 0.7–1.3。越高表达变化越多。</div></div>
-            <div class="fg"><label for="s-top-p">候选范围 <span class="ui-meta">top_p</span></label><input type="number" id="s-top-p" step="0.05" placeholder="留空不发送"><div class="hint">0–1，填 0 也不发送，常用 0.9–0.99。与随机程度通常只调其一。</div></div>
-          </div>
-          <div class="fg-row">
-            <div class="fg"><label for="s-frequency-penalty">减少重复用词 <span class="ui-meta">frequency</span></label><input type="number" id="s-frequency-penalty" step="0.1" placeholder="留空不发送"><div class="hint">-2–2。正数减少重复用词，负数相反。</div></div>
-            <div class="fg"><label for="s-presence-penalty">鼓励新内容 <span class="ui-meta">presence</span></label><input type="number" id="s-presence-penalty" step="0.1" placeholder="留空不发送"><div class="hint">-2–2。正数鼓励引入新内容，负数相反。</div></div>
+          <p class="hint ui-group-hint">只在关闭思考时发送，清空数字就不发送；供应商不接受的项会自动停发。</p>
+          <div class="ui-group field-group">
+            <div class="fg slider-field"><div class="slider-hd"><span>随机程度 <span class="ui-meta">temperature</span></span><input class="slider-number" aria-label="随机程度" placeholder="不发送" type="number" id="s-temperature" step="0.05"></div><div class="slider" data-slider-for="s-temperature" data-step="0.05" data-rest="1"></div><div class="slider-ends" aria-hidden="true"><span>稳定</span><span>多变</span></div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>候选范围 <span class="ui-meta">top_p</span></span><input class="slider-number" aria-label="候选范围" placeholder="不发送" type="number" id="s-top-p" step="0.05"></div><div class="slider" data-slider-for="s-top-p" data-step="0.01" data-min="0.01" data-rest="1"></div><div class="slider-ends" aria-hidden="true"><span>集中</span><span>宽广</span></div><div class="hint">与随机程度通常只调其一。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>减少重复用词 <span class="ui-meta">frequency</span></span><input class="slider-number" aria-label="减少重复用词" placeholder="不发送" type="number" id="s-frequency-penalty" step="0.1"></div><div class="slider" data-slider-for="s-frequency-penalty" data-step="0.1" data-rest="0" data-center></div><div class="slider-ends" aria-hidden="true"><span>允许重复</span><span>避免重复</span></div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>鼓励新内容 <span class="ui-meta">presence</span></span><input class="slider-number" aria-label="鼓励新内容" placeholder="不发送" type="number" id="s-presence-penalty" step="0.1"></div><div class="slider" data-slider-for="s-presence-penalty" data-step="0.1" data-rest="0" data-center></div><div class="slider-ends" aria-hidden="true"><span>守住话题</span><span>引入新内容</span></div></div>
           </div>
         </section>
         <div class="page-tail"><button class="btn text sm accent" type="button" onclick="resetParameterSettings()">恢复本页默认值</button></div>
-<input type="checkbox" id="s-inner-os" style="display:none" disabled>
+        <input type="checkbox" id="s-inner-os" style="display:none" disabled>
       </div>
-      <div id="st-translation" style="display:none">
+    </section>
+    <section class="settings-sub" id="st-routes" aria-labelledby="st-routes-title" hidden>
+      <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-routes-title">任务模型</h3></div>
+      <div class="modal-body">
+        <section class="ui-section">
+          <div class="ui-group-hd"><h3 class="ui-group-title">方案</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="addModelPreset()">新增方案</button><button type="button" class="btn text sm danger" onclick="deleteModelPreset()">删除</button></div></div>
+          <p class="hint ui-group-hint">为翻译、汉化、记忆整理等任务单独指定供应商和模型；未指定的跟随主对话。</p>
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">当前方案</span><span class="field-row-value" data-value-of="s-model-preset-select"></span></summary><div class="field-row-body"><select data-control="options" aria-label="当前方案" id="s-model-preset-select" onchange="selectModelPresetForEditing()"></select></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">方案名称</span><span class="field-row-value" data-value-of="s-model-preset-name"></span></summary><div class="field-row-body"><input aria-label="方案名称" type="text" id="s-model-preset-name" placeholder="例如：翻译轻量"></div></details>
+          </div>
+        </section>
+        <section class="ui-section">
+          <h3 class="ui-group-title">任务</h3>
+          <div id="s-model-routes" class="ui-group field-group model-routes"></div>
+        </section>
+      </div>
+    </section>
+    <section class="settings-sub" id="st-retrieval" aria-labelledby="st-retrieval-title" hidden>
+      <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-retrieval-title">语义检索</h3></div>
+      <div class="modal-body">
+        <section class="ui-section">
+          <p class="hint ui-group-hint">用嵌入接口按意思查找相关的世界书条目和辅助记忆；接口不可用时照常按关键词和记忆规则对话。</p>
+          <div class="ui-group field-group">
+            <div class="fg switch-field"><label class="switch-row" for="s-embedding-enabled"><span class="switch-copy"><strong>启用语义检索</strong><small>从下一次发送起生效。</small></span><input type="checkbox" id="s-embedding-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <div class="fg switch-field"><label class="switch-row" for="s-vector-chats-enabled"><span class="switch-copy"><strong>检索长记忆</strong><small>按当前对话含义查找相关的辅助记忆。</small></span><input type="checkbox" id="s-vector-chats-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <div class="fg switch-field"><label class="switch-row" for="s-vector-worldbook-enabled"><span class="switch-copy"><strong>检索向量世界书</strong><small>只查找标记为「向量」的世界书条目。</small></span><input type="checkbox" id="s-vector-worldbook-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
+          </div>
+        </section>
+        <section class="ui-section">
+          <h3 class="ui-group-title">接口</h3>
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">嵌入 API 地址</span><span class="field-row-value" data-value-of="s-embedding-api-url"></span></summary><div class="field-row-body"><input aria-label="嵌入 API 地址" type="text" id="s-embedding-api-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1"><div class="hint">OpenAI 兼容接口，请求发往其下的 <code>/embeddings</code>。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">嵌入 API Key</span><span class="field-row-value" data-value-of="s-embedding-api-key"></span></summary><div class="field-row-body"><input aria-label="嵌入 API Key" type="password" id="s-embedding-api-key" autocomplete="off" placeholder="只保存在本机"><div class="hint">只保存在本机。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">嵌入模型</span><span class="field-row-value" data-value-of="s-embedding-model"></span></summary><div class="field-row-body"><input aria-label="嵌入模型" type="text" id="s-embedding-model" autocomplete="off" spellcheck="false" placeholder="未配置，例如 embedding-3"></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">向量维度</span><span class="field-row-value" data-value-of="s-embedding-dimensions"></span></summary><div class="field-row-body"><input data-empty="模型默认" aria-label="向量维度" type="number" id="s-embedding-dimensions" min="0" step="1" placeholder="模型默认"><div class="hint">服务支持自定义维度时再填。</div></div></details>
+            <div class="fg"><div class="status-field"><span class="status-field-label">检索状态</span><span id="s-embedding-status" class="api-test-status" role="status" aria-live="polite">保存后在下一次发送时检查</span></div></div>
+          </div>
+        </section>
+        <div class="ui-group"><button type="button" class="nav-row" onclick="openDataBank()"><span class="nav-row-copy"><strong>附件资料库</strong><small>管理语义检索可以查阅的附件资料</small></span></button></div>
+      </div>
+    </section>
+    <section class="settings-sub" id="st-translation" aria-labelledby="st-translation-title" hidden>
+      <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-translation-title">翻译与汉化</h3></div>
+      <div class="modal-body">
         <section class="ui-section">
           <h3 class="ui-group-title">翻译</h3>
-          <div class="fg"><label for="s-translation-prompt">消息翻译提示词</label><textarea id="s-translation-prompt" rows="9"></textarea><div class="hint">用于消息的「翻译」。只改变语言，不改写或续写剧情。</div></div>
-          <div class="fg"><label for="s-greeting-overview-prompt">开场白中文概览提示词</label><textarea id="s-greeting-overview-prompt" rows="5"></textarea><div class="hint">用于选择开场白时的「中文概览」，不加入对话。</div></div>
-          <div class="fg"><label for="s-creator-notes-translation-prompt">作者注记翻译提示词</label><textarea id="s-creator-notes-translation-prompt" rows="6"></textarea><div class="hint">用于作者注记的「翻译为中文」，译文只给你看，不发给角色。</div></div>
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">消息翻译提示词</span><span class="field-row-value" data-value-of="s-translation-prompt"></span></summary><div class="field-row-body"><textarea aria-label="消息翻译提示词" id="s-translation-prompt" rows="9"></textarea><div class="hint">用于消息的「翻译」。只改变语言，不改写或续写剧情。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">开场白中文概览提示词</span><span class="field-row-value" data-value-of="s-greeting-overview-prompt"></span></summary><div class="field-row-body"><textarea aria-label="开场白中文概览提示词" id="s-greeting-overview-prompt" rows="5"></textarea><div class="hint">用于选择开场白时的「中文概览」，不加入对话。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">作者注记翻译提示词</span><span class="field-row-value" data-value-of="s-creator-notes-translation-prompt"></span></summary><div class="field-row-body"><textarea aria-label="作者注记翻译提示词" id="s-creator-notes-translation-prompt" rows="6"></textarea><div class="hint">用于作者注记的「翻译为中文」，译文只给你看，不发给角色。</div></div></details>
+          </div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">汉化</h3>
-          <div class="fg"><label for="s-worldbook-localization-batch-size">每批汉化条数</label><input type="number" id="s-worldbook-localization-batch-size" step="10"><div class="hint">名称与触发词按批请求，10–120，默认 80。小一些更稳，大一些请求更少。</div></div>
-          <div class="fg"><label for="s-card-localization-prompt">角色卡与卡内世界书汉化提示词</label><textarea id="s-card-localization-prompt" rows="8"></textarea><div class="prompt-constraint-warning" data-prompt-constraint-warning="cardLocalization" hidden>缺少默认的返回格式要求，可能读不到汉化结果。仍可保存。</div><div class="hint">导入角色卡时汉化名称、短标签和卡内世界书触发词，不发送图片和完整正文。</div></div>
-          <div class="fg"><label for="s-worldbook-localization-prompt">独立世界书汉化提示词</label><textarea id="s-worldbook-localization-prompt" rows="8"></textarea><div class="prompt-constraint-warning" data-prompt-constraint-warning="worldBookLocalization" hidden>缺少默认的返回格式要求，可能读不到汉化结果。仍可保存。</div><div class="hint">单独导入世界书时生成中文名称和触发别名，原文与规则不变。</div></div>
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">每批汉化条数</span><span class="field-row-value" data-value-of="s-worldbook-localization-batch-size"></span></summary><div class="field-row-body"><input aria-label="每批汉化条数" type="number" id="s-worldbook-localization-batch-size" step="10"><div class="hint">名称与触发词按批请求，10–120，默认 80。小一些更稳，大一些请求更少。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">角色卡与卡内世界书汉化提示词</span><span class="field-row-value" data-value-of="s-card-localization-prompt"></span></summary><div class="field-row-body"><textarea aria-label="角色卡与卡内世界书汉化提示词" id="s-card-localization-prompt" rows="8"></textarea><div class="prompt-constraint-warning" data-prompt-constraint-warning="cardLocalization" hidden>缺少默认的返回格式要求，可能读不到汉化结果。仍可保存。</div><div class="hint">导入角色卡时汉化名称、短标签和卡内世界书触发词，不发送图片和完整正文。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">独立世界书汉化提示词</span><span class="field-row-value" data-value-of="s-worldbook-localization-prompt"></span></summary><div class="field-row-body"><textarea aria-label="独立世界书汉化提示词" id="s-worldbook-localization-prompt" rows="8"></textarea><div class="prompt-constraint-warning" data-prompt-constraint-warning="worldBookLocalization" hidden>缺少默认的返回格式要求，可能读不到汉化结果。仍可保存。</div><div class="hint">单独导入世界书时生成中文名称和触发别名，原文与规则不变。</div></div></details>
+          </div>
         </section>
         <div class="page-tail"><button class="btn text sm accent" type="button" onclick="resetTranslationPrompts()">恢复默认提示词</button></div>
       </div>
-      <div id="st-image" style="display:none">
+    </section>
+    <section class="settings-sub" id="st-image" aria-labelledby="st-image-title" hidden>
+      <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-image-title">生图</h3></div>
+      <div class="modal-body">
         <section class="ui-section">
           <div class="ui-group-hd"><h3 class="ui-group-title">图片来源</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="addImageSource()">新增</button><button type="button" class="btn text sm accent" id="image-source-rename" onclick="renameImageSource()">重命名</button><button type="button" class="btn text sm danger" id="image-source-delete" onclick="deleteImageSource()">删除</button></div></div>
-          <div class="fg" id="image-source-picker"><select id="image-source-select" onchange="selectImageSourceForEditing()" aria-label="当前图片来源"></select><div class="hint">手动生图使用这里选中的来源。</div></div>
+          <div class="ui-group field-group" id="image-source-picker">
+            <details class="fg field-row"><summary><span class="field-row-name">当前来源</span><span class="field-row-value" data-value-of="image-source-select"></span></summary><div class="field-row-body"><select data-control="options" id="image-source-select" onchange="selectImageSourceForEditing()" aria-label="当前图片来源"></select><div class="hint">手动生图使用这里选中的来源。</div></div></details>
+          </div>
           <p class="hint ui-group-hint" id="image-source-empty">还没有图片来源。可以添加 Grok 订阅，或自定义图片接口（OpenAI 图片接口或 Gemini 原生）。</p>
         </section>
         <section class="ui-section" id="image-source-connection" hidden>
           <h3 class="ui-group-title">连接</h3>
           <p class="hint ui-group-hint" id="image-source-type-hint"></p>
           <div id="image-source-grok"><div class="grok-login" data-grok-login></div></div>
-          <div id="image-source-openai">
-            <div class="fg"><label for="image-source-format">接口格式</label><select id="image-source-format" onchange="changeImageSourceFormat()"><option value="openai">OpenAI 图片接口</option><option value="gemini">Gemini 原生</option></select></div>
-            <div class="fg"><label for="image-source-url">接口地址</label><input type="text" id="image-source-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1"><div class="hint" id="image-source-url-hint">填到版本路径为止，例如 …/v1；出图请求发往其下的 /images/generations。</div></div>
-            <div class="fg"><label for="image-source-key">API Key <span class="ui-meta">可选</span></label><input type="password" id="image-source-key" autocomplete="off" placeholder="接口不需要时留空"><div class="hint">只保存在本机。</div></div>
+          <div class="ui-group field-group" id="image-source-openai">
+            <details class="fg field-row"><summary><span class="field-row-name">接口格式</span><span class="field-row-value" data-value-of="image-source-format"></span></summary><div class="field-row-body"><select data-control="options" aria-label="接口格式" id="image-source-format" onchange="changeImageSourceFormat()"><option value="openai">OpenAI 图片接口</option><option value="gemini">Gemini 原生</option></select></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">接口地址</span><span class="field-row-value" data-value-of="image-source-url"></span></summary><div class="field-row-body"><input aria-label="接口地址" type="text" id="image-source-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1"><div class="hint" id="image-source-url-hint">填到版本路径为止，例如 …/v1；出图请求发往其下的 /images/generations。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">API Key <span class="ui-meta">可选</span></span><span class="field-row-value" data-value-of="image-source-key"></span></summary><div class="field-row-body"><input aria-label="API Key" type="password" id="image-source-key" autocomplete="off" placeholder="接口不需要时留空"><div class="hint">只保存在本机。</div></div></details>
           </div>
         </section>
         <section class="ui-section" id="image-source-output" hidden>
           <h3 class="ui-group-title">出图</h3>
-          <div class="fg"><div class="ui-field-hd"><label for="image-source-model">模型</label><button type="button" class="btn text sm accent" id="image-source-detect-btn" onclick="detectImageSourceFormModels()">检测模型</button></div><input type="text" id="image-source-model" autocomplete="off" spellcheck="false" placeholder="例如：grok-imagine-image"><div id="image-source-status" class="api-test-status" aria-live="polite" hidden></div><div id="image-source-model-results" class="api-model-results" style="display:none"></div><div class="hint">检测后可直接点选；读不到模型列表时手动填写。</div></div>
-          <div class="fg-row">
-            <div class="fg" id="image-source-aspect-field"><label for="image-source-aspect">画幅</label><select id="image-source-aspect"></select></div>
-            <div class="fg" id="image-source-size-field"><label for="image-source-size">尺寸 <span class="ui-meta">可选</span></label><input type="text" id="image-source-size" autocomplete="off" spellcheck="false" placeholder="例如 1024x1024"></div>
-            <div class="fg"><label for="image-source-count">每次张数</label><select id="image-source-count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></div>
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">模型</span><span class="field-row-value" data-value-of="image-source-model"></span></summary><div class="field-row-body"><input aria-label="模型" type="text" id="image-source-model" autocomplete="off" spellcheck="false" placeholder="例如：grok-imagine-image"><div id="image-source-status" class="api-test-status" aria-live="polite" hidden></div><div id="image-source-model-results" class="api-model-results" style="display:none"></div><div class="hint">检测后可直接点选；读不到模型列表时手动填写。</div><div class="ui-actions"><button type="button" class="btn text sm accent" id="image-source-detect-btn" onclick="detectImageSourceFormModels()">检测模型</button></div></div></details>
+            <details class="fg field-row" id="image-source-aspect-field"><summary><span class="field-row-name">画幅</span><span class="field-row-value" data-value-of="image-source-aspect"></span></summary><div class="field-row-body"><select data-control="options" aria-label="画幅" id="image-source-aspect"></select></div></details>
+            <details class="fg field-row" id="image-source-size-field"><summary><span class="field-row-name">尺寸 <span class="ui-meta">可选</span></span><span class="field-row-value" data-value-of="image-source-size"></span></summary><div class="field-row-body"><input aria-label="尺寸" type="text" id="image-source-size" autocomplete="off" spellcheck="false" placeholder="例如 1024x1024"></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">每次张数</span><span class="field-row-value" data-value-of="image-source-count"></span></summary><div class="field-row-body"><select data-control="options" aria-label="每次张数" id="image-source-count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">提示词处理方式</span><span class="field-row-value" data-value-of="image-source-prompt-mode"></span></summary><div class="field-row-body"><select data-control="options" aria-label="提示词处理方式" id="image-source-prompt-mode"><option value="summary">直接总结</option><option value="desensitize">去敏感化</option></select><div class="hint">出图前由聊天模型读消息写提示词。去敏感化把露骨内容改写成含蓄画面，适合审核严格的来源。</div></div></details>
           </div>
-          <div class="fg"><label for="image-source-prompt-mode">提示词处理方式</label><select id="image-source-prompt-mode"><option value="summary">直接总结</option><option value="desensitize">去敏感化</option></select><div class="hint">出图前由聊天模型读消息写提示词。去敏感化把露骨内容改写成含蓄画面，适合审核严格的来源。</div></div>
         </section>
         <div id="image-assistant-prompts" class="assistant-prompt-settings"></div>
       </div>
-      <div id="st-speech" style="display:none"><div id="speech-global-fields" class="ui-section"></div><div class="ui-section ui-actions"><button type="button" class="btn" onclick="previewSpeechVoice()">试听</button><button type="button" class="btn text" onclick="stopSpeech()">停止</button></div></div>
-      <div id="st-appearance" style="display:none">
-        <section class="ui-section">
-          <h3 class="ui-group-title">界面</h3>
-          <div class="fg"><label for="s-theme-mode">主题</label><select id="s-theme-mode"><option value="auto">自动：跟随背景明暗</option><option value="dark">深色</option><option value="light">浅色</option></select><div class="hint">自动模式按当前背景图明暗切换页面和系统栏；没有背景图时用深色。</div></div>
-          <div class="fg"><label for="s-message-style">消息样式</label><select id="s-message-style" onchange="syncImmersiveAppearanceFields()"><option value="bubble">气泡（默认）</option><option value="immersive">全宽沉浸</option></select><div class="hint">全宽沉浸去掉消息气泡，让卡片前端铺满消息区。</div></div>
-          <div class="fg range-field" id="s-immersive-blur-field" hidden><label for="s-immersive-blur">背景模糊 <span class="range-value" id="s-immersive-blur-value">50</span></label><input type="range" id="s-immersive-blur" min="0" max="100" step="1" oninput="syncImmersiveAppearanceFields()" aria-label="背景模糊程度"><div class="hint">只用于全宽沉浸：0 为清晰，默认 50。</div></div>
-        </section>
-        <section class="ui-section">
-          <h3 class="ui-group-title">角色</h3>
-          <div class="ui-group"><button type="button" class="nav-row" onclick="openCurrentCharacterGallery()"><span class="nav-row-copy"><strong>角色图库与背景</strong><small>管理当前角色的图片，选择聊天背景</small></span></button></div>
-        </section>
+    </section>
+    <section class="settings-sub" id="st-speech" aria-labelledby="st-speech-title" hidden>
+      <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-speech-title">语音朗读</h3></div>
+      <div class="modal-body">
+        <div id="speech-global-fields"></div>
+        <div class="ui-section ui-actions"><button type="button" class="btn" onclick="previewSpeechVoice()">试听</button><button type="button" class="btn text" onclick="stopSpeech()">停止</button></div>
       </div>
-      <div id="st-regex" style="display:none">
+    </section>
+    <section class="settings-sub" id="st-regex" aria-labelledby="st-regex-title" hidden>
+      <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-regex-title">正则脚本</h3></div>
+      <div class="modal-body">
         <section class="ui-section">
           <div class="ui-group-hd"><h3 class="ui-group-title">正则预设</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="createRegexPresetFromCurrent()">另存为</button><button type="button" class="btn text sm accent" onclick="updateRegexPresetFromCurrent()">保存当前</button><button type="button" class="btn text sm danger" onclick="deleteRegexPresetSelection()">删除</button></div></div>
-          <div class="fg"><select id="regex-preset-select" aria-label="正则预设" onchange="applyRegexPresetSelection(this.value)"></select><div class="hint">记录全局、当前聊天补全预设和当前角色里哪些脚本启用及其顺序；选中预设即恢复。</div></div>
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">当前预设</span><span class="field-row-value" data-value-of="regex-preset-select"></span></summary><div class="field-row-body"><select data-control="options" id="regex-preset-select" aria-label="正则预设" onchange="applyRegexPresetSelection(this.value)"></select><div class="hint">记录全局、当前聊天补全预设和当前角色里哪些脚本启用及其顺序；选中预设即恢复。</div></div></details>
+          </div>
         </section>
         <section class="ui-section">
           <div class="ui-group-hd"><h3 class="ui-group-title">脚本</h3><button type="button" class="btn sm" onclick="openRegexScriptEditor()">新建脚本</button></div>
@@ -424,14 +535,30 @@
           <div id="regex-script-list" class="regex-script-list"></div>
         </section>
       </div>
-      <div id="st-qr" style="display:none">
+    </section>
+    <section class="settings-sub" id="st-qr" aria-labelledby="st-qr-title" hidden>
+      <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-qr-title">快捷栏</h3></div>
+      <div class="modal-body">
         <div id="qr-manager" class="qr-manager"></div>
       </div>
+    </section>
     </div>
-    <div class="modal-ft">
-      <button class="btn text" onclick="closeModal('settings-modal')">取消</button>
-      <button class="btn primary" onclick="saveSettings()">保存</button>
+    <div class="modal-ft save-bar">
+      <span class="save-bar-note" aria-live="polite"></span>
+      <button type="button" class="btn text" onclick="discardSettingsChanges()">取消</button>
+      <button type="button" class="btn primary" onclick="saveSettings()">保存</button>
     </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="model-picker-modal" data-panel="sheet">
+  <div class="modal">
+    <div class="modal-hd"><h2>更换模型</h2><button type="button" class="modal-close" onclick="closeModal('model-picker-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
+    <div class="modal-body">
+      <input type="text" id="model-picker-search" aria-label="搜索模型" placeholder="搜索模型" autocomplete="off" spellcheck="false" oninput="renderModelPicker()">
+      <div id="model-picker-list" class="picker-list" role="radiogroup" aria-label="模型"></div>
+    </div>
+    <div class="modal-ft"><button type="button" class="btn" onclick="editModelByHand()">手动填写或检测模型</button></div>
   </div>
 </div>
 
@@ -454,82 +581,101 @@
 
 <!-- Greeting Selector Modal -->
 <div class="modal-overlay" id="risu-options-modal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="risu-options-title"><div class="modal-hd"><h2 id="risu-options-title">演出选项</h2><button type="button" class="modal-close" aria-label="关闭演出选项" onclick="closeModal('risu-options-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div><div class="modal-body" id="risu-options-body"></div><div class="modal-ft"><button type="button" class="btn primary" onclick="closeModal('risu-options-modal')">完成</button></div></div></div>
+<div class="modal-overlay" id="risu-onboarding-modal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="risu-onboarding-title"><div class="modal-hd"><h2 id="risu-onboarding-title"></h2><button type="button" class="modal-close" aria-label="关闭开场引导" onclick="closeModal('risu-onboarding-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div><div class="modal-body" id="risu-onboarding-body"></div><div class="modal-ft"><button type="button" class="btn text risu-onboarding-later" onclick="closeModal('risu-onboarding-modal')">稍后</button><button type="button" class="btn text" onclick="skipRisuOnboarding()">跳过</button><button type="button" class="btn primary" onclick="finishRisuOnboarding()">完成</button></div></div></div>
 <div class="modal-overlay" id="greeting-modal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="greeting-modal-title"><div class="modal-hd"><h2 id="greeting-modal-title">选择开场白</h2><button type="button" class="modal-close" aria-label="关闭" onclick="resolveGreetingChoice(null)"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div><div class="modal-body"><p class="hint ui-intro">选择这次对话的开场白，列表只显示开头部分。</p><div id="greeting-list" class="greeting-list" role="radiogroup" aria-labelledby="greeting-modal-title"></div></div><div class="modal-ft"><button type="button" class="btn text" onclick="resolveGreetingChoice(null)">取消</button><button type="button" class="btn primary" onclick="confirmGreetingChoice()">开始对话</button></div></div></div>
 <div class="modal-overlay" id="card-settings-modal"><div class="modal card-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="card-settings-title"><div class="modal-hd"><h2 id="card-settings-title">卡片设置</h2><button type="button" class="modal-close" aria-label="关闭卡片设置" onclick="cancelCardSettings()"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div><div class="modal-body"><p class="hint ui-intro">查看这张卡片的依赖和运行状态；这里的开关只作用于这张卡片。</p><section id="card-dependency-status" class="ui-section card-dependency-group" hidden></section><section id="card-script-status" class="ui-section card-script-group" hidden></section><section id="mvu-runtime-status" class="ui-section mvu-runtime-group" hidden></section></div><div class="modal-ft"><button type="button" class="btn primary" onclick="cancelCardSettings()">完成</button></div></div></div>
 
 <!-- Prompt Manager Modal -->
 <div class="modal-overlay" id="prompt-manager-modal">
-  <div class="modal prompt-manager-dialog">
+  <div class="modal">
     <div class="modal-hd"><h2>提示词预设</h2></div>
-    <nav class="tabs page-tabs preset-manager-tabs" role="tablist" aria-label="预设设置分区"><button type="button" class="active" data-preset-tab="manage" role="tab" onclick="switchCompletionPresetTab('manage')">管理</button><button type="button" data-preset-tab="order" role="tab" onclick="switchCompletionPresetTab('order')">顺序</button><button type="button" data-preset-tab="note" role="tab" onclick="switchCompletionPresetTab('note')">注记</button><button type="button" data-preset-tab="utility" role="tab" onclick="switchCompletionPresetTab('utility')">辅助</button></nav>
-    <div class="modal-body prompt-manager-body">
-      <div id="pm-preset-editor" class="preset-tab-panels">
-        <section class="preset-tab-panel" data-preset-panel="manage">
-          <section class="ui-section">
-            <div class="ui-group-hd"><h3 class="ui-group-title">当前预设</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="createPromptPreset()">新建</button><button type="button" class="btn text sm accent" onclick="duplicatePromptPreset()">复制</button><button type="button" id="pm-rename-preset" class="btn text sm accent" onclick="renamePromptPreset()">重命名</button><button type="button" id="pm-delete-preset" class="btn text sm danger" onclick="deletePromptPreset()">删除</button></div></div>
-            <div class="fg"><select id="pm-preset-select" aria-label="当前预设" onchange="switchPromptPreset(this.value)"></select><div class="hint">新建得到空白预设，复制另存当前预设。可导入 SillyTavern 聊天补全预设。</div></div>
-            <div class="button-row preset-file-actions"><button type="button" class="btn sm" onclick="document.getElementById('prompt-preset-file').click()">导入 JSON</button><button type="button" id="pm-export-preset" class="btn sm" onclick="exportPromptPreset()">导出 JSON</button><input type="file" id="prompt-preset-file" accept="application/json,.json" hidden onchange="importPromptPresetFile(event)"><span id="prompt-import-status" class="hint" aria-live="polite"></span></div>
-          </section>
-          <section id="pm-task-panel" class="ui-section preset-task-panel" hidden>
+    <div class="page-categories" role="tablist" aria-label="预设分类"><button type="button" role="tab" aria-selected="true">管理</button><button type="button" role="tab" aria-selected="false">顺序</button><button type="button" role="tab" aria-selected="false">注记</button><button type="button" role="tab" aria-selected="false">辅助</button><span class="page-category-line" aria-hidden="true"></span></div>
+    <div class="page-deck"><div class="page-strip" id="pm-preset-editor">
+      <div class="modal-body page-leaf" role="tabpanel" aria-label="管理">
+        <section class="page-card is-lead">
+          <button type="button" class="lead-name" title="更换预设" onclick="openPresetPicker()"><strong id="pm-preset-name"></strong><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-down" xlink:href="#i-chevron-down"></use></svg></button>
+          <button type="button" class="prompt-spine" onclick="switchCompletionPresetTab('order')"><span class="spine-bars" id="pm-spine" aria-hidden="true"></span><span class="prompt-spine-meta" id="pm-preset-meta"></span></button>
+          <select id="pm-preset-select" class="native-only" data-control="picker" tabindex="-1" aria-hidden="true" onchange="switchPromptPreset(this.value)"></select>
+          <div class="ui-actions"><button type="button" class="btn text sm accent" onclick="duplicatePromptPreset()">复制</button><button type="button" id="pm-rename-preset" class="btn text sm accent" onclick="renamePromptPreset()">重命名</button><button type="button" id="pm-export-preset" class="btn text sm accent" onclick="exportPromptPreset()">导出</button><button type="button" id="pm-delete-preset" class="btn text sm danger" onclick="deletePromptPreset()">删除</button></div>
+          <div id="prompt-import-status" class="hint" aria-live="polite"></div>
+        </section>
+        <section id="pm-task-panel" class="ui-section preset-task-panel" hidden>
             <div class="ui-group-hd"><h3 class="ui-group-title">预设内嵌任务</h3><small id="pm-task-count" class="ui-meta"></small></div>
-            <div class="fg switch-field"><label class="switch-row" for="pm-task-enabled"><span class="switch-copy"><strong>启用内嵌任务</strong><small>任务会在对话中运行，可能额外调用模型。关闭后不执行任何任务。</small></span><input type="checkbox" id="pm-task-enabled" onchange="changeCompletionPresetTasksEnabled(this.checked)"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <div class="ui-group field-group"><div class="fg switch-field"><label class="switch-row" for="pm-task-enabled"><span class="switch-copy"><strong>启用内嵌任务</strong><small>任务会在对话中运行，可能额外调用模型。关闭后不执行任何任务。</small></span><input type="checkbox" id="pm-task-enabled" onchange="changeCompletionPresetTasksEnabled(this.checked)"><span class="switch-control" aria-hidden="true"></span></label></div></div>
             <div id="pm-task-save-hint" class="notice" hidden>先保存当前预设，才能手动运行任务。</div>
             <div id="pm-task-list" class="ui-group preset-task-list"></div>
           </section>
-          <section class="ui-section">
-            <h3 class="ui-group-title">兼容性</h3>
-            <ul id="pm-compatibility-status" class="preset-compatibility" aria-live="polite"></ul>
-          </section>
-          <div class="page-tail"><button type="button" id="pm-reset-preset" class="btn text sm accent" onclick="resetPromptPresetDefault()">恢复为默认内容</button></div>
+        <section class="ui-section">
+          <h3 class="ui-group-title">兼容性</h3>
+          <ul id="pm-compatibility-status" class="preset-compatibility" aria-live="polite"></ul>
         </section>
-        <section class="preset-tab-panel" data-preset-panel="order" hidden>
-          <section class="ui-section">
+        <div class="page-tail"><button type="button" id="pm-reset-preset" class="btn text sm accent" onclick="resetPromptPresetDefault()">恢复为默认内容</button></div>
+      </div>
+      <div class="modal-body page-leaf" role="tabpanel" aria-label="顺序">
+        <section class="ui-section">
             <div class="ui-group-hd"><h3 class="ui-group-title">提示词顺序 <small id="pm-order-count" class="ui-meta"></small></h3><button class="btn sm" type="button" onclick="addCompletionPresetPrompt()">添加</button></div>
             <div id="pm-prompt-list" class="preset-prompt-list"></div>
           </section>
-          <section class="ui-section">
+        <section class="ui-section">
             <h3 class="ui-group-title">本轮组合</h3>
             <div id="prompt-layer-list"></div>
             <div class="button-row"><button type="button" id="prompt-preview-toggle" class="btn sm" aria-expanded="false" aria-controls="prompt-preview" onclick="togglePresetRoundPreview()">预览本轮内容</button><button type="button" class="btn sm" onclick="copyPresetRoundPreview()">复制预览</button></div>
             <div id="prompt-preview" class="preset-preview" hidden><div id="prompt-stats-box" class="preset-preview-stats" aria-live="polite"></div><div id="prompt-preview-box" class="preset-preview-box"></div></div>
           </section>
+      </div>
+      <div class="modal-body page-leaf" role="tabpanel" aria-label="注记">
+        <section class="page-card">
+          <div class="page-card-label">作者注记</div>
+          <textarea aria-label="作者注记" id="pm-authors-note" rows="10" placeholder="留空表示不使用"></textarea>
+          <div class="hint">独立于当前预设，按频率在所选位置加入提示词。</div>
+          <div class="fg slider-field"><div class="slider-hd"><span>注入频率</span><input class="slider-number" aria-label="注入频率" id="pm-an-freq" type="number" inputmode="numeric" min="0" step="1"></div><div class="slider" data-slider-for="pm-an-freq" data-step="1" data-max="20"></div><div class="slider-ends" aria-hidden="true"><span>关闭</span><span>每 20 次发言一次</span></div><div class="hint">每几次用户发言插入一次。</div></div>
         </section>
-        <section class="preset-tab-panel" data-preset-panel="note" hidden>
-          <section class="ui-section">
-            <h3 class="ui-group-title">作者注记</h3>
-            <p class="hint ui-group-hint">独立于当前预设，按频率在所选位置加入提示词。</p>
-            <div class="fg"><label for="pm-authors-note">注记内容</label><textarea id="pm-authors-note" rows="10" placeholder="留空表示不使用作者注记"></textarea></div>
-            <div class="fg-row"><div class="fg"><label for="pm-an-depth">注入深度</label><input id="pm-an-depth" type="number" inputmode="numeric" min="0" step="1"><div class="hint">0 放在最新消息之后，越大越靠前。</div></div><div class="fg"><label for="pm-an-freq">注入频率</label><input id="pm-an-freq" type="number" inputmode="numeric" min="0" step="1"><div class="hint">每几次用户发言插入一次；0 为关闭。</div></div></div>
-            <div class="fg-row"><div class="fg"><label for="pm-author-note-position">加入位置</label><select id="pm-author-note-position" onchange="completionPresetCaptureFields()"><option value="chat">聊天记录内</option><option value="before">主提示词之前</option><option value="after">主提示词之后</option></select></div><div class="fg"><label for="pm-author-note-role">聊天记录内角色</label><select id="pm-author-note-role" onchange="completionPresetCaptureFields()"><option value="system">系统</option><option value="user">用户</option><option value="assistant">助手</option></select></div></div>
-          </section>
-        </section>
-        <section class="preset-tab-panel" data-preset-panel="utility" hidden>
-          <p class="hint ui-intro">文风检查、表情分类和命名系统提示词对所有角色生效，不写入预设，也不随预设导出。</p>
-          <div id="pm-global-assistant-prompts" class="assistant-prompt-settings"></div>
-          <section class="ui-section" id="pm-system-prompt-panel">
-            <div class="ui-group-hd"><h3 class="ui-group-title">命名系统提示词</h3><button type="button" class="btn text sm accent" onclick="stscriptOpenPromptProfileManager('system')">管理</button></div>
-            <div class="fg"><select id="pm-system-prompt-select" aria-label="命名系统提示词" onchange="stscriptSelectSystemPrompt()"><option value="">关闭</option></select><div class="hint">给所有角色附加的要求。正文放在预设主提示词之后、角色卡系统提示词之前；后置内容放在最靠近你最新消息的位置。</div></div>
-          </section>
-          <section class="ui-section">
-            <h3 class="ui-group-title">当前预设的辅助提示</h3>
-            <p class="hint ui-group-hint">属于当前预设，随预设导出；留空即关闭对应行为。</p>
-            <div class="fg"><label for="pm-new-chat-prompt">新对话提示 <span class="ui-meta">new_chat_prompt</span></label><textarea id="pm-new-chat-prompt" rows="3"></textarea></div>
-            <div class="fg"><label for="pm-new-example-chat-prompt">新示例分隔提示 <span class="ui-meta">new_example_chat_prompt</span></label><textarea id="pm-new-example-chat-prompt" rows="3"></textarea></div>
-            <div class="fg"><label for="pm-wi-format">世界书格式 <span class="ui-meta">wi_format</span></label><textarea id="pm-wi-format" rows="3"></textarea><div class="hint">用 {0} 表示世界书内容。</div></div>
-            <div class="fg"><label for="pm-personality-format">性格格式 <span class="ui-meta">personality_format</span></label><textarea id="pm-personality-format" rows="3"></textarea><div class="hint">用 {{personality}} 表示角色性格。</div></div>
-            <div class="fg"><label for="pm-scenario-format">场景格式 <span class="ui-meta">scenario_format</span></label><textarea id="pm-scenario-format" rows="3"></textarea><div class="hint">用 {{scenario}} 表示场景。</div></div>
-            <div class="fg"><label for="pm-continue-nudge-prompt">续写提示 <span class="ui-meta">continue_nudge_prompt</span></label><textarea id="pm-continue-nudge-prompt" rows="3"></textarea></div>
-            <div class="fg"><label for="pm-send-if-empty">空轮次补发 <span class="ui-meta">send_if_empty</span></label><textarea id="pm-send-if-empty" rows="3"></textarea></div>
-            <div class="fg"><label for="pm-impersonation-prompt">扮演用户提示 <span class="ui-meta">impersonation_prompt</span></label><textarea id="pm-impersonation-prompt" rows="3"></textarea></div>
-            <div class="fg"><label for="pm-assistant-prefill">AI 回复强制开头 <span class="ui-meta">assistant_prefill</span></label><textarea id="pm-assistant-prefill" rows="3"></textarea></div>
-          </section>
-          <section class="ui-section">
-            <div class="fg"><label for="pm-start-reply-with">回复开头 <span class="ui-meta">Start Reply With</span></label><textarea id="pm-start-reply-with" rows="3"></textarea><div class="hint">对所有角色生效，仅在 AI 回复强制开头为空时使用；不随预设导出。</div></div>
-          </section>
+        <section class="page-card">
+          <div class="page-card-label">加入位置</div>
+          <select data-control="segment" aria-label="加入位置" id="pm-author-note-position" onchange="completionPresetCaptureFields()"><option value="chat">聊天记录内</option><option value="before">主提示词前</option><option value="after">主提示词后</option></select>
+          <div class="reveal" id="pm-author-note-chat-fields"><div>
+            <div class="page-card-label">消息角色</div>
+            <select data-control="segment" aria-label="消息角色" id="pm-author-note-role" onchange="completionPresetCaptureFields()"><option value="system">系统</option><option value="user">用户</option><option value="assistant">助手</option></select>
+            <div class="fg slider-field"><div class="slider-hd"><span>注入深度</span><input class="slider-number" aria-label="注入深度" id="pm-an-depth" type="number" inputmode="numeric" min="0" step="1"></div><div class="slider" data-slider-for="pm-an-depth" data-step="1" data-max="20"></div><div class="slider-ends" aria-hidden="true"><span>紧贴最新消息</span><span>更靠前</span></div></div>
+          </div></div>
         </section>
       </div>
-    </div>
-    <div class="modal-ft preset-manager-footer"><span class="preset-draft-hint" id="pm-draft-hint" role="status" hidden>改动未保存</span><button class="btn text" onclick="closeModal('prompt-manager-modal')">取消</button><button class="btn primary" onclick="savePromptManager()">保存</button></div>
+      <div class="modal-body page-leaf" role="tabpanel" aria-label="辅助">
+        <p class="hint ui-intro">文风检查、表情分类、命名系统提示词和回复开头对所有角色生效，不随预设导出。</p>
+        <div id="pm-global-assistant-prompts" class="assistant-prompt-settings"></div>
+        <section class="ui-section" id="pm-system-prompt-panel">
+          <h3 class="ui-group-title">附加内容</h3>
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">命名系统提示词</span><span class="field-row-value" data-value-of="pm-system-prompt-select"></span></summary><div class="field-row-body"><select data-control="options" aria-label="命名系统提示词" id="pm-system-prompt-select" aria-label="命名系统提示词" onchange="stscriptSelectSystemPrompt()"><option value="">关闭</option></select><div class="hint">给所有角色附加的要求。正文放在预设主提示词之后、角色卡系统提示词之前；后置内容放在最靠近你最新消息的位置。</div><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="stscriptOpenPromptProfileManager('system')">管理</button></div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">回复开头</span><span class="field-row-value" data-value-of="pm-start-reply-with"></span></summary><div class="field-row-body"><textarea aria-label="回复开头" id="pm-start-reply-with" rows="3"></textarea><div class="hint">仅在 AI 回复强制开头为空时使用。</div></div></details>
+          </div>
+        </section>
+        <section class="ui-section">
+          <h3 class="ui-group-title">当前预设的辅助提示</h3>
+          <p class="hint ui-group-hint">随预设导出；留空即关闭对应行为。</p>
+          <div class="ui-group field-group">
+              <details class="fg field-row"><summary><span class="field-row-name">新对话提示</span><span class="field-row-value" data-value-of="pm-new-chat-prompt"></span></summary><div class="field-row-body"><textarea aria-label="新对话提示" data-empty="已关闭" id="pm-new-chat-prompt" rows="3"></textarea><div class="hint">预设字段 new_chat_prompt</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">新示例分隔提示</span><span class="field-row-value" data-value-of="pm-new-example-chat-prompt"></span></summary><div class="field-row-body"><textarea aria-label="新示例分隔提示" data-empty="已关闭" id="pm-new-example-chat-prompt" rows="3"></textarea><div class="hint">预设字段 new_example_chat_prompt</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">世界书格式</span><span class="field-row-value" data-value-of="pm-wi-format"></span></summary><div class="field-row-body"><textarea aria-label="世界书格式" data-empty="已关闭" id="pm-wi-format" rows="3"></textarea><div class="hint">用 {0} 表示世界书内容。 预设字段 wi_format</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">性格格式</span><span class="field-row-value" data-value-of="pm-personality-format"></span></summary><div class="field-row-body"><textarea aria-label="性格格式" data-empty="已关闭" id="pm-personality-format" rows="3"></textarea><div class="hint">用 {{personality}} 表示角色性格。 预设字段 personality_format</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">场景格式</span><span class="field-row-value" data-value-of="pm-scenario-format"></span></summary><div class="field-row-body"><textarea aria-label="场景格式" data-empty="已关闭" id="pm-scenario-format" rows="3"></textarea><div class="hint">用 {{scenario}} 表示场景。 预设字段 scenario_format</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">续写提示</span><span class="field-row-value" data-value-of="pm-continue-nudge-prompt"></span></summary><div class="field-row-body"><textarea aria-label="续写提示" data-empty="已关闭" id="pm-continue-nudge-prompt" rows="3"></textarea><div class="hint">预设字段 continue_nudge_prompt</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">空轮次补发</span><span class="field-row-value" data-value-of="pm-send-if-empty"></span></summary><div class="field-row-body"><textarea aria-label="空轮次补发" data-empty="已关闭" id="pm-send-if-empty" rows="3"></textarea><div class="hint">预设字段 send_if_empty</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">扮演用户提示</span><span class="field-row-value" data-value-of="pm-impersonation-prompt"></span></summary><div class="field-row-body"><textarea aria-label="扮演用户提示" data-empty="已关闭" id="pm-impersonation-prompt" rows="3"></textarea><div class="hint">预设字段 impersonation_prompt</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">AI 回复强制开头</span><span class="field-row-value" data-value-of="pm-assistant-prefill"></span></summary><div class="field-row-body"><textarea aria-label="AI 回复强制开头" data-empty="已关闭" id="pm-assistant-prefill" rows="3"></textarea><div class="hint">预设字段 assistant_prefill</div></div></details>
+          </div>
+        </section>
+      </div>
+    </div></div>
+    <div class="modal-ft save-bar"><span class="save-bar-note" aria-live="polite"></span><button type="button" class="btn text" onclick="discardPromptManager()">取消</button><button type="button" class="btn primary" onclick="savePromptManager()">保存</button></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="preset-picker-modal" data-panel="sheet">
+  <div class="modal">
+    <div class="modal-hd"><h2>更换预设</h2><button type="button" class="modal-close" aria-label="关闭" onclick="closeModal('preset-picker-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
+    <div class="modal-body"><div id="preset-picker-list" class="picker-list" role="radiogroup" aria-label="预设"></div></div>
+    <div class="modal-ft"><button type="button" class="btn" onclick="createPromptPreset()">新建空白预设</button><button type="button" class="btn" onclick="document.getElementById('prompt-preset-file').click()">导入 JSON</button><input type="file" id="prompt-preset-file" accept="application/json,.json" hidden onchange="importPromptPresetFile(event)"></div>
   </div>
 </div>
 
@@ -539,17 +685,15 @@
     <div class="modal-body">
       <div class="fg"><label for="pm-entry-name">名称</label><input id="pm-entry-name"><div class="hint">只用于列表显示，不发送给模型。</div></div>
       <div class="fg"><label for="pm-entry-id">标识符</label><input id="pm-entry-id" class="code-input" disabled><div class="hint">预设用它匹配顺序，已有条目不可修改。</div></div>
-      <div class="fg-row">
-        <div class="fg"><label for="pm-entry-role">消息角色</label><select id="pm-entry-role"><option value="system">系统</option><option value="user">用户</option><option value="assistant">助手</option></select></div>
-        <div class="fg"><label for="pm-entry-position">加入位置</label><select id="pm-entry-position" onchange="syncCompletionPresetEntryPosition()"><option value="relative">按预设顺序</option><option value="in_chat">插入聊天记录</option></select></div>
-      </div>
+        <div class="fg"><label for="pm-entry-role">消息角色</label><select id="pm-entry-role" data-control="segment"><option value="system">系统</option><option value="user">用户</option><option value="assistant">助手</option></select></div>
+        <div class="fg"><label for="pm-entry-position">加入位置</label><select id="pm-entry-position" data-control="segment" onchange="syncCompletionPresetEntryPosition()"><option value="relative">按预设顺序</option><option value="in_chat">插入聊天记录</option></select></div>
       <div id="pm-entry-position-fields" class="fg-row">
         <div class="fg"><label for="pm-entry-depth">深度</label><input id="pm-entry-depth" type="number" inputmode="numeric" min="0"><div class="hint">0 紧贴最新消息，越大越靠前。</div></div>
         <div class="fg"><label for="pm-entry-order">同深度排序</label><input id="pm-entry-order" type="number" inputmode="numeric"><div class="hint">数值小的靠前。</div></div>
       </div>
-      <div id="pm-entry-enable-field" class="fg" hidden><label class="check-row" for="pm-entry-enable"><input type="checkbox" id="pm-entry-enable"><span class="check-row-copy"><strong>直接启用</strong><small>加到启用列表末尾；不勾选则先放进备用提示词。</small></span></label></div>
+      <div id="pm-entry-enable-field" class="fg switch-field" hidden><label class="switch-row" for="pm-entry-enable"><span class="switch-copy"><strong>直接启用</strong><small>加到启用列表末尾；关闭则先放进备用提示词。</small></span><input type="checkbox" id="pm-entry-enable"><span class="switch-control" aria-hidden="true"></span></label></div>
       <div id="pm-entry-content-field" class="fg"><label for="pm-entry-content">内容</label><textarea id="pm-entry-content" data-autogrow="long" rows="12"></textarea></div>
-      <div id="pm-entry-impersonate-field"><label class="check-row" for="pm-entry-impersonate"><input type="checkbox" id="pm-entry-impersonate"><span class="check-row-copy"><strong>代拟时也发送</strong><small>让这条提示词同时用于起草用户发言。</small></span></label></div>
+      <div id="pm-entry-impersonate-field" class="fg switch-field"><label class="switch-row" for="pm-entry-impersonate"><span class="switch-copy"><strong>代拟时也发送</strong><small>让这条提示词同时用于起草用户发言。</small></span><input type="checkbox" id="pm-entry-impersonate"><span class="switch-control" aria-hidden="true"></span></label></div>
       <p id="pm-entry-marker" class="notice" hidden>这是占位条目，内容取自「<b id="pm-entry-marker-source"></b>」，不能在这里编辑。</p>
     </div>
     <div class="modal-ft"><button class="btn text" onclick="cancelCompletionPresetPrompt()">取消</button><button class="btn primary" onclick="saveCompletionPresetPrompt()">完成</button></div>
@@ -583,31 +727,47 @@
 <div class="modal-overlay" id="memory-manager-modal">
   <div class="modal">
     <div class="modal-hd"><h2>记忆</h2></div>
-    <nav class="tabs page-tabs memory-tabs" role="tablist" aria-label="记忆分区"><button type="button" class="active" role="tab" aria-selected="true" onclick="switchMemoryTab('overview',this)">当前对话</button><button type="button" role="tab" aria-selected="false" onclick="switchMemoryTab('settings',this)">整理设置</button></nav>
-    <div class="modal-body">
-      <section id="memory-overview">
-        <div class="fg switch-field"><label class="switch-row" for="mm-use-memory"><span class="switch-copy"><strong>启用记忆</strong><small>对所有对话生效。记忆按对话分开保存，不改动角色卡、世界书和聊天原文。</small></span><input type="checkbox" id="mm-use-memory"><span class="switch-control" aria-hidden="true"></span></label></div>
+    <div class="page-categories" role="tablist" aria-label="记忆分类"><button type="button" role="tab" aria-selected="true">当前对话</button><button type="button" role="tab" aria-selected="false">整理设置</button><span class="page-category-line" aria-hidden="true"></span></div>
+    <div class="page-deck"><div class="page-strip">
+      <div class="modal-body page-leaf" role="tabpanel" aria-label="当前对话">
+        <section class="page-card is-lead memory-card">
+          <div class="portrait-cover" id="mm-cover"><div class="portrait-copy"><strong id="mm-session-name"></strong><small id="mm-session-meta"></small></div></div>
+          <div class="memory-reach" id="mm-reach">
+            <div class="memory-reach-rail" id="mm-reach-rail" aria-hidden="true"><span class="is-told"></span><span class="is-waiting"></span><span class="is-recent"></span><div id="mm-reach-marks"></div></div>
+            <p class="memory-reach-note"><strong id="mm-reach-note"></strong><small id="mm-reach-next"></small></p>
+            <button type="button" class="btn" id="mm-summarize" onclick="manualMemorySummary()">总结较早对话</button>
+          </div>
+        </section>
+        <div class="ui-group field-group"><div class="fg switch-field"><label class="switch-row" for="mm-use-memory"><span class="switch-copy"><strong>启用记忆</strong><small>对所有对话生效。记忆按对话分开保存，不改动角色卡、世界书和聊天原文。</small></span><input type="checkbox" id="mm-use-memory"><span class="switch-control" aria-hidden="true"></span></label></div></div>
         <div id="mm-memory-structured" class="memory-structured"></div>
-      </section>
-      <section id="memory-settings" hidden>
+      </div>
+      <div class="modal-body page-leaf" role="tabpanel" aria-label="整理设置">
         <section class="ui-section">
           <h3 class="ui-group-title">整理</h3>
-          <div class="fg-row"><div class="fg"><label for="mm-auto-summary-every">整理频率 <span class="ui-meta">条</span></label><input type="number" id="mm-auto-summary-every" inputmode="numeric" min="10" max="60" step="1" oninput="syncMemoryRecentLimit(false)" onblur="syncMemoryRecentLimit(true)"><div class="hint">每积累这么多条未整理消息更新一次摘要，10–60，默认 30。</div></div><div class="fg"><label for="mm-recent-msg-limit">保留最近原文 <span class="ui-meta">条</span></label><input type="number" id="mm-recent-msg-limit" inputmode="numeric" min="0" max="58" step="1" onblur="syncMemoryRecentLimit(true)"><div class="hint" id="mm-recent-msg-limit-hint">默认 10，最多比整理频率少 2 条。</div></div></div>
-          <div class="fg"><label for="mm-summary-token-limit">单次整理长度上限 <span class="ui-meta">Token</span></label><input type="number" id="mm-summary-token-limit" inputmode="numeric" min="0" max="65536" step="256" placeholder="0 或留空为不限"><div class="hint">只限制整理出的摘要，不影响角色回复。0 或留空由供应商决定。</div></div>
+          <div class="ui-group field-group">
+            <div class="fg slider-field"><div class="slider-hd"><span>整理频率 <span class="ui-meta">条</span></span><input class="slider-number" aria-label="整理频率" type="number" id="mm-auto-summary-every" inputmode="numeric" min="10" max="60" step="1" oninput="syncMemoryRecentLimit(false)" onchange="syncMemoryRecentLimit(true)"></div><div class="slider" data-slider-for="mm-auto-summary-every" data-step="1"></div><div class="slider-ends" aria-hidden="true"><span>勤整理</span><span>少打扰</span></div><div class="hint">每积累这么多条未整理消息更新一次摘要，10–60，默认 30。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>保留最近原文 <span class="ui-meta">条</span></span><input class="slider-number" aria-label="保留最近原文" type="number" id="mm-recent-msg-limit" inputmode="numeric" min="0" max="58" step="1" onchange="syncMemoryRecentLimit(true)"></div><div class="slider" data-slider-for="mm-recent-msg-limit" data-step="1"></div><div class="slider-ends" aria-hidden="true"><span>不保留</span><span>保留更多</span></div><div class="hint" id="mm-recent-msg-limit-hint">默认 10，最多比整理频率少 2 条。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>摘要长度上限</span><input class="slider-number" aria-label="摘要长度上限" placeholder="供应商决定" type="number" id="mm-summary-token-limit" inputmode="numeric" min="0" max="65536" step="256"></div><div class="slider" data-slider-for="mm-summary-token-limit" data-stops="1024,2048,4096,8192,16384,32768,65536,0"></div><div class="slider-ends" aria-hidden="true"><span>1024 Token</span><span>供应商决定</span></div><div class="hint">只限制整理出的摘要，不影响角色回复。</div></div>
+          </div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">带入</h3>
-          <div class="fg-row"><div class="fg"><label for="mm-memory-query-limit">查找依据 <span class="ui-meta">条</span></label><input type="number" id="mm-memory-query-limit" inputmode="numeric" min="4" max="8" step="1"><div class="hint">回复前用最近几条消息查找相关辅助记忆和附件资料，4–8，默认 6。</div></div><div class="fg"><label for="mm-memory-token-budget">带入上限 <span class="ui-meta">Token</span></label><input type="number" id="mm-memory-token-budget" inputmode="numeric" min="0" max="8192" step="128" placeholder="0 或留空为不限"><div class="hint">一次最多带入多少辅助记忆。0 或留空不限；不够相关的不会凑数。</div></div></div>
+          <div class="ui-group field-group">
+            <div class="fg slider-field"><div class="slider-hd"><span>查找依据 <span class="ui-meta">条</span></span><input class="slider-number" aria-label="查找依据" type="number" id="mm-memory-query-limit" inputmode="numeric" min="4" max="8" step="1"></div><div class="slider" data-slider-for="mm-memory-query-limit" data-step="1"></div><div class="slider-ends" aria-hidden="true"><span>4 条</span><span>8 条</span></div><div class="hint">回复前用最近几条消息查找相关辅助记忆和附件资料，默认 6。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>带入上限</span><input class="slider-number" aria-label="带入上限" placeholder="不限" type="number" id="mm-memory-token-budget" inputmode="numeric" min="0" max="8192" step="128"></div><div class="slider" data-slider-for="mm-memory-token-budget" data-stops="256,512,1024,2048,4096,8192,0"></div><div class="slider-ends" aria-hidden="true"><span>256 Token</span><span>不限</span></div><div class="hint">一次最多带入多少辅助记忆；不够相关的不会凑数。</div></div>
+          </div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">提示词</h3>
-          <div class="fg"><label for="mm-summary-prompt">较早对话整理提示词</label><textarea id="mm-summary-prompt" rows="8"></textarea><div class="prompt-constraint-warning" data-prompt-constraint-warning="memorySummary" hidden>缺少整理结果必需的 JSON 字段，整理可能失败。仍可保存。</div><div class="hint">把已有摘要和新对话整理成一份当前摘要，保留关系、决定、承诺和待办。</div></div>
-          <div class="fg"><label for="mm-inject-prompt">辅助记忆参考提示词</label><textarea id="mm-inject-prompt" rows="5"></textarea><div class="hint">随辅助记忆一起发送，说明它只作补充参考，不覆盖角色设定、世界书和最近原文。</div></div>
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">较早对话整理</span><span class="field-row-value" data-value-of="mm-summary-prompt"></span></summary><div class="field-row-body"><textarea aria-label="较早对话整理" id="mm-summary-prompt" rows="8"></textarea><div class="prompt-constraint-warning" data-prompt-constraint-warning="memorySummary" hidden>缺少整理结果必需的 JSON 字段，整理可能失败。仍可保存。</div><div class="hint">把已有摘要和新对话整理成一份当前摘要，保留关系、决定、承诺和待办。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">辅助记忆参考</span><span class="field-row-value" data-value-of="mm-inject-prompt"></span></summary><div class="field-row-body"><textarea aria-label="辅助记忆参考" id="mm-inject-prompt" rows="5"></textarea><div class="hint">随辅助记忆一起发送，说明它只作补充参考，不覆盖角色设定、世界书和最近原文。</div></div></details>
+          </div>
         </section>
         <div class="page-tail"><button type="button" class="btn text sm accent" onclick="resetMemoryPromptsDefault()">恢复默认提示词</button></div>
-      </section>
-    </div>
-    <div class="modal-ft"><button class="btn text" onclick="closeModal('memory-manager-modal')">取消</button><button class="btn primary" onclick="saveMemoryManager()">保存</button></div>
+      </div>
+    </div></div>
+    <div class="modal-ft save-bar"><span class="save-bar-note" aria-live="polite"></span><button type="button" class="btn text" onclick="loadMemoryManager()">取消</button><button type="button" class="btn primary" onclick="saveMemoryManager()">保存</button></div>
   </div>
 </div>
 
@@ -616,11 +776,11 @@
   <div class="modal memory-entry-dialog">
     <div class="modal-hd"><h2>编辑辅助记忆</h2><button class="modal-close" aria-label="关闭" onclick="closeModal('memory-entry-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
     <div class="modal-body">
-      <div class="fg-row"><div class="fg"><label for="me-type">类别</label><select id="me-type"><option value="character_fact">人物信息</option><option value="relationship_change">关系变化</option><option value="key_event">关键事件</option></select></div><div class="fg"><label for="me-importance">重要度</label><select id="me-importance"><option value="1">低</option><option value="3">普通</option><option value="4">重要</option><option value="5">很重要</option></select></div></div>
+      <div class="fg"><label for="me-type">类别</label><select id="me-type" data-control="segment"><option value="character_fact">人物信息</option><option value="relationship_change">关系变化</option><option value="key_event">关键事件</option></select></div><div class="fg"><label for="me-importance">重要度</label><select id="me-importance" data-control="segment"><option value="1">低</option><option value="3">普通</option><option value="4">重要</option><option value="5">很重要</option></select></div>
       <div class="fg"><label for="me-content">内容</label><textarea id="me-content" rows="6"></textarea></div>
       <div class="fg-row"><div class="fg"><label for="me-subject">主体</label><input id="me-subject" type="text" maxlength="160" placeholder="主要说的是谁或什么"></div><div class="fg"><label for="me-object">对象</label><input id="me-object" type="text" maxlength="160" placeholder="相关的人、事或物"></div></div>
       <p class="hint ui-group-hint">主体和对象帮助判断这条记忆与当前对话是否相关。</p>
-      <div class="fg"><label for="me-confidence">可信程度 <span class="ui-meta">0–100</span></label><input id="me-confidence" type="number" inputmode="numeric" min="0" max="100" step="1"></div>
+      <div class="fg slider-field"><div class="slider-hd"><span>可信程度 <span class="ui-meta">%</span></span><input class="slider-number" aria-label="可信程度" id="me-confidence" type="number" inputmode="numeric" min="0" max="100" step="1"></div><div class="slider" data-slider-for="me-confidence" data-step="1"></div><div class="slider-ends" aria-hidden="true"><span>存疑</span><span>确定</span></div></div>
     </div>
     <div class="modal-ft"><button class="btn text" onclick="closeModal('memory-entry-modal')">取消</button><button class="btn primary" onclick="saveMemoryV5Entry()">保存</button></div>
   </div>
@@ -686,7 +846,6 @@
         <div id="paste-result"></div>
       </div>
     </div>
-    <div class="modal-ft"><button type="button" class="btn text" onclick="closeModal('import-modal')">关闭</button></div>
   </div>
 </div>
 
@@ -697,31 +856,18 @@
     <div class="modal-body">
       <input type="hidden" id="edit-char-id">
       <input type="hidden" id="c-emoji" value="">
-      <section class="ui-section">
-        <h3 class="ui-group-title">形象</h3>
-        <div class="media-field">
-          <button type="button" class="media-thumb is-round" id="character-avatar-preview" aria-label="选择角色头像" onclick="$('c-avatar-file').click()"><span class="media-thumb-empty" id="c-avatar-text"><svg class="ui-icon" aria-hidden="true"><use href="#i-user" xlink:href="#i-user"></use></svg></span></button>
-          <div class="media-field-copy">
-            <strong>头像</strong>
-            <small>用于角色列表和消息，选择图片后可裁剪。</small>
-            <div class="media-field-actions"><button type="button" class="btn sm" onclick="$('c-avatar-file').click()"><span class="media-when-empty">选择图片</span><span class="media-when-set">更换</span></button><button type="button" class="btn text sm media-when-set" onclick="clearCharacterAvatar(event)">清除</button></div>
-          </div>
-        </div>
-        <input type="file" id="c-avatar-file" accept="image/png,image/jpeg,image/webp" hidden onchange="handleAvatarUpload(event, 'character')">
-        <input type="hidden" id="c-avatar-data">
-        <div class="media-field">
-          <button type="button" class="media-thumb is-wide" id="bg-preview" aria-label="选择聊天背景" onclick="$('c-bg-file').click()"><span class="media-thumb-empty" id="bg-text"><svg class="ui-icon" aria-hidden="true"><use href="#i-plus" xlink:href="#i-plus"></use></svg></span></button>
-          <div class="media-field-copy">
-            <strong>聊天背景</strong>
-            <small>显示在聊天页，界面配色随它变化。不设置时，带卡面导入的角色用头像作背景，否则使用中性主题。</small>
-            <div class="media-field-actions"><button type="button" class="btn sm" onclick="$('c-bg-file').click()"><span class="media-when-empty">选择图片</span><span class="media-when-set">更换</span></button><button type="button" class="btn text sm media-when-set" onclick="clearCharacterBackground(event)">清除</button></div>
-          </div>
-        </div>
-        <input type="file" id="c-bg-file" accept="image/*" hidden onchange="handleBgUpload(event)">
-      </section>
+      <div class="portrait-editor">
+        <button type="button" class="portrait-editor-cover" id="bg-preview" aria-label="选择聊天背景" onclick="$('c-bg-file').click()"><span id="bg-text"><svg class="ui-icon" aria-hidden="true"><use href="#i-plus" xlink:href="#i-plus"></use></svg>聊天背景</span><span class="portrait-editor-badge"><svg class="ui-icon" aria-hidden="true"><use href="#i-edit" xlink:href="#i-edit"></use></svg></span></button>
+        <button type="button" class="portrait-editor-avatar" id="character-avatar-preview" aria-label="选择角色头像" onclick="$('c-avatar-file').click()"><span id="c-avatar-text"><svg class="ui-icon" aria-hidden="true"><use href="#i-user" xlink:href="#i-user"></use></svg></span><span class="portrait-editor-badge"><svg class="ui-icon" aria-hidden="true"><use href="#i-edit" xlink:href="#i-edit"></use></svg></span></button>
+        <div class="portrait-editor-actions"><button type="button" class="btn text sm" id="c-avatar-clear" onclick="clearCharacterAvatar(event)">清除头像</button><button type="button" class="btn text sm" id="c-bg-clear" onclick="clearCharacterBackground(event)">清除背景</button></div>
+      </div>
+      <p class="hint portrait-editor-hint">界面配色随背景变化；没有背景时，带卡面导入的角色用头像代替。</p>
+      <input type="file" id="c-avatar-file" accept="image/png,image/jpeg,image/webp" hidden onchange="handleAvatarUpload(event, 'character')">
+      <input type="hidden" id="c-avatar-data">
+      <input type="file" id="c-bg-file" accept="image/*" hidden onchange="handleBgUpload(event)">
       <section class="ui-section">
         <h3 class="ui-group-title">设定</h3>
-        <div class="fg"><label for="c-name">名称 *</label><input type="text" id="c-name" placeholder="角色名称"></div>
+        <div class="fg"><label for="c-name">名称</label><input type="text" id="c-name" placeholder="角色名称"></div>
         <div class="fg"><label for="c-desc">描述</label><textarea id="c-desc" rows="3" placeholder="外貌、身份背景、世界观"></textarea></div>
         <div class="fg"><label for="c-personality">性格</label><textarea id="c-personality" rows="3" placeholder="性格特点、说话方式、习惯与口癖"></textarea></div>
         <div class="fg"><label for="c-scenario">场景</label><input type="text" id="c-scenario" placeholder="当前所处的场景"></div>
@@ -731,12 +877,14 @@
         <h3 class="ui-group-title">开场</h3>
         <div class="fg"><label for="c-first-mes">开场白</label><textarea id="c-first-mes" rows="3" placeholder="角色在新对话中说的第一句话"></textarea><div class="hint">成为新对话的第一条角色消息，也是角色说话方式的参考。</div></div>
         <div class="fg"><div class="ui-field-hd"><label>备用开场白</label><button type="button" class="btn text accent sm" onclick="addAlternateGreeting()">添加</button></div><div id="c-alt-greetings" class="character-alt-greetings"></div><div class="hint">开始新对话时，可以在开场白和这些备用开场白中选择。</div></div>
-        <div class="fg"><label for="c-examples">对话示例</label><textarea id="c-examples" rows="4" placeholder="{{user}}: 你好&#10;{{char}}: 欢迎！&#10;&#10;用 &lt;START&gt; 分隔不同场景"></textarea></div>
       </section>
       <section class="ui-section">
-        <h3 class="ui-group-title">提示词</h3>
-        <div class="fg"><label for="c-system-prompt">角色专属开头提示</label><textarea id="c-system-prompt" rows="2" placeholder="留空则只使用当前提示词预设"></textarea><div class="hint">放在当前预设的主提示词之后，只用于这个角色；通常留空。</div></div>
-        <div class="fg"><label for="c-post-history">角色自带的发送后指令</label><textarea id="c-post-history" rows="3" placeholder="这张角色卡没有附带内容"></textarea><div class="hint">每次回复前发送，排在预设「发送后指令」之前。导入外来卡后建议先查看。</div></div>
+        <h3 class="ui-group-title">更多</h3>
+        <div class="ui-group field-group">
+          <details class="fg field-row"><summary><span class="field-row-name">对话示例</span><span class="field-row-value" data-value-of="c-examples"></span></summary><div class="field-row-body"><textarea id="c-examples" aria-label="对话示例" rows="4" placeholder="{{user}}: 你好&#10;{{char}}: 欢迎！&#10;&#10;用 &lt;START&gt; 分隔不同场景"></textarea></div></details>
+          <details class="fg field-row"><summary><span class="field-row-name">角色专属开头提示</span><span class="field-row-value" data-value-of="c-system-prompt"></span></summary><div class="field-row-body"><textarea id="c-system-prompt" aria-label="角色专属开头提示" rows="2" placeholder="留空则只使用当前提示词预设"></textarea><div class="hint">放在当前预设的主提示词之后，只用于这个角色；通常留空。</div></div></details>
+          <details class="fg field-row"><summary><span class="field-row-name">发送后指令</span><span class="field-row-value" data-value-of="c-post-history"></span></summary><div class="field-row-body"><textarea id="c-post-history" aria-label="发送后指令" rows="3" placeholder="这张角色卡没有附带内容"></textarea><div class="hint">每次回复前发送，排在预设「发送后指令」之前。导入外来卡后建议先查看。</div></div></details>
+        </div>
       </section>
       <section class="ui-section">
         <h3 class="ui-group-title">卡片资料</h3>
@@ -758,18 +906,13 @@
     <div class="modal-body">
       <input type="hidden" id="persona-edit-id">
       <input type="hidden" id="p-emoji" value="">
-      <div class="media-field">
-        <button type="button" class="media-thumb is-round" id="persona-avatar-preview" aria-label="选择人格头像" onclick="$('p-avatar-file').click()"><span class="media-thumb-empty" id="p-avatar-text"><svg class="ui-icon" aria-hidden="true"><use href="#i-user" xlink:href="#i-user"></use></svg></span></button>
-        <div class="media-field-copy">
-          <strong>头像</strong>
-          <small>选择图片后可裁剪；不选择时头像留空。</small>
-          <div class="media-field-actions"><button type="button" class="btn sm" onclick="$('p-avatar-file').click()"><span class="media-when-empty">选择图片</span><span class="media-when-set">更换</span></button></div>
-        </div>
+      <div class="portrait-editor is-persona">
+        <button type="button" class="portrait-editor-avatar" id="persona-avatar-preview" aria-label="选择人格头像" onclick="$('p-avatar-file').click()"><span id="p-avatar-text"><svg class="ui-icon" aria-hidden="true"><use href="#i-user" xlink:href="#i-user"></use></svg></span><span class="portrait-editor-badge"><svg class="ui-icon" aria-hidden="true"><use href="#i-edit" xlink:href="#i-edit"></use></svg></span></button>
       </div>
       <input type="file" id="p-avatar-file" accept="image/*" hidden onchange="handleAvatarUpload(event)">
       <input type="hidden" id="p-avatar-data">
       <div class="fg"><label for="p-name">名称</label><input type="text" id="p-name" placeholder="你的名字"></div>
-      <div class="fg"><label for="p-desc">描述</label><textarea id="p-desc" rows="9" placeholder="你的外貌、身份、背景或表达偏好"></textarea><div class="hint">使用中的人格代表你参与普通角色对话；不选择人格时使用默认用户身份。</div></div>
+      <div class="fg"><label for="p-desc">描述</label><textarea id="p-desc" rows="9" placeholder="你的外貌、身份、背景或表达偏好"></textarea><div class="hint">人格是你在对话里的身份，会随对话发给角色。</div></div>
     </div>
     <div class="modal-ft">
       <button type="button" class="btn text" onclick="requestCloseModal('persona-modal')">取消</button>
@@ -784,8 +927,8 @@
     <div class="modal-hd"><h2 id="avatar-crop-title">裁剪人格头像</h2><button type="button" class="modal-close" aria-label="关闭" onclick="cancelPersonaCrop()"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
     <div class="modal-body">
       <div class="persona-crop-stage" id="persona-crop-stage"><canvas id="persona-crop-canvas" width="720" height="720" onpointerdown="startPersonaCropDrag(event)" onpointermove="movePersonaCropDrag(event)" onpointerup="endPersonaCropDrag()" onpointercancel="endPersonaCropDrag()" onpointerleave="endPersonaCropDrag()"></canvas></div>
-      <p class="persona-crop-help">拖动图片调整位置，用下方滑块缩放。</p>
-      <div class="persona-crop-zoom"><span aria-hidden="true">缩小</span><input type="range" id="persona-crop-scale" min="1" max="4" step="0.01" value="1" aria-label="缩放" oninput="updatePersonaCropScale(this.value)"><span aria-hidden="true">放大</span></div>
+      <p class="persona-crop-help">拖动图片调整位置。</p>
+      <div class="fg slider-field persona-crop-zoom"><div class="slider-hd"><span>缩放倍数</span><input class="slider-number" type="number" id="persona-crop-scale" aria-label="缩放倍数" min="1" max="4" step="0.01" value="1" oninput="updatePersonaCropScale(this)" onchange="updatePersonaCropScale(this,true)"></div><div class="slider" data-slider-for="persona-crop-scale" data-step="0.01"></div></div>
     </div>
     <div class="modal-ft"><button type="button" class="btn text" onclick="cancelPersonaCrop()">取消</button><button type="button" class="btn primary" onclick="confirmPersonaCrop()">使用这张头像</button></div>
   </div>
@@ -797,13 +940,13 @@
     <div class="modal-hd"><h2 id="wheel-manager-title">转盘设置</h2><button type="button" class="modal-close" onclick="closeModal('wheel-manager-modal')" aria-label="关闭转盘设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
     <div class="modal-body">
       <div id="wheel-assistant-prompts" class="assistant-prompt-settings"></div>
-      <section class="ui-section">
-        <div class="fg"><label for="wheel-scheme-max-tokens">人物志输出上限（Token）</label><input type="number" id="wheel-scheme-max-tokens" value="0" min="0" max="393216" step="1024" inputmode="numeric" placeholder="0 或留空为不限"><div class="hint">0 或留空为不限（由供应商决定），与聊天回复上限分开。思考过程也计入上限；正文不完整时调大此值，或降低此任务的思考档位。</div></div>
-      </section>
+      <div class="ui-group field-group">
+        <div class="fg slider-field"><div class="slider-hd"><span>人物志长度上限</span><input class="slider-number" type="number" id="wheel-scheme-max-tokens" aria-label="人物志长度上限" min="0" max="393216" step="1024" inputmode="numeric" placeholder="供应商决定"></div><div class="slider" data-slider-for="wheel-scheme-max-tokens" data-stops="2048,4096,8192,16384,32768,65536,131072,262144,0"></div><div class="slider-ends" aria-hidden="true"><span>2048</span><span>供应商决定</span></div><div class="hint">按 Token 计，与聊天回复上限分开，思考过程也算在内。人物志没写完整时调大。</div></div>
+      </div>
     </div>
     <div class="modal-ft">
-      <button type="button" class="btn text" onclick="closeModal('wheel-manager-modal')">返回</button>
-      <button type="button" class="btn primary" id="wheel-manager-save" onclick="saveWheelSchemeManager()">保存设置</button>
+      <button type="button" class="btn text" onclick="closeModal('wheel-manager-modal')">取消</button>
+      <button type="button" class="btn primary" id="wheel-manager-save" onclick="saveWheelSchemeManager()">保存</button>
     </div>
   </div>
 </div>
@@ -821,7 +964,6 @@
       <div id="wb-browse">
         <div class="wb-toolbar">
           <input type="text" id="wb-cat-search" placeholder="搜索条目" aria-label="搜索条目" oninput="scheduleListRender('worldbook')">
-          <button type="button" class="btn sm" onclick="openWBEditor()">新建条目</button>
           <button type="button" class="btn sm" onclick="addWBCategory()">新建分类</button>
         </div>
         <div id="wb-cat-list"></div>
@@ -831,113 +973,107 @@
         <input type="hidden" id="wb-edit-id">
         <input type="hidden" id="wb-edit-cat-id">
         <div id="wb-add-status"></div>
-        <details class="wb-section" open><summary>基础</summary><div class="wb-section-body">
-        <div class="fg"><label for="wb-cat-select">所属分类</label><select id="wb-cat-select"></select></div>
         <div class="fg"><label for="wb-name">条目名称</label><input type="text" id="wb-name" placeholder="用于在列表中辨认这条设定"></div>
         <div class="fg"><label for="wb-keys">触发关键词</label><input type="text" id="wb-keys" placeholder="魔法，龙族，/第\d+章/"><div class="hint">多个词用逗号隔开，聊天里出现任意一个就会触发；也可以写 /正则/。</div></div>
-        <div class="fg"><label for="wb-content">设定内容</label><textarea id="wb-content" rows="4" placeholder="条目命中后提供给模型的设定内容"></textarea></div>
-        <div class="fg"><label for="wb-comment">备注</label><input type="text" id="wb-comment" placeholder="只给自己看的说明"></div>
-        <div class="fg"><label class="switch-row" for="wb-enabled"><span class="switch-copy"><strong>启用此条目</strong></span><input type="checkbox" id="wb-enabled" checked><span class="switch-control" aria-hidden="true"></span></label></div>
-        </div></details>
-        <details class="wb-section" open><summary>触发方式</summary><div class="wb-section-body">
-        <div class="fg"><label for="wb-trigger-mode">触发策略</label><select id="wb-trigger-mode"><option value="keyword">关键词触发</option><option value="constant">常驻：每次都加入</option><option value="vector">向量：按含义匹配</option></select><div class="hint">常驻不看关键词；向量需先在「设置 → 语义检索」配置，向量条目仍可被关键词命中。</div></div>
-        <div class="fg-row">
-          <div class="fg"><label for="wb-case-sensitive">关键词大小写</label><select id="wb-case-sensitive"><option value="">跟随所属分类</option><option value="true">区分大小写</option><option value="false">不区分大小写</option></select></div>
-          <div class="fg"><label for="wb-match-whole-words">英文完整单词匹配</label><select id="wb-match-whole-words"><option value="">跟随世界书设置</option><option value="true">开启</option><option value="false">关闭</option></select></div>
+        <div class="fg"><label for="wb-content">设定内容</label><textarea id="wb-content" rows="4" placeholder="条目触发后提供给模型的内容"></textarea></div>
+        <div class="ui-group field-group">
+          <div class="fg segment-field"><div class="segment-field-label">触发策略</div><select id="wb-trigger-mode" data-control="segment" aria-label="触发策略"><option value="keyword">关键词</option><option value="constant">常驻</option><option value="vector">按含义</option></select><div class="hint">常驻每次都加入；按含义需先在「设置 → 语义检索」配置，关键词仍然有效。</div></div>
+          <div class="fg switch-field"><label class="switch-row" for="wb-enabled"><span class="switch-copy"><strong>启用此条目</strong></span><input type="checkbox" id="wb-enabled" checked><span class="switch-control" aria-hidden="true"></span></label></div>
+          <details class="fg field-row"><summary><span class="field-row-name">所属分类</span><span class="field-row-value" data-value-of="wb-cat-select"></span></summary><div class="field-row-body"><select id="wb-cat-select" data-control="options" aria-label="所属分类"></select></div></details>
+          <details class="fg field-row"><summary><span class="field-row-name">备注</span><span class="field-row-value" data-value-of="wb-comment"></span></summary><div class="field-row-body"><input type="text" id="wb-comment" aria-label="备注" data-empty="未填写"><div class="hint">只给自己看。</div></div></details>
         </div>
-        <div class="hint fg-row-hint">大小写主要影响英文，分类未指定时用世界书设置。完整单词匹配开启后 cat 不会命中 catalog；中文、通配符和正则按各自规则。</div>
-        <div class="fg"><label class="switch-row" for="wb-selective"><span class="switch-copy"><strong>使用次级关键词筛选</strong><small>主关键词命中后，再按次级规则判断是否启用。</small></span><input type="checkbox" id="wb-selective"><span class="switch-control" aria-hidden="true"></span></label></div>
-        <div class="fg"><label for="wb-secondary">次级关键词</label><input type="text" id="wb-secondary" placeholder="用逗号分隔多个关键词"></div>
-        <div class="fg"><label for="wb-selective-logic">次级关键词组合规则</label><select id="wb-selective-logic"><option value="0">命中任意一个即可</option><option value="3">必须全部命中</option><option value="1">只在没有全部命中时</option><option value="2">只在一个都没命中时</option></select><div class="hint">仅在开启次级关键词筛选时生效。</div></div>
-        <div class="fg"><label for="wb-entry-scan-depth">本条回看条数</label><input type="number" id="wb-entry-scan-depth" min="0" max="1000" step="1" placeholder="跟随分类或世界书设置"><div class="hint">0–1000，留空跟随分类或世界书设置；0 表示不按关键词查找，只在常驻、持续、强制激活或向量命中时生效。</div></div>
-        <div class="fg"><label>额外查找来源</label><div class="wb-check-grid"><label class="wb-check" for="wb-match-persona-description"><input type="checkbox" id="wb-match-persona-description"><span>你的人格描述</span></label><label class="wb-check" for="wb-match-character-description"><input type="checkbox" id="wb-match-character-description"><span>角色描述</span></label><label class="wb-check" for="wb-match-character-personality"><input type="checkbox" id="wb-match-character-personality"><span>角色性格</span></label><label class="wb-check" for="wb-match-character-depth-prompt"><input type="checkbox" id="wb-match-character-depth-prompt"><span>角色深度补充</span></label><label class="wb-check" for="wb-match-scenario"><input type="checkbox" id="wb-match-scenario"><span>场景</span></label><label class="wb-check" for="wb-match-creator-notes"><input type="checkbox" id="wb-match-creator-notes"><span>作者备注</span></label></div><div class="hint">除最近聊天外，也在勾选的内容里查找本条关键词。</div></div>
-        <div class="fg"><label>只在这些生成方式下触发</label><div class="wb-check-grid"><label class="wb-check" for="wb-trigger-normal"><input type="checkbox" id="wb-trigger-normal"><span>普通生成</span></label><label class="wb-check" for="wb-trigger-continue"><input type="checkbox" id="wb-trigger-continue"><span>继续写</span></label><label class="wb-check" for="wb-trigger-regenerate"><input type="checkbox" id="wb-trigger-regenerate"><span>重新生成</span></label><label class="wb-check" for="wb-trigger-swipe"><input type="checkbox" id="wb-trigger-swipe"><span>滑动重写</span></label><label class="wb-check" for="wb-trigger-impersonate"><input type="checkbox" id="wb-trigger-impersonate"><span>代写用户</span></label><label class="wb-check" for="wb-trigger-quiet"><input type="checkbox" id="wb-trigger-quiet"><span>后台生成</span></label></div><div class="hint">都不勾选表示不限制。</div></div>
-        <div class="fg"><label for="wb-character-filter">适用角色</label><input type="text" id="wb-character-filter" placeholder="留空表示所有启用此分类的角色"><div class="hint">逗号分隔角色名称或角色 ID。</div></div>
-        <div class="fg"><label for="wb-character-filter-tags">适用角色标签</label><input type="text" id="wb-character-filter-tags" placeholder="留空表示不按标签筛选"></div>
-        <div class="fg"><label for="wb-character-filter-personas">适用人格</label><input type="text" id="wb-character-filter-personas" placeholder="留空表示不按你的人格筛选"><div class="hint">角色、标签、人格命中任意一项就生效。名字前加 + 表示必须符合，加 ! 表示符合时不用。</div></div>
-        <div class="fg"><label class="switch-row" for="wb-character-filter-exclude"><span class="switch-copy"><strong>改为全部排除</strong><small>开启后，上面填的都不使用这条，其他照常使用。</small></span><input type="checkbox" id="wb-character-filter-exclude"><span class="switch-control" aria-hidden="true"></span></label></div>
+        <details class="wb-section"><summary>触发条件</summary><div class="wb-section-body">
+          <div class="ui-group field-group">
+            <div class="fg segment-field"><div class="segment-field-label">关键词大小写</div><select id="wb-case-sensitive" data-control="segment" aria-label="关键词大小写"><option value="">跟随</option><option value="true">区分</option><option value="false">不区分</option></select><div class="hint">主要影响英文。跟随所属分类，分类没指定时跟随世界书设置。</div></div>
+            <div class="fg segment-field"><div class="segment-field-label">英文完整单词匹配</div><select id="wb-match-whole-words" data-control="segment" aria-label="英文完整单词匹配"><option value="">跟随</option><option value="true">开启</option><option value="false">关闭</option></select><div class="hint">开启后 cat 不会命中 catalog。</div></div>
+            <div class="fg switch-field"><label class="switch-row" for="wb-selective"><span class="switch-copy"><strong>使用次级关键词筛选</strong><small>主关键词命中后，再按次级规则判断是否启用。</small></span><input type="checkbox" id="wb-selective"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <details class="fg field-row" data-wb-when="selective"><summary><span class="field-row-name">次级关键词</span><span class="field-row-value" data-value-of="wb-secondary"></span></summary><div class="field-row-body"><input type="text" id="wb-secondary" aria-label="次级关键词" data-empty="未填写"><div class="hint">用逗号分隔。</div></div></details>
+            <details class="fg field-row" data-wb-when="selective"><summary><span class="field-row-name">组合规则</span><span class="field-row-value" data-value-of="wb-selective-logic"></span></summary><div class="field-row-body"><select id="wb-selective-logic" data-control="options" aria-label="组合规则"><option value="0">命中任意一个即可</option><option value="3">必须全部命中</option><option value="1">只在没有全部命中时</option><option value="2">只在一个都没命中时</option></select></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">回看条数</span><span class="field-row-value" data-value-of="wb-entry-scan-depth"></span></summary><div class="field-row-body"><input type="number" id="wb-entry-scan-depth" aria-label="回看条数" inputmode="numeric" min="0" max="1000" step="1" data-empty="跟随"><div class="hint">0–1000，留空跟随分类或世界书设置；0 表示不按关键词查找。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">额外查找来源</span><span class="field-row-value" data-checked-in="wb-scan-sources"></span></summary><div class="field-row-body"><div class="wb-check-grid" id="wb-scan-sources" data-empty="只看聊天"><label class="wb-check" for="wb-match-persona-description"><input type="checkbox" id="wb-match-persona-description"><span>你的人格描述</span></label><label class="wb-check" for="wb-match-character-description"><input type="checkbox" id="wb-match-character-description"><span>角色描述</span></label><label class="wb-check" for="wb-match-character-personality"><input type="checkbox" id="wb-match-character-personality"><span>角色性格</span></label><label class="wb-check" for="wb-match-character-depth-prompt"><input type="checkbox" id="wb-match-character-depth-prompt"><span>角色深度补充</span></label><label class="wb-check" for="wb-match-scenario"><input type="checkbox" id="wb-match-scenario"><span>场景</span></label><label class="wb-check" for="wb-match-creator-notes"><input type="checkbox" id="wb-match-creator-notes"><span>作者备注</span></label></div><div class="hint">除最近聊天外，也在勾选的内容里查找关键词。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">限定生成方式</span><span class="field-row-value" data-checked-in="wb-triggers"></span></summary><div class="field-row-body"><div class="wb-check-grid" id="wb-triggers" data-empty="不限"><label class="wb-check" for="wb-trigger-normal"><input type="checkbox" id="wb-trigger-normal"><span>普通生成</span></label><label class="wb-check" for="wb-trigger-continue"><input type="checkbox" id="wb-trigger-continue"><span>继续写</span></label><label class="wb-check" for="wb-trigger-regenerate"><input type="checkbox" id="wb-trigger-regenerate"><span>重新生成</span></label><label class="wb-check" for="wb-trigger-swipe"><input type="checkbox" id="wb-trigger-swipe"><span>滑动重写</span></label><label class="wb-check" for="wb-trigger-impersonate"><input type="checkbox" id="wb-trigger-impersonate"><span>代写用户</span></label><label class="wb-check" for="wb-trigger-quiet"><input type="checkbox" id="wb-trigger-quiet"><span>后台生成</span></label></div><div class="hint">都不勾选表示不限制。</div></div></details>
+          </div>
+        </div></details>
+        <details class="wb-section"><summary>适用对象</summary><div class="wb-section-body">
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">角色</span><span class="field-row-value" data-value-of="wb-character-filter"></span></summary><div class="field-row-body"><input type="text" id="wb-character-filter" aria-label="角色" data-empty="不限"><div class="hint">逗号分隔角色名称或角色 ID。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">角色标签</span><span class="field-row-value" data-value-of="wb-character-filter-tags"></span></summary><div class="field-row-body"><input type="text" id="wb-character-filter-tags" aria-label="角色标签" data-empty="不限"></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">你的人格</span><span class="field-row-value" data-value-of="wb-character-filter-personas"></span></summary><div class="field-row-body"><input type="text" id="wb-character-filter-personas" aria-label="你的人格" data-empty="不限"><div class="hint">三项里命中任意一项就生效。名字前加 + 表示必须符合，加 ! 表示符合时不用。</div></div></details>
+            <div class="fg switch-field"><label class="switch-row" for="wb-character-filter-exclude"><span class="switch-copy"><strong>改为全部排除</strong><small>上面填的都不使用这条，其他照常使用。</small></span><input type="checkbox" id="wb-character-filter-exclude"><span class="switch-control" aria-hidden="true"></span></label></div>
+          </div>
         </div></details>
         <details class="wb-section"><summary>加入位置与预算</summary><div class="wb-section-body">
-        <div class="fg"><label for="wb-position">加入位置</label><select id="wb-position" onchange="syncWBPositionState()"><option value="before_char">角色设定之前</option><option value="after_char" selected>角色设定之后</option><option value="em_top">示例对话之前</option><option value="em_bottom">示例对话之后</option><option value="an_top">作者注记之前</option><option value="an_bottom">作者注记之后</option><option value="at_depth">聊天记录中的指定位置</option><option value="before_user">当前用户消息之前</option><option value="outlet">命名出口</option></select></div>
-        <div class="fg-row">
-          <div class="fg"><label for="wb-depth">距最新消息的条数</label><input type="number" id="wb-depth" value="4" min="0" max="999"></div>
-          <div class="fg"><label for="wb-order">排列顺序</label><input type="number" id="wb-order" value="100" min="0" max="1000"></div>
-        </div>
-        <div class="hint fg-row-hint">条数仅用于「聊天记录中的指定位置」，0 最接近最新消息。排列顺序越大越靠后、越早占用预算；预算不足时数值小的先被挤掉。</div>
-        <div class="fg"><label for="wb-role">加入聊天记录时显示为</label><select id="wb-role"><option value="system">背景设定</option><option value="user">用户补充</option><option value="assistant">角色补充</option></select><div class="hint">仅用于「聊天记录中的指定位置」。通常用背景设定；另两项会被视作对应一方的发言。</div></div>
-        <div class="fg"><label for="wb-outlet-name">出口名称</label><input type="text" id="wb-outlet-name" placeholder="例如：Lore"><div class="hint">仅用于「命名出口」：在提示词里写 {{outlet::出口名称}}，内容就出现在那里；未填或未被引用则不加入。</div></div>
-        <div class="fg"><label class="switch-row" for="wb-ignore-budget"><span class="switch-copy"><strong>忽略预算</strong><small>世界书预算用完时这条仍会加入，只给必须出现的内容开启。</small></span><input type="checkbox" id="wb-ignore-budget"><span class="switch-control" aria-hidden="true"></span></label></div>
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">加入位置</span><span class="field-row-value" data-value-of="wb-position"></span></summary><div class="field-row-body"><select id="wb-position" data-control="options" aria-label="加入位置"><option value="before_char">角色设定之前</option><option value="after_char" selected>角色设定之后</option><option value="em_top">示例对话之前</option><option value="em_bottom">示例对话之后</option><option value="an_top">作者注记之前</option><option value="an_bottom">作者注记之后</option><option value="at_depth">聊天记录中的指定位置</option><option value="before_user">当前用户消息之前</option><option value="outlet">命名出口</option></select></div></details>
+            <details class="fg field-row" data-wb-when="depth"><summary><span class="field-row-name">距最新消息</span><span class="field-row-value" data-value-of="wb-depth"></span></summary><div class="field-row-body"><input type="number" id="wb-depth" aria-label="距最新消息" inputmode="numeric" value="4" min="0" max="999"><div class="hint">隔几条消息；0 最接近最新消息。</div></div></details>
+            <div class="fg segment-field" data-wb-when="depth"><div class="segment-field-label">显示为</div><select id="wb-role" data-control="segment" aria-label="显示为"><option value="system">背景设定</option><option value="user">用户补充</option><option value="assistant">角色补充</option></select><div class="hint">后两项会被当作对应一方的发言。</div></div>
+            <details class="fg field-row" data-wb-when="outlet"><summary><span class="field-row-name">出口名称</span><span class="field-row-value" data-value-of="wb-outlet-name"></span></summary><div class="field-row-body"><input type="text" id="wb-outlet-name" aria-label="出口名称" data-empty="未填写" placeholder="例如：Lore"><div class="hint">在提示词里写 {{outlet::出口名称}}，内容就出现在那里；未填或未被引用则不加入。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">排列顺序</span><span class="field-row-value" data-value-of="wb-order"></span></summary><div class="field-row-body"><input type="number" id="wb-order" aria-label="排列顺序" inputmode="numeric" value="100" min="0" max="1000"><div class="hint">越大越靠后、越早占用预算；预算不足时数值小的先被挤掉。</div></div></details>
+            <div class="fg switch-field"><label class="switch-row" for="wb-ignore-budget"><span class="switch-copy"><strong>忽略预算</strong><small>预算用完时这条仍会加入，只给必须出现的内容开启。</small></span><input type="checkbox" id="wb-ignore-budget"><span class="switch-control" aria-hidden="true"></span></label></div>
+          </div>
         </div></details>
-        <details class="wb-section"><summary>分组、概率与时效</summary><div class="wb-section-body">
-        <div class="fg"><label for="wb-group">互斥组名称</label><input type="text" id="wb-group" placeholder="留空表示不分组"><div class="hint">同名组里已触发的条目每轮通常只选一条；逗号分隔多个组，不同世界书的同名组算同一组。</div></div>
-        <div class="fg-row">
-          <div class="fg"><label for="wb-group-weight">组内权重</label><input type="number" id="wb-group-weight" value="100" min="1" max="100000"></div>
-          <div class="fg"><label for="wb-use-group-scoring">组内比较方式</label><select id="wb-use-group-scoring"><option value="">跟随世界书设置</option><option value="true">按关键词命中数量</option><option value="false">只按权重抽选</option></select></div>
-        </div>
-        <div class="hint fg-row-hint">权重越大越容易被抽中；按命中数量比较时，关键词命中最多的条目胜出。</div>
-        <div class="fg"><label class="switch-row" for="wb-group-override"><span class="switch-copy"><strong>命中时直接采用</strong><small>填写互斥组后生效：这条命中即成为该组赢家；多条开启时取排列顺序最大的一条。</small></span><input type="checkbox" id="wb-group-override"><span class="switch-control" aria-hidden="true"></span></label></div>
-        <div class="fg"><label class="switch-row" for="wb-use-probability"><span class="switch-copy"><strong>使用触发概率</strong><small>开启后，命中还要通过概率判断；关闭时每次命中都生效。</small></span><input type="checkbox" id="wb-use-probability" checked onchange="syncWBProbabilityState()"><span class="switch-control" aria-hidden="true"></span></label></div>
-        <div class="fg-row">
-          <div class="fg"><label for="wb-probability">触发概率 %</label><input type="number" id="wb-probability" value="100" min="0" max="100"></div>
-          <div class="fg"><label for="wb-delay">等待消息数</label><input type="number" id="wb-delay" value="0" min="0" max="9999"></div>
-        </div>
-        <div class="fg-row">
-          <div class="fg"><label for="wb-sticky">持续消息数</label><input type="number" id="wb-sticky" value="0" min="0" max="9999"></div>
-          <div class="fg"><label for="wb-cooldown">冷却消息数</label><input type="number" id="wb-cooldown" value="0" min="0" max="9999"></div>
-        </div>
-        <div class="hint fg-row-hint">等待：对话消息达到这个数量前不触发。持续：首次触发后接下来这些条消息继续带入。冷却：持续期结束后这些条消息内不再触发。</div>
-        <div class="fg"><label class="switch-row" for="wb-prevent-recursion"><span class="switch-copy"><strong>这条不再触发其他条目</strong><small>这条的内容不用来触发别的条目，它自己仍可被触发。</small></span><input type="checkbox" id="wb-prevent-recursion"><span class="switch-control" aria-hidden="true"></span></label></div>
-        <div class="fg"><label class="switch-row" for="wb-exclude-recursion"><span class="switch-copy"><strong>这条不被其他条目触发</strong><small>只有聊天内容能触发这条，其他条目的正文不能。</small></span><input type="checkbox" id="wb-exclude-recursion"><span class="switch-control" aria-hidden="true"></span></label></div>
-        <div class="fg"><label for="wb-delay-until-recursion">递归到第几层后才可触发</label><input type="number" id="wb-delay-until-recursion" value="0" min="0" step="1"><div class="hint">0 表示被其他条目命中即可；2 表示至少两层关联后才触发。不影响聊天直接命中。</div></div>
+        <details class="wb-section"><summary>分组与概率</summary><div class="wb-section-body">
+          <div class="ui-group field-group">
+            <div class="fg switch-field"><label class="switch-row" for="wb-use-probability"><span class="switch-copy"><strong>使用触发概率</strong><small>关闭时每次触发都生效。</small></span><input type="checkbox" id="wb-use-probability" checked><span class="switch-control" aria-hidden="true"></span></label></div>
+            <div class="fg slider-field" data-wb-when="probability"><div class="slider-hd"><span>触发概率 <span class="ui-meta">%</span></span><input class="slider-number" aria-label="触发概率" type="number" id="wb-probability" value="100" min="0" max="100" inputmode="numeric"></div><div class="slider" data-slider-for="wb-probability" data-step="5"></div><div class="slider-ends" aria-hidden="true"><span>从不</span><span>每次</span></div></div>
+            <details class="fg field-row"><summary><span class="field-row-name">互斥组</span><span class="field-row-value" data-value-of="wb-group"></span></summary><div class="field-row-body"><input type="text" id="wb-group" aria-label="互斥组" data-empty="不分组"><div class="hint">同名组里触发的条目每轮通常只选一条；逗号分隔多个组，不同世界书的同名组算同一组。</div></div></details>
+            <details class="fg field-row" data-wb-when="group"><summary><span class="field-row-name">组内权重</span><span class="field-row-value" data-value-of="wb-group-weight"></span></summary><div class="field-row-body"><input type="number" id="wb-group-weight" aria-label="组内权重" inputmode="numeric" value="100" min="1" max="100000"><div class="hint">越大越容易被抽中。</div></div></details>
+            <div class="fg segment-field" data-wb-when="group"><div class="segment-field-label">组内比较</div><select id="wb-use-group-scoring" data-control="segment" aria-label="组内比较"><option value="">跟随</option><option value="true">命中数量</option><option value="false">按权重</option></select><div class="hint">按命中数量时，关键词命中最多的条目胜出。</div></div>
+            <div class="fg switch-field" data-wb-when="group"><label class="switch-row" for="wb-group-override"><span class="switch-copy"><strong>触发时直接采用</strong><small>这条触发即成为该组赢家；多条开启时取排列顺序最大的。</small></span><input type="checkbox" id="wb-group-override"><span class="switch-control" aria-hidden="true"></span></label></div>
+          </div>
         </div></details>
-        <details class="wb-section"><summary>快捷栏自动化</summary><div class="wb-section-body">
-        <div class="fg"><label for="wb-automation-id">快捷栏自动化 ID</label><input type="text" id="wb-automation-id" placeholder="例如：intro"><div class="hint">条目真正加入后，运行自动化 ID 相同的快捷栏按钮；未命中、被过滤或未编入预算的条目不会触发。</div></div>
+        <details class="wb-section"><summary>时效与连锁</summary><div class="wb-section-body">
+          <div class="ui-group field-group">
+            <details class="fg field-row"><summary><span class="field-row-name">等待</span><span class="field-row-value" data-value-of="wb-delay"></span></summary><div class="field-row-body"><input type="number" id="wb-delay" aria-label="等待" inputmode="numeric" value="0" min="0" max="9999"><div class="hint">对话达到这么多条消息前不触发；0 表示不等。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">持续</span><span class="field-row-value" data-value-of="wb-sticky"></span></summary><div class="field-row-body"><input type="number" id="wb-sticky" aria-label="持续" inputmode="numeric" value="0" min="0" max="9999"><div class="hint">触发后，接下来这么多条消息继续带入。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">冷却</span><span class="field-row-value" data-value-of="wb-cooldown"></span></summary><div class="field-row-body"><input type="number" id="wb-cooldown" aria-label="冷却" inputmode="numeric" value="0" min="0" max="9999"><div class="hint">持续期结束后，这么多条消息内不再触发。</div></div></details>
+            <div class="fg switch-field"><label class="switch-row" for="wb-prevent-recursion"><span class="switch-copy"><strong>不再触发其他条目</strong><small>它自己仍可被其他条目触发。</small></span><input type="checkbox" id="wb-prevent-recursion"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <div class="fg switch-field"><label class="switch-row" for="wb-exclude-recursion"><span class="switch-copy"><strong>不被其他条目触发</strong><small>只有聊天内容能触发这条。</small></span><input type="checkbox" id="wb-exclude-recursion"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <details class="fg field-row"><summary><span class="field-row-name">递归层数</span><span class="field-row-value" data-value-of="wb-delay-until-recursion"></span></summary><div class="field-row-body"><input type="number" id="wb-delay-until-recursion" aria-label="递归层数" inputmode="numeric" value="0" min="0" step="1"><div class="hint">0 表示被其他条目命中即可；2 表示至少两层关联后才触发。不影响聊天直接命中。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">快捷栏自动化 ID</span><span class="field-row-value" data-value-of="wb-automation-id"></span></summary><div class="field-row-body"><input type="text" id="wb-automation-id" aria-label="快捷栏自动化 ID" data-empty="未填写" placeholder="例如：intro"><div class="hint">条目真正加入后，运行自动化 ID 相同的快捷栏按钮。</div></div></details>
+          </div>
         </div></details>
       </div>
 
       <div id="wb-settings" style="display:none">
-        <p class="hint ui-intro">这些设置作用于所有世界书，保存后从下一次生成起生效。</p>
+        <p class="hint ui-intro">作用于所有世界书，保存后从下一次生成起生效。</p>
         <section class="ui-section">
           <h3 class="ui-group-title">扫描</h3>
-          <div class="fg-row">
-            <div class="fg"><label for="wb-scan-depth">回看消息数量</label><input type="number" id="wb-scan-depth" value="20" min="0" max="1000"><div class="hint">0–1000，每次生成前在这些消息里找关键词。</div></div>
-            <div class="fg"><label for="wb-max-recursion-steps">最多递归几轮</label><input type="number" id="wb-max-recursion-steps" value="0" min="0"><div class="hint">0 表示不额外限制。</div></div>
-          </div>
-          <div class="fg-row">
-            <div class="fg"><label for="wb-min-activations">最少激活条数</label><input type="number" id="wb-min-activations" value="0" min="0"><div class="hint">命中太少时，往更早的消息里继续找。</div></div>
-            <div class="fg"><label for="wb-min-activations-depth-max">继续找的最大回看</label><input type="number" id="wb-min-activations-depth-max" value="0" min="0" max="1000"><div class="hint">0–1000，0 表示不额外限制。</div></div>
-          </div>
-          <div class="ui-group wb-switch-group">
-            <label class="switch-row" for="wb-recursive"><span class="switch-copy"><strong>递归扫描</strong><small>已激活条目的正文继续触发其他条目；分类或条目明确禁止递归时仍以它们为准。</small></span><input type="checkbox" id="wb-recursive"><span class="switch-control" aria-hidden="true"></span></label>
-            <label class="switch-row" for="wb-include-names"><span class="switch-copy"><strong>关键词查找包含发言人名称</strong><small>角色名和用户名与消息正文一起参与匹配。</small></span><input type="checkbox" id="wb-include-names" checked><span class="switch-control" aria-hidden="true"></span></label>
+          <div class="ui-group field-group">
+            <div class="fg slider-field"><div class="slider-hd"><span>回看消息 <span class="ui-meta">条</span></span><input class="slider-number" aria-label="回看消息" type="number" id="wb-scan-depth" value="20" min="0" max="1000" inputmode="numeric"></div><div class="slider" data-slider-for="wb-scan-depth" data-step="1" data-max="100"></div><div class="slider-ends" aria-hidden="true"><span>不回看</span><span>100 条</span></div><div class="hint">每次生成前在最近这些消息里找关键词；更大的数可直接输入，最多 1000。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>最少激活 <span class="ui-meta">条</span></span><input class="slider-number" aria-label="最少激活" type="number" id="wb-min-activations" value="0" min="0" inputmode="numeric"></div><div class="slider" data-slider-for="wb-min-activations" data-step="1" data-max="20"></div><div class="slider-ends" aria-hidden="true"><span>不要求</span><span>20 条</span></div><div class="hint">命中太少时，往更早的消息里继续找。</div></div>
+            <div class="fg slider-field" data-wb-when="min-activations"><div class="slider-hd"><span>继续找的范围 <span class="ui-meta">条</span></span><input class="slider-number" aria-label="继续找的范围" type="number" id="wb-min-activations-depth-max" min="0" max="1000" inputmode="numeric" placeholder="不限"></div><div class="slider" data-slider-for="wb-min-activations-depth-max" data-stops="20,50,100,200,500,1000,0"></div><div class="slider-ends" aria-hidden="true"><span>20 条</span><span>不限</span></div></div>
+            <div class="fg switch-field"><label class="switch-row" for="wb-recursive"><span class="switch-copy"><strong>递归扫描</strong><small>已激活条目的正文继续触发其他条目；分类或条目明确禁止时以它们为准。</small></span><input type="checkbox" id="wb-recursive"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>最多递归 <span class="ui-meta">轮</span></span><input class="slider-number" aria-label="最多递归" type="number" id="wb-max-recursion-steps" min="0" inputmode="numeric" placeholder="不限"></div><div class="slider" data-slider-for="wb-max-recursion-steps" data-stops="1,2,3,4,5,6,8,10,0"></div><div class="slider-ends" aria-hidden="true"><span>1 轮</span><span>不限</span></div></div>
+            <div class="fg switch-field"><label class="switch-row" for="wb-include-names"><span class="switch-copy"><strong>查找时包含发言人名称</strong><small>角色名和用户名与消息正文一起参与匹配。</small></span><input type="checkbox" id="wb-include-names" checked><span class="switch-control" aria-hidden="true"></span></label></div>
           </div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">预算</h3>
           <p class="hint ui-group-hint">某条装不下时，它和后面的普通条目都不再加入；可调高预算，或给关键条目开「忽略预算」。</p>
-          <div class="fg-row">
-            <div class="fg"><label for="wb-budget-percent">占上下文比例 %</label><input type="number" id="wb-budget-percent" value="0" min="0" max="100" placeholder="不限"><div class="hint">0–100，0 或留空为不限；「设置 → 参数」的上下文内容上限大于 0 时才起作用。</div></div>
-            <div class="fg"><label for="wb-token-budget">上限（Token）</label><input type="number" id="wb-token-budget" value="0" min="0" max="262144" step="256" placeholder="不限"><div class="hint">0–262144，0 或留空为不限。</div></div>
+          <div class="ui-group field-group">
+            <div class="fg slider-field"><div class="slider-hd"><span>占上下文比例 <span class="ui-meta">%</span></span><input class="slider-number" aria-label="占上下文比例" type="number" id="wb-budget-percent" min="0" max="100" inputmode="numeric" placeholder="不限"></div><div class="slider" data-slider-for="wb-budget-percent" data-stops="5,10,20,30,40,50,60,70,80,90,100,0"></div><div class="slider-ends" aria-hidden="true"><span>5%</span><span>不限</span></div><div class="hint">「设置 → 参数」的上下文内容上限大于 0 时才起作用。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>Token 上限</span><input class="slider-number" aria-label="Token 上限" type="number" id="wb-token-budget" min="0" max="262144" step="256" inputmode="numeric" placeholder="不限"></div><div class="slider" data-slider-for="wb-token-budget" data-stops="512,1024,2048,4096,8192,16384,32768,65536,131072,262144,0"></div><div class="slider-ends" aria-hidden="true"><span>512</span><span>不限</span></div></div>
+            <div class="fg segment-field"><div class="segment-field-label">先后顺序</div><select id="wb-insertion-strategy" data-control="segment" aria-label="先后顺序"><option value="character_first">角色优先</option><option value="global_first">全局优先</option><option value="evenly">统一排列</option></select><div class="hint">同一位置里角色和全局世界书的先后，也决定预算不足时谁先被挤掉。</div></div>
           </div>
-          <div class="fg"><label for="wb-insertion-strategy">全局与角色世界书的排列方式</label><select id="wb-insertion-strategy"><option value="character_first">角色世界书优先</option><option value="global_first">全局世界书优先</option><option value="evenly">按顺序统一排列</option></select><div class="hint">决定同一位置里两种来源的先后，也决定预算不足时谁先被挤掉。</div></div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">匹配默认值</h3>
-          <div class="ui-group wb-switch-group">
-            <label class="switch-row" for="wb-case-sensitive-global"><span class="switch-copy"><strong>关键词区分大小写</strong><small>所有分类和条目的默认值。</small></span><input type="checkbox" id="wb-case-sensitive-global"><span class="switch-control" aria-hidden="true"></span></label>
-            <label class="switch-row" for="wb-match-whole-words-global"><span class="switch-copy"><strong>英文按完整单词匹配</strong><small>所有条目的默认值。</small></span><input type="checkbox" id="wb-match-whole-words-global"><span class="switch-control" aria-hidden="true"></span></label>
-            <label class="switch-row" for="wb-use-group-scoring-global"><span class="switch-copy"><strong>同组按关键词命中数量比较</strong><small>所有条目的默认值；关闭时同组只按权重抽选。</small></span><input type="checkbox" id="wb-use-group-scoring-global"><span class="switch-control" aria-hidden="true"></span></label>
+          <div class="ui-group field-group">
+            <div class="fg switch-field"><label class="switch-row" for="wb-case-sensitive-global"><span class="switch-copy"><strong>关键词区分大小写</strong></span><input type="checkbox" id="wb-case-sensitive-global"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <div class="fg switch-field"><label class="switch-row" for="wb-match-whole-words-global"><span class="switch-copy"><strong>英文按完整单词匹配</strong></span><input type="checkbox" id="wb-match-whole-words-global"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <div class="fg switch-field"><label class="switch-row" for="wb-use-group-scoring-global"><span class="switch-copy"><strong>同组按关键词命中数量比较</strong><small>关闭时同组只按权重抽选。</small></span><input type="checkbox" id="wb-use-group-scoring-global"><span class="switch-control" aria-hidden="true"></span></label></div>
           </div>
         </section>
         <section class="ui-section">
-          <h3 class="ui-group-title">向量条目</h3>
-          <div class="fg-row">
-            <div class="fg"><label for="wb-vector-query-messages">查询消息数</label><input type="number" id="wb-vector-query-messages" value="6" min="1"><div class="hint">用最近多少条消息代表当前话题。</div></div>
-            <div class="fg"><label for="wb-vector-max-entries">最多取回条数</label><input type="number" id="wb-vector-max-entries" value="5" min="1"><div class="hint">一次最多取回的向量条目数。</div></div>
+          <h3 class="ui-group-title">按含义匹配的条目</h3>
+          <div class="ui-group field-group">
+            <div class="fg slider-field"><div class="slider-hd"><span>参考消息 <span class="ui-meta">条</span></span><input class="slider-number" aria-label="参考消息" type="number" id="wb-vector-query-messages" value="6" min="1" inputmode="numeric"></div><div class="slider" data-slider-for="wb-vector-query-messages" data-step="1" data-max="20"></div><div class="slider-ends" aria-hidden="true"><span>1 条</span><span>20 条</span></div><div class="hint">用最近多少条消息代表当前话题。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>最多取回 <span class="ui-meta">条</span></span><input class="slider-number" aria-label="最多取回" type="number" id="wb-vector-max-entries" value="5" min="1" inputmode="numeric"></div><div class="slider" data-slider-for="wb-vector-max-entries" data-step="1" data-max="20"></div><div class="slider-ends" aria-hidden="true"><span>1 条</span><span>20 条</span></div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>相似度门槛</span><input class="slider-number" aria-label="相似度门槛" type="number" id="wb-vector-score-threshold" value="0.25" min="0" max="1" step="0.05" inputmode="decimal"></div><div class="slider" data-slider-for="wb-vector-score-threshold" data-step="0.05"></div><div class="slider-ends" aria-hidden="true"><span>宽松</span><span>严格</span></div></div>
           </div>
-          <div class="fg"><label for="wb-vector-score-threshold">相似度门槛</label><input type="number" id="wb-vector-score-threshold" value="0.25" min="0" max="1" step="0.05"><div class="hint">0–1，达到才会取回，越高越严格。</div></div>
         </section>
-        <div class="wb-settings-save"><button type="button" class="btn primary" onclick="saveWBSettings()">保存世界书设置</button><div id="wb-settings-status" aria-live="polite"></div></div>
+        <div id="wb-settings-status" aria-live="polite"></div>
       </div>
 
       <div id="wb-import" style="display:none">
@@ -950,10 +1086,12 @@
       </div>
     </div>
     <div class="modal-ft">
-      <button type="button" class="btn danger wb-footer-browse" onclick="clearWB()">清空世界书</button>
-      <button type="button" class="btn text wb-footer-browse" onclick="closeModal('wb-modal')">关闭</button>
-      <button type="button" class="btn text wb-footer-editor" style="display:none" onclick="handleWBBack()">返回条目列表</button>
-      <button type="button" class="btn primary wb-footer-editor" style="display:none" onclick="saveWBEntry()">保存条目</button>
+      <button type="button" class="btn danger" data-wb-footer="browse" onclick="clearWB()">清空世界书</button>
+      <button type="button" class="btn primary" data-wb-footer="browse" onclick="openWBEditor()">新建条目</button>
+      <button type="button" class="btn text" data-wb-footer="settings" onclick="closeModal('wb-modal')">取消</button>
+      <button type="button" class="btn primary" data-wb-footer="settings" onclick="saveWBSettings()">保存</button>
+      <button type="button" class="btn text" data-wb-footer="add" onclick="handleWBBack()">取消</button>
+      <button type="button" class="btn primary" data-wb-footer="add" onclick="saveWBEntry()">保存</button>
     </div>
   </div>
 </div>
@@ -1002,7 +1140,7 @@
         <p class="hint">按顺序推进：当前目标每次回复消耗 1 次，用完自动进入下一项；重新生成和继续生成不消耗。</p>
       </section>
     </div>
-    <div class="modal-ft"><button type="button" class="btn text" onclick="closeModal('story-objective-modal')">关闭</button><button type="button" class="btn primary story-direction-save">保存方向</button></div>
+    <div class="modal-ft"><button type="button" class="btn text" onclick="closeModal('story-objective-modal')">取消</button><button type="button" class="btn primary story-direction-save">保存</button></div>
   </div>
 </div>
 
@@ -1090,22 +1228,6 @@
 </div>
 
 <!-- Wheel Scheme Spin Overlay -->
-<div class="modal-overlay palette-scope" id="wheel-scheme-spin-modal" data-panel="sheet" aria-hidden="true">
-  <div class="modal wheel-scheme-dialog" role="dialog" aria-modal="true" aria-labelledby="wheel-scheme-spin-title">
-    <div class="modal-hd"><h2 id="wheel-scheme-spin-title">转盘</h2><button type="button" class="modal-close" onclick="closeWheelSchemeSpin()" aria-label="关闭转盘"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
-    <div class="modal-body wheel-scheme-body">
-      <p class="wheel-scheme-intro"><span id="wheel-scheme-spin-turn"></span>点中心开始转动，指针停下的位置就是这一转的结果。</p>
-      <div class="wheel-scheme-stage">
-        <span class="wheel-scheme-pointer" aria-hidden="true"></span>
-        <svg viewBox="0 0 320 320" aria-label="转盘"><g id="wheel-scheme-spin-rotor"></g></svg>
-        <button type="button" id="wheel-scheme-spin-button" onclick="spinWheelSchemeModal()">转</button>
-      </div>
-      <ul id="wheel-scheme-spin-legend" class="wheel-scheme-legend" aria-label="按顺时针排列的全部选项"></ul>
-      <div class="wheel-scheme-outcome" aria-live="polite"><strong id="wheel-scheme-spin-result" hidden></strong><button type="button" class="btn primary" id="wheel-scheme-spin-confirm" onclick="confirmWheelSchemeSpin()" hidden>确认结果</button></div>
-    </div>
-  </div>
-</div>
-
 <!-- Toast container -->
 <div class="modal-overlay" id="expressions-modal" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="expressions-modal-title">
@@ -1118,17 +1240,16 @@
           <label class="switch-row" for="expression-visible"><span class="switch-copy"><strong>显示立绘</strong></span><input type="checkbox" id="expression-visible" onchange="expressionUpdateSettings(this.id)"><span class="switch-control" aria-hidden="true"></span></label>
           <label class="switch-row" for="expression-vn-toggle"><span class="switch-copy"><strong>视觉小说</strong></span><input type="checkbox" id="expression-vn-toggle" onchange="expressionUpdateSettings(this.id)"><span class="switch-control" aria-hidden="true"></span></label>
         </div>
-        <div class="fg-row">
-          <div class="fg range-field"><label for="expression-height">大小</label><input id="expression-height" type="range" min="16" max="42" value="24" onchange="expressionUpdateSettings(this.id)"></div>
-          <div class="fg"><label for="expression-position">位置</label><select id="expression-position" onchange="expressionUpdateSettings(this.id)"><option value="left">左侧</option><option value="center">居中</option><option value="right">右侧</option></select></div>
+        <div class="ui-group field-group">
+          <div class="fg slider-field"><div class="slider-hd"><span>大小</span><input class="slider-number" type="number" id="expression-height" aria-label="大小" min="16" max="42" step="1" onchange="expressionUpdateSettings(this.id)"></div><div class="slider" data-slider-for="expression-height" data-step="1"></div><div class="slider-ends" aria-hidden="true"><span>小</span><span>大</span></div></div>
+          <div class="fg segment-field"><div class="segment-field-label">位置</div><select data-control="segment" aria-label="位置" id="expression-position" onchange="expressionUpdateSettings(this.id)"><option value="left">左侧</option><option value="center">居中</option><option value="right">右侧</option></select></div>
         </div>
       </section>
       <section class="ui-section">
         <h3 class="ui-group-title">表情</h3>
-        <div class="fg"><label for="expression-group">素材组</label><select id="expression-group" onchange="expressionUiFolder(this.value)"></select></div>
+        <div class="ui-group field-group"><details class="fg field-row"><summary><span class="field-row-name">素材组</span><span class="field-row-value" data-value-of="expression-group"></span></summary><div class="field-row-body"><select data-control="options" aria-label="素材组" id="expression-group" onchange="expressionUiFolder(this.value)"></select></div></details><details class="fg field-row"><summary><span class="field-row-name">默认表情</span><span class="field-row-value" data-value-of="expression-fallback"></span></summary><div class="field-row-body"><select data-control="options" aria-label="默认表情" id="expression-fallback" onchange="expressionUpdateSettings(this.id)"></select></div></details></div>
         <div class="expression-actions"><button type="button" class="btn sm" onclick="expressionChooseFiles()">添加图片或 ZIP</button><button type="button" class="btn sm" onclick="expressionNewGroup()">新建素材组</button></div>
         <div id="expression-bindings" class="expression-grid"></div>
-        <div class="fg"><label for="expression-fallback">默认表情</label><select id="expression-fallback" onchange="expressionUpdateSettings(this.id)"></select></div>
       </section>
       <section class="ui-section expression-more">
         <details><summary>绑定卡内图片</summary><div class="expression-details-body"><p class="hint">填写标签后点图片完成绑定。通用插图、地图和附属头像不会自动识别为表情；删除绑定会保留原图片。</p>
@@ -1176,11 +1297,14 @@
 <script defer src="js/app/07-grok-subscription.js"></script>
 <script defer src="js/app/10-ui-core.js"></script>
 <script defer src="js/app/12-motion.js"></script>
+<script defer src="js/app/13-destination-page.js"></script>
 <script defer src="js/app/14-modal.js"></script>
 <script defer src="js/app/15-controls.js"></script>
 <script defer src="js/app/16-list-reorder.js"></script>
+<script defer src="js/app/18-sound.js"></script>
 <script defer src="js/app/20-prompt-memory-settings.js"></script>
 <script defer src="js/app/21-layered-memory.js"></script>
+<script defer src="js/app/22-settings-page.js"></script>
 <script defer src="js/app/30-card-import.js"></script>
 <script defer src="js/app/31-card-dependencies.js"></script>
 <script defer src="js/app/32-risu-runtime.js"></script>
@@ -1188,9 +1312,11 @@
 <script defer src="js/app/34-risu-lorebook.js"></script>
 <script defer src="js/app/35-risu-display.js"></script>
 <script defer src="js/app/36-risu-options.js"></script>
+<script defer src="js/app/37-risu-onboarding.js"></script>
 <script defer src="js/app/40-characters-persona.js"></script>
 <script defer src="js/app/42-persona-ui.js"></script>
 <script defer src="js/app/43-wheel-library.js"></script>
+<script defer src="js/app/43-wheel-journey.js"></script>
 <script defer src="js/app/44-wheel-game.js"></script>
 <script defer src="js/app/45-expression-assets.js"></script>
 <script defer src="js/app/45-expressions.js"></script>
@@ -1246,6 +1372,7 @@
 <script defer src="js/app/81-message-transactions.js"></script>
 <script defer src="js/app/81-generation-prompt.js"></script>
 <script defer src="js/app/82-generation-coordinator.js"></script>
+<script defer src="js/app/82-reading-navigation.js"></script>
 <script defer src="js/app/83-card-bgm-player.js"></script>
 <script defer src="js/vendor/jsdiff-9.0.0.js"></script>
 <script defer src="js/app/84-speech.js"></script>
@@ -1256,6 +1383,7 @@
 <script defer src="js/app/92-theme-ui.js"></script>
 <script defer src="js/app/92-immersive-card-ink.js"></script>
 <script defer src="js/app/91-branch-return.js"></script>
+<script defer src="js/app/93-chat-chrome.js"></script>
 <script defer src="js/app/95-chat-io-mobile.js"></script>
 <script defer src="js/app/96-mobile-interactions.js"></script>
 <script defer src="js/app/97-app-about.js"></script>

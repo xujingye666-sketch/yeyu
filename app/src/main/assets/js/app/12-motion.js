@@ -72,7 +72,7 @@ function transitionUiVisibility(node, show, change, kind) {
   var ongoing = _uiMotions.get(node);
   if (ongoing && ongoing.visible === show) return;
   var dialog = kind === 'dialog';
-  var surface = dialog ? node.querySelector('.modal, .wheel-scheme-dialog') || node : node;
+  var surface = dialog ? node.querySelector('.modal') || node : node;
   var before = getComputedStyle(node),
     surfaceBefore = getComputedStyle(surface);
   var display = before.display,
@@ -181,6 +181,7 @@ function collapseUiContent(node, change) {
 // moves: the body when opened, the one-line preview when collapsed.
 var UI_DISCLOSURES = [
   { selector: 'details.char-tools', height: true },
+  { selector: 'details.field-row', height: true },
   { selector: 'details.think-block', collapsed: ':scope > summary .think-preview' },
 ];
 function trackUiDisclosure(event) {
@@ -263,11 +264,12 @@ function revealUiTab(previous, next, panel) {
   }
   revealUiContent(panel, direction);
 }
-// Turns between full-width pages laid out as one strip, in step with the indicator. `strip` lists the pages
-// in order, each a surface followed by any layers it carries; `from` and `to` are indices into it. After an
-// interrupted turn the strip moves on from where it is drawn: a target still on screen slides home with
-// every page beside it, otherwise the target enters beside the page most in view on its side, and pages
-// left on that side give way at once. Leaving surfaces stay drawn but inert until they are off screen.
+// Turns between full-width pages laid out as one strip, in step with the indicator. `strip.pages` lists them in order;
+// `from` and `to` are indices into it. They pass over `strip.ground`, which stays still and covers what the first page
+// stands on as far as that page is away. Each page fades towards the side it leaves by. After an interrupted turn the
+// strip moves on from where it is drawn: a target still on screen slides home with every page beside it, otherwise the
+// target enters beside the page most in view on its side, and pages left on that side give way at once. Leaving pages
+// stay drawn but inert until they are off screen.
 function turnUiPages(indicator, strip, from, to, change) {
   if (!uiMotionDuration('--motion-panel')) {
     finishUiMotion(indicator);
@@ -275,13 +277,18 @@ function turnUiPages(indicator, strip, from, to, change) {
     return;
   }
   var ongoing = _uiMotions.get(indicator),
-    indicatorFrom = getComputedStyle(indicator).transform;
+    indicatorFrom = getComputedStyle(indicator).transform,
+    covered = ongoing ? Number(getComputedStyle(strip.ground).opacity) : from ? 1 : 0;
   // Read where the strip is drawn before cancelling its tracks.
   var placed = (ongoing ? ongoing.pages : [from]).map(function (index) {
-    var surface = strip[index][0],
-      css = getComputedStyle(surface),
-      width = ongoing ? surface.offsetWidth : 0;
-    return { index: index, at: width ? (parseFloat(css.translate) || 0) / width : 0, display: css.display };
+    var css = getComputedStyle(strip.pages[index]),
+      width = ongoing ? strip.pages[index].offsetWidth : 0;
+    return {
+      index: index,
+      at: width ? (parseFloat(css.translate) || 0) / width : 0,
+      seen: Number(css.opacity),
+      display: css.display,
+    };
   });
   var target = placed.find(function (item) {
       return item.index === to;
@@ -293,32 +300,42 @@ function turnUiPages(indicator, strip, from, to, change) {
     start = target ? target.at : shown.at + direction;
   finishUiMotion(indicator);
   change();
-  var tracks = [],
-    releases = [],
+  // Held before anything is measured, so a page on its way out is not taken down and put up again.
+  var leaving = placed.filter(function (item) {
+      return item !== target && (target || item === shown || (item.at - shown.at) * direction <= 0);
+    }),
+    releases = leaving.map(function (item) {
+      return holdUiLeaving(strip.pages[item.index], item.display);
+    }),
+    tracks = [{ node: strip.ground, frames: [{ opacity: covered }, { opacity: to ? 1 : 0 }] }],
     pages = [to];
-  // Standalone translate leaves each layer's own transform (a backdrop's zoom) in place.
-  function slide(index, a, b) {
-    strip[index].forEach(function (node) {
-      var width = node.offsetWidth;
-      tracks.push({ node: node, frames: [{ translate: a * width + 'px' }, { translate: b * width + 'px' }] });
+  function slide(index, a, b, seen) {
+    var node = strip.pages[index],
+      width = node.offsetWidth;
+    tracks.push({
+      node: node,
+      frames: [
+        { translate: a * width + 'px', opacity: seen },
+        { translate: b * width + 'px', opacity: Math.max(0, 1 - Math.abs(b)) },
+      ],
     });
   }
-  slide(to, start, 0);
-  placed.forEach(function (item) {
-    if (item === target || (!target && item !== shown && (item.at - shown.at) * direction > 0)) return;
-    releases.push(holdUiLeaving(strip[item.index][0], item.display));
-    slide(item.index, item.at, item.at - start);
+  slide(to, start, 0, target ? target.seen : 0);
+  leaving.forEach(function (item) {
+    slide(item.index, item.at, item.at - start, item.seen);
     pages.push(item.index);
   });
   tracks.push({
     node: indicator,
     frames: [{ transform: indicatorFrom }, { transform: getComputedStyle(indicator).transform }],
   });
+  document.body.classList.add('pages-turning');
   var motion = runUiMotion(
     indicator,
     tracks,
     '--motion-panel',
     function () {
+      document.body.classList.remove('pages-turning');
       releases.forEach(function (release) {
         release();
       });
@@ -326,6 +343,54 @@ function turnUiPages(indicator, strip, from, to, change) {
     '--motion-panel-ease'
   );
   if (motion) motion.pages = pages;
+}
+// Opens a section over the page it belongs to: it slides in from the right and covers the page, which
+// steps back and dims; closing runs the other way. A turn cut short goes on from where both are drawn.
+function turnUiSubpage(section, home, show, change) {
+  var ongoing = _uiMotions.has(section),
+    drawn = getComputedStyle(section),
+    under = getComputedStyle(home),
+    width = section.parentElement.offsetWidth,
+    back = -0.24 * width,
+    from = { section: show ? width : 0, home: show ? 0 : back, dim: show ? 'brightness(1)' : 'brightness(.7)' };
+  if (ongoing)
+    from = {
+      section: parseFloat(drawn.translate) || 0,
+      home: parseFloat(under.translate) || 0,
+      dim: under.filter === 'none' ? 'brightness(1)' : under.filter,
+    };
+  finishUiMotion(section);
+  change();
+  if (!uiMotionDuration('--motion-panel')) return;
+  var release = show ? null : holdUiLeaving(section, 'flex');
+  home.style.visibility = 'visible';
+  runUiMotion(
+    section,
+    [
+      {
+        node: section,
+        frames: [{ translate: from.section + 'px' }, { translate: (show ? 0 : width) + 'px' }],
+      },
+      {
+        node: home,
+        frames: [
+          { translate: from.home + 'px', filter: from.dim },
+          { translate: (show ? back : 0) + 'px', filter: show ? 'brightness(.7)' : 'brightness(1)' },
+        ],
+      },
+    ],
+    show ? '--motion-panel' : '--motion-normal',
+    function () {
+      home.style.visibility = '';
+      if (release) release();
+    },
+    '--motion-panel-ease'
+  );
+}
+// Fades the whole screen from how it looked to how change() leaves it; without support it just changes.
+function crossfadeUi(change) {
+  if (!document.startViewTransition || !uiMotionDuration('--motion-theme')) change();
+  else document.startViewTransition(change);
 }
 function composerInputMaxHeight() {
   var declared = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--chat-input-max-h'));

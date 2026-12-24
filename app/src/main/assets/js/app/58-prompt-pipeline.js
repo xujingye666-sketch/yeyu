@@ -66,6 +66,60 @@ var PROMPT_SECTIONS = [
   { id: 'postEverything', label: ['spark', '角色卡结尾提示与发送后指令'] },
   { id: 'continuation', label: ['spark', '角色卡结尾提示与发送后指令'] },
 ];
+// Numbers the rows of a finished prompt that are the conversation, so the transport can still tell what the user wrote
+// from a preset's own user prompts once both are plain {role, content} (70 splitMessagesForContextTool). Being a symbol
+// it goes with a row through copies and edits, and into no request body.
+var PROMPT_CONVERSATION = Symbol('conversation');
+function copyConversationNumber(row, source) {
+  if (source[PROMPT_CONVERSATION]) row[PROMPT_CONVERSATION] = source[PROMPT_CONVERSATION];
+  return row;
+}
+// Card scripts and Risu may hand back rows of their own making. Take the numbers before they run and give them back
+// after: to the row with the same text, and for the latest input and the last row, which are what a script rewrites, to
+// the row standing in that place.
+function takeConversationNumbers(messages) {
+  return messages
+    .filter(function (row) {
+      return row && row[PROMPT_CONVERSATION];
+    })
+    .map(function (row) {
+      return { number: row[PROMPT_CONVERSATION], role: row.role, text: antiFilterMessageText(row) };
+    });
+}
+function giveConversationNumbers(messages, taken) {
+  var standing = function (number) {
+      return messages.findIndex((row) => row && row[PROMPT_CONVERSATION] === number);
+    },
+    lost = taken.filter((given) => standing(given.number) < 0);
+  if (!lost.length) return messages;
+  var input = taken.filter((given) => given.role === 'user').pop(),
+    last = taken[taken.length - 1];
+  function place(given, anyText) {
+    var from = -1,
+      to = messages.length;
+    messages.forEach(function (row, index) {
+      var number = row && row[PROMPT_CONVERSATION];
+      if (number && number < given.number) from = index;
+      if (number > given.number) to = Math.min(to, index);
+    });
+    var at = messages.findIndex(function (row, index) {
+      return (
+        index > from &&
+        index < to &&
+        row &&
+        !row[PROMPT_CONVERSATION] &&
+        row.role === given.role &&
+        (anyText || antiFilterMessageText(row) === given.text)
+      );
+    });
+    if (at >= 0) messages[at] = Object.assign({}, messages[at], { [PROMPT_CONVERSATION]: given.number });
+  }
+  lost.forEach((given) => place(given, false));
+  [input, last].forEach(function (given) {
+    if (given && standing(given.number) < 0) place(given, true);
+  });
+  return messages;
+}
 function promptHistoryMessageName(message, userName, charName) {
   if (message && message.role === 'user') return userName;
   if (message && message.role === 'assistant') return charName;
@@ -1165,11 +1219,13 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
     if (risuPrompts.start) result.splice(lastChatAt, 0, { role: 'system', content: risuPrompts.start });
     if (risuPrompts.promptend) result.push({ role: 'system', content: risuPrompts.promptend });
   }
-  var risuFinalRows = [];
+  var risuFinalRows = [],
+    conversationCount = 0;
   for (var message of result) {
     if (!message || typeof message.content !== 'string') continue;
     var isConversation = conversationPromptMessages.has(message) || message._yeyuConversation === true;
-    if (!isConversation) message.content = applyWorldBookOutlets(message.content);
+    if (isConversation) message[PROMPT_CONVERSATION] = ++conversationCount;
+    else message.content = applyWorldBookOutlets(message.content);
     var beforeSuppress = macroState.suppressWrites;
     if (isConversation) macroState.suppressWrites = true;
     try {

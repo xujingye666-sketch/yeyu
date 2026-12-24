@@ -296,7 +296,10 @@ function risuCBSPosition(char, session, options) {
     role: options.role === 'assistant' ? 'char' : options.role,
     chatIndex: chatIndex,
     firstMessage: !!(message && message.opening),
-    firstMessageIndex: openingAlternateGreetingIndex(char, message),
+    firstMessageIndex:
+      message && message.opening
+        ? openingAlternateGreetingIndex(char, message)
+        : sessionAlternateGreetingIndex(char, session),
   };
 }
 function createRisuCBSContext(char, session, options) {
@@ -316,11 +319,7 @@ function createRisuCBSContext(char, session, options) {
     runtimeSettings = D.settings,
     runtimeRoute = resolveApiRoute('chat'),
     runtimeModel = runtimeRoute.model,
-    persona =
-      options.personaOverride ||
-      state.personaOverride ||
-      getActivePersona(char.id) ||
-      {},
+    persona = options.personaOverride || state.personaOverride || getActivePersona(char.id) || {},
     own = Object.prototype.hasOwnProperty,
     context = {
       character: risuCBSCharacter(char),
@@ -366,7 +365,7 @@ function createRisuCBSContext(char, session, options) {
         risutype: 'web',
       },
       maxContext: Number(runtimeSettings.maxContextTokens) || 0,
-      risuCompatibilityVersion: '2026.10.295',
+      risuCompatibilityVersion: '2026.12.240',
       screenWidth: typeof window === 'object' ? window.innerWidth : undefined,
       screenHeight: typeof window === 'object' ? window.innerHeight : undefined,
       language: 'zh-CN',
@@ -401,9 +400,7 @@ function createRisuCBSContext(char, session, options) {
   } catch {
     // Unparsable endpoint URL: keep the default tokenizer metadata.
   }
-  var assetContext =
-    state.assetContext ||
-    risuCachedDisplayAssetContext(char);
+  var assetContext = state.assetContext || risuCachedDisplayAssetContext(char);
   if (assetContext) Object.assign(context, assetContext);
   var card = risuCardSources(char).card;
   context.characterDisplayAssets = card.prebuiltAssetCommand

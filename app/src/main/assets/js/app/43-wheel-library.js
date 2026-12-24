@@ -92,14 +92,12 @@ function wheelSchemeProgressLabel(progress) {
   if (progress.status === 'finished' || !progress.currentWheelId) return '等待生成人物志';
   return '已进行 ' + Math.max(0, Number(progress.turnCount) || 0) + ' 转';
 }
-function wheelSchemeRowHtml(item) {
-  var id = (item && item.id) || '',
-    scheme;
-  try {
-    scheme = normalizedWheelScheme(item);
-  } catch (error) {
+// `scheme` is the item's normalized document, or null with the `error` that kept it from being one.
+function wheelSchemeRowHtml(item, scheme, error) {
+  var id = (item && item.id) || '';
+  if (!scheme)
     return (
-      '<div class="char-item wheel-scheme-item invalid" data-wheel-scheme-id="' +
+      '<div class="char-item wheel-scheme-item invalid" tabindex="0" data-wheel-scheme-id="' +
       escAttr(id) +
       '" onclick="toggleWheelSchemeTools(this)">' +
       '<details class="char-tools" onclick="event.stopPropagation()"><summary aria-label="方案操作" title="方案操作">' +
@@ -111,7 +109,6 @@ function wheelSchemeRowHtml(item) {
       esc(String((error && error.message) || error)) +
       '</div></div></div>'
     );
-  }
   var progress = item.progress && typeof item.progress === 'object' ? item.progress : null,
     actions = progress
       ? '<button type="button" class="btn text sm wheel-scheme-continue" onclick="event.stopPropagation();continueWheelSchemeGame(' +
@@ -125,9 +122,11 @@ function wheelSchemeRowHtml(item) {
         jsArg(id) +
         ')">开始对局</button>';
   return (
-    '<div class="char-item wheel-scheme-item" data-wheel-scheme-id="' +
+    '<div class="char-item wheel-scheme-item" tabindex="0" data-wheel-scheme-id="' +
     escAttr(id) +
-    '" onclick="toggleWheelSchemeTools(this)">' +
+    '" onclick="playWheelScheme(' +
+    jsArg(id) +
+    ')">' +
     '<details class="char-tools" onclick="event.stopPropagation()"><summary aria-label="方案操作" title="方案操作">' +
     uiIcon('more') +
     '</summary><div class="char-actions">' +
@@ -136,7 +135,7 @@ function wheelSchemeRowHtml(item) {
     jsArg(id) +
     ')">删除</button>' +
     '</div></details>' +
-    '<div class="char-info"><div class="char-title"><span class="wheel-scheme-swatch palette-scope" aria-hidden="true"></span><span class="cname">' +
+    '<div class="char-avatar wheel-scheme-disc palette-scope" aria-hidden="true"></div><div class="char-info"><div class="char-title"><span class="cname">' +
     esc(scheme.title) +
     '</span></div><div class="cmeta">' +
     scheme.wheels.length +
@@ -151,21 +150,55 @@ function toggleWheelSchemeTools(row) {
   var tools = row && row.querySelector('details.char-tools');
   if (tools) tools.open = !tools.open;
 }
+// Tapping a scheme goes on with its game, or starts one.
+function playWheelScheme(id) {
+  var item = wheelSchemeById(id);
+  if (!item) return;
+  if (item.progress && typeof item.progress === 'object') continueWheelSchemeGame(id);
+  else startWheelSchemeGame(id);
+}
+// The scheme's first wheel in miniature: its own sectors at their own odds, in its own colours.
+function paintWheelSchemeDisc(disc, item, scheme) {
+  var colors = wheelSchemePaletteColors(item),
+    wheel = YeyuWheelScheme.wheelById(scheme, scheme.start_wheel_id),
+    // More sectors than this are thinner than a line at this size.
+    options = wheel.options.slice(0, 36),
+    total = options.reduce(function (sum, option) {
+      return sum + option.weight;
+    }, 0),
+    at = 0;
+  applyPaletteScopeSeeds(disc, colors);
+  var palette = wheelSchemePalette(options.length, colors, disc);
+  disc.style.backgroundImage =
+    'conic-gradient(' +
+    options
+      .map(function (option, index) {
+        var from = at;
+        at += (option.weight / total) * 100;
+        return palette[index].fill + ' ' + from.toFixed(2) + '% ' + at.toFixed(2) + '%';
+      })
+      .join(',') +
+    ')';
+}
 function renderWheelSchemeLibrary() {
   var box = $('wheel-scheme-list');
   if (!box) return;
-  var rows = wheelSchemeList();
+  var rows = wheelSchemeList().map(function (item) {
+    try {
+      return { item: item, scheme: normalizedWheelScheme(item) };
+    } catch (error) {
+      return { item: item, scheme: null, error: error };
+    }
+  });
   box.innerHTML = rows.length
     ? rows
-        .map(function (item) {
-          return wheelSchemeRowHtml(item);
+        .map(function (row) {
+          return wheelSchemeRowHtml(row.item, row.scheme, row.error);
         })
         .join('')
     : '<div class="ui-empty"><strong>还没有转盘方案</strong><p>导入本机的 .wheel.json 方案。每一转都在手机上立即结算，走到终点后生成人物志。</p></div>';
-  box.querySelectorAll('.wheel-scheme-item').forEach(function (row) {
-    var marker = row.querySelector('.wheel-scheme-swatch'),
-      item = wheelSchemeById(row.dataset.wheelSchemeId);
-    if (marker && item) applyPaletteScopeSeeds(marker, wheelSchemePaletteColors(item));
+  rows.forEach(function (row, index) {
+    if (row.scheme) paintWheelSchemeDisc(box.children[index].querySelector('.wheel-scheme-disc'), row.item, row.scheme);
   });
 }
 var _wheelSchemeImportState = null;
@@ -451,7 +484,7 @@ async function deleteWheelScheme(id) {
 
 function openWheelSchemeManager() {
   renderAssistantPromptSettings('wheel-assistant-prompts', 'wheel-manager', D.settings);
-  $('wheel-scheme-max-tokens').value = taskMaxTokens('wheelSchemeMaxTokens');
+  $('wheel-scheme-max-tokens').value = taskMaxTokens('wheelSchemeMaxTokens') || '';
   openModal('wheel-manager-modal');
   scheduleAutoGrowTextareas($('wheel-manager-modal'));
 }
