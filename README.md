@@ -21,12 +21,13 @@
 - **数据存在手机里**：角色、聊天记录与设置均保存在手机本地，无需注册账号。
 
 <p align="center">
-  <a href="docs/images/character-layout.jpg"><img src="docs/images/character-layout.jpg" width="240" alt="角色卡自定义排版"></a>
-  <a href="docs/images/chat-bubbles.jpg"><img src="docs/images/chat-bubbles.jpg" width="240" alt="气泡对话"></a>
-  <a href="docs/images/home.jpg"><img src="docs/images/home.jpg" width="240" alt="深色首页"></a>
+  <a href="docs/images/chat-tavern.jpg"><img src="docs/images/chat-tavern.jpg" width="200" alt="酒馆角色卡的聊天页"></a>
+  <a href="docs/images/chat-risu.jpg"><img src="docs/images/chat-risu.jpg" width="200" alt="RisuAI 角色卡的聊天页"></a>
+  <a href="docs/images/wheel-journey.jpg"><img src="docs/images/wheel-journey.jpg" width="200" alt="转盘"></a>
+  <a href="docs/images/wheel-biography.jpg"><img src="docs/images/wheel-biography.jpg" width="200" alt="人物志"></a>
 </p>
 
-以上为实际界面截图，依次是角色卡自定义排版、气泡对话与深色首页（点击可查看大图）。图中的角色、背景和开场白均来自角色卡与用户配置，并非应用内置内容，相关素材的权利归原权利人所有。
+以上为实际界面截图，依次是酒馆角色卡、RisuAI 角色卡、转盘与人物志（点击可查看大图）。图中的角色卡、转盘方案与故事均非应用内置内容，插画及相关素材的权利归原权利人所有。
 
 ## 功能
 
@@ -34,7 +35,7 @@
 
 - 导入 PNG、JSON 和 CHARX 角色卡，支持卡内自带的世界书、开场白、正则脚本、前端页面与脚本。
 - 支持 SillyTavern 预设、世界书、人格、快捷回复和 STScript，以及酒馆助手脚本、MVU 变量与提示词模板。
-- 支持 RisuAI 卡片的 CBS、触发器、Lua、世界书、模块与显示效果。
+- 支持 RisuAI 卡片的 CBS、触发器、Lua、世界书、模块、开场引导与显示效果。
 - 兼容范围与已知差异见[兼容矩阵](docs/COMPATIBILITY_MATRIX.md)。
 
 **模型服务**
