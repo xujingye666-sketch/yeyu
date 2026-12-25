@@ -39,7 +39,7 @@
 /** @typedef {{ text: string, missing: PureTranslationSlot[] }} PureRestoredText */
 /** @typedef {{ done: true } | { data: unknown } | { invalid: string }} PureSseEvent */
 /** @typedef {{ keepCodeBodies?: boolean, keepImageLabels?: boolean }} PureReadableOptions */
-/** @typedef {{ width?: string, radius?: string }} PureImagePresentation */
+/** @typedef {{ width?: string, height?: string, radius?: string }} PureImagePresentation */
 /**
  * An image written in message text as Markdown or `<img>`.
  * @typedef {Object} PureImageRef
@@ -48,6 +48,7 @@
  * @property {string} alt
  * @property {string} url
  * @property {string} width
+ * @property {string} height
  * @property {string} radius
  * @property {string} kind
  */
@@ -186,7 +187,7 @@
  * @property {(text: unknown) => string} trimToEndSentence  The text up to the end of its last whole sentence.
  * @property {(value: unknown, allowBlob?: boolean) => string} safeImageSource
  * @property {(value: unknown) => string} remoteImageUrl
- * @property {(width: unknown, radius: unknown) => PureImagePresentation} safeImagePresentation
+ * @property {(width: unknown, height: unknown, radius: unknown) => PureImagePresentation} safeImagePresentation
  * @property {(text: unknown) => PureImageRef[]} extractImageRefs
  * @property {(text: unknown) => PureCleanedNotes} cleanCreatorNotes
  * @property {(value: unknown) => string} safeColor
@@ -539,13 +540,23 @@
     var src = String(value || '').trim();
     return /^https?:\/\/[^\s<>"']+$/i.test(src) ? src : '';
   }
+  /**
+   * A length in pixels as markup (`40`) or a style (`40px`) gives it; '' for anything else.
+   * @param {string} value
+   */
+  function pixels(value) {
+    var match = value.match(/^(\d{1,4})(?:\.\d+)?(?:px)?$/i);
+    return match && Number(match[1]) ? Number(match[1]) + 'px' : '';
+  }
   /** @type {PureApi['safeImagePresentation']} */
-  function safeImagePresentation(width, radius) {
+  function safeImagePresentation(width, height, radius) {
     var w = String(width == null ? '' : width).trim(),
       r = String(radius == null ? '' : radius).trim(),
       /** @type {PureImagePresentation} */ out = {};
     var wm = w.match(/^(\d{1,3})(?:\.\d+)?%$/);
     if (wm) out.width = Math.max(10, Math.min(100, Number(wm[1]))) + '%';
+    else out.width = pixels(w);
+    out.height = pixels(String(height == null ? '' : height).trim());
     var rm = r.match(/^(\d{1,2})(?:\.\d+)?px$/i);
     if (rm) out.radius = Math.max(0, Math.min(24, Number(rm[1]))) + 'px';
     return out;
@@ -586,19 +597,19 @@
      * @param {RegExpExecArray} match
      * @param {string} alt
      * @param {string} url
-     * @param {string} [width]
-     * @param {string} [radius]
+     * @param {PureImagePresentation} [shown]
      */
-    function add(match, alt, url, width, radius) {
+    function add(match, alt, url, shown) {
       url = imageRefUrl(url);
       if (!url) return;
-      var p = safeImagePresentation(width, radius);
+      var p = shown || {};
       refs.push({
         start: match.index,
         end: match.index + match[0].length,
         alt: decodeAttrText(alt).trim(),
         url: url,
         width: p.width || '',
+        height: p.height || '',
         radius: p.radius || '',
         kind: 'inline',
       });
@@ -615,8 +626,11 @@
         m,
         htmlAttr(attrs, 'alt'),
         htmlAttr(attrs, 'src'),
-        (style.match(/(?:^|;)\s*width\s*:\s*([^;]+)/i) || [])[1] || htmlAttr(attrs, 'width'),
-        (style.match(/(?:^|;)\s*border-radius\s*:\s*([^;]+)/i) || [])[1] || (radius ? radius[1] : '')
+        safeImagePresentation(
+          (style.match(/(?:^|;)\s*width\s*:\s*([^;!]+)/i) || [])[1] || htmlAttr(attrs, 'width'),
+          (style.match(/(?:^|;)\s*height\s*:\s*([^;!]+)/i) || [])[1] || htmlAttr(attrs, 'height'),
+          (style.match(/(?:^|;)\s*border-radius\s*:\s*([^;]+)/i) || [])[1] || (radius ? radius[1] : '')
+        )
       );
     }
     return refs.sort(function (a, b) {

@@ -2392,17 +2392,31 @@ body.no-character #empty-home {
 :root[data-background="image"] .message-style-immersive .is-all-lit > #chat > .msg {
   opacity: 1;
 }
-/* What comes nearer grows towards the side it does not stand on, and prose keeps clear of the floor rail. */
-.message-style-immersive .msg.user .mes_text,
-.message-style-immersive .msg.user .mes_text > * {
+/* Prose is laid out at the size it has in the light and drawn back from it outside, each passage in its own place and
+   towards the side it stands on; 93-chat-chrome.js brings the passages in the light nearer. A long one would leave a
+   gap where it is drawn back and keeps its size. */
+:root[data-background="image"] .message-style-immersive .mes_text .passage {
+  font-size: 1.07em;
+  scale: 0.935;
+  transform-origin: 0 50%;
+}
+:root[data-background="image"] .message-style-immersive .mes_text span.passage {
+  display: block;
+}
+:root[data-background="image"] .message-style-immersive .msg.user .passage {
   transform-origin: 100% 50%;
 }
-.message-style-immersive .msg.char .mes_text,
-.message-style-immersive .msg.char .mes_text > * {
-  transform-origin: 56% 50%;
+:root[data-background="image"] .message-style-immersive .msg .passage.is-centred {
+  transform-origin: 50% 50%;
 }
-:root[data-background="image"] .message-style-immersive .mes_text > .passage {
-  display: block;
+:root[data-background="image"] .message-style-immersive .is-all-lit .msg-bubble:not(.stream-active-bubble) .passage,
+:root[data-background="image"] .message-style-immersive .msg .passage.is-long {
+  scale: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-background="image"] .message-style-immersive .mes_text .passage {
+    scale: none;
+  }
 }
 :root[data-background="image"] .message-style-immersive #chat {
   --edge-top: calc(var(--chat-inset-top, 0px) + var(--space-2));
@@ -2591,7 +2605,7 @@ body.no-character #empty-home {
   stroke: var(--danger-on-image);
 }
 .message-style-immersive .msg {
-  --immersive-text-inset: clamp(20px, 5.4vw, calc(2 * var(--space-8)));
+  --immersive-text-inset: clamp(var(--space-6), 4vw, calc(2 * var(--space-8)));
   display: block;
   width: 100%;
   max-width: none;

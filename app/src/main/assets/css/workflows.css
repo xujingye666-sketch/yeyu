@@ -2467,7 +2467,6 @@
 }
 .yeyu-card-image {
   display: block;
-  width: auto;
   height: auto;
   max-width: 100%;
   margin: 0.55em auto;
@@ -2475,9 +2474,12 @@
 .yeyu-card-audio,
 .yeyu-card-video {
   display: block;
-  width: 100%;
   max-width: 100%;
   margin: 0.55em 0;
+}
+.yeyu-card-audio,
+.yeyu-card-video:not([width]) {
+  width: 100%;
 }
 .yeyu-card-media-missing {
   display: inline-block;

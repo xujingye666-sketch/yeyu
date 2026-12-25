@@ -271,8 +271,8 @@ function speechVisibleText(root) {
           ? String(node.value || (Number(list.start) || 1) + Array.from(list.children).indexOf(node)) + '. '
           : '• ') + text;
     }
-    // A passage has its own line breaks at its end, whether or not the page sets it as a block.
-    if (node.matches('.mes_text > .passage')) return text;
+    // A paragraph has its own line breaks at its end, whether or not the page sets it as a block.
+    if (node.matches('.mes_text span.passage')) return text;
     return style && /^(block|flex|grid|table|list-item)/.test(style.display) ? '\n' + text + '\n' : text;
   }
   return speechNarrativeText(

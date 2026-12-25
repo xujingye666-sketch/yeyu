@@ -40,6 +40,31 @@ function holdReadingLine(row) {
   _chatChrome.heldAt = performance.now();
   scheduleReadingLight();
 }
+// The text on the reading line: a character, or the element there when it is none.
+function readingMark(ct) {
+  var range = document.caretRangeFromPoint(ct.getBoundingClientRect().left + ct.clientWidth / 3, chatReadingLine(ct)),
+    node = range && range.startContainer;
+  if (!node || !ct.contains(node)) return null;
+  if (node.nodeType !== 3 || !node.length) return node.nodeType === 1 ? node : node.parentElement;
+  var at = Math.min(range.startOffset, node.length - 1);
+  range.setStart(node, at);
+  range.setEnd(node, at + 1);
+  return range;
+}
+// Runs a change of style that lays the messages out anew, and keeps the text on the reading line where it stands. At
+// either end of the conversation the page stays at that end by itself.
+function holdReadingPlace(change) {
+  var ct = $('chat'),
+    end = ct.scrollHeight - ct.clientHeight - ct.scrollTop,
+    mark = ct.scrollTop > 1 && end > 1 ? readingMark(ct) : null,
+    middle = function () {
+      var box = mark.getBoundingClientRect();
+      return (box.top + box.bottom) / 2;
+    },
+    before = mark && middle();
+  change();
+  if (mark) writeOwnedChatScrollTop(ct, ct.scrollTop + middle() - before);
+}
 function setChatChromeAway(away) {
   document.body.classList.toggle('chat-chrome-away', away);
 }
@@ -136,34 +161,45 @@ function syncReplyActions() {
 // ===== Reading light =====
 // On a picture, immersive prose is lit where the eye rests: about half a screen of messages stands in full ink, a
 // message longer than that all through, the others step back, and a pool of shade lies under the lit part, so the
-// picture itself need not be turned down. The passage on the reading line comes nearer than the rest. What a card draws
-// is always lit, and so is a message whose actions are open; neither touches the light around them. Everything here
-// changes only when what is being read changes, as animations on the elements themselves: scrolling restyles nothing,
-// and rows keep the markup their scripts and redraws compare.
+// picture itself need not be turned down. The passages in the light stand nearer than the rest: they have the size they
+// are laid out at, and those outside it are drawn smaller in their own place (chat.css), so nothing that comes nearer
+// pushes into its neighbours. What a card draws is always lit and keeps its size, and a message whose actions are open is
+// lit; neither touches the light around them. Everything here changes only when what is being read changes, as
+// animations on the elements themselves: scrolling restyles nothing, and rows keep the markup their scripts and redraws
+// compare.
 var READING_LIGHT_DIM = 0.44,
-  READING_LIGHT_NEAR = 0.07,
-  // How far a passage may grow past its own place, in pixels, whatever its height.
-  READING_LIGHT_GROWTH = 24,
+  // The size of a passage outside the light.
+  READING_LIGHT_FAR = 0.935,
   READING_LIGHT_LONG = 0.6,
-  // The share of the page that is lit around the reading line.
+  // The shares of the page around the reading line in which messages are lit, and passages of these stand nearer.
   READING_LIGHT_SPAN = 0.5,
-  // Faster than this (pixels a millisecond) nothing is being read, and no passage comes nearer until the page slows.
+  READING_LIGHT_REACH = 0.75,
+  // Faster than this (pixels a millisecond) nothing is being read, and passages keep their size until the page slows.
   READING_LIGHT_SPEED = 1.5,
   READING_LIGHT_CARDS = '.yeyu-card-frontend, .risu-display-host, iframe, [data-yeyu-card-block]',
-  READING_LIGHT_PASSAGES = '.passage, p, li, blockquote, h1, h2, h3, h4',
-  _readingLight = { frame: 0, wait: 0, lit: new Set(), near: null, scale: 1, top: 0, at: 0, state: '' };
+  _readingLight = { frame: 0, wait: 0, lit: new Set(), near: new Set(), top: 0, at: 0, state: '' };
 function readingLightOn() {
   return (
     document.body.classList.contains('message-style-immersive') &&
     document.documentElement.getAttribute('data-background') === 'image'
   );
 }
+// The part of the page this share of it makes up around the line, whole and up against the end near either end of it.
+function readingLightSpan(line, top, height, share) {
+  var span = height * share,
+    from = Math.max(top, Math.min(top + height - span, line - span / 2));
+  return {
+    size: span,
+    // How much of what stands from `start` to `end` is inside.
+    holds: function (start, end) {
+      return Math.min(end, from + span) - Math.max(start, from);
+    },
+  };
+}
 // The message on the reading line, and those that are lit: the ones that reach well into the lit span around the line,
-// and any on screen that has its actions open or holds something a card draws. At either end of the page the span stays
-// whole, up against that end.
+// and any on screen that has its actions open or holds something a card draws.
 function readingLightRows(ct, line, top, height) {
-  var span = height * READING_LIGHT_SPAN,
-    from = Math.max(top, Math.min(top + height - span, line - span / 2)),
+  var span = readingLightSpan(line, top, height, READING_LIGHT_SPAN),
     nearest = null,
     least = Infinity,
     lit = new Set();
@@ -172,7 +208,7 @@ function readingLightRows(ct, line, top, height) {
       end = start + row.offsetHeight,
       away = Math.max(0, start - line, line - end);
     if (
-      Math.min(end, from + span) - Math.max(start, from) > Math.min(end - start, span) / 3 ||
+      span.holds(start, end) > Math.min(end - start, span.size) / 3 ||
       (end > 0 &&
         start < ct.clientHeight &&
         (row.classList.contains('actions-open') || row.querySelector(READING_LIGHT_CARDS)))
@@ -185,26 +221,19 @@ function readingLightRows(ct, line, top, height) {
   if (nearest) lit.add(nearest);
   return { row: nearest, lit: lit };
 }
-// The passage of a message that stands on the reading line; one without passages is read as a whole. Nothing is brought
-// nearer in what a card draws, nor in a reply still being written, whose text is new with every paint.
-function readingPassage(row, line) {
-  var text = row.querySelector('.mes_text');
-  if (!text || row.querySelector('.stream-active-bubble') || !uiMotionDuration('--motion-theme')) return null;
-  var nearest = null,
-    least = Infinity,
-    passages = Array.from(text.querySelectorAll(READING_LIGHT_PASSAGES)).filter(function (node) {
-      return !node.parentElement.closest(READING_LIGHT_PASSAGES + ', ' + READING_LIGHT_CARDS);
+// The passages that stand nearer: those of lit messages in the light, or all of them where the whole page is lit. A
+// reply still being written is new with every paint and waits until it is whole.
+function readingPassages(ct, scene) {
+  var near = new Set();
+  (scene.all ? ct.querySelectorAll(':scope > .msg') : scene.lit).forEach(function (row) {
+    if (row.querySelector('.stream-active-bubble')) return;
+    row.querySelectorAll('.mes_text .passage:not(.is-long)').forEach(function (node) {
+      var box = node.getBoundingClientRect();
+      if (scene.all || scene.reach.holds(box.top, box.bottom) > Math.min(box.height, scene.reach.size) / 2)
+        near.add(node);
     });
-  (passages.length ? passages : [text]).forEach(function (node) {
-    var box = node.getBoundingClientRect(),
-      away = Math.max(0, box.top - line, line - box.bottom);
-    if (!box.height || away >= least) return;
-    least = away;
-    nearest = node;
   });
-  return nearest && (nearest.matches(READING_LIGHT_CARDS) || nearest.querySelector(READING_LIGHT_CARDS))
-    ? null
-    : nearest;
+  return near;
 }
 // Brings an element's property from where it is drawn to a value and holds it there, or lets it go once it is back.
 function moveReadingLight(node, property, to, options) {
@@ -239,36 +268,46 @@ function lightReadingRows(rows, all) {
     if (!_readingLight.lit.has(row)) moveReadingLight(row, 'opacity', 1, { hold: true, instant: redrawn });
   });
   _readingLight.lit = rows;
-  return redrawn;
 }
-// Brings this passage nearer and lets the last one go. How near follows its height, which a turn of the phone or
-// another text size changes.
-function bringReadingNear(node, instant) {
-  var last = _readingLight.near,
-    scale = node ? 1 + Math.min(READING_LIGHT_NEAR, READING_LIGHT_GROWTH / Math.max(1, node.offsetHeight)) : 1;
-  if (node === last && scale === _readingLight.scale) return;
-  _readingLight.near = node;
-  _readingLight.scale = scale;
-  if (last && last !== node && last.isConnected) moveReadingLight(last, 'scale', 1, {});
-  if (node) moveReadingLight(node, 'scale', scale, { hold: true, instant: instant || (last && !last.isConnected) });
+// Brings these passages nearer and lets go of the others. Those a redraw put in the place of near ones are near at once.
+function bringReadingNear(passages) {
+  var redrawn = Array.from(_readingLight.near).some(function (node) {
+    return !node.isConnected;
+  });
+  _readingLight.near.forEach(function (node) {
+    if (!passages.has(node) && node.isConnected) moveReadingLight(node, 'scale', READING_LIGHT_FAR, {});
+  });
+  passages.forEach(function (node) {
+    if (!_readingLight.near.has(node)) moveReadingLight(node, 'scale', 1, { hold: true, instant: redrawn });
+  });
+  _readingLight.near = passages;
 }
-// What there is to light: the reading line and the message on it, the messages lit with it, whether the lit part is a
-// long one, and at which end of the conversation the page stands, if at either. A conversation that hardly scrolls has
+// Gives the passages back to the page's own style, which without a light has one size for all.
+function releaseReadingNear() {
+  _readingLight.near.forEach(function (node) {
+    node.getAnimations().forEach(function (motion) {
+      if (motion.id === 'reading-scale') motion.cancel();
+    });
+  });
+  _readingLight.near = new Set();
+}
+// What there is to light: the messages in the light, how far passages stand nearer, whether the lit part is a long one,
+// and at which end of the conversation the page stands, if at either. A conversation that hardly scrolls has
 // no place to lead the eye to, and all of it is lit.
 function readingLightScene(ct) {
   var view = ct.getBoundingClientRect(),
     height = chatReadableHeight(ct),
+    top = parseFloat(getComputedStyle(ct).scrollPaddingTop) || 0,
     line = chatReadingLine(ct),
-    rows = readingLightRows(ct, line - view.top, parseFloat(getComputedStyle(ct).scrollPaddingTop) || 0, height),
+    rows = readingLightRows(ct, line - view.top, top, height),
     row = rows.row,
     all = ct.scrollHeight - ct.clientHeight < height * 0.3,
     head = ct.scrollTop < height * 0.24 && !ct.querySelector('[data-earlier]'),
     foot = ct.scrollHeight - ct.clientHeight - ct.scrollTop < height * 0.24;
   return {
     all: all,
-    row: row,
     lit: rows.lit,
-    line: line,
+    reach: readingLightSpan(line, view.top + top, height, READING_LIGHT_REACH),
     long: !!row && row.offsetHeight > height * READING_LIGHT_LONG,
     at: head ? 'head' : foot ? 'foot' : 'mid',
     top: Math.round(view.top - $('main').getBoundingClientRect().top),
@@ -299,16 +338,16 @@ function paintReadingLight() {
     speed = readingLightSpeed(ct);
   if (!readingLightOn()) {
     lightReadingRows(new Set(), true);
-    bringReadingNear(null);
+    releaseReadingNear();
     _readingLight.state = '';
     return $('main').classList.remove('is-all-lit');
   }
-  var scene = readingLightScene(ct),
-    redrawn;
+  var scene = readingLightScene(ct);
   $('main').classList.toggle('is-all-lit', scene.all);
-  redrawn = lightReadingRows(scene.lit, scene.all);
-  if (speed > READING_LIGHT_SPEED) _readingLight.wait = setTimeout(scheduleReadingLight, 90);
-  else bringReadingNear(scene.all || !scene.row ? null : readingPassage(scene.row, scene.line), redrawn);
+  lightReadingRows(scene.lit, scene.all);
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) releaseReadingNear();
+  else if (speed > READING_LIGHT_SPEED) _readingLight.wait = setTimeout(scheduleReadingLight, 90);
+  else bringReadingNear(readingPassages(ct, scene));
   placeReadingShade(ct, scene);
 }
 function scheduleReadingLight() {
@@ -319,10 +358,7 @@ function setupReadingLight(ct) {
   // What moves the messages without a scroll: the list or the composer changing size, a picture arriving.
   new ResizeObserver(scheduleReadingLight).observe(ct);
   ct.addEventListener('load', scheduleReadingLight, true);
-  window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', function () {
-    bringReadingNear(null);
-    scheduleReadingLight();
-  });
+  window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', scheduleReadingLight);
   new MutationObserver(function () {
     if (readingLightOn()) scheduleReadingLight();
   }).observe(ct, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });

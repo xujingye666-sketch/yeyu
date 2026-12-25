@@ -234,13 +234,13 @@ async function bindPersonaScope(personaId) {
   $('app-prompt-ok').textContent = '保存';
   openModal('app-prompt-modal');
   var sync = function () {
-    var selected = document.querySelector('input[name="persona-bind-mode"]:checked'),
+    var selected = document.querySelector('.modal-overlay input[name="persona-bind-mode"]:checked'),
       list = $('persona-bind-character-list'),
       enabled = selected && selected.value === 'selected';
     if (list) list.hidden = !enabled;
     document.querySelector('.wb-bind-advice').hidden = !enabled;
   };
-  document.querySelectorAll('input[name="persona-bind-mode"]').forEach(function (input) {
+  document.querySelectorAll('.modal-overlay input[name="persona-bind-mode"]').forEach(function (input) {
     input.addEventListener('change', sync);
   });
   sync();
@@ -248,7 +248,7 @@ async function bindPersonaScope(personaId) {
     appPromptResolver = resolve;
   });
   if (!ok) return;
-  var selectedMode = document.querySelector('input[name="persona-bind-mode"]:checked'),
+  var selectedMode = document.querySelector('.modal-overlay input[name="persona-bind-mode"]:checked'),
     nextMode = selectedMode ? selectedMode.value : 'none',
     selectedIds =
       nextMode === 'selected'

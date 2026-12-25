@@ -5577,6 +5577,10 @@ function cardFrontendToastBody(message, escapeHtml) {
 // the display copy (the script's own mirror keeps nothing visual anyway), layout styles stay.
 function cardFrontendToastNeutralizeStyles(root) {
   if (!root || !root.querySelectorAll) return root;
+  Array.from(root.querySelectorAll('[color],[bgcolor]')).forEach(function (el) {
+    el.removeAttribute('color');
+    el.removeAttribute('bgcolor');
+  });
   Array.from(root.querySelectorAll('[style]')).forEach(function (el) {
     var style = el.style,
       doomed = [];

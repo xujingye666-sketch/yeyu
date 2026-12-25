@@ -98,7 +98,7 @@ const calls = `async (id) => {
         const seen = await page.evaluate(`${frame}.contentWindow.eval(${JSON.stringify('(' + calls + ')')})(${id})`);
         assert.deepStrictEqual(seen, {
           read: [[3, 'assistant', '写到一半。[天气]']], variables: [{}, {}],
-          format: '<span class="tone-bold">粗</span>', all: ['用户的变量', '用户的变量'], context: '用户的变量',
+          format: '<span class="passage"><span class="tone-bold">粗</span></span>', all: ['用户的变量', '用户的变量'], context: '用户的变量',
         }, who + ' ' + id);
         assert.strictEqual(await saved(), before, who + ' ' + id + '：已存的消息、变量与条数都没变');
       }

@@ -170,8 +170,11 @@ function commitBackgroundTheme(imgSrc, result, token, charId, done) {
 // Immersive text keys on whether a picture is on screen (tokens.css / chat.css `[data-background="image"]`);
 // a grey picture still counts, which is why data-palette cannot serve.
 function markBackgroundPresence(present) {
-  if (present) document.documentElement.setAttribute('data-background', 'image');
-  else document.documentElement.removeAttribute('data-background');
+  // Immersive prose is laid out larger on a picture.
+  holdReadingPlace(function () {
+    if (present) document.documentElement.setAttribute('data-background', 'image');
+    else document.documentElement.removeAttribute('data-background');
+  });
   scheduleReadingLight();
 }
 function clearBackgroundThemeImmediately(token, charId) {

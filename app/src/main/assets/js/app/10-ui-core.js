@@ -1991,7 +1991,13 @@ function reasoningPreviewLine(reasoning, latest) {
   var lines = reasoning
       .split(/\r\n?|\n/)
       .map(function (line) {
-        return line.trim();
+        // One line of plain text: Markdown marks would show as they are written.
+        return line
+          .trim()
+          .replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+|[-*_]{3,}$)/, '')
+          .replace(/\*{2,}|~~|`+/g, '')
+          .replace(/(^|[^\w*])\*(?=\S)([^*]*[^\s*])\*(?!\w)/g, '$1$2')
+          .trim();
       })
       .filter(Boolean),
     line = (latest ? lines[lines.length - 1] : lines[0]) || '';
@@ -2247,16 +2253,15 @@ function semanticSegmentBody(raw, type) {
     });
   return body.replace(/\r\n?|\n/g, '<br>');
 }
-function markdownInlineHtml(text, role, closeOpenMarkers) {
+// The text in pieces, each a paragraph with the blank lines after it. A line break inside a marked stretch closes the
+// mark and opens it again in the next piece.
+function markdownInlinePieces(text, role, closeOpenMarkers) {
   var linked = window.YeyuPure.markdownLinks(text, closeOpenMarkers === true),
     segments = window.YeyuPure.semanticSegments(linked.text, closeOpenMarkers === true),
-    // Each paragraph, with the blank lines after it, stands in a passage, which changes nothing by itself; reading light
-    // brings them nearer one by one (93). A line break inside a marked stretch closes the mark and opens it again in
-    // the next passage.
-    passages = [''],
+    pieces = [''],
     isAssistant = role === 'assistant';
   function write(html) {
-    passages[passages.length - 1] += html;
+    pieces[pieces.length - 1] += html;
   }
   segments.forEach(function (seg) {
     var type = seg.type || 'plain',
@@ -2272,34 +2277,146 @@ function markdownInlineHtml(text, role, closeOpenMarkers) {
     }
     var html = semanticSegmentBody(seg.text, type);
     html.split(/(?<=<br>)(?!\s*<br>)/).forEach(function (body, index) {
-      if (index) passages.push('');
+      if (index) pieces.push('');
       if (body) write('<span class="' + cls + '">' + body + '</span>');
     });
     // Splitting finds nothing after a break that ends the stretch.
-    if (/<br>\s*$/.test(html)) passages.push('');
+    if (/<br>\s*$/.test(html)) pieces.push('');
   });
-  if (!passages[passages.length - 1]) passages.pop();
-  var output =
-    passages.length < 2
-      ? passages.join('')
-      : passages
-          .map(function (html) {
-            return '<span class="passage">' + html + '</span>';
-          })
-          .join('');
-  return output.replace(/(\d+)/g, function (slot, index) {
-    var link = linked.links[Number(index)];
-    if (!link) return slot;
-    return /^https?:\/\//i.test(link.url)
-      ? '<a href="' + escAttr(link.url) + '" target="_blank" rel="noopener noreferrer">' + esc(link.label) + '</a>'
-      : esc(link.raw);
+  return pieces.filter(Boolean).map(function (html) {
+    return html.replace(/(\d+)/g, function (slot, index) {
+      var link = linked.links[Number(index)];
+      if (!link) return slot;
+      return /^https?:\/\//i.test(link.url)
+        ? '<a href="' + escAttr(link.url) + '" target="_blank" rel="noopener noreferrer">' + esc(link.label) + '</a>'
+        : esc(link.raw);
+    });
   });
+}
+function markdownInlineHtml(text, role, closeOpenMarkers) {
+  return markdownInlinePieces(text, role, closeOpenMarkers).join('');
+}
+// A message body in passages: each paragraph, with what card markup stands in its line and the blank lines after it, is
+// one element. That changes nothing by itself; reading light brings the passages it falls on nearer (93, chat.css).
+// What a card lays out itself is no passage, and a long one keeps the near size throughout.
+var PASSAGE_LONG = 320,
+  PASSAGE_LINE_TAGS =
+    /^(?:A|ABBR|B|BDI|BDO|BIG|BR|CITE|CODE|DEL|DFN|EM|FONT|I|INS|KBD|MARK|Q|RP|RT|RUBY|S|SAMP|SMALL|SPAN|STRIKE|STRONG|SUB|SUP|TIME|TT|U|VAR|WBR)$/,
+  PASSAGE_BLOCK_TAGS = /^(?:ARTICLE|BLOCKQUOTE|CENTER|DIV|H[1-6]|LI|P|SECTION)$/,
+  TEXT_STYLE_PROPERTY =
+    /^(?:color|direction|font|hyphens|letter-spacing|line-height|margin|opacity|overflow-wrap|text|vertical-align|-webkit-text|white-space|word)/;
+// What a card's declarations make of an element: `out` of the line it stands in, `drawn` as more than text, or text that
+// is `centred`.
+function cardStyleNature(style) {
+  var nature = { out: false, drawn: false, centred: /center$/.test(style.getPropertyValue('text-align')) };
+  Array.from(style).forEach(function (property) {
+    var value = style.getPropertyValue(property);
+    if (
+      (property === 'display' && value !== 'inline') ||
+      (property === 'float' && value !== 'none') ||
+      (property === 'position' && !/^(?:static|relative)$/.test(value))
+    )
+      nature.out = true;
+    if (!TEXT_STYLE_PROPERTY.test(property)) nature.drawn = true;
+  });
+  return nature;
+}
+// The class of the passage holding this markup, or nothing when there is no text of the message in it.
+function passageClass(html) {
+  var text = html.replace(/<[^>]*>/g, '').trim();
+  // Images, card frontends and thinking blocks stand where their slots are, and keep their size and their node.
+  if (!text || /[\uE000\uE100\uE200]/.test(text)) return '';
+  // Two narrow characters take the room of a wide one.
+  return text.replace(/[\0-\u02ff]{2}/g, '-').length > PASSAGE_LONG ? 'passage is-long' : 'passage';
+}
+function passageAttribute(html) {
+  var name = passageClass(html);
+  return name && ' class="' + name + '"';
+}
+// Text for a frame of its own (safeMarkup off), where cards reckon with the markup as it is, gets no passages.
+function createPassageWriter(passages) {
+  var out = [],
+    line = '',
+    whole = true,
+    broken = false;
+  function end() {
+    var attribute = passages && whole && passageAttribute(line);
+    out.push(attribute ? '<span' + attribute + '>' + line + '</span>' : line);
+    line = '';
+    whole = true;
+    broken = false;
+  }
+  return {
+    passages: passages,
+    // More of the line being written: `apart` keeps the line from being a passage, `breaks` tells a line break. After a
+    // line break only blank lines still belong to it.
+    line: function (html, apart, breaks) {
+      if (broken && !breaks && !/^(?:<[^>]*>|\s)*?<br>/.test(html)) end();
+      line += html;
+      whole = whole && !apart;
+      broken = breaks || /<br>(?:<\/[^>]*>|\s)*$/.test(html);
+    },
+    block: function (html) {
+      end();
+      out.push(html);
+    },
+    html: function () {
+      end();
+      return out.join('');
+    },
+  };
+}
+// Writes one element of card markup: into the line it stands in, or as a block, which is a passage of its own when it
+// holds nothing but text the card has not styled as more than text. `rules` are RichDisplay's passage rules.
+function writeCardElement(writer, node, rules) {
+  function matches(element, selectors) {
+    return !!selectors && element.matches(selectors);
+  }
+  function standsInLine(element) {
+    return (
+      PASSAGE_LINE_TAGS.test(element.nodeName) && !cardStyleNature(element.style).out && !matches(element, rules.out)
+    );
+  }
+  function holdsText(element) {
+    return Array.from(element.querySelectorAll('*')).every(standsInLine);
+  }
+  var name = node.nodeName;
+  if (name === 'BR' || !MARKDOWN_LINE_BREAKING_TAGS.test(name))
+    return writer.line(
+      node.outerHTML,
+      !standsInLine(node) || matches(node, rules.place) || !holdsText(node),
+      name === 'BR'
+    );
+  (/^[OU]L$/.test(name) && !matches(node, rules.drawn) ? Array.from(node.children) : [node]).forEach(function (block) {
+    var passage = PASSAGE_BLOCK_TAGS.test(block.nodeName) && passageClass(block.innerHTML),
+      nature = cardStyleNature(block.style);
+    if (!passage || nature.drawn || matches(block, rules.drawn) || !holdsText(block)) return;
+    block.classList.add.apply(block.classList, passage.split(' '));
+    if (nature.centred || matches(block, 'center,[align="center" i]') || matches(block, rules.centred))
+      block.classList.add('is-centred');
+  });
+  writer.block(node.outerHTML);
 }
 // Block Markdown around the semantic scanner (YeyuPure.markdownBlocks). Only fixed tags with escaped text
 // and http(s) links are generated here; card HTML never reaches this path, it stays in the sanitised fragment.
 function markdownBlocksHtml(blocks, role, closeOpenMarkers) {
+  return blocks
+    .map(function (block, index) {
+      // A streaming prefix only closes markers in its last piece of text, as the plain renderer does.
+      var open = closeOpenMarkers && index === blocks.length - 1;
+      return block.type === 'text'
+        ? markdownInlineHtml(block.text, role, open)
+        : markdownBlockHtml(block, role, open, false);
+    })
+    .join('');
+}
+// `passages` marks the blocks of the message itself, not those inside another block.
+function markdownBlockHtml(block, role, closeOpenMarkers, passages) {
+  function element(tag, html, passage) {
+    return '<' + tag + (passage ? passageAttribute(html) : '') + '>' + html + '</' + tag + '>';
+  }
   // `open` reaches only the last text of the block, where a streaming prefix is still being written.
-  function listHtml(list, open) {
+  function listHtml(list, open, nested) {
     var tag = list.ordered ? 'ol' : 'ul',
       start = list.ordered ? Number(list.start) : 1;
     return (
@@ -2310,15 +2427,15 @@ function markdownBlocksHtml(blocks, role, closeOpenMarkers) {
       list.items
         .map(function (item, index) {
           var last = open && index === list.items.length - 1;
-          return (
-            '<li>' +
+          return element(
+            'li',
             markdownInlineHtml(item.text, role, last && !item.lists.length) +
-            item.lists
-              .map(function (nested, nestedIndex) {
-                return listHtml(nested, last && nestedIndex === item.lists.length - 1);
-              })
-              .join('') +
-            '</li>'
+              item.lists
+                .map(function (inner, innerIndex) {
+                  return listHtml(inner, last && innerIndex === item.lists.length - 1, true);
+                })
+                .join(''),
+            passages && !nested
           );
         })
         .join('') +
@@ -2339,64 +2456,60 @@ function markdownBlocksHtml(blocks, role, closeOpenMarkers) {
       '>'
     );
   }
-  return blocks
-    .map(function (block, index) {
-      // A streaming prefix only closes markers in its last piece of text, as the plain renderer does.
-      var open = closeOpenMarkers && index === blocks.length - 1;
-      if (block.type === 'text') return markdownInlineHtml(block.text, role, open);
-      if (block.type === 'heading')
-        return '<h' + block.level + '>' + markdownInlineHtml(block.text, role, open) + '</h' + block.level + '>';
-      if (block.type === 'rule') return '<hr>';
-      if (block.type === 'quote')
-        return '<blockquote>' + markdownBlocksHtml(block.blocks, role, open) + '</blockquote>';
-      if (block.type === 'list') return listHtml(block, open);
-      return (
-        '<table class="msg-md-table"><thead><tr>' +
-        block.head
-          .map(function (text, column) {
-            return cellHtml(
-              'th',
-              text,
-              block.align[column],
-              open && !block.rows.length && column === block.head.length - 1
-            );
-          })
-          .join('') +
-        '</tr></thead><tbody>' +
-        block.rows
-          .map(function (row, rowIndex) {
-            var lastRow = open && rowIndex === block.rows.length - 1;
-            return (
-              '<tr>' +
-              block.head
-                .map(function (_, column) {
-                  return cellHtml('td', row[column] || '', block.align[column], lastRow && column === row.length - 1);
-                })
-                .join('') +
-              '</tr>'
-            );
-          })
-          .join('') +
-        '</tbody></table>'
-      );
-    })
-    .join('');
+  if (block.type === 'heading')
+    return element('h' + block.level, markdownInlineHtml(block.text, role, closeOpenMarkers), passages);
+  if (block.type === 'rule') return '<hr>';
+  if (block.type === 'quote')
+    return element('blockquote', markdownBlocksHtml(block.blocks, role, closeOpenMarkers), passages);
+  if (block.type === 'list') return listHtml(block, closeOpenMarkers, false);
+  return (
+    '<table class="msg-md-table"><thead><tr>' +
+    block.head
+      .map(function (text, column) {
+        return cellHtml(
+          'th',
+          text,
+          block.align[column],
+          closeOpenMarkers && !block.rows.length && column === block.head.length - 1
+        );
+      })
+      .join('') +
+    '</tr></thead><tbody>' +
+    block.rows
+      .map(function (row, rowIndex) {
+        var lastRow = closeOpenMarkers && rowIndex === block.rows.length - 1;
+        return (
+          '<tr>' +
+          block.head
+            .map(function (_, column) {
+              return cellHtml('td', row[column] || '', block.align[column], lastRow && column === row.length - 1);
+            })
+            .join('') +
+          '</tr>'
+        );
+      })
+      .join('') +
+    '</tbody></table>'
+  );
 }
 // edges.leadInline / trailInline: the text shares its first or last source line with an inline element.
-function semanticBlocksHtml(text, role, closeOpenMarkers, edges) {
-  var source = String(text || ''),
-    blocks = window.YeyuPure.markdownBlocks(source, {
-      includeOpen: closeOpenMarkers === true,
-      leadInline: !!(edges && edges.leadInline),
-      trailInline: !!(edges && edges.trailInline),
+function writeSemanticBlocks(writer, text, role, closeOpenMarkers, edges) {
+  var blocks = window.YeyuPure.markdownBlocks(text, {
+    includeOpen: closeOpenMarkers === true,
+    leadInline: !!(edges && edges.leadInline),
+    trailInline: !!(edges && edges.trailInline),
+  });
+  blocks.forEach(function (block, index) {
+    var open = closeOpenMarkers && index === blocks.length - 1;
+    if (block.type !== 'text') return writer.block(markdownBlockHtml(block, role, open, writer.passages));
+    markdownInlinePieces(block.text, role, open).forEach(function (html) {
+      writer.line(html);
     });
-  if (blocks.length === 1 && blocks[0].type === 'text' && blocks[0].text === source)
-    return markdownInlineHtml(source, role, closeOpenMarkers);
-  return markdownBlocksHtml(blocks, role, closeOpenMarkers);
+  });
 }
 // Elements after which a text node starts on its own line (and before which it ends one).
 var MARKDOWN_LINE_BREAKING_TAGS =
-  /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BR|DETAILS|DIALOG|DD|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|STYLE|SUMMARY|TABLE|UL)$/;
+  /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BR|CENTER|DETAILS|DIALOG|DD|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|STYLE|SUMMARY|TABLE|UL)$/;
 function markdownSharesLine(node) {
   return !!node && !(node.nodeType === 1 && MARKDOWN_LINE_BREAKING_TAGS.test(node.nodeName));
 }
@@ -2444,7 +2557,8 @@ function cardInlineImageTag(ref, src, dimensions) {
     ' loading="eager" decoding="async"' +
     (dimensions ? ' width="' + dimensions.width + '" height="' + dimensions.height + '"' : '') +
     ' style="max-width:100%;height:auto;display:block;margin:.55em auto' +
-    (ref.width ? ';width:' + ref.width : '') +
+    (ref.width ? ';width:' + ref.width : ref.height ? ';width:auto' : '') +
+    (ref.height && !ref.width ? ';max-height:' + ref.height : '') +
     (ref.radius ? ';border-radius:' + ref.radius : '') +
     '">'
   );
@@ -2457,7 +2571,8 @@ var RichDisplay = (function () {
   var MEDIA_TIMEOUT_MS = 15000,
     mediaTimers = new WeakMap(),
     mediaWatched = new WeakSet(),
-    remoteImageAttempts = new WeakMap();
+    remoteImageAttempts = new WeakMap(),
+    failedImages = new WeakMap();
   function hashText(value) {
     var hash = 2166136261,
       text = String(value || '');
@@ -2469,7 +2584,10 @@ var RichDisplay = (function () {
   }
   // Class and id tokens of a selector: identifier characters, non-ASCII and CSS escapes.
   var SELECTOR_NAME = /([.#])((?:[A-Za-z0-9_\u00A0-\uFFFF-]|\\[0-9A-Fa-f]{1,6}[ \t\n\r\f]?|\\[^\r\n\f0-9A-Fa-f])+)/g,
-    SELECTOR_ID = /#(?:[A-Za-z0-9_\u00A0-\uFFFF-]|\\[^\r\n\f])/;
+    SELECTOR_ID = /#(?:[A-Za-z0-9_\u00A0-\uFFFF-]|\\[^\r\n\f])/,
+    SELECTOR_STATE =
+      /:not\(:(?:active|checked|disabled|focus|hover|open|target)\)|::[\w-]+(?:\([^()]*\))?|:(?:active|any-link|before|after|checked|default|disabled|enabled|first-letter|first-line|focus(?:-visible|-within)?|hover|link|open|placeholder-shown|target|visited)(?![\w-])/g,
+    SELECTOR_ORDER = /:(?:empty|(?:first|last|only)-(?:child|of-type)|nth-[\w-]+\([^()]*\))/g;
   function unescapeCssName(value) {
     return String(value || '').replace(
       /\\([0-9A-Fa-f]{1,6})[ \t\n\r\f]?|\\([^\r\n\f0-9A-Fa-f])/g,
@@ -2485,7 +2603,7 @@ var RichDisplay = (function () {
   function scopedClassName(namespace, name) {
     return 'yeyu-card-' + namespace + '-c' + hashText(name);
   }
-  function scopeSelectorList(value, context) {
+  function scopeSelectors(value, context) {
     var source = String(value || ''),
       scope = context.scope,
       parts = [],
@@ -2526,8 +2644,33 @@ var RichDisplay = (function () {
         if (selector.indexOf('.' + scope) !== 0) selector = '.' + scope + ' ' + selector;
         return selector;
       })
-      .filter(Boolean)
-      .join(',');
+      .filter(Boolean);
+  }
+  // The elements a stylesheet makes part of a card's drawing, as selectors to test the elements of a message with:
+  // those `out` of their line, those `drawn` as more than text, those `centred`, and those it finds by their `place` beside other elements
+  // of the message itself, which a passage around them would change. A state such as :checked counts as given.
+  function notePassageRules(rules, selectors, style, scope) {
+    var nature = cardStyleNature(style);
+    selectors.forEach(function (selector) {
+      var plain = selector.replace(SELECTOR_STATE, ''),
+        steps = plain.split(/( [>+~] | )(?![^(]*\))/),
+        path = steps[0];
+      function note(kind, value) {
+        var target = value.replace(SELECTOR_ORDER, '');
+        if (CSS.supports('selector(' + target + ')')) rules[kind].add(target);
+      }
+      if (nature.out) note('out', plain);
+      if (nature.drawn) note('drawn', plain);
+      if (nature.centred) note('centred', plain);
+      if (path.search(SELECTOR_ORDER) >= 0) note('place', path);
+      for (var i = 1; i < steps.length; i += 2) {
+        var beside = /[+~]/.test(steps[i]),
+          child = path === '.' + scope && /[> ]/.test(steps[i]);
+        if (beside) note('place', path);
+        path += steps[i] + steps[i + 1];
+        if (beside || (child && (steps[i] === ' > ' || steps[i + 1].search(SELECTOR_ORDER) >= 0))) note('place', path);
+      }
+    });
   }
   function replaceNames(value, map) {
     var output = String(value || '');
@@ -2602,8 +2745,10 @@ var RichDisplay = (function () {
         return;
       }
       if (rule.type === 1 && rule.style) {
-        var selector = scopeSelectorList(rule.selectorText, context);
-        if (selector) output += selector + '{' + declarationText(rule.style, names, true) + '}';
+        var selectors = scopeSelectors(rule.selectorText, context);
+        if (!selectors.length) return;
+        output += selectors.join(',') + '{' + declarationText(rule.style, names, true) + '}';
+        notePassageRules(context.passageRules, selectors, rule.style, context.scope);
         return;
       }
       if (rule.type === 5 && rule.style) {
@@ -2659,12 +2804,16 @@ var RichDisplay = (function () {
         scope: scope,
         namespace: plan.namespace,
         idMap: idMap,
+        passageRules: { out: new Set(), drawn: new Set(), centred: new Set(), place: new Set() },
         repeatedScope: new RegExp('\\.' + scopePattern + '(?:\\s+\\.' + scopePattern + ')+', 'g'),
       },
-      result = { namespace: plan.namespace, css: '', names: names };
+      result = { namespace: plan.namespace, css: '', names: names, passageRules: {} };
     if (plan.rules) {
       collectCssNames(plan.rules, names, plan.namespace);
       result.css = escapeCssHtmlBoundary(serializeCssRules(plan.rules, context, names));
+      Object.keys(context.passageRules).forEach(function (kind) {
+        result.passageRules[kind] = Array.from(context.passageRules[kind]).join(',');
+      });
     }
     if (plan.shared) {
       sharedCss.set(plan.css, result);
@@ -2695,6 +2844,68 @@ var RichDisplay = (function () {
       if (rule) return rule.cssText;
     }
     return '';
+  }
+  // Holds what a card's markup sends, loads, opens or names to what it may reach: forms stay on the page, addresses are
+  // those the app opens, files are not asked for, and ids and groups are the message's own.
+  function guardReferences(fragment, idMap, messageNamespace) {
+    Array.from(fragment.querySelectorAll('form')).forEach(function (form) {
+      // submit() skips the submit event; dialog submission also has no navigation default action.
+      form.setAttribute('method', 'dialog');
+    });
+    Array.from(fragment.querySelectorAll('[formmethod]')).forEach(function (control) {
+      control.removeAttribute('formmethod');
+    });
+    ['for', 'list'].forEach(function (name) {
+      Array.from(fragment.querySelectorAll('[' + name + ']')).forEach(function (element) {
+        var value = idMap[element.getAttribute(name)];
+        if (value) element.setAttribute(name, value);
+        else element.removeAttribute(name);
+      });
+    });
+    Array.from(fragment.querySelectorAll('details[name]')).forEach(function (details) {
+      details.setAttribute('name', 'yeyu-card-' + messageNamespace + '-' + details.getAttribute('name'));
+    });
+    Array.from(fragment.querySelectorAll('input[type="file" i]')).forEach(function (input) {
+      input.disabled = true;
+    });
+    Array.from(fragment.querySelectorAll('a,area')).forEach(function (link) {
+      var href = String(link.getAttribute('href') || ''),
+        inside = href[0] === '#' && idMap[href.slice(1)];
+      if (inside) {
+        link.setAttribute('href', '#' + inside);
+        link.removeAttribute('target');
+        return;
+      }
+      if (!richDisplayUrl(href)) {
+        link.removeAttribute('href');
+        return;
+      }
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    });
+    [
+      ['[background]', 'background'],
+      ['[poster]', 'poster'],
+      ['input[src]', 'src'],
+    ].forEach(function (image) {
+      Array.from(fragment.querySelectorAll(image[0])).forEach(function (element) {
+        var source = safeCardMediaSource(element.getAttribute(image[1]), 'image', true);
+        if (source) element.setAttribute(image[1], source);
+        else element.removeAttribute(image[1]);
+      });
+    });
+    Array.from(fragment.querySelectorAll('track[src]')).forEach(function (track) {
+      if (!richDisplayUrl(track.getAttribute('src'))) track.removeAttribute('src');
+    });
+    Array.from(fragment.querySelectorAll('source[srcset]')).forEach(function (source) {
+      var remote = source
+        .getAttribute('srcset')
+        .split(/,\s+/)
+        .every(function (candidate) {
+          return remoteImageUrl(candidate.trim().split(/\s+/)[0]);
+        });
+      if (!remote) source.removeAttribute('srcset');
+    });
   }
   function namespaceFragment(fragment, source) {
     var messageNamespace = hashText(source),
@@ -2747,31 +2958,7 @@ var RichDisplay = (function () {
       if (value) element.setAttribute('style', value);
       else element.removeAttribute('style');
     });
-    Array.from(fragment.querySelectorAll('form')).forEach(function (form) {
-      // submit() skips the submit event; dialog submission also has no navigation default action.
-      form.setAttribute('method', 'dialog');
-    });
-    Array.from(fragment.querySelectorAll('[formmethod]')).forEach(function (control) {
-      control.removeAttribute('formmethod');
-    });
-    Array.from(fragment.querySelectorAll('[for]')).forEach(function (element) {
-      var value = element.getAttribute('for');
-      if (idMap[value]) element.setAttribute('for', idMap[value]);
-    });
-    Array.from(fragment.querySelectorAll('[href^="#"]')).forEach(function (element) {
-      var value = element.getAttribute('href').slice(1);
-      if (idMap[value]) element.setAttribute('href', '#' + idMap[value]);
-    });
-    Array.from(fragment.querySelectorAll('a')).forEach(function (link) {
-      var href = String(link.getAttribute('href') || '');
-      if (!href || href[0] === '#') return;
-      if (!richDisplayUrl(href)) {
-        link.removeAttribute('href');
-        return;
-      }
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-    });
+    guardReferences(fragment, idMap, messageNamespace);
     Array.from(fragment.querySelectorAll('img')).forEach(function (image) {
       image.removeAttribute('srcset');
       var src = safeCardMediaSource(image.getAttribute('src'), 'image', true);
@@ -2806,6 +2993,7 @@ var RichDisplay = (function () {
     });
     return {
       scopeClass: scope,
+      passageRules: rewritten.passageRules,
       hasMarkup: Array.from(fragment.childNodes).some(function (node) {
         return node.nodeType === 1;
       }),
@@ -2820,11 +3008,28 @@ var RichDisplay = (function () {
         USE_PROFILES: { html: true },
         ADD_TAGS: ['style'],
         ADD_ATTR: ['style'],
-        ALLOWED_URI_REGEXP: /^(?:(?:https?|blob):|data:(?:image|audio|video)\/|file:\/\/\/android_asset\/)/i,
-        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'template', 'base', 'meta', 'link'],
+        // Every attribute is held to this, so what is no address at all passes too: colours, sizes, types. Relative
+        // addresses pass with them, and namespaceFragment checks those that load or lead somewhere.
+        ALLOWED_URI_REGEXP:
+          /^(?:(?:https?|blob):|data:(?:image|audio|video)\/|file:\/\/\/android_asset\/|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
+        // `content`, an element without a meaning of its own, is only the wrapper presets put around a reply. Its text
+        // is the message's, like that of any other tag the browser does not know.
+        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'template', 'base', 'meta', 'link', 'content'],
         ADD_FORBID_CONTENTS: ['script', 'iframe', 'object', 'embed', 'template'],
-        FORBID_ATTR: ['srcdoc'],
+        // Popovers open above the whole app, and maps of image links are named across messages.
+        FORBID_ATTR: [
+          'srcdoc',
+          'action',
+          'popover',
+          'popovertarget',
+          'popovertargetaction',
+          'command',
+          'commandfor',
+          'usemap',
+        ],
       });
+    // A wrapper that is dropped leaves its text in pieces.
+    fragment.normalize();
     var result = namespaceFragment(fragment, source);
     result.text = result.hasMarkup ? '' : String(fragment.textContent || '');
     return result;
@@ -2841,7 +3046,8 @@ var RichDisplay = (function () {
     }
     return '';
   }
-  function failedImagePlaceholder(src, alt) {
+  // `image` is the one that failed; another try shows it with the size and style it had.
+  function failedImagePlaceholder(src, alt, image) {
     var url = remoteImageUrl(src);
     if (!url) return missingImage(alt);
     var node = document.createElement('span'),
@@ -2856,6 +3062,7 @@ var RichDisplay = (function () {
     button.textContent = '重新加载';
     node.appendChild(text);
     node.appendChild(button);
+    failedImages.set(node, image);
     return node;
   }
   function retryRemoteRichImage(node) {
@@ -2875,12 +3082,13 @@ var RichDisplay = (function () {
       // Not an absolute URL: retry with the original source.
     }
     var hold = document.createElement('span'),
-      img = document.createElement('img'),
+      failed = failedImages.get(node),
+      img = failed ? failed.cloneNode(false) : document.createElement('img'),
       attempt = {};
     hold.className = 'card-inline-image-loading';
     hold.textContent = '[图片加载中]';
     node.replaceWith(hold);
-    img.className = 'card-inline-image yeyu-card-media yeyu-card-image';
+    if (!failed) img.className = 'card-inline-image yeyu-card-media yeyu-card-image';
     img.alt = alt || '图片';
     img.setAttribute('data-yeyu-src', src);
     remoteImageAttempts.set(hold, attempt);
@@ -2891,7 +3099,7 @@ var RichDisplay = (function () {
       if (live() && img.complete && img.naturalWidth > 0) hold.replaceWith(img);
     }
     function bad() {
-      if (live()) hold.replaceWith(failedImagePlaceholder(src, alt));
+      if (live()) hold.replaceWith(failedImagePlaceholder(src, alt, img));
     }
     img.addEventListener('load', ok);
     img.addEventListener('error', bad);
@@ -2906,7 +3114,7 @@ var RichDisplay = (function () {
     clearMedia(media);
     var remote = media.tagName === 'IMG' ? richImageSource(media) : '';
     if (remote) {
-      media.replaceWith(failedImagePlaceholder(remote, media.getAttribute('alt') || ''));
+      media.replaceWith(failedImagePlaceholder(remote, media.getAttribute('alt') || '', media));
       return;
     }
     var kind = media.tagName === 'AUDIO' ? '音频' : media.tagName === 'VIDEO' ? '视频' : '图片';
@@ -3051,27 +3259,30 @@ function markdownBodyHtml(text, options) {
     return cached;
   }
   var prepared = safeMarkup ? RichDisplay.prepare(text) : null,
+    source = prepared ? prepared.text : text,
+    writer = createPassageWriter(safeMarkup),
     html;
-  if (prepared && prepared.hasMarkup)
-    html =
-      '<div class="yeyu-rich-content ' +
-      prepared.scopeClass +
-      '">' +
-      Array.from(prepared.fragment.childNodes)
-        .map(function (node) {
-          return node.nodeType === 3
-            ? semanticBlocksHtml(node.data, role, options.closeOpenMarkers, {
-                leadInline: inline || markdownSharesLine(node.previousSibling),
-                trailInline: inline || markdownSharesLine(node.nextSibling),
-              })
-            : node.outerHTML || '';
-        })
-        .join('') +
-      '</div>';
-  else
-    html = inline
-      ? markdownInlineHtml(prepared ? prepared.text : text, role, options.closeOpenMarkers)
-      : semanticBlocksHtml(prepared ? prepared.text : text, role, options.closeOpenMarkers);
+  if (prepared && prepared.hasMarkup) {
+    // The card's rules are read against the message as it will stand on the page.
+    var root = document.createElement('div');
+    root.className = 'yeyu-rich-content ' + prepared.scopeClass;
+    root.appendChild(prepared.fragment);
+    root.childNodes.forEach(function (node) {
+      if (node.nodeType === 1) writeCardElement(writer, node, prepared.passageRules);
+      else if (node.nodeType === 3)
+        writeSemanticBlocks(writer, node.data, role, options.closeOpenMarkers, {
+          leadInline: inline || markdownSharesLine(node.previousSibling),
+          trailInline: inline || markdownSharesLine(node.nextSibling),
+        });
+    });
+    // Radio buttons of one name are one group throughout the page unless a form holds them.
+    var tag = root.querySelector('input[type="radio" i]') && !root.querySelector('form') ? 'form' : 'div';
+    html = '<' + tag + ' class="' + root.className + '">' + writer.html() + '</' + tag + '>';
+  } else if (inline) html = markdownInlineHtml(source, role, options.closeOpenMarkers);
+  else {
+    writeSemanticBlocks(writer, source, role, options.closeOpenMarkers);
+    html = writer.html();
+  }
   // A streaming prefix never comes back, so keeping it would only push finished messages out.
   var size = key.length + html.length;
   if (options.closeOpenMarkers || size > MARKDOWN_BODY_CACHE_CHARS / 8) return html;

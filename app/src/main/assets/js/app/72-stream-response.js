@@ -464,6 +464,8 @@ var streamNodesCompatible = (function () {
     if (current.classList.contains('yeyu-card-frontend'))
       return current.getAttribute('data-frontend-key') === next.getAttribute('data-frontend-key');
     if (current.classList.contains('risu-display-host')) return sameStreamRisuSlot(current, next);
+    // What was typed or ticked belongs to its field.
+    if (current.tagName === 'INPUT') return current.type === next.type && current.name === next.name;
     if (current.tagName === 'IMG')
       return (
         current.getAttribute('src') === next.getAttribute('src') ||

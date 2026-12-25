@@ -498,12 +498,12 @@ async function bindCategory(catId) {
   $('app-prompt-ok').textContent = '保存';
   openModal('app-prompt-modal');
   var sync = function () {
-    var selected = document.querySelector('input[name="wb-bind-mode"]:checked'),
+    var selected = document.querySelector('.modal-overlay input[name="wb-bind-mode"]:checked'),
       list = $('wb-bind-character-list'),
       enabled = selected && selected.value === 'selected';
     if (list) list.hidden = !enabled;
   };
-  document.querySelectorAll('input[name="wb-bind-mode"]').forEach(function (input) {
+  document.querySelectorAll('.modal-overlay input[name="wb-bind-mode"]').forEach(function (input) {
     input.addEventListener('change', sync);
   });
   sync();
@@ -512,7 +512,7 @@ async function bindCategory(catId) {
   });
   if (!ok) return;
   function chosenScope() {
-    var selectedMode = document.querySelector('input[name="wb-bind-mode"]:checked'),
+    var selectedMode = document.querySelector('.modal-overlay input[name="wb-bind-mode"]:checked'),
       chosenMode = selectedMode ? selectedMode.value : 'none';
     return {
       mode: chosenMode,

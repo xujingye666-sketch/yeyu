@@ -123,6 +123,80 @@ async function readTexts(page, from = 'chat') {
   }, {withText, withoutText, texts, SCALE});
 }
 
+// Whatever else a message holds, its prose is drawn larger in the light than outside it, every line in its own place
+// on the page. An opening too short to scroll is lit as a whole.
+async function readSizes(page) {
+  const lines = ['她把灯笼举高了一点，光落在石阶上，照出一层薄薄的青苔。山风从谷底翻上来，带着潮湿的草木气。', '“你听见了吗？”', '“是巡山的人。”他压低声音，“别出声。”'];
+  const tale = (count, gap = '\n\n') => Array.from({length: count}, (_, i) => lines[i % 3]).join(gap);
+  for (const [name, content, whole] of [
+    ['带状态栏', tale(24) + '\n\n<div style="border:1px solid #888;padding:6px">状态栏</div>'],
+    ['带折叠块', '<details><summary>摘要</summary>略</details>\n\n' + tale(24)],
+    ['彩色对白', tale(24).replace(/“(.*?)”/g, '<span style="color:#ffd54f">“$1”</span>')],
+    ['卡片自带样式表', '<style>.log{border:1px solid gray}.bar{position:absolute;top:0}.log > b{color:red}</style>' + tale(24).split('\n\n').map(line => `<p>${line}</p>`).join('') + '<div class="log"><b>日志</b></div><span class="bar">状态</span>'],
+    ['标签包裹', `<content>\n${tale(24)}\n</content>`],
+    ['段间不空行', tale(36, '\n')],
+    ['标题与列表', '## 第一章\n\n' + tale(6) + '\n\n- 灯笼\n- 铃铛\n\n> 没有人。\n\n' + tale(18)],
+    ['一整段', lines.join('').repeat(12), true],
+    ['短开场白', tale(2), true],
+  ]) {
+    const seen = await page.evaluate(async ([content, whole]) => {
+      const ct = document.getElementById('chat'), session = getActiveSession(getChar().id), kept = session.msgs, near = new Set(), far = new Set(), rows = [];
+      session.msgs = [{role: 'assistant', seq: 1, content, time: 1700000000000}];
+      renderChat();
+      // The redraw first puts the page back where it was.
+      await new Promise(resolve => setTimeout(resolve, 150));
+      ct.scrollTop = (ct.scrollHeight - ct.clientHeight) / 2;
+      await new Promise(resolve => setTimeout(resolve, 700));
+      const view = ct.getBoundingClientRect(), walk = document.createTreeWalker(ct.querySelector('.mes_text'), NodeFilter.SHOW_TEXT);
+      for (let node; (node = walk.nextNode());) {
+        const passage = node.parentElement.closest('.passage'), range = document.createRange();
+        if (!passage) continue;
+        range.selectNodeContents(node);
+        const boxes = [...range.getClientRects()].filter(box => box.width > 2 && box.bottom > view.top && box.top < view.bottom);
+        if (!boxes.length) continue;
+        rows.push(...boxes.map(box => [box.top, box.bottom, box.left, box.right]));
+        const place = passage.getBoundingClientRect(), at = (place.top + place.bottom) / 2 / innerHeight, size = parseFloat(getComputedStyle(node.parentElement).fontSize) * (Number(getComputedStyle(passage).scale) || 1);
+        if (whole || (at > 0.3 && at < 0.6)) near.add(size.toFixed(1));
+        else if (at < 0.1 || at > 0.8) far.add(size.toFixed(1));
+      }
+      rows.sort((left, right) => left[0] - right[0]);
+      session.msgs = kept;
+      return {near: [...near], far: [...far], paragraphs: ct.querySelectorAll('.passage').length, outside: rows.filter(row => row[2] < 4 || row[3] > innerWidth - 4).length,
+        met: rows.filter((row, i) => rows.slice(i + 1).some(next => next[0] - row[0] > 6 && next[0] < row[1] - 1)).length};
+    }, [content, !!whole]);
+    assert(seen.near.length === 1 && Number(seen.near[0]) > 15.9 && (whole || (seen.far.length === 1 && Math.abs(seen.far[0] - 15) < 0.1)), `${name}：亮处的字放大，暗处照旧：` + JSON.stringify(seen));
+    assert(seen.met === 0 && seen.outside === 0 && (whole || seen.paragraphs > 20), `${name}：放大后不重叠、不出界，分段不丢：` + JSON.stringify(seen));
+  }
+}
+
+// Passages leave alone what a card finds by its place in the message or draws itself, and an image keeps its node while
+// the reply around it is written.
+async function readCardMarkup(page) {
+  assert.deepStrictEqual(await page.evaluate(() => {
+    const box = document.getElementById('chat').appendChild(document.createElement('div')), live = document.createElement('div');
+    const drawn = (text, pick) => {
+      box.innerHTML = md(text, {role: 'assistant'});
+      const style = getComputedStyle([...box.querySelectorAll('*')].find(node => node.textContent === pick));
+      return [style.display, style.color];
+    };
+    const inPassage = pick => !![...box.querySelectorAll('*')].find(node => node.textContent === pick).closest('.passage');
+    const image = more => {
+      const next = document.createElement('div');
+      next.innerHTML = md('![图](https://example.test/a.png)' + more, {role: 'assistant', preserveImages: true, closeOpenMarkers: true});
+      reconcileStreamChildren(live, [...next.childNodes]);
+      return live.querySelector('.card-inline-image, img');
+    };
+    const seen = {
+      child: drawn('<style>body > .badge{display:none}</style>她说<span class="badge">隐藏</span>。', '隐藏')[0],
+      sibling: drawn('<style>.tab ~ .panel{color:rgb(1, 2, 3)}</style><span class="tab">开关</span>说\n\n<div class="panel">面板</div>', '面板')[1],
+      own: (drawn('<span style="display:block;padding:18px">状态栏</span>\n她说<span style="color:red">你好</span>。', '状态栏'), [inPassage('状态栏'), inPassage('你好')]),
+      kept: new Set([image(''), image('她说了一句话'), image('她说了一句话' + '山路上的晚风。'.repeat(60))]).size,
+    };
+    box.remove();
+    return seen;
+  }), {child: 'none', sibling: 'rgb(1, 2, 3)', own: [false, true], kept: 1}, '卡片按位置匹配的样式、自绘的块与流式中的图片不受分段影响');
+}
+
 (async () => {
   const {page, scenario, close} = await openStreamPage({viewport: {width: 411, height: 905}, deviceScaleFactor: SCALE});
   const show = (picture, settings, risu) => scenario('显示', `
@@ -226,7 +300,7 @@ async function readTexts(page, from = 'chat') {
       upper.forEach((value, at) => assert(Math.abs(value - given[at]) <= 8, `${name}：画面不压暗，实得 ${upper}`));
       foot.forEach((value, at) => assert(value < given[at] * 0.6 + 2, `${name}：底部沉入暗处，实得 ${foot}`));
     }
-    // About half a screen is lit around the message being read, which stands a little nearer; the light moves with the
+    // About half a screen is lit around the message being read, and what is lit stands nearer; the light moves with the
     // reader. A card on screen or an open message is lit itself and leaves the light around it as it was.
     await page.evaluate(() => {
       const char = getChar(), session = getActiveSession(char.id);
@@ -237,7 +311,7 @@ async function readTexts(page, from = 'chat') {
     // Prose is parted at every line break, and a mark that spans lines holds in each part.
     assert.deepStrictEqual(await page.evaluate(() => {
       const box = document.createElement('div');
-      box.innerHTML = markdownInlineHtml('开头。\n~~删去一\n\n删去二~~', 'assistant');
+      box.innerHTML = md('开头。\n~~删去一\n\n删去二~~', {role: 'assistant'});
       return [...box.children].map(node => [node.className, node.textContent, node.querySelector('del')?.textContent || '']);
     }), [['passage', '开头。', ''], ['passage', '删去一', '删去一'], ['passage', '删去二', '删去二']], '跨行的删除线在每一段都在');
     const light = top => page.evaluate(async top => {
@@ -245,25 +319,28 @@ async function readTexts(page, from = 'chat') {
       ct.scrollTop = top < 0 ? ct.scrollHeight : top;
       await new Promise(resolve => setTimeout(resolve, 700));
       const rows = [...ct.querySelectorAll(':scope > .msg')], lit = rows.filter(node => Number(getComputedStyle(node).opacity) === 1);
-      const nearer = rows.filter(node => [...node.querySelectorAll('.mes_text, .mes_text *')].some(part => Number(getComputedStyle(part).scale) > 1.03)), share = lit.reduce((sum, node) => sum + node.offsetHeight, 0) / chatReadableHeight(ct);
+      const nearer = rows.filter(node => [...node.querySelectorAll('.passage')].every(part => getComputedStyle(part).scale === '1')), share = lit.reduce((sum, node) => sum + node.offsetHeight, 0) / chatReadableHeight(ct);
       return {lit: lit.map(node => Number(node.getAttribute('mesid'))), nearer: nearer.map(node => Number(node.getAttribute('mesid'))), share, all: lit.length === rows.length};
     }, top);
     const last = await light(-1), first = await light(0), middle = await light(700);
-    assert.deepStrictEqual([last.nearer, first.nearer, middle.nearer.length], [[13], [0], 1], '正在读的那条略微放大，停在两端时是最末与最前一条：' + JSON.stringify([last, first, middle]));
-    [last, first, middle].forEach(seen => assert(!seen.all && seen.lit.includes(seen.nearer[0]) && seen.share > 0.3 && seen.share < 0.75, '短消息约亮半屏：' + JSON.stringify(seen)));
+    assert(last.nearer.includes(13) && first.nearer.includes(0), '停在两端时最末与最前一条在亮处：' + JSON.stringify([last, first]));
+    [last, first, middle].forEach(seen => {
+      assert.deepStrictEqual(seen.nearer, seen.lit, '亮到哪就放大到哪：' + JSON.stringify(seen));
+      assert(!seen.all && seen.share > 0.3 && seen.share < 0.75, '短消息约亮半屏：' + JSON.stringify(seen));
+    });
     assert(!middle.lit.includes(0) && !middle.lit.includes(13), '点亮的位置随阅读移动：' + JSON.stringify(middle));
-    // A message longer than the screen is lit all through and only its passage in the middle stands nearer. Scrolling
+    // A message longer than the screen is lit all through, and its passages stand nearer but for the ends. Scrolling
     // through it writes nothing to the page, which is what keeps it smooth, and a redraw does not put the light out.
     // A reply still being written is left at its size until it is whole.
     const long = await page.evaluate(async () => {
       const ct = document.getElementById('chat'), main = document.getElementById('main'), session = getActiveSession(getChar().id), row = () => ct.querySelector('[mesid="5"]');
       const kept = session.msgs[5].content, frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-      session.msgs[5].content = Array(12).fill('山路上的晚风。'.repeat(20)).join('\n\n');
+      session.msgs[5].content = Array(24).fill('山路上的晚风。'.repeat(8)).join('\n\n');
       renderChat();
       ct.scrollTop = row().offsetTop + 900;
       await new Promise(resolve => setTimeout(resolve, 700));
-      const box = ct.getBoundingClientRect(), passages = [...row().querySelectorAll('.passage')].map(node => ({at: (node.getBoundingClientRect().top + node.offsetHeight / 2 - box.top) / box.height, scale: Number(getComputedStyle(node).scale) || 1}));
-      const seen = {opacity: getComputedStyle(row()).opacity, others: getComputedStyle(ct.querySelector('[mesid="3"]')).opacity, nearer: passages.filter(node => node.scale > 1.03).map(node => node.at)};
+      const box = ct.getBoundingClientRect(), passages = [...row().querySelectorAll('.passage')].map(node => ({at: (node.getBoundingClientRect().top + node.offsetHeight / 2 - box.top) / box.height, near: getComputedStyle(node).scale === '1'})).filter(node => node.at > 0 && node.at < 1);
+      const seen = {opacity: getComputedStyle(row()).opacity, others: getComputedStyle(ct.querySelector('[mesid="3"]')).opacity, nearer: passages.filter(node => node.near).map(node => node.at), farther: passages.filter(node => !node.near).map(node => node.at)};
       let writes = 0;
       const count = records => { writes += records.filter(record => !record.target.closest('#chat-rail')).length; }, watch = new MutationObserver(count);
       watch.observe(main, {subtree: true, attributes: true, childList: true});
@@ -275,7 +352,7 @@ async function readTexts(page, from = 'chat') {
       await frame();
       await frame();
       const redrawn = getComputedStyle(row()).opacity;
-      const near = () => [...ct.querySelectorAll('[mesid="13"] :is(.mes_text, .mes_text *)')].filter(node => Number(getComputedStyle(node).scale) > 1.03).length;
+      const near = () => [...ct.querySelectorAll('[mesid="13"] .passage')].filter(node => getComputedStyle(node).scale === '1').length;
       const bubble = ct.querySelector('[mesid="13"] .msg-bubble');
       bubble.classList.add('stream-active-bubble');
       ct.scrollTop = ct.scrollHeight;
@@ -288,8 +365,11 @@ async function readTexts(page, from = 'chat') {
       renderChat();
       return {...seen, writes, redrawn, whole};
     });
-    assert(long.opacity === '1' && Number(long.others) < 0.6 && long.nearer.length === 1 && long.nearer[0] > 0.3 && long.nearer[0] < 0.7, '长消息整条点亮，只有视线处的那一段放大：' + JSON.stringify(long));
+    assert([long.opacity === '1', Number(long.others) < 0.6, long.nearer.length > 2, long.nearer.some(at => at < 0.35), long.nearer.some(at => at > 0.6), long.farther.length, long.farther.every(at => at < 0.2 || at > 0.75)].every(Boolean), '长消息整条点亮，两端以内的段落一起放大：' + JSON.stringify(long));
     assert.deepStrictEqual([long.writes, long.redrawn, long.whole], [0, '1', [0, 1]], '在长消息里滚动不改页面，重绘后仍然亮着，回复写完才放大：' + JSON.stringify(long));
+    await readSizes(page);
+    await readCardMarkup(page);
+    await page.evaluate(() => renderChat());
     // With portraits on stage the list starts lower on the page, and the shade goes with it.
     const stage = await page.evaluate(async () => {
       const node = document.getElementById('expression-stage');
@@ -331,6 +411,21 @@ async function readTexts(page, from = 'chat') {
       await new Promise(resolve => setTimeout(resolve, 700));
       return {without, dimmed: dim(), lit: getComputedStyle(document.querySelector('#chat [mesid="13"]')).opacity};
     }), {without: false, dimmed: true, lit: '1'}, '背景晚到时点亮随之就位');
+    // Prose is larger on a picture, and the page keeps the reader's place when one comes or goes.
+    const moved = await page.evaluate(async () => {
+      const ct = document.getElementById('chat'), session = getActiveSession(getChar().id), settled = () => new Promise(resolve => setTimeout(resolve, 700));
+      session.msgs.forEach(message => { message.content = '山路上的晚风。'.repeat(150); });
+      renderChat();
+      ct.scrollTop = ct.scrollHeight / 2;
+      await settled();
+      // The character under the eye, which is where the reader is in a paragraph of any length.
+      const mark = document.caretRangeFromPoint(140, chatReadingLine(ct));
+      mark.setEnd(mark.startContainer, mark.startOffset + 1);
+      const at = () => { const box = mark.getBoundingClientRect(); return (box.top + box.bottom) / 2; }, before = at(), seen = [];
+      for (const present of [false, true]) { markBackgroundPresence(present); await settled(); seen.push(Math.abs(at() - before)); }
+      return seen;
+    });
+    assert(moved.every(distance => distance < 3), '背景出现或消失时读到的那个字留在原处：' + moved);
     await show(['#ffffff'], {immersiveBackgroundBlur: 0});
     assert.deepStrictEqual(await edges([0.02, 0.97]), [[255, 255, 255], [255, 255, 255]], '模糊为 0 时显示原图');
     await show(bright, {messageStyle: 'bubble'});

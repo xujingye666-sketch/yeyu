@@ -116,6 +116,50 @@ assert.match(java,/"\."\.equals\(\s*value\s*\)\s*\|\|\s*"\.\."\.equals\(\s*value
     assert.ok(richCss.inlineValue.includes('</style>'),'CSS 转义后仍应保留样式原本的显示值');
     assert.strictEqual(richCss.escapedImage,false,'重新拼接的富文本不得形成可执行 HTML');
     assert.strictEqual(richCss.injected,0);
+    // Card markup keeps the attributes that say how it looks and works; those that load, open or lead somewhere reach
+    // only safe addresses and the message itself.
+    const attributes=await page.evaluate(()=>{
+      const host=document.createElement('div');
+      host.innerHTML=md('<font color="#ffd54f" size="5">彩字</font><p align="center">居中</p><table><tr><td colspan="2" bgcolor="red">格</td></tr></table><ol start="3"><li>三</li></ol>'
+        +'<input type="checkbox" checked><input type="file"><progress value="30" max="60"></progress>'
+        +'<b id="there" popover>到</b><a href="#there">跳</a><a href="#chat">外</a><a href="page.html">相对</a><a href="intent://x">外部</a><area href="page.html">'
+        +'<button popovertarget="there" commandfor="there">开</button><label for="there">内</label><label for="chat">外</label><input list="chat"><form action="https://example.test/"><button>交</button></form>'
+        +'<video poster="x.png" src="https://example.test/a.mp4"><track src="x.vtt"></video><table background="x.png"></table><input type="image" src="//example.test/x.png"><picture><source srcset="x.png 1x"></picture>',{role:'assistant'});
+      const get=(pick,name)=>[...host.querySelectorAll(pick)].map(node=>node.getAttribute(name)), there=host.querySelector('b').id, own=value=>value===there?'消息内':value;
+      return {look:[get('font','color'),get('font','size'),get('p','align'),get('td','colspan'),get('td','bgcolor'),get('ol','start'),get('progress','max')].flat(),
+        boxes:[...host.querySelectorAll('input')].slice(0,2).map(input=>input.type+(input.disabled?' 停用':'')),
+        links:get('a,area','href').map(href=>href&&own(href.slice(1))),labels:get('label','for').map(own),
+        rest:['popover','popovertarget','commandfor','list','action','poster','background','srcset'].filter(name=>host.querySelector('['+name+']')).concat(get('input[src],track[src]','src'))};
+    });
+    assert.deepStrictEqual(attributes,{look:['#ffd54f','5','center','2','red','3','60'],boxes:['checkbox','file 停用'],links:['消息内',null,null,null,null],labels:['消息内',null],rest:[]},
+      '卡片的颜色、对齐、合并格与控件类型保留；链接、引用与资源只到本条消息和安全地址');
+    // As a reply shows it: images keep the size the card gives and their proportions, also after another try, and the
+    // same choice in two messages is two choices.
+    const shown=await page.evaluate(async()=>{
+      const host=document.body.appendChild(document.createElement('div'));
+      host.className='msg-bubble';host.style.cssText='width:200px;padding:0';
+      const canvas=Object.assign(document.createElement('canvas'),{width:400,height:200}), picture=canvas.toDataURL();
+      const size=async markup=>{host.innerHTML=md(markup.replace('SRC',picture),{role:'assistant',preserveImages:true});const image=host.querySelector('img');await image.decode();return [image.offsetWidth,image.offsetHeight];};
+      const sizes=[await size('<img src="SRC" width="40">'),await size('<img src="SRC" style="width:60px">'),await size('<img src="SRC" height="50">'),await size('<img src="SRC" height="150">'),await size('<img src="SRC">')];
+      host.innerHTML=md('<img src="https://example.test/none.png" width="40">',{role:'assistant',preserveImages:true});
+      const failed=()=>new Promise(resolve=>{const look=()=>host.querySelector('button')?resolve():setTimeout(look,20);look();});
+      await failed();
+      const load=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');
+      Object.defineProperty(HTMLImageElement.prototype,'src',{configurable:true,get:load.get,set(){load.set.call(this,picture);}});
+      host.querySelector('button').click();
+      await new Promise(resolve=>{const look=()=>host.querySelector('img')?resolve():setTimeout(look,20);look();});
+      Object.defineProperty(HTMLImageElement.prototype,'src',load);
+      const again=host.querySelector('img').offsetWidth;
+      const tab='<input type="radio" name="tab" checked>一<input type="radio" name="tab">二';
+      host.innerHTML=md(tab,{role:'assistant'})+md(tab,{role:'assistant'});
+      const picks=[...host.querySelectorAll('input')], before=picks.map(input=>input.checked);
+      picks[1].click();
+      const after=picks.map(input=>input.checked);
+      host.remove();
+      return {sizes,again,before,after};
+    });
+    assert.deepStrictEqual(shown,{sizes:[[40,20],[60,30],[100,50],[200,100],[200,100]],again:40,before:[true,false,true,false],after:[false,true,true,false]},
+      '回复里的图片按卡片给的尺寸显示、不变形，重试后不变；两条消息的同名单选互不影响');
     assert.deepStrictEqual(errors,[]);
     console.log(JSON.stringify({renderedArgumentRoundtrip:true,sseParser:true,nativeStructureChecked:true}));
   } finally {
