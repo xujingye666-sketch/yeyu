@@ -5,11 +5,32 @@
 ## 开发环境
 
 - **Node.js** 22.13 或更高版本、**Python** 3、**JDK** 17 或更高版本（可直接使用 Android Studio 自带的 JDK）、**Android SDK 35**
-- 首次克隆后，在项目根目录安装依赖：
+- 首次克隆后，在项目根目录安装依赖，锁文件变化后重新运行一次：
 
 ```bash
 npm ci
 ```
+
+代码结构、数据格式、界面规范与测试说明从[文档导航](docs/README.md)进入。
+
+## 构建
+
+```bash
+./gradlew :app:assembleDebug
+```
+
+Windows 下为 `.\gradlew.bat :app:assembleDebug`，生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。Android SDK 从 `ANDROID_SDK_ROOT`、`ANDROID_HOME` 或 `local.properties` 的 `sdk.dir` 查找，用 Android Studio 打开项目会自动生成 `local.properties`。Gradle 的 `buildWebAssets` 任务用锁定版本的 esbuild 生成打包资源，APK 只装这份产物。
+
+要构建自己签名的 Release 版，把以下四项写进被 Git 忽略的 `local.properties`，签名文件放在仓库外，然后运行 `./gradlew :app:assembleRelease`，产物位于 `app/build/outputs/apk/release/app-release.apk`：
+
+```properties
+yeyu.signing.storeFile=<签名文件绝对路径>
+yeyu.signing.storePassword=<密码>
+yeyu.signing.keyAlias=<别名>
+yeyu.signing.keyPassword=<密码>
+```
+
+自己构建的版本与官方发布版签名不同，Android 不允许互相覆盖安装；换装前要先卸载，而卸载会清空应用内的全部数据。
 
 ## 提交前检查
 

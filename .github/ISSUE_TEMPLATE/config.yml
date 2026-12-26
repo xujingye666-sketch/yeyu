@@ -3,6 +3,6 @@ contact_links:
   - name: 下载最新版 APK
     url: https://github.com/xujingye666-sketch/yeyu/releases/latest
     about: 查看最新正式发布与安装说明
-  - name: 查看酒馆 / RisuAI 兼容矩阵
-    url: https://github.com/xujingye666-sketch/yeyu/blob/main/docs/COMPATIBILITY_MATRIX.md
-    about: 反馈卡片差异前先核对已支持范围与已知限制
+  - name: 和电脑版有什么不同
+    url: https://github.com/xujingye666-sketch/yeyu#%E5%92%8C%E7%94%B5%E8%84%91%E7%89%88%E6%9C%89%E4%BB%80%E4%B9%88%E4%B8%8D%E5%90%8C
+    about: 卡片效果和电脑上不一样？先看看是不是已知的差别

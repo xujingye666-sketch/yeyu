@@ -34,9 +34,8 @@
 **角色卡与酒馆生态**
 
 - 导入 PNG、JSON 和 CHARX 角色卡，支持卡内自带的世界书、开场白、正则脚本、前端页面与脚本。
-- 支持 SillyTavern 预设、世界书、人格、快捷回复和 STScript，以及酒馆助手脚本、MVU 变量与提示词模板。
+- 支持 SillyTavern 预设、世界书、人格、快速回复和 STScript，以及酒馆助手脚本、MVU 变量与提示词模板。
 - 支持 RisuAI 卡片的 CBS、触发器、Lua、世界书、模块、开场引导与显示效果。
-- 兼容范围与已知差异见[兼容矩阵](docs/COMPATIBILITY_MATRIX.md)。
 
 **模型服务**
 
@@ -49,6 +48,21 @@
 - 立绘表情、图片生成、语音朗读与消息翻译。
 - 支线对话与转盘玩法。
 - 界面配色可随角色背景自动调整。
+
+## 和电脑版有什么不同
+
+夜欲在手机上重新实现了酒馆和 RisuAI 的玩法，大多数卡导入就能玩。下面这些和电脑上不一样：
+
+- 只有单人对话，没有群聊。
+- 不能另外安装扩展；常用的酒馆助手、提示词模板和 MVU 变量已经内置。
+- 预设里的温度等采样参数和思考等级不会生效，要在夜欲的「设置」里调。
+- 不支持让模型自己调用工具的扩展和预设。
+- 能导入角色卡、世界书、预设和快速回复（在「设置 → 扩展 → 快捷栏」），不能导入电脑上的聊天记录。
+- 附件资料库不认 Word、Excel 和 PPT，请先转成 PDF 或文本。
+- 生图和朗读用你在「设置」里配置的服务，RisuAI 卡自带的语音模型不会播放。
+- RisuAI 只认卡片自带的模块，不能另外加载模块和插件。
+
+会写卡、写脚本的朋友可以查更细的[兼容矩阵](docs/COMPATIBILITY_MATRIX.md)。
 
 ## 安装与上手
 
@@ -73,42 +87,15 @@
 
 **卡片效果和电脑上的酒馆不一样怎么办？**
 
-请先查看[兼容矩阵](docs/COMPATIBILITY_MATRIX.md)中的已知差异；如果不在其中，欢迎[提交 Issue](https://github.com/xujingye666-sketch/yeyu/issues)，并附上卡片来源与复现步骤。
+先看看[和电脑版有什么不同](#和电脑版有什么不同)；如果不在其中，欢迎[提交 Issue](https://github.com/xujingye666-sketch/yeyu/issues)，并附上卡片来源与复现步骤。
 
 **卸载或换装其他签名的版本会怎样？**
 
 数据保存在应用内部存储中，卸载会清空全部数据。自行构建的版本与官方发布版签名不同，无法直接覆盖安装，切换前需要先卸载原应用。
 
-## 自行构建与开发
+## 参与开发
 
-<details>
-<summary>构建 APK</summary>
-
-构建需要 JDK 17 或更高版本（可直接使用 Android Studio 自带的 JDK）、Android SDK 35 和 Node.js 22.13 或更高版本。首次构建前，先在项目根目录安装依赖，再执行构建：
-
-```powershell
-npm ci
-.\gradlew.bat :app:assembleDebug
-```
-
-生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。如需构建自签名的 Release 版本，请参照[发布检查清单](docs/RELEASE_CHECKLIST.md#构建环境与-debug)配置签名。自签名版本与官方发布版无法直接互相覆盖安装，详见[常见问题](#常见问题)。
-
-</details>
-
-<details>
-<summary>开发与测试</summary>
-
-测试与门禁脚本需在 Windows 下运行，依赖 PowerShell 7、Git、Python 和 Node.js。首次运行前，先在项目根目录执行 `npm ci` 和 `npx playwright install --only-shell chromium`，再运行：
-
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -Gate Fast
-```
-
-刚克隆仓库且尚未拉取正式 tag 时，可加上 `-BaselineRef HEAD`。验证方式与测试准入见[验证与测试](docs/TESTING.md)，版本与发布规则见[发布检查清单](docs/RELEASE_CHECKLIST.md)；代码结构、数据格式和界面规范从[文档导航](docs/README.md)进入。
-
-</details>
-
-参与代码贡献前请先阅读[贡献指南](CONTRIBUTING.md)。
+想自己构建或参与开发，请看[贡献指南](CONTRIBUTING.md)。
 
 ## 许可
 

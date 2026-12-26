@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提交前可以先看一下[兼容矩阵](https://github.com/xujingye666-sketch/yeyu/blob/main/docs/COMPATIBILITY_MATRIX.md)里的已知差异。
+        提交前可以先看一下[和电脑版有什么不同](https://github.com/xujingye666-sketch/yeyu#和电脑版有什么不同)。
         请勿直接公开上传有版权或私密的角色卡原文件，描述结构特征或提供最小复现样本即可。
 
   - type: input
