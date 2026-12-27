@@ -35,6 +35,7 @@ const PROVIDER_PROTOCOLS = [
  * @property {string} [text]
  * @property {{ mimeType: string, data: string }} [inlineData]
  * @property {{ type: 'base64', media_type: string, data: string }} [source]
+ * @property {{ type: 'ephemeral', ttl: '1h' }} [cache_control] Set by 08-prompt-cache.js.
  */
 /** @typedef {{ role: string, parts: NativeMessagePart[] }} GeminiTurn */
 /** @typedef {{ role: string, content: NativeMessagePart[] }} AnthropicTurn */
@@ -671,6 +672,17 @@ function providerInterceptedFinishReason(reason) {
   reason = String(reason || '').toLowerCase();
   return PROVIDER_INTERCEPT_FINISH_REASONS.includes(reason) ? reason : '';
 }
+// Gemini omits the cache count for a miss. Only infer zero alongside actual usage, never from
+// an empty metadata object, and never apply that convention to another protocol.
+/** @param {OpenRecord} usage */
+function geminiCacheRead(usage) {
+  if (usage.cachedContentTokenCount != null) return usage.cachedContentTokenCount;
+  return ['promptTokenCount', 'candidatesTokenCount', 'thoughtsTokenCount', 'totalTokenCount'].some(function (key) {
+    return Number.isFinite(usage[key]) && usage[key] >= 0;
+  })
+    ? 0
+    : null;
+}
 /**
  * @param {string} protocol
  * @param {OpenRecord | null | undefined} usage The provider's usage object.
@@ -688,7 +700,7 @@ function nativeProviderUsage(protocol, usage) {
       protocol === 'anthropic'
         ? Number(usage.output_tokens || 0)
         : Number(usage.candidatesTokenCount || 0) + Number(usage.thoughtsTokenCount || 0),
-    cached = protocol === 'anthropic' ? usage.cache_read_input_tokens : usage.cachedContentTokenCount,
+    cached = protocol === 'gemini' ? geminiCacheRead(usage) : usage.cache_read_input_tokens,
     /** @type {NativeUsage} */ mapped = {
       prompt_tokens: prompt,
       completion_tokens: completion,
@@ -943,8 +955,9 @@ function nativeProviderCompletion(protocol, json, hasContent, streamChunk, toolS
  * @param {Response} response The provider's successful response.
  * @param {boolean} streaming
  * @param {AbortSignal | null} [signal]
+ * @param {(usage: OpenRecord | null | undefined) => void} [reportUsage] Told the usage an Anthropic reply starts with.
  */
-function nativeProviderResponse(route, response, streaming, signal) {
+function nativeProviderResponse(route, response, streaming, signal, reportUsage) {
   var headers = new Headers(response.headers),
     protocol = route.protocol;
   headers.delete('content-length');
@@ -1073,6 +1086,8 @@ function nativeProviderResponse(route, response, streaming, signal) {
       return;
     }
     if (protocol === 'gemini') {
+      // Usage can arrive across frames. Later completion counts must not erase an earlier hit.
+      if (json.usageMetadata) json.usageMetadata = Object.assign(usage, json.usageMetadata);
       geminiLastFrame = json;
       if (geminiHasCandidates(json)) geminiCandidateSeen = true;
       var completion = nativeProviderCompletion(protocol, json, hasContent, true, geminiToolState);
@@ -1088,7 +1103,10 @@ function nativeProviderResponse(route, response, streaming, signal) {
       finish = choice.finish_reason;
       mappedUsage = /** @type {NativeCompletion} */ (completion).usage;
     } else {
-      if (json.type === 'message_start') Object.assign(usage, json.message && json.message.usage);
+      if (json.type === 'message_start') {
+        Object.assign(usage, json.message && json.message.usage);
+        if (reportUsage) reportUsage(usage);
+      }
       if (json.type === 'content_block_start') {
         var block = json.content_block || {};
         if (block.type === 'text') delta.content = block.text || '';
@@ -1138,6 +1156,7 @@ function nativeProviderResponse(route, response, streaming, signal) {
         if (flush) throw error;
         return;
       }
+      if (reportUsage) reportUsage(json.usage);
       enqueueBytes(controller, encoder.encode(JSON.stringify(nativeProviderCompletion(protocol, json))));
       finished = true;
       closeStream(controller);

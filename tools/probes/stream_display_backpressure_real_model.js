@@ -10,6 +10,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('../tests/source');
+const {importCardFile} = require('../tests/helpers/app-session');
 const {readTestCredentials, keepKeyOutOfPage, pageHoldsKey} = require('./helpers/test-credentials');
 
 const root = path.resolve(__dirname, '../..');
@@ -50,27 +51,9 @@ assert(cardPath && credentialFile, '用法：--card <角色卡.png> --credential
     }
     await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, {waitUntil: 'load'});
     await page.waitForFunction(() => typeof D === 'object' && typeof confirmImport === 'function' && typeof doSendMessage === 'function');
-    await page.evaluate(() => {
-      const fresh = defaults();
-      Object.keys(D).forEach(key => delete D[key]);
-      Object.assign(D, fresh);
-      openModal('import-modal');
-      resetImport();
-    });
-    await page.locator('#file-input').setInputFiles(cardPath);
-    await page.waitForFunction(() => !_importProgressActive && pending.length === 1);
+    const addedCard = await importCardFile(page, cardPath, { resetData: true, componentMode: 'full', timeout: 600000 });
     const imported = await page.evaluate(async config => {
-      const expected = canonicalCharacterName(pending[0]);
-      const originalConfirm = appConfirm;
-      appConfirm = async () => true;
-      try {
-        setPendingImportMode(0, 'direct');
-        setPendingComponentMode(0, 'full');
-        await confirmImport();
-      } finally {
-        appConfirm = originalConfirm;
-      }
-      const char = D.characters.slice().reverse().find(row => canonicalCharacterName(row) === expected);
+      const char = D.characters.find(row => row.id === config.charId);
       if (!char) throw new Error('角色卡导入后未找到');
       ensureProviderSettings(D.settings);
       const provider = activeProviderForSettings(D.settings);
@@ -172,7 +155,7 @@ assert(cardPath && credentialFile, '用法：--card <角色卡.png> --credential
         cardIframesBeforeSend: document.querySelectorAll('.yeyu-card-frontend iframe').length,
         cardPlaceholdersBeforeSend: document.querySelectorAll('.yeyu-card-frontend[data-frontend-key]').length,
       };
-    }, {...pageProvider, preload, preloadTimeout});
+    }, {...pageProvider, preload, preloadTimeout, charId: addedCard.id});
 
     // Debugging the probe itself must not spend real requests: --fake replays a deepseek-shaped local
     // SSE (1–11 events per read, ~13 ms apart, one or two characters per delta, reasoning first).

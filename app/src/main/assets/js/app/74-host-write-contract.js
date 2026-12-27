@@ -118,13 +118,32 @@ function hostWriteMessageCandidates(message, char, create) {
       envelope.candidates.push({ sourceHash: mvuHash(choices.texts[index]), state: {}, error: '', updates: 0 });
   return envelope.candidates;
 }
-// Message data key -> MVU candidate field; the rest of the data lives in candidate.variables.
+// Message data key -> MVU candidate field; the rest of the data lives in candidate.variables. The state is
+// always a record; the others keep whatever the script wrote, as in ST.
 var HOST_WRITE_MESSAGE_DATA_FIELDS = [
   ['stat_data', 'state'],
   ['schema', 'schema'],
   ['display_data', 'display'],
   ['delta_data', 'delta'],
 ];
+function hostWriteMessageFieldKept(field, value) {
+  return field === 'state' ? !!objectRecord(value) : value !== undefined;
+}
+// mvu_zod.js marks its records with this text in `schema`, and MVU only builds on records holding both
+// stat_data and a schema. Versions 1.2.1 to 1.2.5 r3 dropped the text on saving. Every MVU record carries
+// initialized_lorebooks, and `schemaOmitted` marks what a script has written without a schema since. A user
+// message copied its state from an older record in those versions, so it stays incomplete and MVU goes on to
+// the reply before it.
+var HOST_WRITE_ZOD_SCHEMA = '没有用别管这个';
+function hostWriteLostZodSchema(message, candidate, data) {
+  return (
+    message.role === 'assistant' &&
+    candidate.schemaOmitted !== true &&
+    hostWriteOwn(data, 'stat_data') &&
+    !hostWriteOwn(data, 'schema') &&
+    hostWriteOwn(data, 'initialized_lorebooks')
+  );
+}
 function cardFrontendHostMessageData(message, swipeIndex, char) {
   return cloneData(hostWriteMessageDataView(message, swipeIndex, char));
 }
@@ -140,8 +159,9 @@ function hostWriteMessageDataView(message, swipeIndex, char) {
     delete data[key];
   });
   HOST_WRITE_MESSAGE_DATA_FIELDS.forEach(function ([key, field]) {
-    if (objectRecord(candidate[field])) data[key] = candidate[field];
+    if (hostWriteMessageFieldKept(field, candidate[field])) data[key] = candidate[field];
   });
+  if (hostWriteLostZodSchema(message, candidate, data)) data.schema = HOST_WRITE_ZOD_SCHEMA;
   return data;
 }
 function hostWriteSetMessageData(message, swipeIndex, value, char) {
@@ -150,16 +170,19 @@ function hostWriteSetMessageData(message, swipeIndex, value, char) {
   while (candidates.length <= index) candidates.push({ sourceHash: '', state: {}, error: '', updates: 0 });
   var candidate = objectRecord(candidates[index]) || {},
     previousState = candidate.state,
-    data = cloneData(objectRecord(value) || {});
+    source = objectRecord(value) || {},
+    data = cloneData(source);
   candidates[index] = candidate;
   HOST_WRITE_MESSAGE_DATA_FIELDS.forEach(function ([key]) {
     delete data[key];
   });
   candidate.variables = data;
   HOST_WRITE_MESSAGE_DATA_FIELDS.forEach(function ([key, field]) {
-    if (objectRecord(value && value[key])) candidate[field] = cloneData(value[key]);
+    if (hostWriteMessageFieldKept(field, source[key])) candidate[field] = cloneData(source[key]);
     else delete candidate[field];
   });
+  if (source.stat_data !== undefined && source.schema === undefined) candidate.schemaOmitted = true;
+  else delete candidate.schemaOmitted;
   mvuSignGivenState(candidate, previousState, mvuCandidateTexts(message).texts[index]);
   return candidate;
 }
@@ -499,11 +522,20 @@ async function hostWriteAnnounceRendered(session, messages) {
       message.role === 'user'
         ? CARD_FRONTEND_TAVERN_EVENT_VALUES.USER_MESSAGE_RENDERED
         : CARD_FRONTEND_TAVERN_EVENT_VALUES.CHARACTER_MESSAGE_RENDERED,
-      [index]
+      [index],
+      { session: session }
     );
   }
 }
-function hostWriteSetChatMessages(live, args) {
+// Whether an update shows another candidate of the greeting.
+function hostWritePicksGreeting(rows, updates) {
+  return Object.keys(updates).some(function (index) {
+    var row = rows[Number(index)],
+      swipe = updates[index].swipe_id;
+    return row.opening === true && swipe != null && Number(swipe) !== messageActiveSwipeIndex(row);
+  });
+}
+function hostWriteSetChatMessages(live, args, inTurn) {
   var context = cardFrontendRequireCurrent(live),
     rows = context.session.msgs || [],
     updates = Array.isArray(args && args.updates) ? args.updates : [],
@@ -518,6 +550,13 @@ function hostWriteSetChatMessages(live, args) {
     affected = Math.min(affected, index);
   });
   if (!Object.keys(merged).length) return Promise.resolve();
+  var turn =
+    !inTurn &&
+    hostWritePicksGreeting(rows, merged) &&
+    cardScriptLibraryTurn(live, function () {
+      return hostWriteSetChatMessages(live, args, true);
+    });
+  if (turn) return turn;
   var refresh = String((args && args.option && args.option.refresh) || 'affected'),
     changed = Object.keys(merged).map(function (index) {
       return rows[Number(index)];
@@ -546,7 +585,7 @@ function hostWriteSetChatMessages(live, args) {
     }
   );
 }
-function hostWriteSetChatMessage(live, args) {
+function hostWriteSetChatMessage(live, args, inTurn) {
   var context = cardFrontendRequireCurrent(live),
     session = context.session,
     index = hostWriteScriptMessageIndex(session, args && args.messageId),
@@ -559,7 +598,15 @@ function hostWriteSetChatMessage(live, args) {
         : Math.max(0, Math.floor(Number(option.swipe_id) || 0)),
     fields =
       typeof (args && args.message) === 'string' ? { message: args.message } : objectRecord(args && args.message) || {},
-    refresh = String(option.refresh || 'display_and_render_current');
+    refresh = String(option.refresh || 'display_and_render_current'),
+    turn =
+      !inTurn &&
+      refresh !== 'none' &&
+      hostWritePicksGreeting(session.msgs, { [index]: { swipe_id: swipe } }) &&
+      cardScriptLibraryTurn(live, function () {
+        return hostWriteSetChatMessage(live, args, true);
+      });
+  if (turn) return turn;
   return hostWriteMessageTransaction(
     live,
     index,
@@ -645,13 +692,15 @@ function hostWriteCreateChatMessages(live, args) {
             user = row.role === 'user';
           await cardFrontendAwaitBroadcastEvent(
             user ? CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SENT : CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_RECEIVED,
-            [row.index, 'extension']
+            [row.index, 'extension'],
+            { session: context.session }
           );
           await cardFrontendAwaitBroadcastEvent(
             user
               ? CARD_FRONTEND_TAVERN_EVENT_VALUES.USER_MESSAGE_RENDERED
               : CARD_FRONTEND_TAVERN_EVENT_VALUES.CHARACTER_MESSAGE_RENDERED,
-            [row.index]
+            [row.index],
+            { session: context.session }
           );
         }
       },
@@ -842,6 +891,7 @@ function hostWriteReplaceVariables(live, value, option) {
   target.session = context.session;
   HOST_WRITE_VARIABLE_SCOPES[target.type].replace(target, cloneData(objectRecord(value) || {}));
   if (target.type === 'message') {
+    noteCardReplyWrite(target.message);
     var runtime = _mvuRuntime[String(context.char.id || '') + '|' + String(context.session.id || '')],
       candidate = hostWriteMessageCandidates(target.message, context.char, false)[target.swipe];
     if (runtime && target.index === context.session.msgs.length - 1)
@@ -1423,12 +1473,14 @@ function hostWriteRenderWorldbook(option) {
   if (mode === 'immediate') render();
   else setTimeout(render, 0);
 }
-async function hostWriteDeleteWorldbook(name) {
+// `options.recycle` is for a book the user deletes; what scripts make and delete does not go into the bin.
+async function hostWriteDeleteWorldbook(name, options) {
   if (!hostWriteWorldbookCategory(name, false)) return false;
   await ensureAllChatBoxes();
   var category = hostWriteWorldbookCategory(name, false);
   if (!category) return false;
-  var journal = createMutationJournal();
+  var journal = createMutationJournal(),
+    recycled = options && options.recycle ? [recycleWorldBook(category)] : [];
   try {
     hostWriteWorldbookBindings(String(name), undefined, journal);
     journal.splice(D.worldBook.categories, D.worldBook.categories.indexOf(category), 1);
@@ -1440,7 +1492,7 @@ async function hostWriteDeleteWorldbook(name) {
     if (String(D.worldBook.activeCategoryId || '') === String(category.id))
       D.worldBook.activeCategoryId = (D.worldBook.categories[0] && D.worldBook.categories[0].id) || '';
     journal.seal();
-    await saveData(['worldbook', 'characters', 'sessions', 'personas']);
+    await saveData(['worldbook', 'characters', 'sessions', 'personas'], { recycle: { put: recycled } });
   } catch (error) {
     journal.rollback();
     throw error;
@@ -2193,7 +2245,7 @@ function hostWriteRegexMacroState(char, session, depth) {
   state.messageId =
     typeof depth === 'number' ? Math.max(0, state.messages.length - depth - 1) : Math.max(0, state.messages.length - 1);
   state.lastMessageId = state.messageId;
-  state.input = $('user-input') ? $('user-input').value : '';
+  state.input = $('send_textarea') ? $('send_textarea').value : '';
   return state;
 }
 // `macros` holds the context's character and macro state and the character_name override's pair; the
@@ -2426,10 +2478,14 @@ var HOST_WRITE_FACADE_CALLS = {
 // TavernHelper calls on the current chat; the lorebook names are TavernHelper's older aliases.
 var HOST_WRITE_CALLS = {
   getChatMessages: (live, args, context) => hostWriteGetChatMessages(context.char, context.session, args),
-  isMvuDataReady: (live, args, context) => hostWriteIsMvuDataReady(context.session),
+  // The page's Mvu belongs to the script library: until that has got to the open chat, it answers for another.
+  isMvuDataReady: (live, args, context) => cardScriptLibraryInChat() && hostWriteIsMvuDataReady(context.session),
   setChatMessages: (live, args) => hostWriteSetChatMessages(live, args),
   setChatMessage: (live, args) => hostWriteSetChatMessage(live, args),
-  createChatMessages: (live, args) => hostWriteCreateChatMessages(live, args),
+  createChatMessages: (live, args, context) =>
+    live.kind === 'library'
+      ? hostWriteCreateChatMessages(live, args)
+      : cardScriptLibraryAwaitOpening(context.session).then(() => hostWriteCreateChatMessages(live, args)),
   deleteChatMessages: (live, args) => hostWriteDeleteChatMessages(live, args),
   rotateChatMessages: (live, args) => hostWriteRotateChatMessages(live, args),
   getVariables: (live, args) => {

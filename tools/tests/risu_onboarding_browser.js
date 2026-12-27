@@ -4,6 +4,7 @@ const assert = require('assert');
 const path = require('path');
 const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
 const { waitForAppReady } = require('./helpers/app-ready');
+const { importCardFile } = require('./helpers/app-session');
 const MODAL = '#risu-onboarding-modal';
 const FORM = {
   enabled: true, mode: 'form', title: '入职问卷', description: '先认识一下。',
@@ -45,13 +46,8 @@ let server, browser;
   const shown = (selector) => page.locator(selector).isVisible();
   // Imports a card and goes the way a user does: into its first conversation, past the greeting.
   async function begin(name, onboarding) {
-    await page.evaluate(() => { openModal('import-modal'); resetImport(); });
-    await page.locator('#file-input').setInputFiles({ name: name + '.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(card(name, onboarding))) });
-    await page.waitForFunction(() => pending.length === 1 && !_importProgressActive);
-    await page.evaluate(() => { setPendingImportMode(0, 'direct'); appConfirm = async () => true; });
-    await page.locator('#import-preview button.primary').click();
-    await page.waitForFunction((wanted) => D.characters.some((char) => char.name === wanted), name);
-    await page.evaluate((wanted) => { closeModal('import-modal'); switchAppPage('chat'); selectCharacter(D.characters.find((char) => char.name === wanted).id); }, name);
+    const added = await importCardFile(page, { name: name + '.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(card(name, onboarding))) }, { viaButton: true });
+    await page.evaluate((id) => { switchAppPage('chat'); selectCharacter(id); }, added.id);
     await page.locator('#greeting-modal .btn.primary').click();
     await page.waitForFunction(() => getActiveSession(D.currentCharId).msgs.length === 1);
   }

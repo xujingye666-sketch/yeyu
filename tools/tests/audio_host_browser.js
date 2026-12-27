@@ -98,10 +98,10 @@ const jqueryStub = `
     const daoyuan = {parentPublished: window.TavernHelper === helper && window.SillyTavern === frame.SillyTavern && window.EjsTemplate === frame.EjsTemplate, parentResult, promptOptimal, promptProjectionEnumerable: Object.prototype.propertyIsEnumerable.call(frame.SillyTavern.extensionSettings, 'EjsTemplate'), promptDuplicatedInPersistence: Object.prototype.hasOwnProperty.call(D.settings.tavernHelperExtensionSettings, 'EjsTemplate')};
 
     const dom = {
-      textarea: frame.parent.document.getElementById('send_textarea') === document.getElementById('user-input'),
-      button: frame.parent.document.querySelector('#send_but') === document.getElementById('composer-action-btn'),
+      textarea: frame.parent.document.getElementById('send_textarea') === document.querySelector('#sheld #send_textarea'),
+      button: frame.parent.document.querySelector('#send_but') === document.getElementById('send_but'),
       avatar: (() => { const image = document.getElementById('user_avatar_image'), expected = displayImageSrc(getActivePersona(D.currentCharId), 'avatar_image'); const normalize = value => { try { return decodeURIComponent(String(value || '')); } catch { return String(value || ''); } }; return frame.parent.document.querySelector('#user_avatar_image') === image && image.tagName === 'IMG' && normalize(image.getAttribute('src')) === normalize(expected); })(),
-      jquery: frame.parent.$('#send_textarea')[0] === document.getElementById('user-input'),
+      jquery: frame.parent.$('#send_textarea')[0] === document.getElementById('send_textarea'),
     };
 
     const order = [];
@@ -160,8 +160,11 @@ const jqueryStub = `
     const macro = frame.substitudeMacros('{{char}} {{charAvatarPath}} {{audioHostMacro}}');
     let disposedEventCalls = 0;
     messageFrame.eventOn('audio-host-dispose', () => { disposedEventCalls++; });
+    const keptParent = messageFrame.parent, kept$ = messageFrame.parent.$, domBefore = keptParent.send_textarea === document.getElementById('send_textarea');
     cardFrontendDispose('audio-host-audio-message-frame');
     await frame.eventEmit('audio-host-dispose');
+    const input = document.getElementById('send_textarea');
+    const domAfterDispose = [keptParent.send_textarea, keptParent.document.getElementById('send_textarea'), kept$('#send_textarea')[0], kept$('body').length].map(value => value === input ? '仍拿得到' : value || null);
     const macroAfterDispose = frame.substitudeMacros('{{audioHostMacro}}');
     frame.initializeGlobal('__audioHostAudioGlobal', {ready: true});
     await frame.waitGlobalInitialized('__audioHostAudioGlobal');
@@ -181,7 +184,7 @@ const jqueryStub = `
       iframeIdentity: {nameAtLoad: frame.__audioHostIframeNameAtLoad, idAtLoad: frame.__audioHostScriptIdAtLoad, physicalName: live.frame.name},
       audio: {list: frame.getAudioList('bgm'), settings: frame.getAudioSettings('bgm'), current: frame.getCurrentAudio('bgm'), ambient: frame.getAudioList('ambient'), ambientSettings: frame.getAudioSettings('ambient'), emptyDesired: emptyAudioDesired},
       masters: {playlist: D.chats[D.currentCharId].sessions[0].tavernHelperAudio, settings: D.settings.tavernHelperExtensionSettings.tavern_helper.audio, saves: window.__audioHostAudioSaves.slice()},
-      macro, macroAfterDispose, disposedEventCalls, globalReady: frame.__audioHostAudioGlobal.ready, mvu: {pendingBeforeParent: mvuPendingBeforeParent, pendingAfterParent: mvuPendingAfterParent, resolvedAfterState: mvuParentResolved}, settingsSync: {publicSettingsMirrored, disabledPlayback, extensionSettingsApplied, mirroredFinal: structuredClone(frame.extension_settings.tavern_helper.audio.bgm)},
+      macro, macroAfterDispose, domAfterDispose, domBefore, disposedEventCalls, globalReady: frame.__audioHostAudioGlobal.ready, mvu: {pendingBeforeParent: mvuPendingBeforeParent, pendingAfterParent: mvuPendingAfterParent, resolvedAfterState: mvuParentResolved}, settingsSync: {publicSettingsMirrored, disabledPlayback, extensionSettingsApplied, mirroredFinal: structuredClone(frame.extension_settings.tavern_helper.audio.bgm)},
       versions: [frame.getTavernVersion(), frame.getTavernHelperVersion(), frame.getFrontendVersion()],
     };
   }, oracle);
@@ -218,6 +221,7 @@ const jqueryStub = `
   assert.match(result.macro, /^Audio Host\s+macro-ok$/);
   assert.ok(!result.macro.includes('{{charAvatarPath}}'));
   assert.strictEqual(result.macroAfterDispose, '{{audioHostMacro}}');
+  assert.deepStrictEqual([result.domBefore, result.domAfterDispose], [true, [null, null, null, null]], '停下的脚本拿不到输入框');
   assert.strictEqual(result.disposedEventCalls, 0);
   assert.strictEqual(result.globalReady, true);
   assert.deepStrictEqual(result.mvu, {pendingBeforeParent: true, pendingAfterParent: true, resolvedAfterState: true});

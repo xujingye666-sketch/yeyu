@@ -28,7 +28,7 @@ const {openStreamPage} = require('./helpers/stream-page');
     }
     await new Promise(resolve => setTimeout(resolve, 450));
     const shown = id => { const box = document.getElementById(id).getBoundingClientRect(); return box.bottom > 1 && box.top < innerHeight - 1; };
-    return {away: document.body.classList.contains('chat-chrome-away'), header: shown('chat-header'), nav: shown('bottom-nav'), input: shown('user-input')};
+    return {away: document.body.classList.contains('chat-chrome-away'), header: shown('chat-header'), nav: shown('bottom-nav'), input: shown('send_textarea')};
   }, [delta, gesture]);
   const there = {away: false, header: true, nav: true, input: true}, gone = {away: true, header: false, nav: false, input: true};
   try {
@@ -41,13 +41,32 @@ const {openStreamPage} = require('./helpers/stream-page');
     await scroll(-300);
     // Writing or opening the menu brings the shell back by itself, with no scroll to help.
     const away = () => page.evaluate(() => document.body.classList.contains('chat-chrome-away'));
-    await page.locator('#user-input').click();
+    await page.locator('#send_textarea').click();
     assert.strictEqual(await away(), false, '回翻后点输入框，外壳立即归位');
-    await page.locator('#user-input').blur();
+    await page.locator('#send_textarea').blur();
     await scroll(200);
     await scroll(-300);
+    assert.deepStrictEqual(
+      await page.evaluate(() => ({
+        hasBadge: !!document.querySelector('#composer-menu-toggle .composer-self-badge'),
+        hintBefore: $('composer-menu-toggle').classList.contains('is-hint'),
+      })),
+      {hasBadge: true, hintBefore: true},
+      '未点开过「我的操作」时，头像角标常驻并带一次性呼吸提示'
+    );
     await page.locator('#composer-menu-toggle').click();
     assert.strictEqual(await away(), false, '回翻后打开菜单，外壳立即归位');
+    assert.deepStrictEqual(
+      await page.evaluate(() => {
+        syncComposerSelf();
+        return {
+          hintAfter: $('composer-menu-toggle').classList.contains('is-hint'),
+          seen: localStorage.getItem('yeyu_composer_menu_seen'),
+        };
+      }),
+      {hintAfter: false, seen: '1'},
+      '首次点开「我的操作」后停止一次性呼吸提示且不再复现'
+    );
     await page.evaluate(() => closeComposerMenu());
     // A block that begins under the header and grows does not push what is being read below it.
     const pushed = await page.evaluate(() => {
@@ -72,8 +91,8 @@ const {openStreamPage} = require('./helpers/stream-page');
     assert.match(await page.locator('#tokens-text').innerText(), /约 \d+ \/ 4000/);
     assert.strictEqual(await page.evaluate(() => { const ring = document.getElementById('context-ring'); return ring.classList.contains('is-on') && Number(ring.style.getPropertyValue('--used')) > 0; }), true, '发送键外环显示上下文用量');
     await page.locator('#composer-menu .chat-menu-item', {hasText: '【】'}).click();
-    assert.deepStrictEqual(await page.evaluate(() => [$('user-input').value, $('user-input').selectionStart, $('composer-menu').hidden || $('composer-menu').classList.contains('ui-leaving')]), ['【】', 1, true]);
-    await page.evaluate(() => { $('user-input').value = ''; $('user-input').blur(); toggleComposerMenu(); });
+    assert.deepStrictEqual(await page.evaluate(() => [$('send_textarea').value, $('send_textarea').selectionStart, $('composer-menu').hidden || $('composer-menu').classList.contains('ui-leaving')]), ['【】', 1, true]);
+    await page.evaluate(() => { $('send_textarea').value = ''; $('send_textarea').blur(); toggleComposerMenu(); });
     assert.strictEqual(await page.evaluate(() => handleNativeBack()), true, '返回键先收起菜单');
     assert.strictEqual(await page.evaluate(() => $('composer-menu-toggle').getAttribute('aria-expanded')), 'false');
     assert.strictEqual(await page.locator('#reply-actions').isVisible(), true);

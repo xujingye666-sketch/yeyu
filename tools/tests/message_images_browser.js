@@ -426,7 +426,7 @@ async function holdImage(page, image) {
   for (let i = 0; i < 200 && state.chatBodies.length === chatsBeforePromptStop; i++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.strictEqual(state.chatBodies.length, chatsBeforePromptStop + 1, '写提示词请求已发出');
   assert.deepStrictEqual(await page.evaluate(() => ({
-    stop: document.querySelector('#composer-action-btn').classList.contains('stop-mode'),
+    stop: document.querySelector('#send_but').classList.contains('stop-mode'),
     releasable: transientRequestsReleasable(),
   })), {stop: false, releasable: false}, '写提示词不占用输入区的停止键');
   await page.locator('[data-msg-seq="2"] .message-image-status button').click();

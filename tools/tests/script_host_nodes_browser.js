@@ -36,7 +36,7 @@ window.add = () => {
   const bar = doc.querySelector('#typing');
   bar.innerHTML += html('innerHTML-rewrite');
   $('#typing', doc).wrap('<section class="left" data-way="wrap"></section>');
-  $('#composer-action-btn', doc).detach().appendTo($('<span class="left" data-way="moved"></span>').insertAfter(doc.querySelector('#user-input')));
+  $('#send_but', doc).detach().appendTo($('<span class="left" data-way="moved"></span>').insertAfter(doc.querySelector('#send_textarea')));
   body.append('脚本文字');
   const range = doc.createRange();
   range.selectNodeContents(body);
@@ -96,8 +96,8 @@ window.addEventListener('pagehide', () => {
     return {
       left: document.querySelectorAll('.left, [data-yeyu-frontend-owner]').length, words: document.body.innerText.includes('脚本文字'),
       spacing: getComputedStyle(text).letterSpacing, words2: [getComputedStyle(text).wordSpacing, getComputedStyle(text).textIndent],
-      app: ['chat-anchor-panel', 'quick-reply-bar', 'user-input', 'generation-status-text'].map(id => document.getElementById(id) && document.getElementById(id).parentElement.id), title: document.querySelector('#empty-home-title').innerHTML, head: Array.from(document.head.children, node => node.tagName + (node.id || node.getAttribute('src') || node.getAttribute('href') || '')),
-      bar: document.querySelector('#typing').outerHTML, composer: document.querySelector('#composer-action-btn').parentElement.className,
+      app: ['chat-anchor-panel', 'quick-reply-bar', 'send_textarea', 'generation-status-text'].map(id => document.getElementById(id) && document.getElementById(id).parentElement.id), title: document.querySelector('#empty-home-title').innerHTML, head: Array.from(document.head.children, node => node.tagName + (node.id || node.getAttribute('src') || node.getAttribute('href') || '')),
+      bar: document.querySelector('#typing').outerHTML, composer: document.querySelector('#send_but').parentElement.className,
     };
   });
   try {
@@ -145,7 +145,8 @@ window.addEventListener('pagehide', () => {
           assert.deepStrictEqual({...await look(), bar: clean.bar}, clean, label + '：页面回到原样');
         }
         if (exit === '切换会话') {
-          // The scripts go and start again with the other chat; its message looks as the only copy of them makes it.
+          // The scripts and what they put on the page stay, but for the one within a title that the app writes anew; the
+          // other chat's message is as it was written.
           await page.evaluate(async () => {
             const other = createBlankSession('另一段', 's2');
             other.greetingChosen = true;
@@ -155,9 +156,9 @@ window.addEventListener('pagehide', () => {
             window.__old = document.querySelector('[data-way="timer"]');
             await switchSession('s2');
           });
-          await page.waitForFunction(() => !window.__old.isConnected);
-          await ready();
-          assert.strictEqual(await page.evaluate(() => document.querySelectorAll('.left').length), count, label + '：新会话里只有一份');
+          await page.waitForFunction(() => cardScriptLibraryInChat() && _cardScriptLibraryLive.owner.sessionId === 's2');
+          assert.deepStrictEqual(await page.evaluate(() => [window.__old.isConnected, document.querySelectorAll('.left').length, document.querySelector('#chat .mes_text').textContent]),
+            [true, count - 1, '另一段的回复'], label + '：脚本加的东西还在，只有一份');
           await page.evaluate(() => { D.chats.c1.sessions.pop(); D.chats.c1.activeSid = 's1'; });
         }
         await page.evaluate(() => selectCharacter('c2'));

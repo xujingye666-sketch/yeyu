@@ -28,6 +28,9 @@
  * @typedef {Object} RepoSaveOptions
  * @property {string[]} [sections]  Sections known to have changed; others are found by hashing.
  * @property {unknown} [clearStreamDraftIds]  Draft ids (one or a list) to delete with this save.
+ * @property {RepoBinChange} [recycle]  What moves into or out of the recycle bin with this save.
+ * @property {() => Partial<RepoSaveOptions>} [take]  Says the above when the save reads the library, which may be long
+ *   after the call. From then until the transaction has been given it all, nothing else runs.
  */
 /**
  * @typedef {Object} RepoChatBoxReadOptions
@@ -48,6 +51,7 @@
  * @property {RepoChats | RepoBoxRead | null} chatResult  Every box with allChats, else the open box's read.
  * @property {string} currentId
  * @property {IDBValidKey[]} mediaKeys
+ * @property {RepoBinItem[]} recycled
  * @property {RepoLibrary} data
  * @property {number} updatedAt
  */
@@ -71,6 +75,7 @@
  * @property {(charId: unknown) => 'held' | 'partial' | 'stored'} chatBoxStatus
  * @property {() => string[]} storedChatIds
  * @property {(charId: unknown) => string | undefined} storedActiveSessionId
+ * @property {(charId: unknown) => number} storedSessionCount
  * @property {(charId: unknown) => void} releaseChatBox
  * @property {() => RepoHeldSnapshot | 'complete'} heldChatState
  * @property {(held: RepoHeldSnapshot | 'complete', data: Partial<RepoLibrary> | null | undefined) => void} adoptHeldChatState
@@ -82,12 +87,17 @@
  * @property {(key: IDBValidKey | null | undefined) => Promise<Blob | null>} loadMediaBlob
  * @property {(key: IDBValidKey | null | undefined) => Promise<string>} loadMediaValue
  * @property {(data: Partial<RepoLibrary>) => Promise<RepoInspectReport>} inspect
+ * @property {() => Promise<RepoBinItem[]>} loadRecycleBin  Latest first.
+ * @property {(id: string) => Promise<RepoBinContent | null>} loadRecycled
+ * @property {(ids: string[]) => Promise<number>} purgeRecycleBin  Deletes for good, with the media nothing else uses.
  * @property {(keys: string[] | null | undefined) => Promise<RepoVectorRecord[]>} loadVectorCache
  * @property {(records: RepoVectorRecord[] | null | undefined) => Promise<number>} saveVectorCache
  * @property {(prefixes: string[] | null | undefined) => Promise<number>} deleteVectorCachePrefixes
  * @property {RepoMediaModule['recoveryCopy']} recoveryCopy
  * @property {RepoDbModule['changedSections']} changedSections
  * @property {RepoDbModule['hashValue']} hashValue
+ * @property {RepoDbModule['createValueSnapshot']} createValueSnapshot
+ * @property {RepoDbModule['matchesValueSnapshot']} matchesValueSnapshot
  * @property {RepoMediaModule['detachMedia']} detachMedia
  * @property {RepoMediaModule['referencedMedia']} referencedMedia
  * @property {RepoMediaModule['storedImageFields']} storedImageFields
@@ -99,18 +109,22 @@
     db = modules && modules.db,
     media = modules && modules.media,
     chats = modules && modules.chats,
+    bin = modules && modules.bin,
     state = modules && modules.state;
-  if (!db || !media || !chats || !state) throw new Error('repository 模块加载顺序无效');
+  if (!db || !media || !chats || !bin || !state) throw new Error('repository 模块加载顺序无效');
   var SCHEMA = db.SCHEMA,
     STORES = db.STORES,
     open = db.open,
     transaction = db.transaction,
+    connection = db.connection,
     request = db.request,
     asError = db.asError,
     transactionDone = db.transactionDone;
   var split = db.split,
     compose = db.compose,
     hashValue = db.hashValue,
+    createValueSnapshot = db.createValueSnapshot,
+    matchesValueSnapshot = db.matchesValueSnapshot,
     changedSections = db.changedSections,
     normalizeStreamDraftIds = db.normalizeStreamDraftIds;
   var streamDraftStorageKey = db.streamDraftStorageKey,
@@ -306,7 +320,7 @@
    */
   async function readStructured(options) {
     var tx = await transaction(
-        ['app_meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheel_schemes', 'media'],
+        ['app_meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheel_schemes', 'media', bin.STORE],
         'readonly'
       ),
       done = transactionDone(tx);
@@ -324,6 +338,7 @@
         request(tx.objectStore('wheel_schemes').get('all')),
         request(tx.objectStore('media').getAllKeys()),
         request(tx.objectStore('sessions').count()),
+        bin.readItems(tx),
       ]),
       /** @type {RepoMeta | undefined} */
       meta = all[0],
@@ -378,6 +393,7 @@
       chatResult: chatResult,
       currentId: currentId,
       mediaKeys: all[6],
+      recycled: all[8],
       data: compose({
         meta: meta,
         characters: values[0],
@@ -401,14 +417,27 @@
         var structured = await readStructured({ normalizeSession: options.normalizeSession });
         if (!structured) return null;
         knownIndex = structured.index;
+        state.indexPersisted = true;
         // Read without allChats from a reset held state, so never all boxes nor a held whole box.
         if (structured.chatResult)
           chats.markRead(structured.currentId, /** @type {RepoBoxRead} */ (structured.chatResult));
-        collectPersistedMediaHashes(structured.data.characters, structured.data.personas, structured.mediaKeys, {
+        collectPersistedMediaHashes(structured.mediaKeys, {
           meta: structured.meta,
           characters: structured.data.characters,
+          personas: structured.data.personas,
           chatIndex: structured.index,
+          recycled: structured.recycled,
         });
+        // Capture baselines directly from the loaded data so strings stay shared with memory (no second
+        // IDB deserialization) and the very first reply after startup skips unchanged partitions.
+        var loadedParts = split(structured.data);
+        state.sectionSnapshots = {
+          meta: createValueSnapshot(loadedParts.meta),
+          characters: createValueSnapshot(loadedParts.characters, media.sectionSnapshotAdapter('characters')),
+          personas: createValueSnapshot(loadedParts.personas, media.sectionSnapshotAdapter('personas')),
+          worldbook: createValueSnapshot(loadedParts.worldBook),
+          wheels: createValueSnapshot(loadedParts.wheelSchemes),
+        };
         state.lastMetaMediaRefs = metaMediaRefs(structured.meta);
         state.repositoryInitialized = true;
         return { data: structured.data, source: 'schema5', updatedAt: structured.updatedAt };
@@ -446,7 +475,9 @@
       var result = await chats.readBox(tx, index, id, { normalize: options.normalizeSession });
       await done;
       knownIndex = index;
-      if (!result || (!result.whole && !result.sessions.length && result.complete && state.chatLoad.has(id))) return false;
+      state.indexPersisted = true;
+      if (!result || (!result.whole && !result.sessions.length && result.complete && state.chatLoad.has(id)))
+        return false;
       // A held whole box reads as whole unset, no sessions, complete, and is held: it returned above.
       if (options.attach) options.attach(/** @type {RepoBoxReadFresh} */ (result));
       chats.markRead(id, result);
@@ -475,6 +506,11 @@
     var entry = knownIndex && knownIndex.boxes[String(charId == null ? '' : charId)];
     return entry && entry.fields ? entry.fields.activeSid : undefined;
   }
+  /** @type {RepoApi['storedSessionCount']} */
+  function storedSessionCount(charId) {
+    var entry = knownIndex && knownIndex.boxes[String(charId == null ? '' : charId)];
+    return (entry && entry.sessions && entry.sessions.length) || 0;
+  }
   /** @type {RepoApi['heldChatState']} */
   function heldChatState() {
     return chats.heldState();
@@ -484,7 +520,7 @@
   /** @type {RepoApi['adoptHeldChatState']} */
   function adoptHeldChatState(held, data) {
     chats.adoptHeldState(held, knownIndex, data && data.chats);
-    state.lastHashes = {};
+    state.sectionSnapshots = {};
   }
   /** @returns {Promise<RepoChatIndex>} */
   async function storedIndex() {
@@ -496,6 +532,7 @@
       // Without an index, stored conversation records would be invisible to this save and to media cleanup.
       if (index === undefined && pair[1]) throw new Error('本地对话索引缺失，未写入任何数据');
       knownIndex = index || chats.emptyIndex();
+      state.indexPersisted = index !== undefined;
     }
     return knownIndex;
   }
@@ -541,17 +578,88 @@
       return Object.assign({}, write.box, { sessions: sessions });
     });
   }
+  /**
+   * Writes dirty non-session stores into `tx` and returns the snapshots to commit on transactionDone.
+   * @param {IDBTransaction} tx
+   * @param {RepoSection[]} dirty
+   * @param {RepoParts} parts
+   * @param {RepoDetached} detached
+   * @returns {Partial<Record<RepoSection, RepoValueSnapshot>>}
+   */
+  function writeDirtySections(tx, dirty, parts, detached) {
+    /** @type {Partial<Record<RepoSection, RepoValueSnapshot>>} */
+    var pendingSnapshots = { meta: createValueSnapshot(detached.meta) };
+    tx.objectStore('app_meta').put(Object.assign({}, detached.meta, { updatedAt: Date.now() }), 'state');
+    if (dirty.includes('characters')) {
+      pendingSnapshots.characters = createValueSnapshot(detached.characters);
+      tx.objectStore('characters').put(detached.characters, 'all');
+    }
+    if (dirty.includes('personas')) {
+      pendingSnapshots.personas = createValueSnapshot(detached.personas);
+      tx.objectStore('personas').put(detached.personas, 'all');
+    }
+    if (dirty.includes('worldbook')) {
+      pendingSnapshots.worldbook = createValueSnapshot(parts.worldBook);
+      tx.objectStore('worldbook').put(parts.worldBook, 'state');
+    }
+    if (dirty.includes('wheels')) {
+      pendingSnapshots.wheels = createValueSnapshot(parts.wheelSchemes);
+      tx.objectStore('wheel_schemes').put(parts.wheelSchemes, 'all');
+    }
+    return pendingSnapshots;
+  }
+  // An index that cannot be read stops only a save that writes conversations.
+  /** @returns {Promise<{value: RepoChatIndex | null, error: unknown}>} */
+  function indexForSave() {
+    return storedIndex().then(
+      function (value) {
+        return { value: value, error: null };
+      },
+      function (error) {
+        return { value: null, error: error };
+      }
+    );
+  }
+  // Null when the browser has closed the connection meanwhile.
+  /** @param {IDBDatabase} idb @param {string[]} stores */
+  function openForSave(idb, stores) {
+    try {
+      return idb.transaction(stores, 'readwrite');
+    } catch {
+      return null;
+    }
+  }
+  // Deletes the media a save has left without a reference.
+  /** @param {RepoMeta} meta @param {RepoSection[]} dirty @param {boolean} chatMediaChanged */
+  async function cleanupAfterSave(meta, dirty, chatMediaChanged) {
+    var metaRefs = metaMediaRefs(meta),
+      needsCleanup =
+        state.mediaCleanupPending ||
+        chatMediaChanged ||
+        dirty.includes('characters') ||
+        dirty.includes('personas') ||
+        metaRefs !== state.lastMetaMediaRefs;
+    state.lastMetaMediaRefs = metaRefs;
+    var cleanup = needsCleanup ? await cleanupMediaBestEffort() : { removed: 0, cleanupError: '' };
+    state.mediaCleanupPending = !!cleanup.cleanupError;
+    return cleanup;
+  }
   /** @type {RepoApi['save']} */
   function save(data, options) {
-    options = options || {};
+    var given = options || {};
     return exclusive(async function () {
       /** @type {IDBTransaction | null} */
       var tx = null;
       try {
+        var idb = await connection(),
+          index = await indexForSave();
+        // A change that lands between two of the steps below would be stored without what belongs to it.
+        options = given.take ? Object.assign(given, given.take()) : given;
         var p = split(data),
           dirty = changedSections(p, options.sections),
-          clearStreamDraftIds = normalizeStreamDraftIds(options.clearStreamDraftIds);
-        if (!dirty.length && !clearStreamDraftIds.length && !state.mediaCleanupPending)
+          clearStreamDraftIds = normalizeStreamDraftIds(options.clearStreamDraftIds),
+          recycle = bin.plan(options.recycle);
+        if (!dirty.length && !clearStreamDraftIds.length && !recycle && !state.mediaCleanupPending)
           return { dirty: [], media: 0, clearedDrafts: [] };
         // Saves are the only writer of the chat index and run one at a time, so the index this page last
         // read or wrote is the stored one.
@@ -560,9 +668,30 @@
               return String(char && char.id);
             })
           ),
-          plan = dirty.includes('sessions') ? chats.planSave(p.chats, await storedIndex(), liveCharIds) : null,
-          detached = detachMedia(p, dirty, plan ? plannedSessionWrites(plan) : []),
-          mediaKeys = Object.keys(detached.media),
+          plan = null;
+        if (dirty.includes('sessions')) {
+          if (!index.value) throw index.error;
+          plan = chats.planSave(p.chats, index.value, liveCharIds);
+        }
+        if (
+          state.repositoryInitialized &&
+          state.indexPersisted &&
+          plan &&
+          !plan.writes.length &&
+          !plan.deletes.length &&
+          !plan.indexChanged
+        ) {
+          dirty = dirty.filter(function (section) {
+            return section !== 'sessions';
+          });
+          if (!dirty.length && !clearStreamDraftIds.length && !recycle && !state.mediaCleanupPending) {
+            if (plan.released.length) chats.commitSave(plan);
+            return { dirty: [], media: 0, clearedDrafts: [] };
+          }
+        }
+        var detached = detachMedia(p, dirty, plan ? plannedSessionWrites(plan) : []),
+          mediaRecords = Object.assign({}, recycle && recycle.media, detached.media),
+          mediaKeys = Object.keys(mediaRecords),
           stores = ['app_meta'].concat(
             dirty
               .filter(function (x) {
@@ -573,42 +702,41 @@
               })
           );
         if (mediaKeys.length) stores.push('media');
-        tx = await transaction(stores, 'readwrite');
-        var meta = Object.assign({}, detached.meta, { updatedAt: Date.now() }),
+        if (recycle) stores.push(bin.STORE);
+        tx = openForSave(idb, stores) || (await transaction(stores, 'readwrite'));
+        var pendingSnapshots = writeDirtySections(tx, dirty, p, detached),
           metaStore = tx.objectStore('app_meta');
-        metaStore.put(meta, 'state');
-        if (dirty.includes('characters')) tx.objectStore('characters').put(detached.characters, 'all');
-        if (dirty.includes('personas')) tx.objectStore('personas').put(detached.personas, 'all');
-        if (dirty.includes('worldbook')) tx.objectStore('worldbook').put(p.worldBook, 'state');
-        if (dirty.includes('wheels')) tx.objectStore('wheel_schemes').put(p.wheelSchemes, 'all');
         mediaKeys.forEach(function (k) {
           // Opened above.
-          /** @type {IDBTransaction} */ (tx).objectStore('media').put(detached.media[k], k);
+          /** @type {IDBTransaction} */ (tx).objectStore('media').put(mediaRecords[k], k);
         });
+        if (recycle) bin.apply(tx, recycle);
         clearStreamDraftIds.forEach(function (id) {
           metaStore.delete(streamDraftStorageKey(id));
         });
-        var chatMediaChanged = plan ? await chats.applySave(tx, plan, plannedValues(plan, detached.sessions)) : false;
+        var chatMediaChanged =
+          plan && dirty.includes('sessions')
+            ? await chats.applySave(tx, plan, plannedValues(plan, detached.sessions))
+            : false;
         await transactionDone(tx);
         state.repositoryInitialized = true;
-        Object.keys(detached.hashes).forEach(function (k) {
-          state.persistedMediaHashes.set(k, detached.hashes[k]);
+        var hashes = Object.assign({}, recycle && recycle.hashes, detached.hashes);
+        Object.keys(hashes).forEach(function (k) {
+          state.persistedMediaHashes.set(k, hashes[k]);
         });
-        applyMediaUpdates(detached.updates);
+        applyMediaUpdates(detached.updates.concat(recycle ? recycle.updates : []));
+        Object.keys(pendingSnapshots).forEach(function (k) {
+          var section = /** @type {RepoSection} */ (k);
+          state.sectionSnapshots[section] = pendingSnapshots[section];
+        });
         if (plan) {
           chats.commitSave(plan);
-          knownIndex = plan.index;
+          if (dirty.includes('sessions')) {
+            knownIndex = plan.index;
+            state.indexPersisted = true;
+          }
         }
-        var metaRefs = metaMediaRefs(detached.meta),
-          needsCleanup =
-            state.mediaCleanupPending ||
-            chatMediaChanged ||
-            dirty.includes('characters') ||
-            dirty.includes('personas') ||
-            metaRefs !== state.lastMetaMediaRefs;
-        state.lastMetaMediaRefs = metaRefs;
-        var cleanup = needsCleanup ? await cleanupMediaBestEffort() : { removed: 0, cleanupError: '' };
-        state.mediaCleanupPending = !!cleanup.cleanupError;
+        var cleanup = await cleanupAfterSave(detached.meta, dirty, !!chatMediaChanged);
         return {
           dirty: dirty,
           media: mediaKeys.length,
@@ -625,9 +753,54 @@
             // Best-effort teardown: the target may already be closed.
           }
         }
-        state.lastHashes = {};
+        state.sectionSnapshots = {};
+        state.sessionSnapshots.clear();
+        state.boxSnapshots.clear();
         throw asError(error, 'IndexedDB 保存失败');
       }
+    });
+  }
+  /** @type {RepoApi['loadRecycleBin']} */
+  function loadRecycleBin() {
+    return withStores(
+      bin.STORE,
+      'readonly',
+      async function (tx) {
+        return (await bin.readItems(tx)).sort(function (a, b) {
+          return b.deletedAt - a.deletedAt;
+        });
+      },
+      '回收站读取失败'
+    );
+  }
+  /** @type {RepoApi['loadRecycled']} */
+  function loadRecycled(id) {
+    return withStores(
+      bin.STORE,
+      'readonly',
+      async function (tx) {
+        return (await bin.readContent(tx, String(id))) || null;
+      },
+      '回收站读取失败'
+    );
+  }
+  /** @type {RepoApi['purgeRecycleBin']} */
+  function purgeRecycleBin(ids) {
+    var plan = bin.plan({ remove: ids });
+    if (!plan) return Promise.resolve(0);
+    return exclusive(function () {
+      return withStores(
+        bin.STORE,
+        'readwrite',
+        async function (tx) {
+          bin.apply(tx, /** @type {RepoBinPlan} */ (plan));
+          await transactionDone(tx);
+          var cleanup = await cleanupMediaBestEffort();
+          if (cleanup.cleanupError) state.mediaCleanupPending = true;
+          return cleanup.removed;
+        },
+        '回收站清理失败'
+      );
     });
   }
   /** @type {RepoApi['loadMediaBlob']} */
@@ -635,7 +808,10 @@
     if (!key) return Promise.resolve(null);
     return withStores('media', 'readonly', async function (tx) {
       var blob = await request(tx.objectStore('media').get(key));
-      return blob instanceof Blob ? blob : null;
+      if (!(blob instanceof Blob)) return null;
+      var storedHash = state.persistedMediaHashes.get(String(key));
+      if (storedHash) media.markPersistedBlob(blob, key, storedHash);
+      return blob;
     });
   }
   /** @type {RepoApi['loadMediaValue']} */
@@ -645,13 +821,20 @@
   }
   /** @type {RepoApi['inspect']} */
   function inspect(data) {
-    return withStores(['media', 'sessions'], 'readonly', async function (tx) {
+    return withStores(['media', 'sessions', bin.STORE], 'readonly', async function (tx) {
       var done = transactionDone(tx);
       done.catch(function () {});
-      var pair = await Promise.all([request(tx.objectStore('media').getAllKeys()), chats.readIndex(tx)]),
+      var pair = await Promise.all([
+          request(tx.objectStore('media').getAllKeys()),
+          chats.readIndex(tx),
+          bin.readItems(tx),
+        ]),
         keys = pair[0];
       await done;
-      var parts = Object.assign(split(data), { chatIndex: chats.validIndex(pair[1]) ? pair[1] : null }),
+      var parts = Object.assign(split(data), {
+          chatIndex: chats.validIndex(pair[1]) ? pair[1] : null,
+          recycled: pair[2],
+        }),
         refs = referencedMedia(parts),
         keySet = new Set(keys.map(String)),
         missing = Array.from(refs).filter(function (k) {
@@ -754,6 +937,7 @@
     chatBoxStatus: chatBoxStatus,
     storedChatIds: storedChatIds,
     storedActiveSessionId: storedActiveSessionId,
+    storedSessionCount: storedSessionCount,
     releaseChatBox: releaseChatBox,
     heldChatState: heldChatState,
     adoptHeldChatState: adoptHeldChatState,
@@ -765,12 +949,17 @@
     loadMediaBlob: loadMediaBlob,
     loadMediaValue: loadMediaValue,
     inspect: inspect,
+    loadRecycleBin: loadRecycleBin,
+    loadRecycled: loadRecycled,
+    purgeRecycleBin: purgeRecycleBin,
     loadVectorCache: loadVectorCache,
     saveVectorCache: saveVectorCache,
     deleteVectorCachePrefixes: deleteVectorCachePrefixes,
     recoveryCopy: media.recoveryCopy,
     changedSections: changedSections,
     hashValue: hashValue,
+    createValueSnapshot: createValueSnapshot,
+    matchesValueSnapshot: matchesValueSnapshot,
     detachMedia: detachMedia,
     referencedMedia: referencedMedia,
     storedImageFields: media.storedImageFields,

@@ -2,8 +2,8 @@
 const assert = require('assert');
 const path = require('path');
 const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
-
-const {waitForAppReady} = require('./helpers/app-ready');
+const { waitForAppReady } = require('./helpers/app-ready');
+const { importCardFile } = require('./helpers/app-session');
 let browser, server;
 (async () => {
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
@@ -17,14 +17,9 @@ let browser, server;
   const card = { spec: 'chara_card_v3', spec_version: '3.0', data: {
     name: 'Risu 临时变量', first_mes: '', extensions: { risuai: { customScripts: [], triggerscript: [] } },
   } };
-  await page.evaluate(() => { openModal('import-modal'); resetImport(); });
-  await page.locator('#file-input').setInputFiles({
+  await importCardFile(page, {
     name: 'Risu transient.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(card)),
-  });
-  await page.waitForFunction(() => pending.length === 1 && !_importProgressActive);
-  await page.evaluate(() => { setPendingImportMode(0, 'direct'); appConfirm = async () => true; });
-  await page.locator('#import-preview button.primary').click();
-  await page.waitForFunction(() => D.characters.length === 1);
+  }, { viaButton: true });
 
   // Use the page's real transaction, variable callbacks, CBS and Trigger engine.
   // Expected values follow RisuAI triggers.ts getVar precedence, not a test host.
@@ -151,8 +146,8 @@ let browser, server;
       'data: ' + JSON.stringify({ choices: [{ delta: { content: 'VISIBLE_ORIGINAL' }, finish_reason: null }] }) + '\n\n' +
       'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n' });
   });
-  await page.locator('#user-input').fill('REQUEST_ORIGINAL');
-  await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('REQUEST_ORIGINAL');
+  await page.locator('#send_but').click();
   await page.waitForFunction(() => _generationState === 'idle' && getMsgs(getChar().id).length === 2 && _risuExecutionQueues.size === 0);
   assert.strictEqual(requests.length, 1);
   assert.deepStrictEqual(requests[0].messages.filter(row => row.content === 'request_original|derived').map(row => row.role), ['user']);

@@ -389,9 +389,7 @@ async function saveMemoryManager() {
 }
 
 function memoryOutputText(value, limit) {
-  var text = sanitizeGeneratedVisibleContent(value, { fromProvider: true });
-  if (typeof stripGeneratedBoundaryArtifacts === 'function') text = stripGeneratedBoundaryArtifacts(text);
-  return String(text || '')
+  return String(value == null ? '' : value)
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, Math.max(0, Number(limit) || 4000));
@@ -419,14 +417,10 @@ function memorySourceContent(msg, options) {
     return '';
   if (msg.role === 'user') return typeof msg.content === 'string' ? msg.content : String(msg.content || '');
   var parts =
-      typeof splitAssistantResponseText === 'function'
-        ? splitAssistantResponseText(String(msg.content || ''))
-        : { content: String(msg.content || '') },
-    content =
-      typeof stripGeneratedBoundaryArtifacts === 'function'
-        ? stripGeneratedBoundaryArtifacts(parts.content)
-        : parts.content;
-  return memoryOutputText(content, Infinity);
+    typeof splitAssistantResponseText === 'function'
+      ? splitAssistantResponseText(String(msg.content || ''))
+      : { content: String(msg.content || '') };
+  return memoryOutputText(parts.content, Infinity);
 }
 function memoryPromptSourceText(value, limit) {
   var text = String(value == null ? '' : value),
@@ -455,7 +449,7 @@ function showMemoryJob(title, textValue) {
     titleEl = $('memory-progress-title'),
     textEl = $('memory-progress-text'),
     cancel = $('memory-progress-cancel'),
-    input = $('user-input');
+    input = $('send_textarea');
   if (input) input.disabled = true;
   if (typeof syncBranchReturnUndoButtons === 'function') syncBranchReturnUndoButtons();
   if (titleEl) titleEl.textContent = title || '正在处理历史压缩';
@@ -469,7 +463,7 @@ function showMemoryJob(title, textValue) {
 function hideMemoryJob() {
   _memoryJobActive = false;
   var modal = $('memory-progress-modal'),
-    input = $('user-input');
+    input = $('send_textarea');
   if (modal) closeModal('memory-progress-modal');
   if (input) input.disabled = _generationState !== 'idle';
   if (typeof syncBranchReturnUndoButtons === 'function') syncBranchReturnUndoButtons();
@@ -897,6 +891,7 @@ var SETTINGS_PAGE_FIELDS = [
   { id: 's-presence-penalty', key: 'presence_penalty', kind: 'sampling', parameter: true },
   { id: 's-show-thinking', key: 'showThinking', kind: 'flag' },
   { id: 's-stream-output', key: 'streamOutput', kind: 'switch' },
+  { id: 's-reply-notice', key: 'replyNotice', kind: 'replyNotice' },
   // Data that never saved this page has no key, and the runtime reads that as off.
   { id: 's-auto-continue-truncation', key: 'autoContinueOnTruncation', kind: 'switch', fallback: false },
   { id: 's-reasoning-effort', key: 'reasoningEffort', kind: 'choice' },
@@ -940,6 +935,15 @@ var SETTINGS_FIELD_KINDS = {
       return !!value;
     },
     read: settingsCheckedValue,
+  },
+  // Off because Android refuses the app is not the user's choice, so it is not stored as one.
+  replyNotice: {
+    show: function (value) {
+      return replyNoticeShown(value);
+    },
+    read: function (input) {
+      return replyNoticeChosen(input);
+    },
   },
   worldBookVector: {
     show: function () {
@@ -1152,7 +1156,9 @@ function settingsPageFieldValues() {
   var values = {};
   settingsPageFieldIds().forEach(function (id) {
     var input = $(id);
-    if (input) values[id] = input.type === 'checkbox' ? input.checked : input.value;
+    if (!input) return;
+    if (id === 's-reply-notice') values[id] = replyNoticeChosen(input);
+    else values[id] = input.type === 'checkbox' ? input.checked : input.value;
   });
   return values;
 }
@@ -1181,7 +1187,8 @@ function refreshSettingsForm() {
   renderSettingsForm();
   _settingsPageFieldBaseline = settingsPageFieldValues();
   Object.keys(edited).forEach(function (id) {
-    if ($(id).type === 'checkbox') $(id).checked = edited[id];
+    if (id === 's-reply-notice') chooseReplyNotice($(id), edited[id]);
+    else if ($(id).type === 'checkbox') $(id).checked = edited[id];
     else $(id).value = edited[id];
   });
   promptConstraintWarningUi.render();

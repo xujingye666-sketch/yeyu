@@ -556,7 +556,7 @@ function sanitizeLoadedData(data) {
     c.color = safeColor(c.color);
   });
   Object.values(data.chats || {}).forEach(function (box) {
-    (box.sessions || []).forEach(sanitizeLoadedSession);
+    if (box && Array.isArray(box.sessions)) box.sessions.forEach(sanitizeLoadedSession);
   });
   if (!data.settings) data.settings = {};
   ensureProviderSettings(data.settings);
@@ -583,6 +583,7 @@ function toast(msg, type = 'info', action) {
     };
     e.classList.add('has-action');
     e.appendChild(button);
+    if (action.signal) action.signal.addEventListener('abort', () => e.remove(), { once: true });
   }
   c.appendChild(e);
   const lifetime = action ? 8000 : 2800;
@@ -1760,95 +1761,6 @@ function getCompletionDebug(json) {
       : '';
   return [fr, hasReasoning, err].filter(Boolean).join(', ');
 }
-function stripGeneratedBoundaryArtifacts(text) {
-  return String(text || '')
-    .replace(/\[\s*作者元数据：[^\]\r\n]*\]\s*\n?/g, '')
-    .replace(/〈内部可见范围[^〉]*〉\s*/g, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-// Patterns for the control tags a provider may leak into visible text, raw or HTML-encoded once or twice.
-function generatedArtifactTagPatterns() {
-  if (generatedArtifactTagPatterns.cache) return generatedArtifactTagPatterns.cache;
-  generatedArtifactTagPatterns.cache = [
-    'thinking_mode',
-    'think',
-    'analysis',
-    'reasoning',
-    'reasoning_content',
-    'reasoningcontent',
-    'assistant_analysis',
-    'provider_meta',
-    'provider_metadata',
-    'generation_meta',
-  ].map(function (tag) {
-    var name = escapeRegexText(tag),
-      lt = '&(?:amp;)?lt;',
-      gt = '&(?:amp;)?gt;',
-      open = '<\\s*' + name + '\\b[^>]*>',
-      close = '<\\s*\\/\\s*' + name + '\\s*>',
-      entityOpen = lt + '\\s*' + name + '\\b[^&]*?' + gt,
-      entityClose = lt + '\\s*\\/\\s*' + name + '\\s*' + gt;
-    return {
-      open: new RegExp(open, 'i'),
-      close: new RegExp(close, 'i'),
-      entityOpen: new RegExp(entityOpen, 'i'),
-      entityClose: new RegExp(entityClose, 'i'),
-      paired: new RegExp(open + '[\\s\\S]*?' + close, 'gi'),
-      encoded: new RegExp(entityOpen + '[\\s\\S]*?' + entityClose, 'gi'),
-      openTail: new RegExp(open + '[\\s\\S]*$', 'i'),
-      entityOpenTail: new RegExp(entityOpen + '[\\s\\S]*$', 'i'),
-      orphan: new RegExp('(?:<|' + lt + ')\\s*\\/?\\s*' + name + '\\b[^>]*?(?:>|' + gt + ')', 'gi'),
-    };
-  });
-  return generatedArtifactTagPatterns.cache;
-}
-function sanitizeGeneratedVisibleContent(text, context) {
-  context = context || {};
-  var source = String(text == null ? '' : text),
-    parts = source.split(/((?:\x60){3}[\s\S]*?(?:\x60){3})/g),
-    removed = false;
-  function replaceTracked(value, pattern) {
-    var next = value.replace(pattern, ' ');
-    if (next !== value) removed = true;
-    return next;
-  }
-  function cleanSegment(part) {
-    var clean = String(part || '');
-    generatedArtifactTagPatterns().forEach(function (patterns) {
-      clean = replaceTracked(clean, patterns.paired);
-      clean = replaceTracked(clean, patterns.encoded);
-      if (
-        (patterns.open.test(clean) && !patterns.close.test(clean)) ||
-        (patterns.entityOpen.test(clean) && !patterns.entityClose.test(clean))
-      ) {
-        removed = true;
-        clean = clean.replace(patterns.openTail, ' ').replace(patterns.entityOpenTail, ' ');
-      }
-      clean = replaceTracked(clean, patterns.orphan);
-    });
-    var boundary =
-        /[〈<\[]\s*(?:内部可见范围(?:\s*索引)?|知识边界(?:\s*索引)?|internal\s+(?:visibility|boundary))[^〉>\]\r\n]*[〉>\]]/gi,
-      partialBoundary =
-        /[〈<\[]\s*(?:内部可见范围(?:\s*索引)?|知识边界(?:\s*索引)?|internal\s+(?:visibility|boundary))[^〉>\]\r\n]*(?:\r?\n|$)/gi,
-      indexLine =
-        /^\s*(?:\[\s*)?(?:内部可见范围索引\s*\/\s*不得输出|内部(?:可见范围|索引|边界)[^\r\n]*|知识边界(?:索引)?[^\r\n]*|(?:[-*]\s*)?(?:seq|index)\s*=\s*\d+[^\r\n]*(?:未列出者按未知处理|内部|可见范围)[^\r\n]*)\]?\s*$/gim,
-      protocolLine =
-        /^\s*(?:未列出者按未知处理。?|\[?(?:生成协议|内部轮次|调试|provider[_ ]?(?:debug|meta)|visibility[_ ]?scope)[^\r\n]*\]?)\s*$/gim;
-    return [boundary, partialBoundary, indexLine, protocolLine].reduce(replaceTracked, clean);
-  }
-  var result = parts
-    .map(function (part, index) {
-      return index % 2 ? part : cleanSegment(part);
-    })
-    .join('');
-  if (
-    (removed || context.thinkingArtifact === true || context.fromProvider === true) &&
-    /^\s*enabled(?=\s*(?:\r?\n|$|[：:\-]))/i.test(result)
-  )
-    result = result.replace(/^\s*enabled\s*(?:\r?\n)?/i, '');
-  return stripGeneratedBoundaryArtifacts(result);
-}
 // 生成元数据只持久化状态标记，读回时按同一规则清洗；空结果返回 null。
 function sanitizeLoadedGenerationMeta(meta) {
   if (!meta || typeof meta !== 'object') return null;
@@ -1858,6 +1770,7 @@ function sanitizeLoadedGenerationMeta(meta) {
   var providerStopReason = providerInterceptedFinishReason(meta.providerStopReason);
   if (providerStopReason) next.providerStopReason = providerStopReason;
   if (meta.sourceDraftId) next.sourceDraftId = String(meta.sourceDraftId);
+  if (meta.receiptPending) next.receiptPending = String(meta.receiptPending);
   var interruptionReason = String(meta.interruptionReason || '');
   if (next.incomplete && generationInterruptionPersisted(interruptionReason)) {
     next.interruptionReason = interruptionReason;
@@ -1903,17 +1816,20 @@ function sanitizeLoadedAssistantMessages(sess) {
 // Markdown 折叠的思考块必须和 splitAssistantResponseText 认的是同一对标记，
 // 否则换成自定义模板后，正文里会留下一段既没被拆走、也没被折叠的思考内容。
 function reasoningDisplayMarkers() {
-  var template = stscriptActiveReasoningTemplate(),
-    prefix = String((template && template.prefix) || ''),
-    suffix = String((template && template.suffix) || '');
-  return prefix && suffix ? { prefix: prefix, suffix: suffix } : { prefix: '<think>', suffix: '</think>' };
+  var template = stscriptActiveReasoningTemplate();
+  if (!template) return { prefix: '<think>', suffix: '</think>' };
+  var prefix = String(template.prefix || ''),
+    suffix = String(template.suffix || '');
+  return prefix && suffix ? { prefix: prefix, suffix: suffix } : null;
 }
 function reasoningDisplayPattern() {
   var markers = reasoningDisplayMarkers();
+  if (!markers) return null;
   return new RegExp(escapeRegexText(markers.prefix) + '([\\s\\S]*?)' + escapeRegexText(markers.suffix), 'gi');
 }
 function splitAssistantResponseText(text) {
-  var parts = stscriptParseReasoningText(String(text || ''), false) || window.YeyuPure.splitReasoningContent(text);
+  var markers = reasoningDisplayMarkers(),
+    parts = window.YeyuPure.splitReasoningContent(text, markers || { prefix: '', suffix: '' });
   return { content: String(parts.content || '').trim(), reasoning: String(parts.reasoning || '').trim() };
 }
 // The same split for a reply the reader is about to see: a thinking tag spelled inside card frontend
@@ -2083,37 +1999,19 @@ function createLiveReasoningTimer(timerSelector, alive) {
     },
   };
 }
-// Remove hidden author/multimodal notes that should not appear in chat UI. A comment may contain
-// '>', so it has to go before anything that treats '<...>' as a tag. Message search reads the same
-// function, otherwise it finds words the page does not show.
-function stripHiddenDisplayNotes(text) {
-  return String(text == null ? '' : text)
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<\s*note\b[\s\S]*?<\s*\/\s*note\s*>/gi, '');
+// Remove HTML comments that do not appear in chat UI. A comment may contain '>', so it goes
+// before anything that treats '<...>' as a tag. Message search reads the same function.
+function stripHtmlComments(text) {
+  return String(text == null ? '' : text).replace(/<!--[\s\S]*?-->/g, '');
 }
-// 角色消息需要显示当前名称。Every bracket and case variant the display accepts, shared with message
-// search so searching a name finds the messages that show it.
-function replaceDisplayNameMacros(text) {
-  const userName = displayName('user');
-  const charName = displayName('char');
-  return String(text == null ? '' : text)
-    .replace(/[｛{]\s*[｛{]?\s*user\s*[｝}]?\s*[｝}]/gi, userName)
-    .replace(/[｛{]\s*[｛{]?\s*char\s*[｝}]?\s*[｝}]/gi, charName)
-    .replace(/[｛{]\s*[｛{]?\s*User\s*[｝}]?\s*[｝}]/g, userName)
-    .replace(/[｛{]\s*[｛{]?\s*Char\s*[｝}]?\s*[｝}]/g, charName);
-}
-function cleanDisplayText(text, role, options) {
-  options = options || {};
+function cleanDisplayText(text, role) {
   let t = sanitizeText(text || '');
   if (role === 'assistant') {
     // Whole hidden blocks first: a tag or code sign mentioned in one must not take the body behind it along.
-    t = cardFrontendDropHidden(t, isRisuCharacter(options.char || getChar()));
-    t = sanitizeGeneratedVisibleContent(splitAssistantResponseText(t).content, { fromProvider: true });
-    t = stripMvuProtocolForDisplay(t, options.char || getChar());
+    t = cardFrontendDropHidden(t);
+    t = splitAssistantResponseText(t).content;
   }
-  t = stripHiddenDisplayNotes(t);
-  // HTML and media stay in the display copy until md() sanitizes and namespaces them.
-  t = replaceDisplayNameMacros(t);
+  t = stripHtmlComments(t);
   return t.replace(/\n{3,}/g, '\n\n').trim();
 }
 function relativeTime(ts) {
@@ -2265,7 +2163,8 @@ function markdownInlinePieces(text, role, closeOpenMarkers) {
   }
   segments.forEach(function (seg) {
     var type = seg.type || 'plain',
-      cls = type === 'bracket' ? (isAssistant ? 'tone-invalid-directive' : 'tone-bracket') : 'tone-' + type;
+      cls = 'tone-' + type;
+    if (type === 'bracket' && isAssistant) cls = 'tone-paren';
     if (type === 'code') {
       var code = semanticSegmentBody(seg.text, type);
       write(
@@ -3316,13 +3215,16 @@ function md(text, options) {
       text = text.slice(0, ref.start) + marker + text.slice(ref.end);
     }
   }
-  var thinkSlots = [];
-  text = String(text).replace(reasoningDisplayPattern(), function (_, body) {
-    if (!D.settings.showThinking) return '';
-    var marker = '\uE200THINK' + thinkSlots.length + '\uE201';
-    thinkSlots.push(body);
-    return marker;
-  });
+  var thinkSlots = [],
+    thinkPattern = reasoningDisplayPattern();
+  if (thinkPattern) {
+    text = String(text).replace(thinkPattern, function (_, body) {
+      if (!D.settings.showThinking) return '';
+      var marker = '\uE200THINK' + thinkSlots.length + '\uE201';
+      thinkSlots.push(body);
+      return marker;
+    });
+  }
   var h = markdownBodyHtml(text, options);
   thinkSlots.forEach(function (body, i) {
     var marker = '\uE200THINK' + i + '\uE201',

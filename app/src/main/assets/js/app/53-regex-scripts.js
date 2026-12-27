@@ -592,49 +592,10 @@ async function applyRegexScriptsForEdit(value, role, char) {
   if (isRisuCharacter(char)) return String(value == null ? '' : value);
   return runRegexTransform(char, role, 'edit', String(value == null ? '' : value));
 }
-function regexScriptDisplaySourceText(value, role, phase) {
-  // Complete blocks still reach the card's ordered regexes (some repair body markup).
-  // Only an unfinished ERA block is hidden, before status placeholders become HTML.
-  function unfinishedControlRanges(text) {
-    var tokens =
-        /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*|<\s*(\/?)\s*(variable(?:think|insert|edit|delete)|era_data)(?=\s|\/?>)[^>]*>|<\s*StatusPlaceHolderImpl\s*\/\s*>/gim,
-      active = null,
-      fence = '',
-      removed = [],
-      token;
-    while ((token = tokens.exec(text))) {
-      if (token[1]) {
-        if (active) continue;
-        if (!fence) fence = token[1];
-        else if (token[1][0] === fence[0] && token[1].length >= fence.length && token[0].trim() === token[1])
-          fence = '';
-        continue;
-      }
-      if (fence) continue;
-      if (!token[3]) {
-        if (active) removed.push([active.start, token.index]);
-        active = null;
-      } else if (token[2]) {
-        if (active && active.name === token[3].toLowerCase()) active = null;
-      } else if (!/\/\s*>$/.test(token[0])) {
-        if (active) removed.push([active.start, token.index]);
-        active = { name: token[3].toLowerCase(), start: token.index };
-      }
-    }
-    if (active) removed.push([active.start, text.length]);
-    return removed;
-  }
-  var text = String(value == null ? '' : value);
-  if (role !== 'assistant' || phase !== 'display') return text;
-  var removed = unfinishedControlRanges(text);
-  for (var index = removed.length - 1; index >= 0; index--)
-    text = text.slice(0, removed[index][0]) + text.slice(removed[index][1]);
-  return text;
-}
 async function runRegexTransform(char, role, phase, value, depth, options) {
   if (isRisuCharacter(char)) return String(value == null ? '' : value);
   var ops = regexTransformOps(char, role, phase, depth),
-    text = regexScriptDisplaySourceText(value, role, phase);
+    text = String(value == null ? '' : value);
   if (!ops.length) return text;
   var handle = scriptWorkerHandle(cardRegexWorkerName(char)),
     state = regexScriptMacroState(
@@ -1124,7 +1085,7 @@ function applyRegexScriptsToText(value, role, phase, char, options) {
     var risuText = String(value == null ? '' : value);
     return { text: risuText, rawText: risuText, ready: true };
   }
-  var text = regexScriptDisplaySourceText(value, role, phase),
+  var text = String(value == null ? '' : value),
     depth = options && typeof options.depth === 'number' ? options.depth : undefined;
   if (!char) return { text: text, rawText: text, ready: true };
   var ops = regexTransformOps(char, role, phase, depth),
@@ -1158,6 +1119,37 @@ function applyRegexScriptsToText(value, role, phase, char, options) {
   if (snapshot != null) return { text: snapshot, rawText: snapshot, ready: false, snapshot: true };
   return { text: text, rawText: text, ready: false };
 }
+// Pure cache/snapshot read for display-derived consumers (search, floor list, image prompt, copy)
+// without scheduling chat repaints.
+function regexScriptCachedDisplayText(value, role, char, message, depth) {
+  var text = String(value == null ? '' : value);
+  if (!char || isRisuCharacter(char) || !regexScriptMessageEligible(message)) return { text: text, ready: true };
+  var ops = regexTransformOps(char, role, 'display', depth);
+  if (!ops.length) return { text: text, ready: true };
+  var key = regexScriptTextCacheKey(char, role, 'display', text, ops);
+  if (_cardScriptTextCache.has(key)) return { text: String(_cardScriptTextCache.get(key)), ready: true };
+  var snapshot = cardScriptDisplaySnapshot(char, role, text);
+  if (snapshot != null) return { text: snapshot, ready: false, snapshot: true };
+  return { text: text, ready: false };
+}
+// Standard card display regexes whose replacement leaves no visible text on screen (e.g. hiding
+// <UpdateVariable> or ERA control blocks), so translation protects the matched block verbatim.
+function standardHiddenDisplayPatterns(char, role, depth) {
+  var patterns = [];
+  if (!char || isRisuCharacter(char)) return patterns;
+  regexTransformOps(char, role, 'display', depth).forEach(function (op) {
+    var stripped = String((op && op.replaceString) || '').replace(/<!--[\s\S]*?-->/g, '');
+    if (/(?<!\$)\$(?:[0-9]+|&|<[^>]+>)/.test(stripped) || /\{\{match\}\}/i.test(stripped)) return;
+    var visible = stripped.replace(/<[^>]+>/g, '').trim();
+    if (visible) return;
+    try {
+      patterns.push(new RegExp(op.pattern, op.flags));
+    } catch {
+      // Uncompilable patterns do not hide text in display either.
+    }
+  });
+  return patterns;
+}
 var _regexScriptScopeMemo = Object.create(null),
   _regexScriptScopeMemoId = '';
 function regexScriptScopeMemo(key, produce) {
@@ -1184,7 +1176,7 @@ async function prepareRegexScriptTexts(char, entries, options) {
     filled = 0;
   for (var index = 0; index < rows.length; index++) {
     var row = rows[index],
-      text = regexScriptDisplaySourceText(row.text, row.role, row.phase || 'send'),
+      text = String(row.text == null ? '' : row.text),
       depth = typeof row.depth === 'number' ? row.depth : undefined,
       phase = row.phase || 'send',
       ops = regexTransformOps(char, row.role, phase, depth),

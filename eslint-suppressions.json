@@ -137,14 +137,8 @@
     }
   },
   "app/src/main/assets/js/app/54-message-panels.js": {
-    "complexity": {
-      "count": 1
-    },
-    "max-depth": {
-      "count": 1
-    },
     "max-params": {
-      "count": 3
+      "count": 1
     }
   },
   "app/src/main/assets/js/app/55-prompt-core.js": {
@@ -279,9 +273,6 @@
   "app/src/main/assets/js/app/80-messages-generation.js": {
     "complexity": {
       "count": 2
-    },
-    "max-params": {
-      "count": 1
     }
   },
   "app/src/main/assets/js/app/81-generation-prompt.js": {
@@ -347,9 +338,6 @@
     }
   },
   "app/src/main/assets/js/core/repository-media.js": {
-    "complexity": {
-      "count": 1
-    },
     "max-lines-per-function": {
       "count": 1
     }

@@ -23,6 +23,10 @@ function cardFrontendFrameBody(token) {
     return;
   }
   token = String(token || '');
+  // What every window has: looking it up on the host page tells nothing of the chat or its scripts.
+  var browserWindowNames = new Set(
+    [window, Object.getPrototypeOf(window), window.EventTarget.prototype].flatMap(Object.getOwnPropertyNames)
+  );
   var reportedHeight = -1,
     reportedFullscreenWidth = -1,
     reportedFullscreenHeight = -1,
@@ -69,6 +73,8 @@ function cardFrontendFrameBody(token) {
     activeScript = null,
     activeEventSources = new Map(),
     globalInitializationWaiters = [],
+    globalWaitPoll = 0,
+    libraryRetryFrame = null,
     trackedAudioContexts = [],
     mediaStopped = false,
     cleanupParentWrites = null,
@@ -89,15 +95,129 @@ function cardFrontendFrameBody(token) {
       return false;
     }
   }
+  // ---- unfinished work ----
+  // A suspended script goes on only when something wakes it: an answer from the host, the network or the database, a
+  // timer, or a global it waits for. With none of these outstanding, nothing it began earlier runs any further, which
+  // is how the host tells whether this frame may be handed another chat or be started again. (A module fetched with
+  // import() is the exception: the page is not told of it.) A timer that repeats, an interval or one timer after another
+  // set by the last with the same delay, may be a job that will end or the script's own pulse that never does; it is
+  // taken for a pulse once it has gone on long enough (cardScriptPulse).
+  var WORK_CHAIN_BEATS = 3,
+    nativeSetTimeout = window.setTimeout.bind(window),
+    nativeClearTimeout = window.clearTimeout.bind(window),
+    nativeSetInterval = window.setInterval.bind(window),
+    nativeClearInterval = window.clearInterval.bind(window),
+    openWork = new Set(),
+    // The timer that led to the code running now, how many like it came before and since when; null for anything else.
+    timerChain = null;
+  // `due` is when a timer fires; what waits for an answer has none. Work ends a task later than it is answered, when
+  // everything the answer woke has run up to its next wait.
+  function beginWork(kind) {
+    var work = Object.assign({ due: 0, began: Date.now(), repeats: false }, kind);
+    openWork.add(work);
+    return function () {
+      nativeSetTimeout(function () {
+        openWork.delete(work);
+      }, 0);
+    };
+  }
+  // The caller gets a promise of its own, so that a rejection nobody handles is still reported.
+  function trackWork(promise) {
+    var end = beginWork(),
+      chain = timerChain,
+      settled = function () {
+        followTimerChain(chain);
+        end();
+      };
+    promise.then(settled, settled);
+    return new Promise(function (resolve) {
+      resolve(promise);
+    });
+  }
+  // What a callback wakes still belongs to it, so the chain is let go a task later, or as soon as something else runs.
+  function followTimerChain(chain) {
+    if (chain === timerChain) return;
+    timerChain = chain;
+    if (chain)
+      nativeSetTimeout(function () {
+        if (timerChain === chain) timerChain = null;
+      }, 0);
+  }
+  window.__yeyuLeaveTimerChain = function () {
+    timerChain = null;
+  };
+  // Pieces of unfinished work. With `withinMs` only what can be over by then: no timers that fire later, none that have
+  // been repeating for that long, and with `patienceMs` nothing that has gone unanswered for as long as that.
+  window.__yeyuUnfinishedWork = function (withinMs, patienceMs) {
+    var now = Date.now();
+    return Array.from(openWork).filter(function (work) {
+      if (withinMs == null) return !work.repeats || !hostWindow.cardScriptPulse(work.began);
+      if (work.repeats) return now - work.began < withinMs;
+      return work.due <= now + withinMs && (work.due || !patienceMs || now - work.began < patienceMs);
+    }).length;
+  };
+  // IndexedDB answers with events: a request once, a cursor's again after each step, a transaction when it is over.
+  function trackDatabaseWork(target) {
+    function answers(source, names) {
+      var end = beginWork();
+      names.forEach(function (name) {
+        source.addEventListener(name, end, { once: true });
+      });
+    }
+    ['IDBFactory', 'IDBDatabase', 'IDBObjectStore', 'IDBIndex', 'IDBCursor'].forEach(function (owner) {
+      var methods = target[owner] ? target[owner].prototype : {};
+      Object.getOwnPropertyNames(methods).forEach(function (name) {
+        var original = Object.getOwnPropertyDescriptor(methods, name).value;
+        if (name === 'constructor' || typeof original !== 'function') return;
+        methods[name] = function () {
+          var result = original.apply(this, arguments);
+          if (result instanceof target.IDBRequest) answers(result, ['success', 'error']);
+          else if (result instanceof target.IDBTransaction) answers(result, ['complete', 'abort']);
+          else if (owner === 'IDBCursor') answers(this.request, ['success', 'error']);
+          return result;
+        };
+      });
+    });
+  }
+  function trackNetworkWork(target) {
+    var Request = target.XMLHttpRequest,
+      send = Request && Request.prototype.send,
+      watch = function (owner, name) {
+        var original = owner && owner[name];
+        if (typeof original !== 'function') return;
+        owner[name] = function () {
+          return trackWork(original.apply(this === undefined ? target : this, arguments));
+        };
+      };
+    watch(target, 'fetch');
+    ['arrayBuffer', 'blob', 'formData', 'json', 'text'].forEach(function (name) {
+      watch(target.Response && target.Response.prototype, name);
+    });
+    watch(target.ReadableStreamDefaultReader && target.ReadableStreamDefaultReader.prototype, 'read');
+    if (send)
+      Request.prototype.send = function () {
+        var end = beginWork();
+        this.addEventListener('loadend', end, { once: true });
+        try {
+          return send.apply(this, arguments);
+        } catch (error) {
+          this.removeEventListener('loadend', end);
+          end();
+          throw error;
+        }
+      };
+  }
   function request(name, args) {
     try {
-      return Promise.resolve(
-        hostWindow.cardFrontendDirectCall(
-          token,
-          window,
-          String(name),
-          args === undefined ? null : args,
-          currentEventSource()
+      return trackWork(
+        Promise.resolve(
+          hostWindow.cardFrontendDirectCall(
+            token,
+            window,
+            String(name),
+            args === undefined ? null : args,
+            currentEventSource()
+          )
         )
       );
     } catch (error) {
@@ -238,11 +358,31 @@ function cardFrontendFrameBody(token) {
   window.addEventListener('pagehide', stopRuntimeMedia);
   function reportUserAction(event) {
     if (event && event.isTrusted === false) return;
-    post('userAction', {});
+    post('userAction', { press: !!event && event.type === 'pointerdown' });
   }
-  document.addEventListener('pointerdown', reportUserAction, true);
-  document.addEventListener('keydown', reportUserAction, true);
-  document.addEventListener('click', reportUserAction, true);
+  function watchUserActions() {
+    document.addEventListener('pointerdown', reportUserAction, true);
+    document.addEventListener('keydown', reportUserAction, true);
+    document.addEventListener('click', reportUserAction, true);
+  }
+  watchUserActions();
+  // A page that fetches itself and writes itself into the document: document.open, also when write brings it about,
+  // drops every listener there was.
+  function watchReplacedDocument() {
+    ['open', 'write', 'writeln'].forEach(function (name) {
+      var original = document[name];
+      document[name] = function () {
+        var root = document.documentElement,
+          result = original.apply(document, arguments);
+        if (root && root !== document.documentElement) {
+          watchUserActions();
+          document.addEventListener('DOMContentLoaded', watchLayout);
+        }
+        return result;
+      };
+    });
+  }
+  watchReplacedDocument();
   // ---- size: normal mode reports layout extent; fullscreen also reports its independent content range ----
   function syncViewportHeight() {
     var fullscreen = document.fullscreenElement != null || hostFullscreen,
@@ -308,7 +448,7 @@ function cardFrontendFrameBody(token) {
     var wait = hostHorizontalScannedAt + HOST_HORIZONTAL_SCAN_INTERVAL_MS - performance.now();
     if (wait > 0) {
       if (!hostHorizontalScanTimer)
-        hostHorizontalScanTimer = setTimeout(function () {
+        hostHorizontalScanTimer = nativeSetTimeout(function () {
           hostHorizontalScanTimer = 0;
           scheduleMeasure(false);
         }, wait);
@@ -510,7 +650,7 @@ function cardFrontendFrameBody(token) {
     if (heightQueued) return;
     heightQueued = true;
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(measure);
-    else setTimeout(measure, 16);
+    else nativeSetTimeout(measure, 16);
   }
   function syncHostFixedOverflow(active) {
     if (!document.body) return;
@@ -847,7 +987,7 @@ function cardFrontendFrameBody(token) {
     showImageNotice(image, state, state.box);
   }
   function failRemoteImage(image) {
-    if (remoteImageSource(image)) setTimeout(reportFailedImage, IMAGE_FAILURE_SETTLE_MS, image);
+    if (remoteImageSource(image)) nativeSetTimeout(reportFailedImage, IMAGE_FAILURE_SETTLE_MS, image);
   }
   // An image inserted after it already failed never fires its error inside this document.
   function watchRemoteImages(root) {
@@ -931,6 +1071,7 @@ function cardFrontendFrameBody(token) {
     'contenteditable',
   ];
   function watchLayout() {
+    if (layoutObserver) layoutObserver.disconnect();
     if (typeof ResizeObserver === 'function') {
       var resize = new ResizeObserver(scheduleMeasure);
       if (document.documentElement) resize.observe(document.documentElement);
@@ -1057,6 +1198,7 @@ function cardFrontendFrameBody(token) {
       var previous = activeScript,
         running = noteRunning(token);
       activeScript = owner || previous;
+      if (!inheritEvent) timerChain = null;
       try {
         if (eventSource)
           return window.__yeyuInvokeEventListener(
@@ -1073,22 +1215,82 @@ function cardFrontendFrameBody(token) {
       }
     };
   }
-  function installAsyncCallbackBinding() {
-    ['setTimeout', 'setInterval', 'requestAnimationFrame', 'requestIdleCallback', 'queueMicrotask'].forEach(
-      function (name) {
-        var original = window[name];
-        if (typeof original !== 'function') return;
-        window[name] = function (callback) {
-          var args = Array.prototype.slice.call(arguments);
-          args[0] = bindScriptCallback(callback, true);
-          return original.apply(window, args);
-        };
+  // A timer of the script library that is a pulse skips its beat, or waits for the next one, while the library is
+  // between two chats: a call made then is refused and could end the pulse for good. `waiting` holds the timers not
+  // cancelled yet; timeouts and intervals share it, for either may be cancelled by the other's function.
+  function bindTimer(target, name, cancelName, waiting, interval) {
+    var original = target[name],
+      cancel = target[cancelName];
+    if (typeof original !== 'function') return;
+    target[name] = function (callback) {
+      var args = Array.prototype.slice.call(arguments),
+        run = bindScriptCallback(callback, true),
+        delay = Number(args[1]) || 0,
+        beat = name + ' ' + delay,
+        chain =
+          !interval && timerChain && timerChain.beat === beat
+            ? { beat: beat, count: timerChain.count + 1, began: timerChain.began }
+            : { beat: beat, count: 1, began: Date.now() },
+        repeats = interval || chain.count > WORK_CHAIN_BEATS,
+        end,
+        id;
+      if (typeof run !== 'function') return original.apply(target, args);
+      function fire() {
+        var given = arguments;
+        if (
+          repeats &&
+          sillyTavernEnabled &&
+          !hostWindow.cardScriptLibraryInChat() &&
+          hostWindow.cardScriptPulse(chain.began)
+        ) {
+          if (!interval)
+            waiting.get(id).held = nativeSetTimeout(function () {
+              fire.apply(null, given);
+            }, 50);
+          return;
+        }
+        if (!interval) {
+          waiting.delete(id);
+          end();
+        }
+        followTimerChain(interval ? null : chain);
+        run.apply(target, given);
       }
-    );
+      args[0] = fire;
+      end = beginWork({ due: Date.now() + delay, began: chain.began, repeats: repeats });
+      id = original.apply(target, args);
+      waiting.set(id, { end: end, held: 0 });
+      return id;
+    };
+    if (typeof cancel === 'function')
+      target[cancelName] = function (id) {
+        // As the browser takes it, which may be handed the number as text.
+        var row = waiting.get(Number(id));
+        waiting.delete(Number(id));
+        if (row) {
+          row.end();
+          nativeClearTimeout(row.held);
+        }
+        return cancel.call(target, id);
+      };
+  }
+  function installAsyncCallbackBinding(target) {
+    var microtask = target.queueMicrotask,
+      timers = new Map();
+    bindTimer(target, 'setTimeout', 'clearTimeout', timers);
+    bindTimer(target, 'setInterval', 'clearInterval', timers, true);
+    bindTimer(target, 'requestAnimationFrame', 'cancelAnimationFrame', new Map());
+    bindTimer(target, 'requestIdleCallback', 'cancelIdleCallback', new Map());
+    if (typeof microtask === 'function')
+      target.queueMicrotask = function (callback) {
+        return microtask.call(target, bindScriptCallback(callback, true));
+      };
+    trackNetworkWork(target);
+    trackDatabaseWork(target);
     ['MutationObserver', 'ResizeObserver', 'IntersectionObserver'].forEach(function (name) {
-      var Original = window[name];
+      var Original = target[name];
       if (typeof Original !== 'function') return;
-      window[name] = class extends Original {
+      target[name] = class extends Original {
         constructor(callback, options) {
           super(bindScriptCallback(callback), options);
         }
@@ -1102,8 +1304,8 @@ function cardFrontendFrameBody(token) {
     window.removeEventListener('pagehide', cleanupParentWrites);
     addWindowListener.call(window, 'pagehide', cleanupParentWrites, { once: true });
   }
-  function installScriptOwnerBinding() {
-    var prototype = window.EventTarget && window.EventTarget.prototype;
+  function installScriptOwnerBinding(target) {
+    var prototype = target.EventTarget && target.EventTarget.prototype;
     if (!prototype || typeof prototype.addEventListener !== 'function') return;
     var add = prototype.addEventListener,
       remove = prototype.removeEventListener,
@@ -1413,21 +1615,12 @@ function cardFrontendFrameBody(token) {
   // Installed once per frame, so the protector's state lives in this module.
   var installCleanupProtector = (function () {
     var originalParent, writes, parentDocument, parentDocumentProxy, parentProxy, parentJQuery, customJQuery;
-    function isHtml(value) {
-      var text = typeof value === 'string' ? value.trim() : '';
-      return text.length >= 3 && text[0] === '<' && text[text.length - 1] === '>';
-    }
     function hostAccessCurrent() {
       try {
         return originalParent.cardFrontendDirectAlive(token, window) === true;
       } catch {
         return false;
       }
-    }
-    function mappedSelector(value) {
-      return String(value || '')
-        .replace(/#send_textarea\b/g, '#user-input')
-        .replace(/#send_but\b/g, '#composer-action-btn');
     }
     function createDocumentProxy() {
       try {
@@ -1437,16 +1630,16 @@ function cardFrontendFrameBody(token) {
             if (prop === 'getElementById')
               return function (value) {
                 return hostAccessCurrent()
-                  ? target.getElementById(mappedSelector('#' + String(value || '')).slice(1))
+                  ? target.getElementById(value)
                   : null;
               };
             if (prop === 'querySelector')
               return function (value) {
-                return hostAccessCurrent() ? target.querySelector(mappedSelector(value)) : null;
+                return hostAccessCurrent() ? target.querySelector(value) : null;
               };
             if (prop === 'querySelectorAll')
               return function (value) {
-                return hostAccessCurrent() ? target.querySelectorAll(mappedSelector(value)) : [];
+                return hostAccessCurrent() ? target.querySelectorAll(value) : [];
               };
             var value = Reflect.get(target, prop);
             return typeof value === 'function' ? value.bind(target) : value;
@@ -1462,15 +1655,25 @@ function cardFrontendFrameBody(token) {
     function createParentProxy() {
       try {
         parentProxy = new Proxy(originalParent, {
+          has: function (target, prop) {
+            if (typeof prop === 'string' && !browserWindowNames.has(prop)) target.cardFrontendNoteRead(token, prop);
+            return Reflect.has(target, prop);
+          },
           get: function (target, prop) {
             noteHostAccess();
             if (['parent', 'window', 'self', 'top', 'globalThis'].indexOf(prop) >= 0) return parentProxy;
             if (prop === '$' || prop === 'jQuery') return customJQuery || Reflect.get(target, prop);
             if (prop === 'document') return parentDocumentProxy;
+            // A timer set on the host page is this frame's work like any other.
+            if (/^(set|clear)(Timeout|Interval)$/.test(String(prop))) return window[prop].bind(window);
+            if (typeof prop === 'string' && !browserWindowNames.has(prop)) target.cardFrontendNoteRead(token, prop);
             var value = Reflect.get(target, prop);
+            // The browser also offers the page's elements by id as properties of its window.
+            if (value && value.nodeType === 1 && !hostAccessCurrent()) return undefined;
             return typeof value === 'function' ? value.bind(target) : value;
           },
           set: function (target, prop, value) {
+            if (!hostAccessCurrent()) return true;
             rememberParentWrite(target, prop);
             return Reflect.set(target, prop, value);
           },
@@ -1518,8 +1721,10 @@ function cardFrontendFrameBody(token) {
       parentJQuery = base;
       customJQuery = function (selector, context) {
         noteHostAccess();
-        if (typeof selector === 'string' && !isHtml(selector)) selector = mappedSelector(selector);
-        var result = parentJQuery(selector, context === undefined ? parentDocument : context);
+        // Once its chat is left, a script's search of the page finds nothing.
+        if (context === undefined)
+          context = hostAccessCurrent() ? parentDocument : parentDocument.createDocumentFragment();
+        var result = parentJQuery(selector, context);
         Object.setPrototypeOf(result, customJQuery.fn);
         return result;
       };
@@ -1561,6 +1766,9 @@ function cardFrontendFrameBody(token) {
         installJQuery(window.jQuery || window.$);
       };
       cleanupParentWrites = restoreParent;
+      window.__yeyuPublished = function (name) {
+        return writes.has(name);
+      };
       publishParentRuntime = function (name, value) {
         rememberParentWrite(originalParent, name);
         originalParent[name] = value;
@@ -1605,6 +1813,8 @@ function cardFrontendFrameBody(token) {
     __proto__: null,
     shutdown: function () {
       var result = stopRuntimeMedia();
+      libraryStopped = true;
+      if (libraryRetryFrame) libraryRetryFrame.remove();
       scriptUrls.splice(0).forEach(function (row) {
         try {
           URL.revokeObjectURL(row.url);
@@ -1662,6 +1872,13 @@ function cardFrontendFrameBody(token) {
       }
       flushGlobalInitializationWaiters();
     },
+    retryDownloads: function (payload) {
+      if (sillyTavernEnabled)
+        retryLibraryDownloads(payload).catch(function (error) {
+          post('libraryRetried', { failures: [] });
+          reportError(error);
+        });
+    },
     sillyTavernEvent: function (payload) {
       if (!sillyTavernEnabled) return;
       var eventArgs = Array.isArray(payload.args) ? payload.args : [],
@@ -1682,7 +1899,7 @@ function cardFrontendFrameBody(token) {
     var deliver = typeof type === 'string' && hostDeliveries[type];
     if (deliver) deliver(payload);
   };
-  window.addEventListener('error', function (event) {
+  function runtimeError(event) {
     var detail = event && (event.error || event.message);
     if (hostWindow.cardFrontendIgnoresRuntimeError(detail)) {
       if (event && typeof event.preventDefault === 'function') event.preventDefault();
@@ -1690,11 +1907,13 @@ function cardFrontendFrameBody(token) {
     }
     reportError(detail);
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
-  });
-  window.addEventListener('unhandledrejection', function (event) {
+  }
+  function runtimeRejection(event) {
     reportError(event && event.reason);
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
-  });
+  }
+  window.addEventListener('error', runtimeError);
+  window.addEventListener('unhandledrejection', runtimeRejection);
   // ---- injected surface ----
   var vendor = hostWindow.YeyuMvuVendor;
   function installToolGlobals() {
@@ -1872,7 +2091,9 @@ function cardFrontendFrameBody(token) {
   function initializeGlobal(name, value) {
     name = String(name || '');
     if (!name) throw new Error('全局名称不能为空');
-    vendor._.set(hostWindow, name, value);
+    // Write through the same cleanup protector as a script assigning parent.X. Otherwise the next
+    // chat can satisfy a fresh waiter with the previous chat's object before its own scripts arrive.
+    vendor._.set(window.parent, name, value);
     if (name !== 'Mvu' || mvuGlobalInitialized()) exposeInitializedGlobal(name);
     eventEmit('global_' + name + '_initialized');
   }
@@ -1883,8 +2104,15 @@ function cardFrontendFrameBody(token) {
       return false;
     }
   }
+  // A frontend that asked for this reads what it needs from now on.
+  function hostGlobalReady(name) {
+    if (!vendor._.has(hostWindow, name)) return false;
+    // While the library is between two chats its objects still work for the one before.
+    return name === 'Mvu' ? mvuGlobalInitialized() : hostWindow.cardScriptLibraryInChat();
+  }
   function exposeInitializedGlobal(name) {
     if (!vendor._.has(hostWindow, name)) return false;
+    hostWindow.cardFrontendNoteRead(token);
     Object.defineProperty(window, name, {
       get: function () {
         return vendor._.get(hostWindow, name);
@@ -1892,15 +2120,25 @@ function cardFrontendFrameBody(token) {
       set: function () {},
       configurable: true,
     });
+    if (libraryRetryFrame) shareLibraryGlobal(libraryRetryFrame.contentWindow, name);
     return true;
+  }
+  // Some scripts assign a parent property without sending an event. A single foreground poll per
+  // frame covers those too; events and context changes can still settle a wait immediately.
+  function syncGlobalWaitPoll() {
+    var page = hostWindow.document,
+      needed = globalInitializationWaiters.length && !page.hidden && page.visibilityState !== 'hidden';
+    if (globalInitializationWaiters.length) page.addEventListener('visibilitychange', syncGlobalWaitPoll);
+    else page.removeEventListener('visibilitychange', syncGlobalWaitPoll);
+    if (needed && !globalWaitPoll) globalWaitPoll = nativeSetInterval(flushGlobalInitializationWaiters, 50);
+    if (!needed && globalWaitPoll) {
+      nativeClearInterval(globalWaitPoll);
+      globalWaitPoll = 0;
+    }
   }
   function flushGlobalInitializationWaiters() {
     globalInitializationWaiters.slice().forEach(function (row) {
-      var ready =
-        row.name === 'Mvu'
-          ? vendor._.has(hostWindow, 'Mvu') && mvuGlobalInitialized()
-          : vendor._.has(hostWindow, row.name);
-      if (ready) row.finish();
+      if (hostGlobalReady(row.name)) row.finish();
     });
   }
   function waitGlobalInitialized(name, options) {
@@ -1913,7 +2151,7 @@ function cardFrontendFrameBody(token) {
       aborted.name = 'AbortError';
       return Promise.reject(aborted);
     }
-    if (vendor._.has(hostWindow, name) && (name !== 'Mvu' || mvuGlobalInitialized())) {
+    if (hostGlobalReady(name)) {
       exposeInitializedGlobal(name);
       return Promise.resolve();
     }
@@ -1922,18 +2160,18 @@ function cardFrontendFrameBody(token) {
         name: name,
         owner: currentScriptOwner(),
         done: false,
-        noticeTimer: null,
         timeoutTimer: null,
-        poll: null,
+        // How long it takes cannot be told.
+        ended: beginWork({ due: Infinity }),
         close: function (error) {
           if (row.done) return;
           row.done = true;
           globalInitializationWaiters = globalInitializationWaiters.filter(function (item) {
             return item !== row;
           });
-          clearTimeout(row.noticeTimer);
-          clearTimeout(row.timeoutTimer);
-          clearInterval(row.poll);
+          nativeClearTimeout(row.timeoutTimer);
+          row.ended();
+          syncGlobalWaitPoll();
           window.removeEventListener('pagehide', onPageHide);
           if (signal) signal.removeEventListener('abort', onAbort);
           if (error) reject(error);
@@ -1956,17 +2194,14 @@ function cardFrontendFrameBody(token) {
       }
       window.addEventListener('pagehide', onPageHide, { once: true });
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
-      row.noticeTimer = setTimeout(function () {
-        if (!row.done) post('globalWait', { name: name });
-      }, 5000);
       if (Number.isFinite(timeoutMs) && timeoutMs >= 0)
-        row.timeoutTimer = setTimeout(function () {
+        row.timeoutTimer = nativeSetTimeout(function () {
           var error = new Error('等待 ' + name + ' 初始化超时（' + timeoutMs + 'ms）');
           error.name = 'TimeoutError';
           row.close(error);
         }, timeoutMs);
-      row.poll = setInterval(flushGlobalInitializationWaiters, 50);
       globalInitializationWaiters.push(row);
+      syncGlobalWaitPoll();
       if (libraryRowRun) libraryRowNoteWait(libraryRowRun);
       flushGlobalInitializationWaiters();
     });
@@ -2909,11 +3144,14 @@ function cardFrontendFrameBody(token) {
   ['registerMvuSchema'].forEach(function (name) {
     if (typeof window[name] !== 'function') window[name] = explicitUnsupported(name);
   });
-  // Every script runs in this one frame, while TavernHelper gives each its own: a script held at a top level
+  // Every script starts in this one frame, while TavernHelper gives each its own: a script held at a top level
   // await must not keep the others, which may provide what it waits for, from starting. A row yields its turn
   // when its module has settled, when it waits for a global, or once its body has run and stays pending for this
   // long. Downloading its static imports is not yielding, however slow.
   var LIBRARY_ROW_SETTLE_MS = 1500,
+    libraryStopped = false,
+    libraryPanelCss = sillyTavernEnabled ? (document.head.querySelector('style') || {}).textContent || '' : '',
+    libraryDownloads = [],
     libraryRowRun = null;
   function libraryRowAwaitsGlobal(row) {
     return globalInitializationWaiters.some(function (waiter) {
@@ -2930,51 +3168,99 @@ function cardFrontendFrameBody(token) {
   // Checked a task later, so a wait that is answered at once does not count.
   function libraryRowNoteWait(run) {
     if (libraryRowAwaitsGlobal(run.row))
-      setTimeout(function () {
+      nativeSetTimeout(function () {
         if (libraryRowAwaitsGlobal(run.row)) run.yieldTurn();
       }, 0);
   }
-  // A script's body starts once its static imports have run, which a leading call on its first line reports without
-  // moving its line numbers. The call goes through an import under a name the script does not contain, because a
-  // module may declare any global name, `window` included, for itself.
-  var libraryRowBodyStarts = [],
-    libraryRowBodyModule = '';
-  function libraryRowSource(content, onBodyStart) {
-    var name = '__yeyuRowBody';
-    while (content.includes(name)) name += '_';
-    if (!libraryRowBodyModule) {
-      window.__yeyuLibraryRowBody = function (index) {
-        libraryRowBodyStarts[index]();
-      };
-      libraryRowBodyModule = URL.createObjectURL(
-        new Blob(['export default window.__yeyuLibraryRowBody;'], { type: 'text/javascript' })
-      );
-    }
-    var index = libraryRowBodyStarts.push(onBodyStart) - 1;
-    return (
-      'import ' + name + ' from ' + JSON.stringify(libraryRowBodyModule) + ';' + name + '(' + index + ');' + content
-    );
+  // The first dependency executes only after the *whole* graph has linked, but before a remote
+  // dependency can suspend at a top-level await. A slow network and a suspended body are different.
+  var libraryRows = [];
+  function libraryModule(source) {
+    return URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
   }
-  function startLibraryRow(row, onFailure) {
-    var run = { row: row, settled: false, timedOut: false, yieldTurn: null, finished: null },
-      source = libraryRowSource(String(row.content || ''), function () {
-        setTimeout(function () {
-          run.timedOut = !run.settled;
-          run.yieldTurn();
-        }, LIBRARY_ROW_SETTLE_MS);
-      }),
-      address = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
-    registerScriptUrl(row, address);
+  function libraryRowLinked(index) {
+    var row = libraryRows[index],
+      run = row.run;
+    if (row.detached) {
+      // Don't wait for an un-awaited import to finish, but do wait for linking: the module
+      // may itself subscribe to the opening event before its first await.
+      run.timedOut = true;
+      return run.yieldTurn();
+    }
+    nativeSetTimeout(function () {
+      run.timedOut = !run.settled;
+      run.yieldTurn();
+    }, LIBRARY_ROW_SETTLE_MS);
+  }
+  function skipScriptComments(source) {
+    var rest = source.trim();
+    while (rest.startsWith('//') || rest.startsWith('/*')) {
+      if (rest.startsWith('//')) rest = rest.replace(/^\/\/[^\r\n\u2028\u2029]*/, '').trim();
+      else {
+        var end = rest.indexOf('*/', 2);
+        if (end < 0) break;
+        rest = rest.slice(end + 2).trim();
+      }
+    }
+    return rest;
+  }
+  function libraryRowImport(content, row) {
+    var body = skipScriptComments(content),
+      match = /^(await\s+)?import\s*\(\s*(['"`])(https?:\/\/[^'"`\r\n]+)\2\s*\)/.exec(body);
+    if (!match) return content;
+    var rest = skipScriptComments(body.slice(match[0].length));
+    if (rest && !(rest.startsWith(';') && !skipScriptComments(rest.slice(1)))) return content;
+    if (match[2] === '`' && /\\|\$\{/.test(match[3])) return content;
+    row.detached = !match[1];
+    return 'import ' + (match[2] === '`' ? JSON.stringify(match[3]) : match[2] + match[3] + match[2]) + ';';
+  }
+  function libraryRowMarker(doc, id) {
+    var marker = doc.createElement('div');
+    marker.hidden = true;
+    marker.setAttribute('data-script-id', id);
+    doc.getElementById('tavern_helper').appendChild(marker);
+  }
+  function prepareLibraryRow(row, index) {
+    row = clone(row || {});
+    row.id = String(row.id || 'script-' + index);
+    row.name = String(row.name || row.id);
+    libraryRowMarker(document, row.id);
+    // A standalone import() is also just a dependency. Link it before entering the body, so its
+    // rejection belongs to this loader. Never replay a body that may have performed other work.
+    var content = libraryRowImport(String(row.content || ''), row),
+      marker = libraryModule('window.__yeyuLibraryRowLinked(' + index + ');');
+    row.external = /\b(?:import|export)\b/.test(content);
+    libraryRows.push(row);
+    registerScriptUrl(row, marker);
+    row.address = libraryModule('import ' + JSON.stringify(marker) + ';' + content);
+    registerScriptUrl(row, row.address);
     (Array.isArray(row.modules) ? row.modules : []).forEach(function (url) {
       registerScriptUrl(row, url);
     });
+    return row;
+  }
+  function libraryDownloadFailed(error, address) {
+    return (
+      error && error.name === 'TypeError' && error.message === 'Failed to fetch dynamically imported module: ' + address
+    );
+  }
+  function startLibraryRow(row, onFailure, waiting) {
+    var run = {
+      row: row,
+      settled: false,
+      timedOut: false,
+      yieldTurn: null,
+      finished: null,
+    };
+    row.run = run;
     libraryRowRun = run;
     activeScript = row;
-    run.finished = import(address)
+    // Local rows released while still offline must outlive the disposable download document.
+    run.finished = (waiting ? import(row.address) : libraryLoad(row.address))
       .then(
         function () {
           return new Promise(function (resolve) {
-            setTimeout(resolve, 0);
+            nativeSetTimeout(resolve, 0);
           });
         },
         function (error) {
@@ -2983,30 +3269,51 @@ function cardFrontendFrameBody(token) {
       )
       .then(function () {
         run.settled = true;
+        if (run.yielded) post('libraryRowSettled', {});
       });
     return run;
   }
-  async function loadLibraryRows(rows) {
-    rows = Array.isArray(rows) ? rows : [];
-    var list = document.getElementById('tavern_helper'),
-      failures = [],
+  function libraryRowWaiting(row, retry) {
+    if (row.external) return true;
+    if (!libraryDownloads.length) return false;
+    if (!retry || !retry.offline) return true;
+    // Long offline wait: release independent local code, but not a direct reader of an
+    // absent parent object. Once its body runs it cannot safely be retried on reconnect.
+    var access = /\bparent\s*(?:\.\s*([\p{ID_Continue}$]+)|\[\s*['"]([^'"]+)['"]\s*\])\s*(?=[.\[(])/gu;
+    for (var match of row.content.matchAll(access)) {
+      if (!vendor._.has(hostWindow, match[1] || match[2])) return true;
+    }
+    return false;
+  }
+  async function loadLibraryRows(rows, retry) {
+    var failures = [],
       held = [],
+      waiting = await linkLibraryRows(rows, retry),
       reported = false,
       onFailure = function (failure) {
         if (!reported) failures.push(failure);
         else post('error', { message: failure.message, scriptId: failure.id, scriptName: failure.name });
       };
-    for (var i = 0; i < rows.length; i++) {
-      var row = clone(rows[i] || {});
-      row.id = String(row.id || 'script-' + i);
-      row.name = String(row.name || row.id);
-      var marker = document.createElement('div');
-      marker.hidden = true;
-      marker.setAttribute('data-script-id', row.id);
-      list.appendChild(marker);
-      var run = startLibraryRow(row, onFailure);
+    for (var row of rows) {
+      if (libraryStopped) break;
+      if (row.failure) {
+        onFailure(row.failure);
+        continue;
+      }
+      // Keep the suffix in order, including synchronous readers of a missing global. Once the
+      // budget ends only failed rows are skipped; no code will be added to that group afterwards.
+      if (waiting && libraryRowWaiting(row, retry)) {
+        libraryDownloads.push(row);
+        continue;
+      }
+      var run = startLibraryRow(row, onFailure, waiting),
+        started = beginWork();
       await libraryRowTurn(run);
-      if (!run.settled) held.push(run);
+      started();
+      if (!run.settled) {
+        run.yielded = true;
+        held.push(run);
+      }
     }
     // A later row may have answered an earlier wait; that row finishes its own turn before the report.
     for (var pending of held) {
@@ -3017,7 +3324,139 @@ function cardFrontendFrameBody(token) {
     libraryRowRun = null;
     activeScript = null;
     reported = true;
-    return failures;
+    return {
+      failures: failures,
+      downloads: libraryDownloads.length,
+      resumed: libraryDownloads.length < rows.length,
+    };
+  }
+  function shareLibraryGlobal(target, name) {
+    if (!target || (name in target && name !== 'parent')) return;
+    Object.defineProperty(target, name, {
+      configurable: true,
+      get: function () {
+        return window[name];
+      },
+      set: function (value) {
+        window[name] = value;
+      },
+    });
+  }
+  // Scripts may add their own controls directly to document rather than to the host. Keep that
+  // document in the script panel, taking up no room until it has something to show.
+  function libraryDownloadFrame() {
+    if (libraryRetryFrame) libraryRetryFrame.remove();
+    var frame = document.createElement('iframe');
+    frame.style.cssText = 'display:block;width:100%;height:0;border:0';
+    frame.title = '卡片脚本';
+    document.body.appendChild(frame);
+    var target = frame.contentWindow,
+      doc = target.document,
+      style = doc.createElement('style'),
+      icons = doc.createElement('link');
+    style.textContent =
+      libraryPanelCss + 'html,body,#extensionsMenu{height:auto!important;min-height:0!important;padding:0!important}';
+    icons.rel = 'stylesheet';
+    icons.href = hostWindow.CARD_FRONTEND_FONT_AWESOME_URL;
+    doc.head.append(style, icons);
+    doc.body.innerHTML = '<div id="tavern_helper" hidden></div><div id="extensionsMenu"></div>';
+    config.scripts.forEach(function (row, index) {
+      libraryRowMarker(doc, row.id || 'script-' + index);
+    });
+    new target.ResizeObserver(function () {
+      frame.style.height = doc.body.offsetHeight + 'px';
+    }).observe(doc.body);
+    libraryRetryFrame = frame;
+    Object.getOwnPropertyNames(window).forEach(function (name) {
+      if (!/^\d+$/.test(name)) shareLibraryGlobal(target, name);
+    });
+    installAsyncCallbackBinding(target);
+    installScriptOwnerBinding(target);
+    target.addEventListener('error', runtimeError);
+    target.addEventListener('unhandledrejection', runtimeRejection);
+    return new target.Function('url', 'return import(url)');
+  }
+  // Chromium remembers a failed URL for the life of its document. Only the not-yet-started
+  // group needs a fresh document. All its scripts share one module map, even indirect imports.
+  var libraryLoad = function (url) {
+    return import(url);
+  };
+  async function checkLibraryImport(row, guard) {
+    var address = libraryModule('import ' + JSON.stringify(guard) + ';import ' + JSON.stringify(row.address) + ';'),
+      timing = (libraryRetryFrame ? libraryRetryFrame.contentWindow : window).performance,
+      before = timing.getEntriesByType('resource').length;
+    try {
+      await libraryLoad(address);
+    } catch (error) {
+      if (error === 0) return;
+      if (!libraryDownloadFailed(error, address)) {
+        row.failure = { id: row.id, name: row.name, message: String((error && error.message) || error) };
+        return;
+      }
+      // A failed import exposes no HTTP status. Use only an explicit 404 observed while
+      // linking this graph, including submodules. Missing timing data is not a 404.
+      var notFound = timing
+        .getEntriesByType('resource')
+        .slice(before)
+        .some(function (entry) {
+          // Android WebView 124 labels module requests "other".
+          return entry.responseStatus === 404 && (entry.initiatorType === 'script' || entry.initiatorType === 'other');
+        });
+      if (notFound) row.failure = libraryDownloadFailure(row);
+      else row.missing = true;
+    } finally {
+      URL.revokeObjectURL(address);
+    }
+  }
+  function libraryDownloadFailure(row) {
+    return { id: row.id, name: row.name, message: '没下载下来', download: true };
+  }
+  async function linkLibraryRows(rows, retry) {
+    var external = rows.filter(function (row) {
+      return row.external;
+    });
+    if (!external.length) return false;
+    if (retry && !retry.offline) libraryLoad = libraryDownloadFrame();
+    // The first dependency stops evaluation AFTER the browser links the entire graph. A real
+    // import in this same document reuses the linked modules without running a second request.
+    var guard = libraryModule('throw 0;');
+    try {
+      // Check a known failure first. Execution below still follows the original order.
+      external.sort(function (a, b) {
+        return Number(!!b.missing) - Number(!!a.missing);
+      });
+      for (var row of external) {
+        if (retry && !libraryStopped && hostWindow.document.hidden)
+          await new Promise(function (resolve) {
+            hostWindow.document.addEventListener('visibilitychange', resolve, { once: true });
+          });
+        if (libraryStopped) return true;
+        row.missing = false;
+        await checkLibraryImport(row, guard);
+        if (row.missing && !(retry && retry.last)) return true;
+      }
+    } finally {
+      URL.revokeObjectURL(guard);
+    }
+    // With no network there may be nothing to start yet. Keep the unused retries for the
+    // online event, but never add another graph after a working one has started.
+    if (
+      retry &&
+      retry.offline &&
+      external.every(function (row) {
+        return row.missing || row.failure;
+      })
+    )
+      return true;
+    external.forEach(function (row) {
+      if (row.missing) row.failure = libraryDownloadFailure(row);
+    });
+    return false;
+  }
+  async function retryLibraryDownloads(payload) {
+    if (!libraryDownloads.length) return;
+    var rows = libraryDownloads.splice(0);
+    post('libraryRetried', await loadLibraryRows(rows, payload));
   }
   // Read when a script looks, so a growing reply costs nothing while nobody does.
   function currentSillyTavernChat() {
@@ -3393,20 +3832,21 @@ function cardFrontendFrameBody(token) {
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchLayout);
     else watchLayout();
-    installAsyncCallbackBinding();
+    installAsyncCallbackBinding(window);
     if (sillyTavernEnabled) {
       var libraryStarted = false;
+      window.__yeyuLibraryRowLinked = libraryRowLinked;
       window.__yeyuStartLibraryRows = function () {
         if (libraryStarted) return;
         libraryStarted = true;
-        installScriptOwnerBinding();
-        loadLibraryRows(config.scripts || []).then(
-          function (failures) {
+        installScriptOwnerBinding(window);
+        loadLibraryRows((config.scripts || []).map(prepareLibraryRow)).then(
+          function (result) {
             if (publishParentRuntime) {
               publishParentRuntime('SillyTavern', SillyTavern);
               publishParentRuntime('EjsTemplate', EjsTemplate);
             }
-            post('libraryReady', { failures: failures });
+            post('libraryReady', result);
           },
           // Every row already fails on its own; reaching here means the loader itself could not run, so
           // the host is told the library never started instead of receiving one more runtime error.
@@ -3416,7 +3856,7 @@ function cardFrontendFrameBody(token) {
         );
       };
     } else {
-      installScriptOwnerBinding();
+      installScriptOwnerBinding(window);
       post('ready', { messageId: config.messageId });
     }
   }

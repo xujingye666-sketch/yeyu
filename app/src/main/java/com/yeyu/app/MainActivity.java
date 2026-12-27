@@ -1,6 +1,8 @@
 package com.yeyu.app;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -17,6 +19,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.ViewTreeObserver;
@@ -52,13 +55,15 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import android.util.Base64;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final String APP_URL = "file:///android_asset/index.html";
-    private static final String ASSET_CACHE_PREFERENCES = "webview_assets";
-    private static final String ASSET_CACHE_VERSION_KEY = "cachedVersionCode";
     private static final int FILE_CHOOSER_REQUEST = 1001;
+    private static final int REPLY_NOTICE_REQUEST = 1002;
+    private static final String REPLY_NOTICE_PREFERENCES = "reply_notice";
+    private static final String REPLY_NOTICE_ASKED_KEY = "asked";
     private ValueCallback<Uri[]> fileCallback;
     private WebView webView;
     private FrameLayout fullscreenView;
@@ -71,6 +76,15 @@ public final class MainActivity extends Activity {
     private boolean rendererRecoveryInProgress;
     private boolean activityStopped;
     private int webViewPauseEpoch;
+    private ReplyNotifier replyNotifier;
+    // Between onStop and onStart, the only time a reply shows a notification.
+    private boolean replyInBackground;
+    // The page's last answer: which of its replies, where that one stands, and whose conversation it is.
+    private String replyMark = "";
+    private boolean replyWriting;
+    private boolean replyNoticeWanted;
+    private ReplyNotifier.Conversation replyConversation;
+    private ReplyNotifier.Conversation conversationToOpen;
     private int imeBaselineWebViewHeight;
     private boolean lastImeVisible;
     private int lastImeBottom = -1;
@@ -135,6 +149,12 @@ public final class MainActivity extends Activity {
                 WebView target = webView;
                 if (target != null) target.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             });
+        }
+
+        // Only says that something changed. What it is the shell reads from its own page, so a card script calling
+        // this cannot put anything into a notification.
+        @JavascriptInterface public void onReplyStatusChanged() {
+            runOnUiThread(() -> readReplyStatus());
         }
 
         @JavascriptInterface public void onWebViewPauseReady(String epochText, boolean safeToPause) {
@@ -370,6 +390,86 @@ public final class MainActivity extends Activity {
                 || fileCallback != null || isFinishing() || isDestroyed()) return;
         target.onPause();
         target.pauseTimers();
+    }
+
+    private void readReplyStatus() {
+        WebView target = webView;
+        if (target == null) return;
+        target.evaluateJavascript("window.nativeReplyStatus?window.nativeReplyStatus():null", value -> {
+            if (target != webView || value == null || "null".equals(value)) return;
+            try { applyReplyStatus(new JSONObject(value)); }
+            catch (JSONException ignored) {}
+        });
+    }
+
+    private void applyReplyStatus(JSONObject status) throws JSONException {
+        String state = status.getString("state");
+        String mark = status.getInt("run") + state;
+        boolean changed = !mark.equals(replyMark);
+        replyMark = mark;
+        replyWriting = "working".equals(state);
+        replyNoticeWanted = status.getBoolean("notify");
+        replyConversation = new ReplyNotifier.Conversation(status.getString("charId"), status.getString("sessionId"));
+        if (replyInBackground) {
+            if (replyWriting) keepWritingReply();
+            else if (changed) settleReplyInBackground("saved".equals(state), "idle".equals(state));
+        }
+        // A report ends the question it answers, so none goes out while one is still open.
+        if (!askForReplyNotice(status.getString("ask")) && !replyInBackground) reportReplyNoticeAllowed();
+        openPendingConversation();
+    }
+
+    private void keepWritingReply() {
+        replyNotifier.clearResult();
+        ReplyService.start(this, replyConversation);
+    }
+
+    private void settleReplyInBackground(boolean saved, boolean stopped) {
+        ReplyService.stop();
+        if (!stopped && replyNoticeWanted && replyNotifier.allowed()) replyNotifier.showResult(saved, replyConversation);
+    }
+
+    // The page that was writing is gone, and the reply with it.
+    private void loseReply() {
+        boolean lost = replyWriting && replyInBackground;
+        replyWriting = false;
+        replyMark = "";
+        if (lost) settleReplyInBackground(false, false);
+    }
+
+    private boolean askForReplyNotice(String ask) {
+        if (ask.isEmpty() || replyInBackground || replyNotifier.allowed()) return false;
+        SharedPreferences preferences = getSharedPreferences(REPLY_NOTICE_PREFERENCES, MODE_PRIVATE);
+        boolean granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        boolean asked = preferences.getBoolean(REPLY_NOTICE_ASKED_KEY, false);
+        boolean switchedOn = "switch".equals(ask);
+        if (!granted && (!asked || (switchedOn && shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)))) {
+            preferences.edit().putBoolean(REPLY_NOTICE_ASKED_KEY, true).apply();
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, REPLY_NOTICE_REQUEST);
+            return true;
+        } else if (switchedOn) {
+            // Android no longer shows its own question; its settings page is the way that is left.
+            try {
+                startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+                return true;
+            } catch (RuntimeException ignored) {}
+        }
+        return false;
+    }
+
+    private void reportReplyNoticeAllowed() {
+        if (webView != null) webView.evaluateJavascript(
+                "window.setReplyNoticeAllowed&&window.setReplyNoticeAllowed(" + replyNotifier.allowed() + ");true", null);
+    }
+
+    // Runs once the page has answered, so a conversation tapped while the app was gone waits for it to start.
+    private void openPendingConversation() {
+        ReplyNotifier.Conversation target = conversationToOpen;
+        if (target == null || webView == null) return;
+        conversationToOpen = null;
+        webView.evaluateJavascript("window.openReplyConversation(" + JSONObject.quote(target.characterId) + ","
+                + JSONObject.quote(target.sessionId) + ");true", null);
     }
 
     private static URL validateImageUrl(String value) throws Exception {
@@ -711,21 +811,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private long installedVersionCode() {
-        PackageInfo info = installedPackageInfo();
-        return info == null ? 0L : info.getLongVersionCode();
-    }
-
-    // Bundled assets are addressed without cache keys; the first launch of a new versionCode drops the
-    // resource cache once so stale copies of a previous install never outlive the upgrade.
-    private void clearWebViewCacheAfterUpgrade(WebView view) {
-        SharedPreferences preferences = getSharedPreferences(ASSET_CACHE_PREFERENCES, MODE_PRIVATE);
-        long current = installedVersionCode();
-        if (preferences.getLong(ASSET_CACHE_VERSION_KEY, -1L) == current) return;
-        view.clearCache(true);
-        preferences.edit().putLong(ASSET_CACHE_VERSION_KEY, current).apply();
-    }
-
     private String installedVersionName() {
         PackageInfo info = installedPackageInfo();
         return info == null || info.versionName == null ? "" : info.versionName;
@@ -743,7 +828,6 @@ public final class MainActivity extends Activity {
         // pauseTimers() is process-wide and may outlive the WebView that paused it.
         fresh.resumeTimers();
         setContentView(fresh);
-        clearWebViewCacheAfterUpgrade(fresh);
         fresh.loadUrl(appUrlWithVersion());
         fresh.post(() -> {
             if (webView == fresh && fresh.getHeight() > 0) imeBaselineWebViewHeight = fresh.getHeight();
@@ -822,6 +906,7 @@ public final class MainActivity extends Activity {
         rendererRecoveryInProgress = true;
         try {
             boolean wasActiveWebView = lostView == webView;
+            if (wasActiveWebView) loseReply();
             if (wasActiveWebView && fullscreenView != null) hideFullscreenView();
             if (wasActiveWebView) completeFileChooser(null);
             removeRendererGoneWebView(lostView, wasActiveWebView);
@@ -849,7 +934,29 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         getWindow().setStatusBarColor(INK_BACKGROUND);
         getWindow().setNavigationBarColor(INK_BACKGROUND);
+        replyNotifier = new ReplyNotifier(this);
+        // A task brought back from the recent apps still carries the notification that once opened it.
+        if (state == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
+            conversationToOpen = ReplyNotifier.Conversation.of(getIntent());
         attachFreshWebView();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        conversationToOpen = ReplyNotifier.Conversation.of(intent);
+        readReplyStatus();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == REPLY_NOTICE_REQUEST) reportReplyNoticeAllowed();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        replyInBackground = false;
+        ReplyService.stop();
+        replyNotifier.clearResult();
     }
 
     private void completeFileChooser(Uri[] result) {
@@ -868,11 +975,22 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (fullscreenView != null) { requestFullscreenExit(); return; }
         if (webView == null) { super.onBackPressed(); return; }
-        webView.evaluateJavascript("(window.handleNativeBack&&window.handleNativeBack())?'1':'0'", value -> {
-            if (!"\"1\"".equals(value) && !"1".equals(value)) {
-                MainActivity.super.onBackPressed();
-            }
+        webView.evaluateJavascript("window.handleNativeBack?window.handleNativeBack():false", value -> {
+            if ("\"card-screen\"".equals(value)) askToLeaveCardScreen();
+            else if (!"true".equals(value)) MainActivity.super.onBackPressed();
         });
+    }
+
+    private void askToLeaveCardScreen() {
+        if (isFinishing() || isDestroyed()) return;
+        new AlertDialog.Builder(this, R.style.AppDialog)
+                .setTitle(R.string.card_screen_title)
+                .setMessage(R.string.card_screen_message)
+                .setNegativeButton(R.string.card_screen_stay, null)
+                .setPositiveButton(R.string.card_screen_leave, (dialog, which) -> {
+                    if (webView != null) webView.evaluateJavascript("window.leaveCardScreen()", null);
+                })
+                .show();
     }
 
     @Override protected void onPause() {
@@ -883,6 +1001,10 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         activityStopped = true;
         requestWebViewPauseAfterStop();
+        replyInBackground = true;
+        // At once while the app still counts as just seen, then again with what the page says by now.
+        if (replyWriting) keepWritingReply();
+        readReplyStatus();
         super.onStop();
     }
 
@@ -894,11 +1016,15 @@ public final class MainActivity extends Activity {
             webView.resumeTimers();
             webView.onResume();
         }
+        reportReplyNoticeAllowed();
     }
 
     @Override protected void onDestroy() {
         activityStopped = true;
         webViewPauseEpoch++;
+        if (isFinishing()) replyWriting = false;
+        loseReply();
+        ReplyService.stop();
         if (fullscreenView != null) hideFullscreenView();
         completeFileChooser(null);
         cancelCardImageDownloads();

@@ -237,8 +237,11 @@ try {
     $devtoolsSocket = "webview_devtools_remote_$appPid"
     $devtoolsSockets = @(& $script:adbPath -s $script:deviceSerial shell "cat /proc/net/unix | grep -o 'webview_devtools_remote_[0-9]*'")
     if ($devtoolsSockets -notcontains $devtoolsSocket) { throw "Yeyu WebView devtools socket not found: $devtoolsSocket" }
-    $probePort = 9222
-    Invoke-Adb forward "tcp:$probePort" "localabstract:$devtoolsSocket" | Out-Null
+    $probePortRaw = (@(& $script:adbPath -s $script:deviceSerial forward "tcp:0" "localabstract:$devtoolsSocket") -join "`n").Trim()
+    if ($LASTEXITCODE -ne 0 -or $probePortRaw -notmatch '^\d+$') {
+        throw "adb forward failed to allocate a local port for ${devtoolsSocket}: '$probePortRaw'"
+    }
+    $probePort = [int]$probePortRaw
     try {
         Push-Location $projectRoot
         try {
@@ -264,6 +267,7 @@ try {
         package = $packageName
         activityFocused = $true
         imeShown = $true
+        probePort = $probePort
         cardFrontendRuntime = $runtimeProbe
         screenshots = @($launchScreenshot, $settingsScreenshot, $imeScreenshot)
     } | ConvertTo-Json -Depth 8

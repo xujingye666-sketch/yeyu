@@ -33,8 +33,8 @@ runStreamPage(async scenario => {
     observer.disconnect();
     assert.strictEqual(paintedBeforeSecondChunk, '你好，', '首个正文 chunk 到达后应立即刷新临时气泡');
     assert.ok(seen.length >= 3, '正常 SSE 应产生多次流式 DOM 更新：' + JSON.stringify(seen));
-    assert.ok(seen.some(text => text.includes('测试用户') && !text.includes('{{user}}')), '累计文本完成占位符后应在流式显示中替换：' + JSON.stringify(seen));
-    assert.strictEqual(result.display, '你好，测试用户。', '最终显示文本应与流式累计清理结果一致');
+    assert.ok(seen.at(-1).includes('{{user}}') && !seen.at(-1).includes('测试用户'), '非开场白消息显示不替换 {{user}}，与酒馆一致：' + JSON.stringify(seen));
+    assert.strictEqual(result.display, '你好，{{user}}。', '最终显示文本应与流式累计结果一致');
   `);
 
   await scenario('回复开头', `

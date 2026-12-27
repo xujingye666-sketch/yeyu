@@ -54,8 +54,8 @@ let browser, server;
   assert.strictEqual(proof.drafts, 0, '正式提交清除草稿后后台排空不能复活草稿');
   assert.strictEqual(proof.before, raw);
   assert.strictEqual(proof.stored, raw + '\n编辑保留');
-  assert.ok(!proof.display.includes('private note') && !proof.display.includes('thinking_mode'));
-  assert.ok(proof.display.includes('Note: 明天来。') && proof.display.includes('正文') && proof.display.includes('Âme sœur □◻◼'));
+  assert.ok(!proof.display.includes('private note') && proof.display.includes('<thinking_mode>enabled</thinking_mode>'));
+  assert.ok(proof.display.includes('{{user}}') && proof.display.includes('Note: 明天来。') && proof.display.includes('正文') && proof.display.includes('Âme sœur □◻◼'));
   assert.strictEqual(proof.translated, '第一段。\n答案：巴黎。\n最后一段。');
   const legacyTool = await page.evaluate(async () => {
     const session = getActiveSession(D.currentCharId);
@@ -215,12 +215,12 @@ let browser, server;
   const failedScript=await page.evaluate(async()=>{
     const char=getChar(),box=D.chats[char.id],session=getActiveSession(char.id),original=presetTaskCall;
     presetTaskCall=async(name)=>{if(name==='onUserMessage')throw new Error('synthetic after-save failure');};
-    $('user-input').value='SAVED_BEFORE_SCRIPT_FAILURE';
+    $('send_textarea').value='SAVED_BEFORE_SCRIPT_FAILURE';
     const sent=await doSendMessage('SAVED_BEFORE_SCRIPT_FAILURE');
     presetTaskCall=original;
     const persisted=(await YeyuRepository.readAll()).data.chats[char.id].sessions.find(row=>row.id===session.id);
     return {sent,boxIdentity:D.chats[char.id]===box,sessionIdentity:getActiveSession(char.id)===session,
-      memory:session.msgs.at(-1).content,disk:persisted.msgs.at(-1).content,input:$('user-input').value};
+      memory:session.msgs.at(-1).content,disk:persisted.msgs.at(-1).content,input:$('send_textarea').value};
   });
   assert.ok(!failedScript.sent&&failedScript.boxIdentity&&failedScript.sessionIdentity);
   assert.strictEqual(failedScript.memory,'SAVED_BEFORE_SCRIPT_FAILURE');

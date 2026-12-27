@@ -491,8 +491,13 @@ function completionPresetSyncDraftRows(name) {
     var draft = named(drafts, row.name),
       base = named(known, row.name);
     if (!base) {
-      add(known, cloneData(row));
-      if (!draft) add(drafts, cloneData(row));
+      base = cloneData(row);
+      add(known, base);
+      if (!draft) {
+        draft = cloneData(row);
+        add(drafts, draft);
+        _completionPresetDraftOrigins.set(draft, base);
+      }
       listed = true;
     } else if (draft && (name == null || String(row.name) === name))
       undo.push(completionPresetMergeIntoDraft(draft, 'preset', base, 'preset', row.preset));
@@ -1236,7 +1241,6 @@ function presetRawDefault() {
       presetRawPlaceholder('chatHistory'),
       presetRawInjection('d9666911-9f85-4e95-bf7c-cf22f4b7b3ae', '📌 前置', 'system', DEFAULT_CARD_OPEN_TAG),
       presetRawInjection('41f64106-2525-4ad2-879e-6857dd9ef0ec', '📌 过度', 'system', DEFAULT_CARD_TRANSITION_PROMPT),
-      presetRawInjection('5a922849-32df-4564-8a5d-f58b2470f1d9', '📌 结束', 'system', DEFAULT_CARD_CLOSE_TAG),
       presetRawInjection('646238cc-dabb-43e5-a238-7c59b6c5a29b', '🎯 执行参数', 'system', DEFAULT_TURN_PARAMS_PROMPT),
       presetRawInjection(
         'a934a37a-ae35-4423-8fbb-abcb682b1b49',
@@ -1291,17 +1295,16 @@ function presetRawDefault() {
           { identifier: 'scenario', enabled: true },
           { identifier: 'worldInfoAfter', enabled: true },
           { identifier: 'dialogueExamples', enabled: true },
+          { identifier: 'jailbreak', enabled: true },
           { identifier: '41f64106-2525-4ad2-879e-6857dd9ef0ec', enabled: true },
           { identifier: '76258373-0ab3-419d-ae9e-365bd721ea80', enabled: true },
           { identifier: 'cd553846-565c-440a-85f8-5ad3adf26d41', enabled: true },
           { identifier: 'chatHistory', enabled: true },
-          { identifier: '5a922849-32df-4564-8a5d-f58b2470f1d9', enabled: true },
           { identifier: '53286048-c07b-45c5-8a39-7f6e3566a18c', enabled: true },
           { identifier: 'f953be97-c411-43db-a744-1fe66511489e', enabled: false },
           { identifier: '8944a336-d6d9-48c7-8918-f909fbcbea96', enabled: true },
-          { identifier: '7b418fd2-852b-491c-9ea2-1dc7af43a383', enabled: true },
           { identifier: 'f29a122d-02f4-4871-85f1-059a9d8304a8', enabled: true },
-          { identifier: 'jailbreak', enabled: true },
+          { identifier: '7b418fd2-852b-491c-9ea2-1dc7af43a383', enabled: true },
         ],
       },
     ],
@@ -1407,9 +1410,10 @@ async function completionPresetStageEventSave(liveSettings, nextSettings, name, 
   }
 }
 // buildPatch runs inside the queue and returns only the preset-owned settings keys this transaction writes.
-function completionPresetApplySettings(buildPatch, name, onSaveError) {
+// `options.onSaveError` takes a failed save instead of the caller; `options.recycle` returns the presets this one deletes.
+function completionPresetApplySettings(buildPatch, name, options) {
   return completionPresetQueueRuntime(function () {
-    return completionPresetApplySettingsInQueue(buildPatch, name, onSaveError);
+    return completionPresetApplySettingsInQueue(buildPatch, name, options);
   });
 }
 // The transaction body for callers that already hold a completionPresetQueueRuntime slot and must decide
@@ -1459,7 +1463,7 @@ var completionPresetApplySettingsInQueue = (function () {
   }
   // Lets the outgoing library adjust the preset, then applies and saves it; a failure undoes all of it. Returns false
   // when the save failed and onSaveError took the error.
-  async function commitPatch(run, settingsRef, patch, onSaveError) {
+  async function commitPatch(run, settingsRef, patch, options) {
     var mutation = createMutationJournal(),
       saveError;
     try {
@@ -1467,10 +1471,11 @@ var completionPresetApplySettingsInQueue = (function () {
         await cardScriptLibrarySillyTavernEmitAsync('oai_preset_changed_before', [run.eventData], run.oldLive);
       else if (typeof cardScriptLibrarySillyTavernEmit === 'function')
         cardScriptLibrarySillyTavernEmit('oai_preset_changed_before', [run.eventData]);
+      var recycled = options.recycle ? options.recycle() : [];
       applyPatch(run, settingsRef, patch, mutation);
       if (typeof saveData === 'function') {
         try {
-          await saveData('meta', { urgent: true });
+          await saveData('meta', { urgent: true, recycle: { put: recycled } });
         } catch (error) {
           saveError = error;
           throw error;
@@ -1486,17 +1491,17 @@ var completionPresetApplySettingsInQueue = (function () {
         if (run.eventPersisted && typeof saveData === 'function')
           await saveData(['meta', 'sessions'], { urgent: true });
       }
-      if (!onSaveError || error !== saveError) throw error;
-      onSaveError(error);
+      if (!options.onSaveError || error !== saveError) throw error;
+      options.onSaveError(error);
       return false;
     }
   }
-  return async function completionPresetApplySettingsInQueue(buildPatch, name, onSaveError) {
+  return async function completionPresetApplySettingsInQueue(buildPatch, name, options) {
     var settingsRef = D.settings,
       patch = buildPatch(settingsRef),
       run = openTransaction(settingsRef, patch, name);
     try {
-      if (!(await commitPatch(run, settingsRef, patch, onSaveError))) return false;
+      if (!(await commitPatch(run, settingsRef, patch, options || {}))) return false;
       // The preset is saved and in use from here on, whatever its scripts do while they restart.
       try {
         await completionPresetRefreshRuntime(run.eventData.presetName, run.transaction);
@@ -2226,6 +2231,9 @@ registerModalClose('prompt-entry-modal', {
     _completionPresetPromptPending = null;
   },
 });
+// Drafts refer to the saved base rows they came from, even across renames. Only those rows can be deleted.
+var _completionPresetDraftDeleted = new Set(),
+  _completionPresetDraftOrigins = new WeakMap();
 var _completionPresetDraftRows = null,
   _completionPresetDraftActive = '',
   _completionPresetPromptIndex = -1,
@@ -2954,11 +2962,14 @@ async function renamePromptPreset() {
 async function deletePromptPreset() {
   var row = completionPresetDraftRow();
   if (!row) return;
-  if (!(await appConfirm('确定删除“' + row.name + '”？完整预设数据会从本机移除。', '删除预设', '删除'))) return;
+  var origin = _completionPresetDraftOrigins.get(row),
+    note = origin ? '保存后' + RECYCLE_BIN_NOTE : '';
+  if (!(await appConfirm('删除「' + row.name + '」？' + note, '删除预设', '删除'))) return;
   // A script may have removed or replaced it while the question was up.
   var index = _completionPresetDraftRows.indexOf(row);
   if (index < 0) return;
   _completionPresetDraftRows.splice(index, 1);
+  if (origin) _completionPresetDraftDeleted.add(origin);
   _completionPresetDraftActive = '';
   completionPresetRenderFields();
 }
@@ -3180,6 +3191,15 @@ function completionPresetMarkDraftBase() {
         : completionPresetDefaultRaw()
     ),
   };
+  // A saved row follows its draft through renames. A new draft reusing its name has no origin.
+  _completionPresetDraftDeleted.clear();
+  _completionPresetDraftOrigins = new WeakMap();
+  _completionPresetDraftRows.forEach(function (draft) {
+    var origin = _completionPresetDraftBase.rows.find(function (row) {
+      return row.name === draft.name;
+    });
+    if (origin) _completionPresetDraftOrigins.set(draft, origin);
+  });
 }
 function loadPromptManager() {
   var s = presetSettingsStore();
@@ -3278,16 +3298,47 @@ async function completionPresetRefreshRuntime(name, transaction) {
   // Another character opened meanwhile replaces the library that was starting, with this preset already in use.
   if (scriptError && current === char) throw scriptError;
 }
+// A script may have saved a preset while another draft occupied its name. Never drop it on a whole-list save.
+function preserveUnrepresentedPresets() {
+  var origins = new Set(_completionPresetDraftRows.map(function (row) {
+    return _completionPresetDraftOrigins.get(row);
+  }));
+  _completionPresetDraftBase.rows.forEach(function (base) {
+    if (origins.has(base) || _completionPresetDraftDeleted.has(base)) return;
+    if (_completionPresetDraftRows.some(function (row) { return row.name === base.name; }))
+      throw new Error('已有同名预设「' + base.name + '」，请先给草稿改名');
+    var draft = cloneData(base);
+    _completionPresetDraftRows.push(draft);
+    _completionPresetDraftOrigins.set(draft, base);
+  });
+}
 async function savePromptManager() {
   if (blockDuringGeneration('保存提示词预设')) return;
   var name = _completionPresetDraftActive || YEYU_DEFAULT_PRESET_NAME,
     patch;
   lockSaveBar('prompt-manager-modal', true);
   try {
-    await completionPresetApplySettings(function () {
-      completionPresetSyncDraftRows();
-      return (patch = applyPromptManagerForm({}));
-    }, name);
+    await completionPresetApplySettings(
+      function () {
+        completionPresetSyncDraftRows();
+        preserveUnrepresentedPresets();
+        return (patch = applyPromptManagerForm({}));
+      },
+      name,
+      {
+        recycle: function () {
+          return _completionPresetDraftBase.rows
+            .filter(function (row) {
+              return _completionPresetDraftDeleted.has(row);
+            })
+            .map(function (row) {
+              return presetNamedRow(row.name);
+            })
+            .filter(Boolean)
+            .map(recyclePreset);
+        },
+      }
+    );
   } catch (error) {
     completionPresetNotifyDraftChanged();
     toast('没保存成功，刚才的改动还在，可以再试一次：' + error.message, 'err');

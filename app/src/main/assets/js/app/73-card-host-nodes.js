@@ -28,7 +28,9 @@ function cardFrontendNoteRunning(token) {
   return previous;
 }
 function cardFrontendRunFor(live, run) {
-  var previous = cardFrontendNoteRunning(live ? live.token : '');
+  var previous = cardFrontendNoteRunning(live ? live.token : ''),
+    frame = live && live.frame && live.frame.contentWindow;
+  if (frame && frame.__yeyuLeaveTimerChain) frame.__yeyuLeaveTimerChain();
   try {
     return run();
   } finally {

@@ -952,7 +952,7 @@ let server;
   assert.strictEqual(outletPrompt.missingLeftEmpty, true, '名称不匹配的出口标记必须被清掉，不得原样发给模型');
   assert.strictEqual(outletPrompt.defaultHistory, outletPrompt.literalHistory, '默认链不得展开用户聊天正文里的 outlet 字面量');
   assert.strictEqual(outletPrompt.presetHistory, outletPrompt.literalHistory, '外部预设重组后也不得展开用户聊天正文里的 outlet 字面量');
-  assert.strictEqual(outletPrompt.protectedUnchanged, true, '命名出口不得改动受保护默认 Prompt');
+  assert.strictEqual(outletPrompt.protectedUnchanged, true, '命名出口不得改动默认提示词');
   evidence.namedOutlets = outletPrompt;
 
   console.log(JSON.stringify({stage: 'world-info-alignment', evidence}, null, 1));

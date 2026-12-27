@@ -137,8 +137,8 @@ const {waitForAppReady} = require('./helpers/app-ready');
       ],
       '卡片内嵌页面周围的文字变化或消失时，页面本身不重新加载'
     );
-    await page.locator('#user-input').fill('发送入口回归');
-    await page.locator('#composer-action-btn').click();
+    await page.locator('#send_textarea').fill('发送入口回归');
+    await page.locator('#send_but').click();
     await page.waitForFunction(() => _generationState !== 'idle');
     assert.deepStrictEqual(await snapshot(), before, '发送/生成开始不可重载旧前端');
     await page.waitForFunction(() => _generationState === 'idle' && getMsgs(D.currentCharId).length === 14);

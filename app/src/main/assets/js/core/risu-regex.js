@@ -115,6 +115,7 @@ function installYeyuRisuRegex(g) {
   var MODES = Object.freeze(['editinput', 'editoutput', 'editprocess', 'editdisplay']);
   var META_RE = /<(.+?)>/g;
   var DATA_RE = /{{data}}/g;
+  var CBS_PASSES = 5;
 
   /**
    * @param {unknown} value
@@ -369,13 +370,29 @@ function installYeyuRisuRegex(g) {
     }
 
     /**
+     * Evaluates `text` into the pass. A macro may give another one, so it goes on until nothing changes or, as
+     * upstream, for five passes.
+     * @param {RisuRegexPass} pass
+     * @param {string} text
+     * @param {RisuRegexParsedScript | null} parsed  The script that left the text; null for the text a pass starts from.
+     */
+    function settle(pass, text, parsed) {
+      for (var left = CBS_PASSES; left > 0; left--) {
+        var before = text;
+        text = pass.render(text, parsed, parsed ? 'replacement' : 'input');
+        if (text === before || !/[{<]/.test(text)) break;
+      }
+      pass.value = text;
+    }
+
+    /**
+     * A script that changed nothing leaves the text as it is, macros it holds included.
      * @param {RisuRegexPass} pass
      * @param {RisuRegexCompiledScript} compiled
+     * @param {string} text
      */
-    function replaceAndRender(pass, compiled) {
-      var replaced = pass.value.replace(compiled.regex, compiled.output);
-      // A script that changed nothing leaves the text as it is, macros it holds included.
-      if (replaced !== pass.value) pass.value = pass.render(replaced, compiled.parsed, 'replacement');
+    function change(pass, compiled, text) {
+      if (text !== pass.value) settle(pass, text, compiled.parsed);
     }
 
     /**
@@ -411,7 +428,7 @@ function installYeyuRisuRegex(g) {
         }),
         compiled.parsed
       );
-      pass.value = pass.value.replace(compiled.regex, '');
+      change(pass, compiled, pass.value.replace(compiled.regex, ''));
     }
 
     /**
@@ -422,13 +439,14 @@ function installYeyuRisuRegex(g) {
       var regex = compiled.regex;
       var matches =
         compiled.flags.indexOf('g') !== -1 ? Array.from(pass.value.matchAll(regex)) : [pass.value.match(regex)];
-      pass.value = pass.value.replace(regex, '');
+      var value = pass.value.replace(regex, '');
       for (var m = 0; m < matches.length; m++) {
         var match = matches[m];
         if (!match) continue;
         var moved = moveReplacement(compiled.output, match);
-        pass.value = asks(compiled, 'move_top') ? moved + '\n' + pass.value : pass.value + '\n' + moved;
+        value = asks(compiled, 'move_top') ? moved + '\n' + value : value + '\n' + moved;
       }
+      change(pass, compiled, value);
     }
 
     /**
@@ -459,10 +477,13 @@ function installYeyuRisuRegex(g) {
       var repeated = String(previous === undefined || previous === null ? '' : previous).match(compiled.regex);
       if (!repeated) throw new Error('repeat_back pattern did not match the previous message');
       var placement = compiled.output.split(' ', 2)[1];
-      if (!placement || placement === 'end') pass.value += repeated[0];
-      else if (placement === 'start') pass.value = repeated[0] + pass.value;
-      else if (placement === 'end_nl') pass.value += '\n' + repeated[0];
-      else if (placement === 'start_nl') pass.value = repeated[0] + '\n' + pass.value;
+      var value = pass.value;
+      if (placement && !repeated[0]) return;
+      if (!placement || placement === 'end') value += repeated[0];
+      else if (placement === 'start') value = repeated[0] + value;
+      else if (placement === 'end_nl') value += '\n' + repeated[0];
+      else if (placement === 'start_nl') value = repeated[0] + '\n' + value;
+      change(pass, compiled, value);
     }
 
     /**
@@ -473,7 +494,7 @@ function installYeyuRisuRegex(g) {
      */
     function applyScript(pass, compiled) {
       if (!(compiled.output.indexOf('@@') === 0 || compiled.parsed.actions.length > 0)) {
-        replaceAndRender(pass, compiled);
+        change(pass, compiled, pass.value.replace(compiled.regex, compiled.output));
       } else if (!compiled.regex.test(pass.value)) {
         if (asks(compiled, 'repeat_back') && hasChatIndex(pass.context)) repeatBack(pass, compiled);
       } else if (compiled.output.indexOf('@@emo ') === 0) {
@@ -483,7 +504,7 @@ function installYeyuRisuRegex(g) {
       } else if (asksToMove(compiled)) {
         move(pass, compiled);
       } else {
-        replaceAndRender(pass, compiled);
+        change(pass, compiled, pass.value.replace(compiled.regex, compiled.output));
       }
     }
 
@@ -539,7 +560,7 @@ function installYeyuRisuRegex(g) {
         return finish(pass, true);
       }
       try {
-        pass.value = pass.render(pass.value, null, 'input');
+        settle(pass, pass.value, null);
       } catch (error) {
         pass.diagnostic('INITIAL_RENDER_ERROR', messageOf(error), null, 'error');
         return finish(pass, true);

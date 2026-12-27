@@ -1997,8 +1997,10 @@ function savedComponentMode(card) {
   return mode === 'basic' || mode === 'full' ? mode : '';
 }
 function pendingComponentMode(card) {
-  var chosen = _pendingComponentModes.get(card);
-  return chosen === 'basic' || chosen === 'full' ? chosen : savedComponentMode(card) || 'full';
+  var chosen = _pendingComponentModes.get(card),
+    target = pendingUpdateTarget(card);
+  if (chosen === 'basic' || chosen === 'full') return chosen;
+  return (target && savedComponentMode(target)) || savedComponentMode(card) || 'full';
 }
 function setPendingComponentMode(index, mode) {
   var card = pending[Number(index)];
@@ -2007,18 +2009,29 @@ function setPendingComponentMode(index, mode) {
   syncImportPreviewChoices();
 }
 function syncImportPreviewChoices() {
-  var preview = $('import-preview');
+  var preview = $('import-preview'),
+    modes = {
+      'component-mode': pendingComponentMode,
+      'import-mode': pendingImportMode,
+    };
   preview.querySelectorAll('.import-mode-card').forEach(function (row, index) {
     row.dataset.importIndex = String(index);
+    var update = row.querySelector('.import-update-choice');
+    if (update) update.outerHTML = cardUpdateChoiceHtml(pending[index], index);
     row.querySelectorAll('input[type="radio"]').forEach(function (input) {
-      var component = input.name.startsWith('component-mode-');
-      input.name = (component ? 'component-mode-' : 'import-mode-') + index;
-      input.checked =
-        input.value === (component ? pendingComponentMode(pending[index]) : pendingImportMode(pending[index]));
+      var kind = input.name.replace(/-\d+$/, '');
+      input.name = kind + '-' + index;
+      if (modes[kind]) input.checked = input.value === modes[kind](pending[index]);
     });
   });
   var label = preview.querySelector('[data-import-confirm-label]');
-  if (label) label.textContent = '确认导入 ' + pending.length + ' 个角色';
+  if (label) label.textContent = importConfirmLabel();
+}
+function importConfirmLabel() {
+  var updates = pending.filter(pendingUpdateTarget).length,
+    added = pending.length - updates;
+  if (!updates) return '确认导入 ' + added + ' 个角色';
+  return '更新 ' + updates + ' 个角色' + (added ? '，新建 ' + added + ' 个' : '');
 }
 function releasePendingImportUrls(items) {
   (items || []).forEach(function (c) {
@@ -2039,6 +2052,7 @@ function discardPendingImports() {
   pending = [];
   _pendingImportModes = new WeakMap();
   _pendingComponentModes = new WeakMap();
+  _pendingUpdateTargets = new WeakMap();
 }
 function resetImport() {
   discardPendingImports();
@@ -2336,6 +2350,7 @@ function renderImportPreview() {
     return;
   }
   let h = '';
+  settlePendingUpdateTargets();
   pending.forEach((c, i) => {
     const previewSrc = displayImageSrc(c, 'avatar_image');
     const hasRemote = remoteImageUrl(c.avatar_image) || (c.importMeta && remoteImageUrl(c.importMeta.sourceAvatar));
@@ -2379,6 +2394,7 @@ function renderImportPreview() {
     h += `<article class="import-mode-card" data-import-index="${i}">
       ${importPreviewHeadHtml(av, canonicalCharacterName(c), meta, `<button type="button" class="btn icon sm text" onclick="removePendingImport(this.closest('.import-mode-card').dataset.importIndex)" aria-label="移除待导入角色">${uiIcon('close')}</button>`)}
       ${descriptionPreview ? `<p class="import-card-desc">${esc(descriptionPreview)}</p>` : ''}
+      ${cardUpdateChoiceHtml(c, i)}
       ${importAuditSectionHtml(
         audit,
         [
@@ -2392,7 +2408,7 @@ function renderImportPreview() {
       ${risu ? '' : `<div class="import-choice-group"><h4>卡片脚本</h4><div class="import-mode-options">${importModeOptionHtml(componentGroup, 'full', '完整保留（推荐）', '保留全部材料；夜欲支持的组件按本卡开关运行，其余只保存不执行')}${importModeOptionHtml(componentGroup, 'basic', '仅基础内容', '角色、素材和世界书照常导入；关闭随卡正则和本卡脚本，以后可在卡片设置开启。提示词模板（EJS）不受此项控制，照常执行')}</div></div>`}
       </article>`;
   });
-  h += `<button type="button" class="btn primary import-confirm" onclick="confirmImport()"><span data-import-confirm-label>确认导入 ${pending.length} 个角色</span></button>`;
+  h += `<button type="button" class="btn primary import-confirm" onclick="confirmImport()"><span data-import-confirm-label>${importConfirmLabel()}</span></button>`;
   $('import-preview').innerHTML = h;
 }
 function rawCharacterBookForCard(c) {
@@ -3154,10 +3170,11 @@ function characterBookRawName(book, character) {
 // card file rules a book out, and a tie pairs nothing. `pairs` lines up with importedBooks (null keeps a book new). `world` is the card's
 // book pointer: the category that holds the card's own character_book, or, for a card without one, the
 // category that holds the book its pointer names; undefined leaves the pointer as the card file has it.
-// The pointer is a name, and an earlier import may already own the name in the card file, so a new
+// `byUser` updates the user's character: the card's own book follows the one before it under any name, since authors put
+// the version in it. The pointer is a name, and an earlier import may already own the name in the card file, so a new
 // character's pointer has to follow the category its book really became. Reads only; the commit applies
 // the plan.
-function planCharacterBookReplacement(card, previous, importedBooks, previousBooks) {
+function planCharacterBookReplacement(card, previous, importedBooks, previousBooks, byUser) {
   var pairs = importedBooks.map(function () {
       return null;
     }),
@@ -3194,11 +3211,26 @@ function planCharacterBookReplacement(card, previous, importedBooks, previousBoo
       remaining.splice(matchIndex, 1);
     });
   });
+  function isMain(book) {
+    var rawPath = (book.sourceMeta && book.sourceMeta.rawPath) || '';
+    return !rawPath || rawPath === 'character.importMeta.rawCard';
+  }
+  if (byUser)
+    importedBooks.forEach(function (book, index) {
+      var main =
+        !pairs[index] && isMain(book)
+          ? remaining.find(function (row) {
+              return isMain(row.book);
+            })
+          : null;
+      if (!main) return;
+      pairs[index] = main.book;
+      remaining.splice(remaining.indexOf(main), 1);
+    });
   // {{charLoreBook}}, promptTemplateDefaultWorldInfoName and world-book rename sync read this pointer.
   var world;
   importedBooks.forEach(function (book, index) {
-    var rawPath = book.sourceMeta ? book.sourceMeta.rawPath : '';
-    if (!rawPath || rawPath === 'character.importMeta.rawCard') world = pairs[index] ? pairs[index].name : book.name;
+    if (isMain(book)) world = pairs[index] ? pairs[index].name : book.name;
   });
   // The pointer a card without character_book carries from its own file can name a book the user has
   // since renamed or one whose name was taken; only the category holding that very book takes it over.
@@ -3216,8 +3248,49 @@ function planCharacterBookReplacement(card, previous, importedBooks, previousBoo
   }
   return { pairs: pairs, world: world };
 }
+// A paired book of a user's update takes the new card's name for it, as the card's scripts look it up by that, unless
+// the user named it or the name is taken. Everything that names the book follows.
+function renameUpdatedCharacterBook(book, imported, previous, card, journal) {
+  var before = book.name,
+    source = characterBookCardSource(book, previous),
+    wanted = characterBookBaseName(card, characterBookCardSource(imported, card) || imported);
+  if (wanted === before || imported.name !== wanted || !source || characterBookBaseName(previous, source) !== before)
+    return;
+  hostWriteWorldbookBindings(before, wanted, journal);
+  book.name = wanted;
+}
+function namesCharacterBook(card, book, previous) {
+  var pointer = String((card.extensions && card.extensions.world) || '');
+  return !!pointer && (pointer === book.name || pointer === characterBookRawName(book, previous));
+}
+// Books of the card before that the new card no longer has: what the user added stays, the card's own entries go. A book
+// shared with other characters is left to them.
+function retireCharacterBook(worldBook, book, charId, journal) {
+  var others = worldBookCategoryBoundCharIds(book).filter(function (id) {
+      return id !== charId;
+    }),
+    added = (book.entries || []).filter(function (entry) {
+      return !isCharacterCardSourcedEntry(entry);
+    });
+  if (others.length) setWorldBookCategoryBoundCharIds(book, others);
+  else if (added.length) book.entries = added;
+  else {
+    // What names it would otherwise take up another book that gets the name later.
+    hostWriteWorldbookBindings(String(book.name || ''), undefined, journal);
+    worldBook.categories.splice(worldBook.categories.indexOf(book), 1);
+    worldBook.globalCategoryIds = (worldBook.globalCategoryIds || []).filter(function (id) {
+      return id !== book.id;
+    });
+    if (worldBook.activeCategoryId === book.id) worldBook.activeCategoryId = '';
+  }
+}
+// `options.replaceIds[i]` is the character card i replaces in place; without one the card is a new character.
+// `options.byUser` marks an update from the import preview, whose replaced cards go to the recycle bin.
 async function commitPreparedCharacterCards(prepared, options) {
-  if (options && options.replaceId && prepared.length !== 1) throw new Error('替换角色时只能导入一张角色卡');
+  var replaceIds = (options && options.replaceIds) || [],
+    byUser = !!(options && options.byUser),
+    recycled = [],
+    journal = createMutationJournal();
   // Conversations read from storage while the save is pending land in D.chats, so it is changed in
   // place (only new characters' empty boxes) rather than swapped for a copy a rollback would restore.
   var before = { characters: D.characters, worldBook: D.worldBook },
@@ -3226,23 +3299,39 @@ async function commitPreparedCharacterCards(prepared, options) {
     replacedChats = {},
     nextWorldBook = copyJsonData(D.worldBook || { categories: [], globalCategoryIds: [] });
   try {
-    prepared.forEach(function (card) {
+    prepared.forEach(function (card, cardIndex) {
       var previous =
-        options &&
-        options.replaceId &&
+        replaceIds[cardIndex] &&
         nextCharacters.find(function (row) {
-          return row.id === options.replaceId;
+          return row.id === replaceIds[cardIndex];
         });
+      if (previous)
+        ((D.chats[previous.id] || {}).sessions || []).forEach(function (session) {
+          mvuKeepStates(session, journal);
+        });
+      if (previous && byUser)
+        recycled.push(
+          recycleCharacter(
+            // Its book pointer must not follow the books renamed below.
+            Object.assign({}, previous, { extensions: cloneData(previous.extensions) }),
+            null,
+            replacedCharacterBooks(before.worldBook, previous),
+            true
+          )
+        );
       card.id = previous ? previous.id : 'c_' + uid();
       ensureCharacterIntelligence(card);
       var previousBooks = replacedCharacterBooks(nextWorldBook, previous),
         bookCount = nextWorldBook.categories.length;
       importCharacterBookForCharacter(card, nextWorldBook);
       var importedBooks = nextWorldBook.categories.slice(bookCount),
-        plan = planCharacterBookReplacement(card, previous, importedBooks, previousBooks);
+        plan = planCharacterBookReplacement(card, previous, importedBooks, previousBooks, byUser);
       importedBooks.forEach(function (importedBook, index) {
         var previousBook = plan.pairs[index];
         if (!previousBook) return;
+        var nameBefore = previousBook.name;
+        if (byUser) renameUpdatedCharacterBook(previousBook, importedBook, previous, card, journal);
+        if (plan.world === nameBefore) plan.world = previousBook.name;
         var synced = syncedCharacterBookEntries(previousBook, importedBook),
           report = card.importMeta.worldBookImportReport;
         report.synced = (report.synced || []).concat([
@@ -3275,6 +3364,12 @@ async function commitPreparedCharacterCards(prepared, options) {
         nextWorldBook.categories.splice(nextWorldBook.categories.indexOf(importedBook), 1);
         if (nextWorldBook.activeCategoryId === importedBook.id) nextWorldBook.activeCategoryId = previousBook.id;
       });
+      // A card without a book of its own may still name the one it goes on with.
+      if (previous && byUser)
+        previousBooks.forEach(function (book) {
+          if (!plan.pairs.includes(book) && (importedBooks.length || !namesCharacterBook(card, book, previous)))
+            retireCharacterBook(nextWorldBook, book, previous.id, journal);
+        });
       if (plan.world !== undefined) {
         if (!card.extensions || typeof card.extensions !== 'object') card.extensions = {};
         card.extensions.world = plan.world;
@@ -3292,8 +3387,12 @@ async function commitPreparedCharacterCards(prepared, options) {
     D.characters = nextCharacters;
     Object.assign(D.chats, addedChats);
     D.worldBook = nextWorldBook;
-    await saveData(['characters', 'sessions', 'worldbook']);
+    journal.seal();
+    await saveData(['characters', 'sessions', 'worldbook'].concat(byUser ? ['personas'] : []), {
+      recycle: { put: recycled },
+    });
   } catch (error) {
+    journal.rollback();
     D.characters = before.characters;
     Object.keys(addedChats).forEach(function (id) {
       if (D.chats[id] !== addedChats[id]) return;
@@ -3341,10 +3440,16 @@ function characterImportSummary(result, componentModes) {
     );
   if (bookReport.unsupportedItems.length)
     bookDetails.push('识别但不应用：' + importUnsupportedItemsText(bookReport.unsupportedItems, 8));
+  var names = result.updated
+    .map(function (card) {
+      return '「' + canonicalCharacterName(card) + '」';
+    })
+    .join('');
   return (
+    (names ? '已更新' + names + '，聊天都还在。' : '') +
     '已导入 ' +
     prepared.length +
-    ' 个角色（AI 汉化 ' +
+    ' 张卡（AI 汉化 ' +
     result.aiCards +
     ' 个，直接导入 ' +
     result.directCards +
@@ -3361,14 +3466,31 @@ function characterImportSummary(result, componentModes) {
   );
 }
 // Prepares and saves the confirmed cards; null when nothing was saved, with the reason already shown.
-async function savePendingCharacterCards(originals, modes, componentModes) {
+async function savePendingCharacterCards(originals, modes, componentModes, updateIds) {
+  var modesChosen = originals.map(function (card) {
+    return _pendingComponentModes.has(card);
+  });
   var snapshots = pendingImportSnapshots(originals);
   showImportProgress('正在导入角色卡', '正在创建不可变的本次工作副本…', Math.max(4, originals.length + 4));
   try {
     var result = await preparePendingCharacterCards(originals, modes, componentModes);
     assertPendingImportUnchanged(originals, snapshots);
     beginImportSave('正在保存角色卡');
-    await commitPreparedCharacterCards(result.cards);
+    if (updateIds.some(Boolean)) {
+      // Pictures any conversation's background lock names are carried over, so every conversation is read first.
+      await ensureAllChatBoxes();
+      if (_generationState !== 'idle') throw new Error('正在生成回复，等它写完再更新角色');
+      result.cards.forEach(function (card, index) {
+        if (!updateIds[index]) return;
+        var original = characterById(updateIds[index]);
+        if (!original) throw new Error('要更新的角色已经不在了');
+        carryCharacterState(original, card, { modeChosen: modesChosen[index] });
+      });
+    }
+    await commitPreparedCharacterCards(result.cards, { replaceIds: updateIds, byUser: true });
+    result.updated = result.cards.filter(function (card, index) {
+      return !!updateIds[index];
+    });
     return result;
   } catch (error) {
     if (_importLocalizationController) _importLocalizationController.abort();
@@ -3399,8 +3521,25 @@ async function confirmImport() {
     componentModes = originals.map(function (card) {
       return pendingComponentMode(card);
     });
+  var updateIds = originals.map(function (card) {
+      var target = pendingUpdateTarget(card);
+      return target ? target.id : '';
+    }),
+    twice = updateIds.find(function (id, index) {
+      return id && updateIds.indexOf(id) !== index;
+    });
+  if (pendingUpdateTargetGone(originals)) {
+    syncImportPreviewChoices();
+    toast('要更新的角色已经不在了，请重新选择', 'err');
+    return;
+  }
+  if (twice) {
+    toast('有两张卡都选了更新「' + canonicalCharacterName(characterById(twice)) + '」，请只留一张', 'err');
+    return;
+  }
+  if (updateIds.some(Boolean) && blockDuringGeneration('更新角色')) return;
   if (!(await confirmDirectImportRisks(originals, modes))) return;
-  var result = await savePendingCharacterCards(originals, modes, componentModes);
+  var result = await savePendingCharacterCards(originals, modes, componentModes, updateIds);
   if (!result) return;
   // The cards are stored from here on, so a page that fails to redraw is not a failed import: saying so
   // would have the reader import them again.
@@ -3409,6 +3548,10 @@ async function confirmImport() {
   try {
     renderCharList();
     renderWBSidebar();
+    for (var updated of result.updated) {
+      clearMvuCharacterRuntime(updated.id);
+      await refreshCharacterData(updated, { keepGreeting: true });
+    }
     toast(characterImportSummary(result, componentModes), 'ok');
   } catch (error) {
     console.error('Imported cards were saved but the page could not refresh', error);

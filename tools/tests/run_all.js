@@ -12,17 +12,17 @@ const nodeArgs = ["--unhandled-rejections=strict", "--max-old-space-size=512"];
 const maxOutputBytes = 8 * 1024 * 1024;
 
 function usage() {
-  return "Usage: node tools/tests/run_all.js [--gate Fast|Release] [--changed path[,path]] [--test id|path] [--jobs number] [--list]";
+  return "Usage: node tools/tests/run_all.js [--gate Fast|Release] [--changed path[,path]] [--test id|path] [--jobs number] [--summary-out path] [--list]";
 }
 
 function parseArgs(argv) {
-  const options = { gate: "Release", changed: [], tests: [], jobs: Math.min(4, Math.max(1, os.cpus().length)), list: false };
+  const options = { gate: "Release", changed: [], tests: [], jobs: Math.min(4, Math.max(1, os.cpus().length)), list: false, summaryOut: "" };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") { console.log(usage()); process.exit(0); }
     if (arg === "--list") { options.list = true; continue; }
     const value = argv[index + 1];
-    if (!["--gate", "--changed", "--test", "--jobs"].includes(arg) || value == null) throw new Error("invalid argument: " + arg);
+    if (!["--gate", "--changed", "--test", "--jobs", "--summary-out"].includes(arg) || value == null) throw new Error("invalid argument: " + arg);
     index += 1;
     if (arg === "--gate") {
       if (!["Fast", "Release"].includes(value)) throw new Error("--gate must be Fast or Release");
@@ -30,6 +30,8 @@ function parseArgs(argv) {
     } else if (arg === "--jobs") {
       options.jobs = Math.max(1, Math.min(8, Number(value)));
       if (!Number.isInteger(options.jobs)) throw new Error("--jobs must be an integer from 1 to 8");
+    } else if (arg === "--summary-out") {
+      options.summaryOut = path.resolve(root, value);
     } else {
       const values = value.split(",").map((item) => item.trim()).filter(Boolean);
       if (arg === "--test") options.tests.push(...values);
@@ -148,7 +150,13 @@ function runOne(test) {
       if (outcome.signal) reasons.push("signal " + outcome.signal);
       if (outcome.code !== 0) reasons.push("exit " + outcome.code);
       if (stderr) reasons.push("stderr");
-      resolve({ id: test.id, path: test.path, domain: test.domain, environment: test.environment, elapsedMs: Math.round(elapsedMs), passed: !reasons.length, reasons, stdout: stdout.trimEnd(), stderr: stderr.trimEnd() });
+      const passed = !reasons.length;
+      resolve({
+        id: test.id, path: test.path, domain: test.domain, environment: test.environment,
+        elapsedMs: Math.round(elapsedMs), passed, reasons,
+        attempts: 1, passCount: passed ? 1 : 0, failCount: passed ? 0 : 1, failureKind: null,
+        stdout: stdout.trimEnd(), stderr: stderr.trimEnd(),
+      });
     }
   });
 }
@@ -191,31 +199,85 @@ async function execute(tests, jobs, onResult) {
 // time fails Fast here, not later as an unexplained red in someone else's run.
 const STABILITY_RUNS = 3;
 
+async function runTestsByParallelism(tests, jobs, worker) {
+  for (const test of tests.filter((entry) => entry.parallel === false)) await worker(test);
+  const parallel = tests.filter((entry) => entry.parallel !== false);
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(jobs, parallel.length) }, async () => {
+    while (cursor < parallel.length) await worker(parallel[cursor++]);
+  }));
+}
+
 async function confirmChangedTestsStable(results, selection, jobs) {
   const startedAt = process.hrtime.bigint();
   const pending = selection.tests.filter((test) => selection.changedTestFiles.includes(test.id) && results.find((result) => result.id === test.id).passed);
-  async function rerun(test) {
+  await runTestsByParallelism(pending, jobs, async (test) => {
     const result = results.find((entry) => entry.id === test.id);
+    let passCount = result.passCount || 1;
     for (let run = 2; run <= STABILITY_RUNS; run += 1) {
       const repeat = await runOne(test);
-      if (repeat.passed) continue;
-      Object.assign(result, { passed: false, reasons: ["unstable: run " + run + " of " + STABILITY_RUNS + " failed", ...repeat.reasons], stdout: repeat.stdout, stderr: repeat.stderr });
+      if (repeat.passed) {
+        passCount += 1;
+        continue;
+      }
+      Object.assign(result, {
+        passed: false,
+        attempts: run,
+        passCount,
+        failCount: 1,
+        failureKind: "flaky",
+        reasons: ["unstable: run " + run + " of " + STABILITY_RUNS + " failed", ...repeat.reasons],
+        stdout: repeat.stdout,
+        stderr: repeat.stderr,
+      });
       reportResult(result);
       return;
     }
-  }
-  // Tests the manifest keeps serial are rerun one at a time, as in the main run.
-  for (const test of pending.filter((entry) => entry.parallel === false)) await rerun(test);
-  const parallel = pending.filter((entry) => entry.parallel !== false);
-  let cursor = 0;
-  await Promise.all(Array.from({ length: Math.min(jobs, parallel.length) }, async () => {
-    while (cursor < parallel.length) await rerun(parallel[cursor++]);
-  }));
+    Object.assign(result, { attempts: STABILITY_RUNS, passCount, failCount: 0, failureKind: null });
+  });
   return Math.round(Number(process.hrtime.bigint() - startedAt) / 1e6);
 }
 
+// Re-runs failed tests up to STABILITY_RUNS times to separate deterministic failures from flaky ones.
+// A flaky test still fails the gate; classifying it tells the caller whether to fix a regression or investigate flakiness.
+async function classifyFailedTests(results, selection, jobs) {
+  const startedAt = process.hrtime.bigint();
+  const failed = selection.tests.filter((test) => {
+    const entry = results.find((result) => result.id === test.id);
+    return entry && !entry.passed && !entry.failureKind;
+  });
+  await runTestsByParallelism(failed, jobs, async (test) => {
+    const result = results.find((entry) => entry.id === test.id);
+    let passCount = 0;
+    let failCount = 1;
+    for (let run = 2; run <= STABILITY_RUNS; run += 1) {
+      const repeat = await runOne(test);
+      if (repeat.passed) passCount += 1;
+      else failCount += 1;
+    }
+    const kind = passCount > 0 ? "flaky" : "stable";
+    Object.assign(result, {
+      passed: false,
+      attempts: STABILITY_RUNS,
+      passCount,
+      failCount,
+      failureKind: kind,
+      reasons: [kind + ": " + failCount + "/" + STABILITY_RUNS + " runs failed", ...result.reasons],
+    });
+    console.log("[CLASSIFY] " + result.id + ": " + kind + " (" + failCount + "/" + STABILITY_RUNS + " failed)");
+  });
+  return Math.round(Number(process.hrtime.bigint() - startedAt) / 1e6);
+}
+
+function writeSummaryFile(filePath, summary) {
+  if (!filePath) return;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(summary, null, 2) + "\n", "utf8");
+}
+
 function reportResult(result) {
-  console.log("[" + (result.passed ? "PASS" : "FAIL") + "] " + result.id + " (" + result.elapsedMs + " ms)");
+  const tag = result.passed ? "PASS" : result.failureKind === "flaky" ? "FAIL:FLAKY" : "FAIL";
+  console.log("[" + tag + "] " + result.id + " (" + result.elapsedMs + " ms)");
   if (!result.passed) {
     for (const reason of result.reasons) console.log("  reason: " + reason);
     if (result.stdout) console.log("  [stdout]\\n" + result.stdout);
@@ -231,8 +293,8 @@ function reportSelection(selection, options) {
   console.log("Preview only: " + selection.tests.length + " tests selected; no tests were run and no gate passed.");
   for (const test of selection.tests) console.log("[SELECTED] " + test.id + " (" + test.path + ")");
   reportProbes(selection);
-  console.log("TEST_SUMMARY_JSON=" + JSON.stringify({
-    schemaVersion: 2,
+  const summary = {
+    schemaVersion: 3,
     kind: "yeyu-test-selection-summary",
     gate: options.gate,
     previewOnly: true,
@@ -246,12 +308,45 @@ function reportSelection(selection, options) {
     fallbackChangedPaths: selection.fallbackChangedPaths,
     stabilityCheckedTests: options.gate === "Fast" ? selection.changedTestFiles : [],
     triggeredProbes: selection.triggeredProbes,
-    tests: selection.tests.map((test) => ({ id: test.id, path: test.path, domain: test.domain, environment: test.environment }))
-  }));
+    tests: selection.tests.map((test) => ({ id: test.id, path: test.path, domain: test.domain, environment: test.environment })),
+  };
+  writeSummaryFile(options.summaryOut, summary);
+  console.log("TEST_SUMMARY_JSON=" + JSON.stringify(summary));
 }
+
+function buildExecutionSummary(results, selection, options, phases) {
+  const flaky = results.filter((result) => !result.passed && result.failureKind === "flaky");
+  const stable = results.filter((result) => !result.passed && result.failureKind !== "flaky");
+  return {
+    schemaVersion: 3,
+    kind: "yeyu-test-summary",
+    gate: options.gate,
+    selected: results.length,
+    passed: results.filter((result) => result.passed).length,
+    failed: results.filter((result) => !result.passed).length,
+    stableFailed: stable.length,
+    flakyFailed: flaky.length,
+    flakyTests: flaky.map((r) => ({ id: r.id, path: r.path, failCount: r.failCount, attempts: r.attempts, failureRate: r.failCount + "/" + r.attempts })),
+    stableFailedTests: stable.map((r) => ({ id: r.id, path: r.path, failCount: r.failCount, attempts: r.attempts, failureRate: r.failCount + "/" + r.attempts })),
+    jobs: options.jobs,
+    phases,
+    domains: [...new Set(results.map((result) => result.domain))].sort(),
+    matchedChangedTests: selection.matchedChangedTests,
+    matchedChangedPaths: selection.matchedChangedPaths,
+    ignoredChangedPaths: selection.ignoredChangedPaths,
+    fallbackChangedPaths: selection.fallbackChangedPaths,
+    stabilityRuns: STABILITY_RUNS,
+    stabilityCheckedTests: options.gate === "Fast" ? selection.changedTestFiles : [],
+    triggeredProbes: selection.triggeredProbes,
+    results: results.map(({ stdout, stderr, ...result }) => result),
+  };
+}
+
+let activeSummaryOut = "";
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  activeSummaryOut = options.summaryOut;
   enforceCliSelectorGate(options);
   const manifest = readManifest();
   const selection = selectTests(manifest, options);
@@ -261,9 +356,11 @@ async function main() {
   }
   const execution = await execute(selection.tests, options.jobs, reportResult);
   const results = execution.results;
-  if (options.gate === "Fast" && results.every((result) => result.passed)) execution.phases.stabilityMs = await confirmChangedTestsStable(results, selection, options.jobs);
+  if (results.some((result) => !result.passed)) execution.phases.failureClassifyMs = await classifyFailedTests(results, selection, options.jobs);
+  if (options.gate === "Fast") execution.phases.stabilityMs = await confirmChangedTestsStable(results, selection, options.jobs);
   reportProbes(selection);
-  const summary = { schemaVersion: 2, kind: "yeyu-test-summary", gate: options.gate, selected: results.length, passed: results.filter((result) => result.passed).length, failed: results.filter((result) => !result.passed).length, jobs: options.jobs, phases: execution.phases, domains: [...new Set(results.map((result) => result.domain))].sort(), matchedChangedTests: selection.matchedChangedTests, matchedChangedPaths: selection.matchedChangedPaths, ignoredChangedPaths: selection.ignoredChangedPaths, fallbackChangedPaths: selection.fallbackChangedPaths, stabilityRuns: STABILITY_RUNS, stabilityCheckedTests: options.gate === "Fast" ? selection.changedTestFiles : [], triggeredProbes: selection.triggeredProbes, results: results.map(({ stdout, stderr, ...result }) => result) };
+  const summary = buildExecutionSummary(results, selection, options, execution.phases);
+  writeSummaryFile(options.summaryOut, summary);
   console.log("TEST_SUMMARY_JSON=" + JSON.stringify(summary));
   process.exitCode = summary.failed ? 1 : 0;
 }
@@ -272,8 +369,10 @@ if (require.main === module) main().catch((error) => {
   console.error("Test scheduler failed: " + (error.stack || error.message || error));
   const selection = error.selection || {};
   const scheduler = error.scheduler || {};
-  console.log("TEST_SUMMARY_JSON=" + JSON.stringify({ schemaVersion: 2, kind: "yeyu-test-summary", gate: scheduler.gate, failed: 1, matchedChangedTests: selection.matchedChangedTests || [], matchedChangedPaths: selection.matchedChangedPaths || [], ignoredChangedPaths: selection.ignoredChangedPaths || [], requestedChangedPaths: scheduler.requestedChangedPaths || [], schedulerError: String(error.message || error) }));
+  const summary = { schemaVersion: 3, kind: "yeyu-test-summary", gate: scheduler.gate, failed: 1, stableFailed: 1, flakyFailed: 0, flakyTests: [], stableFailedTests: [], matchedChangedTests: selection.matchedChangedTests || [], matchedChangedPaths: selection.matchedChangedPaths || [], ignoredChangedPaths: selection.ignoredChangedPaths || [], requestedChangedPaths: scheduler.requestedChangedPaths || [], triggeredProbes: selection.triggeredProbes || [], schedulerError: String(error.message || error) };
+  writeSummaryFile(activeSummaryOut, summary);
+  console.log("TEST_SUMMARY_JSON=" + JSON.stringify(summary));
   process.exitCode = 1;
 });
 
-module.exports = { readManifest, selectTests, runOne, confirmChangedTestsStable, STABILITY_RUNS };
+module.exports = { readManifest, selectTests, runOne, confirmChangedTestsStable, classifyFailedTests, STABILITY_RUNS };

@@ -102,7 +102,7 @@ let fixture;
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page, {ignoreFavicon: true});
   const appReady = () => waitForAppReady(page);
   const chat = page.locator('#chat');
-  const composer = page.locator('#composer-action-btn');
+  const composer = page.locator('#send_but');
   const streamBubble = page.locator('#chat .stream-active-bubble');
   // Exactly greeting, user message and the stopped reply, each stored and drawn once, with no draft left behind.
   const assertStoppedConversation = async label => {
@@ -167,7 +167,7 @@ let fixture;
   await chat.getByText(GREETING).waitFor();
 
   // 3. Type into the composer and press send.
-  await page.locator('#user-input').click();
+  await page.locator('#send_textarea').click();
   await page.keyboard.type(USER_TEXT);
   await composer.click();
   await chat.getByText(USER_TEXT).waitFor();
@@ -182,7 +182,7 @@ let fixture;
   // 5. Stop mid-stream: the request is cut, the composer returns to send and the received part stays.
   await page.waitForFunction(last => document.querySelector('#chat .stream-active-bubble')?.textContent.includes(last), CHUNKS[STOP_AFTER_CHUNKS - 1]);
   await composer.click();
-  await page.waitForFunction(() => document.getElementById('composer-action-btn').getAttribute('aria-label') === '发送消息');
+  await page.waitForFunction(() => document.getElementById('send_but').getAttribute('aria-label') === '发送消息');
   await page.waitForFunction(() => _generationState === 'idle');
   const sentAtStop = model.state.sentChunks;
   assert.strictEqual(model.state.mainRequests, 1, '主回复必须恰好请求一次');

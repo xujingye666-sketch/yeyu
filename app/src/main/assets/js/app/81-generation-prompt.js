@@ -266,7 +266,10 @@ async function assembleGenerationPrompt(char, session, rows, target, options) {
       // Preserve event order without holding that lock across user callbacks.
       await qrFlushWorldInfo();
       if (options.interactive === true)
-        result.messages = await generationPromptScriptEvents(result.messages, { signal: controller.signal });
+        result.messages = await generationPromptScriptEvents(result.messages, {
+          signal: controller.signal,
+          session: session,
+        });
       if (controller.signal.aborted) throw cardFrontendGenerationAbortError();
       result = await cardFrontendGenerationWithPromptBuild(controller, function () {
         return finalizeGenerationPrompt(char, session, target, result, options, risuOptions);
@@ -397,12 +400,7 @@ async function generationPromptBuild(char, sess, sourceRows, requestTarget, opti
       promptIndex = requestTarget.messageIndex;
     if (promptIndex < 0) throw new Error('待继续的回复不在当前对话历史中');
     baseText = messageUntranslatedContent(baseMessage);
-    var extracted =
-        typeof StoryDirection === 'object' && StoryDirection && typeof StoryDirection.extractBlocks === 'function'
-          ? StoryDirection.extractBlocks(baseText, char)
-          : { body: baseText },
-      promptBody = extracted.body;
-    promptRows[promptIndex] = Object.assign({}, promptRows[promptIndex], { content: promptBody });
+    promptRows[promptIndex] = Object.assign({}, promptRows[promptIndex], { content: baseText });
     buildOptions.anchorMessages = rows;
     buildOptions.storyDirectionMessages = rows.slice(0, promptIndex);
   }

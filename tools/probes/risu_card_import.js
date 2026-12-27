@@ -8,6 +8,7 @@ const {createAssetServer,listenOnBrowserSafePort,loadPlaywright} = require('../t
 const root = path.resolve(__dirname,'../..');
 const {resolveCardPaths} = require('./real_cards');
 const {waitForAppReady} = require('../tests/helpers/app-ready');
+const {importCardFile} = require('../tests/helpers/app-session');
 const generation=process.argv.includes('--generation');
 const loreRegexProbe=process.argv.includes('--lore-regex-probe');
 const usage = '用法：node tools/probes/risu_card_import.js [--generation [--lore-regex-probe]] <原卡路径> [原卡路径...]';
@@ -166,8 +167,8 @@ async function checkGeneration(page) {
     await saveData(['sessions','meta'],{urgent:true});
     switchAppPage('chat');updateChatUI();renderChat();
   });
-  await page.locator('#user-input').fill('CBS_INPUT '+cbs);
-  await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('CBS_INPUT '+cbs);
+  await page.locator('#send_but').click();
   await page.waitForFunction(()=>_generationState==='idle'&&getMsgs(getChar().id).some(message=>message.role==='assistant'&&!message.opening));
   assert.strictEqual(outbound.filter(row=>row.main).length,1,'send click must issue exactly one main request');
   assert(requestPick&&outbound.some(row=>row.main&&row.text.includes("CBS_INPUT DON'T / a{{//::note}}b / PICK="+row.pick)),'real-card request must evaluate CBS with the submitted user message in official history');
@@ -210,19 +211,21 @@ async function checkGeneration(page) {
     try{
       await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
       await waitForAppReady(page);
-      await page.evaluate(()=>{openModal('import-modal');resetImport();});
-      await page.locator('#file-input').setInputFiles(file);
-      await page.waitForFunction(()=>pending.length===1&&!_importProgressActive);
-      const before=await page.evaluate(()=>{
-        const char=pending[0],sources=risuCardSources(char);
-        window.__risuExpectedRaw=JSON.stringify(char.importMeta.rawCard);
-        window.__risuExpectedModule=JSON.stringify(sources.module);
-        return {risu:isRisuCharacter(char),assets:char.media_assets.length,module:sources.module!==null,regex:sources.regex.length,triggers:sources.triggers.length,moduleLorebook:(sources.lorebook||[]).length};
+      const imported = await importCardFile(page, file, {
+        viaButton: true,
+        timeout: 180000,
+        afterStage: async (activePage) => {
+          const info = await activePage.evaluate(() => {
+            const char = pending[0], sources = risuCardSources(char);
+            window.__risuExpectedRaw = JSON.stringify(char.importMeta.rawCard);
+            window.__risuExpectedModule = JSON.stringify(sources.module);
+            return {risu:isRisuCharacter(char),assets:char.media_assets.length,module:sources.module!==null,regex:sources.regex.length,triggers:sources.triggers.length,moduleLorebook:(sources.lorebook||[]).length};
+          });
+          assert(info.risu, 'source did not select Risu');
+          return info;
+        },
       });
-      assert(before.risu,'source did not select Risu');
-      await page.evaluate(()=>{setPendingImportMode(0, 'direct');appConfirm=async()=>true;});
-      await page.locator('#import-preview button.primary').click();
-      await page.waitForFunction(()=>D.characters.length===1&&!_importProgressActive);
+      const before = imported.staged;
       const saved=await page.evaluate(async()=>{
         const char=D.characters[0];
         await saveData(['characters','sessions','meta'],{urgent:true});

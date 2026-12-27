@@ -27,9 +27,8 @@ function scheduleWBPrewarmRender() {
   };
   _wbPrewarmRenderFrame = requestAnimationFrame(render);
 }
-function persistWorldBookChange(options, charactersChanged) {
-  var sections = ['worldbook'];
-  if (charactersChanged) sections.push('characters');
+function persistWorldBookChange(options, changedWithIt) {
+  var sections = ['worldbook'].concat(changedWithIt || []);
   var result = saveData(sections, options),
     refresh = function () {
       // The library also runs what the books in use carry.
@@ -544,7 +543,7 @@ async function bindCategory(catId) {
   } else charactersChanged = wbSetCategoryCharacters(cat, selectedIds, journal);
   journal.seal();
   try {
-    await persistWorldBookChange(undefined, charactersChanged);
+    await persistWorldBookChange(undefined, charactersChanged ? ['characters'] : []);
   } catch (error) {
     journal.rollback();
     toast('作用范围保存失败，原设置已恢复：' + error.message, 'err');
@@ -785,9 +784,16 @@ async function deleteWBCategory(catId) {
   if (blockDuringGeneration('删除世界书分类')) return;
   const cat = D.worldBook.categories.find((c) => c.id === catId);
   if (!cat) return;
-  if (!(await appConfirm(`删除分类「${cat.name}」及其全部 ${cat.entries.length} 个条目？`, '删除分类', '删除'))) return;
+  if (
+    !(await appConfirm(
+      `删除分类「${cat.name}」及其全部 ${cat.entries.length} 个条目？${RECYCLE_BIN_NOTE}`,
+      '删除分类',
+      '删除'
+    ))
+  )
+    return;
   try {
-    await hostWriteDeleteWorldbook(cat.name);
+    await hostWriteDeleteWorldbook(cat.name, { recycle: true });
   } catch (error) {
     toast('删除保存失败，分类已恢复：' + error.message, 'err');
     return;
@@ -1807,24 +1813,27 @@ async function clearWB() {
         categories.length +
         ' 个世界书分类和 ' +
         entryCount +
-        ' 条内容？\n\n随角色卡导入的分类也会一并删除。此操作不会删除角色卡。',
+        ' 条内容？\n\n随角色卡导入的分类也会一并删除，角色卡不受影响。' +
+        RECYCLE_BIN_NOTE,
       '清空世界书',
       '清空全部'
     ))
   )
     return;
-  var oldCategories = D.worldBook.categories,
-    oldGlobal = D.worldBook.globalCategoryIds,
-    oldActive = D.worldBook.activeCategoryId;
-  D.worldBook.categories = [];
-  D.worldBook.globalCategoryIds = [];
-  D.worldBook.activeCategoryId = '';
+  var journal = createMutationJournal();
   try {
-    await persistWorldBookChange();
+    // What names a book anywhere loses that name with it.
+    await ensureAllChatBoxes();
+    var recycled = D.worldBook.categories.map(recycleWorldBook);
+    D.worldBook.categories.forEach(function (category) {
+      hostWriteWorldbookBindings(String(category.name || ''), undefined, journal);
+    });
+    journal.capture(D.worldBook, ['categories', 'globalCategoryIds', 'activeCategoryId'], true);
+    Object.assign(D.worldBook, { categories: [], globalCategoryIds: [], activeCategoryId: '' });
+    journal.seal();
+    await persistWorldBookChange({ recycle: { put: recycled } }, ['characters', 'sessions', 'personas']);
   } catch (error) {
-    D.worldBook.categories = oldCategories;
-    D.worldBook.globalCategoryIds = oldGlobal;
-    D.worldBook.activeCategoryId = oldActive;
+    journal.rollback();
     toast('清空保存失败，原世界书已恢复：' + error.message, 'err');
     return;
   }

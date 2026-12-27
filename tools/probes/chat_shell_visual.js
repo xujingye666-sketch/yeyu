@@ -33,8 +33,8 @@ async function capture(page, name) {
       '.msg-bubble',
       '.mes_buttons .btn',
       '.chat-input-inner',
-      '#user-input',
-      '#composer-action-btn',
+      '#send_textarea',
+      '#send_but',
       '.reply-actions button',
       '#composer-menu-toggle',
       '#bottom-nav button',
@@ -277,12 +277,12 @@ async function capture(page, name) {
     applyMessageStyle();
   });
   await page
-    .locator('#user-input')
+    .locator('#send_textarea')
     .fill('这是一段较长的输入，用于检查输入区随内容增长。\n再写一行，确认发送按钮仍然可见。');
-  await page.locator('#user-input').focus();
+  await page.locator('#send_textarea').focus();
   await capture(page, '14-input-focus');
-  await page.locator('#user-input').fill('');
-  await page.locator('#user-input').blur();
+  await page.locator('#send_textarea').fill('');
+  await page.locator('#send_textarea').blur();
   await page.locator('#chat-tools-toggle').click();
   await capture(page, '15-chat-tools');
   await page.evaluate(() => {

@@ -14,13 +14,7 @@ const cases = () => {
     // name: [opening, closing, whether it is thinking]
     blocks: {
       think: ['<think>', '</think>', true],
-      thinking: ['<thinking>', '</thinking>', true],
-      bracket: ['[think]', '[/think]', true],
-      pipe: ['<|thinking|>', '<|end_thinking|>', true],
       template: ['【思考】', '【思考完】', true],
-      update: ['<UpdateVariable>', '</UpdateVariable>'],
-      analysis: ['<UpdateVariable><Analysis>', "</Analysis>_.set('天气', 1);</UpdateVariable>"],
-      note: ['<note>', '</note>'],
       comment: ['<!--', '-->'],
     },
     inner: {
@@ -28,7 +22,6 @@ const cases = () => {
       style: '要写 <style> 标签',
       html: '先开头\n' + fence + 'html\n<div>',
       bareFence: '先开头\n' + fence + '\n内容',
-      update: '最后提到 <UpdateVariable> 和 <note> 标签',
     },
     // name: [text, what the reader sees with an interface as ◆, the interfaces' code]
     bodies: {
@@ -44,11 +37,10 @@ const edge = (() => {
   const page = '<html><body><script>let s="<think>雨</think>"</' + 'script></body></html>',
     split = '<html><body><textarea>\n~~~<!-- 雨 -->\n</textarea><script>1</' + 'script></body></html>';
   return [
-    ['<think>甲\n最终答案：正文' + page, '正文◆', [page], '甲'],
-    ['<think>甲\n最终答案：正文\n~~~html\n' + page + '\n~~~', '正文◆', [page], '甲'],
     ['~~~html\n' + split + '\n~~~', '◆', [split], ''],
-    ['~~~html\n' + page + '\n~~~<note>备注</note>\n正文\n~~~html\n' + page + '\n~~~', '◆正文◆', [page, page], ''],
-    ['<think>想</think>~~~html\n' + page + '\n~~~<UpdateVariable>1</UpdateVariable>', '◆', [page], '想'],
+    ['~~~html\n' + page + '\n~~~\n<note>备注</note>\n正文\n~~~html\n' + page + '\n~~~', '◆备注正文◆', [page, page], ''],
+    ['<think>想</think>~~~html\n' + page + '\n~~~\n<UpdateVariable>变量文本</UpdateVariable>', '◆变量文本', [page], '想'],
+    ['前半<thinking>非模板</thinking><analysis>分析字</analysis>[think]方括号[/think]<provider_meta>元信息</provider_meta>后半', '前半非模板分析字[think]方括号[/think]元信息后半', [], ''],
   ];
 })();
 const setup = `
@@ -124,8 +116,64 @@ async function savedReplies(page, scenario) {
       put(content);
       assert.deepStrictEqual([view(), assistantMessageParts(session.msgs[1]).reasoning], [JSON.stringify([seen, codes]), thought], content);
     }
-    put('New<provider_meta>x</provider_meta>York');
-    assert.strictEqual(chatSearchResults(char, session.msgs, 'New York').length, 1, '供应商标签两侧的词不粘在一起');
+    put('前文<note>备注字</note>后文');
+    assert.strictEqual(chatSearchResults(char, session.msgs, '备注字').length, 1, '<note> 里的正文可被搜索命中');
+    assert.strictEqual(imagePromptMessageText(char, session.msgs[1]), '前文备注字后文', '出图取材与屏幕一致保留 <note> 文字');
+
+    // Incomplete reasoning template (empty prefix or suffix) must not fall back to default <think>.
+    D.settings.reasoningTemplates = [{id: 'empty', name: 'empty', prefix: '', suffix: '</think>', separator: '\\n\\n'}];
+    D.settings.activeReasoningTemplateId = 'empty';
+    put('<think>不该拆走</think>正文');
+    assert.deepStrictEqual(assistantMessageParts(session.msgs[1]), {content: '<think>不该拆走</think>正文', reasoning: ''}, '标记不完整时不拆分默认思考标签');
+    assert.ok(document.querySelector('#chat [data-msg-seq="2"] .mes_text').textContent.includes('不该拆走'), '标记不完整时原文字照常显示');
+    useTemplate('think');
+
+    // Card display regex hiding <UpdateVariable> aligns search, /imagine raw_last and translation; copying takes the stored text, as in ST.
+    char.regexScripts = [
+      {
+        id: 'hide-mvu',
+        scriptName: '隐藏变量',
+        findRegex: '/<UpdateVariable>[\\\\s\\\\S]*?<\\\\/UpdateVariable>/gi',
+        replaceString: '',
+        placement: [2],
+        markdownOnly: true,
+        disabled: false,
+      },
+      {
+        id: 'comment-var',
+        scriptName: '注释隐藏变量',
+        findRegex: '/<var>[\\\\s\\\\S]*?<\\\\/var>/gi',
+        replaceString: '<!--$0-->',
+        placement: [2],
+        markdownOnly: true,
+        disabled: false,
+      },
+    ];
+    put('<think>私密思考</think>\\n开头<UpdateVariable>HIDDEN123</UpdateVariable>结尾<!-- 隐藏注释 -->');
+    // Unready floor preview read before display regex settles must not poison search cache.
+    const floorEnv = chatSearchEnvironment(char, session);
+    chatSearchReadableText(char, session, session.msgs[1], floorEnv, {depth: 0});
+    const searchHidden = await chatSearchResults(char, session.msgs, 'HIDDEN123');
+    const searchVisible = await chatSearchResults(char, session.msgs, '开头结尾');
+    assert.strictEqual(searchHidden.length, 0, '卡片显示正则隐藏的变量块不进入搜索（含先读楼层预览后搜）');
+    assert.strictEqual(searchVisible.length, 1, '显示正则保留的正文可被搜索命中');
+    const rawLast = await prepareImagePromptMessageText(char, session, session.msgs[1], 0);
+    assert.strictEqual(rawLast, '开头结尾', '/imagine raw_last 不含卡片显示正则隐藏的变量块');
+    let copied = '';
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async text => { copied = text; }}});
+    copyMessage(1);
+    assert.strictEqual(copied, session.msgs[1].content, '复制的是消息原文');
+    put('<think>私密思考</think>正文甲<var>SECRET</var>正文乙');
+    const plan = await buildMessageTranslationPlan(session.msgs[1], char, session);
+    const patterns = translationHiddenPatterns(char, session.msgs[1], session);
+    const sent = plan.runs.map(run => YeyuPure.protectTranslationMarkup(run.source, {patterns: patterns.slice()}).source).join('\\n');
+    assert.ok(!sent.includes('SECRET') && !sent.includes('私密思考') && sent.includes('正文甲') && sent.includes('正文乙'), '思考与显示时隐藏的变量不送入翻译：' + sent);
+    // A card's regex may backtrack without end; planning a translation must not run it on the page.
+    char.regexScripts = [{id: 'slow', scriptName: '慢正则', findRegex: '/<hide>(\\\\w+\\\\s?)*<\\\\/hide>/g', replaceString: '', placement: [2], markdownOnly: true, disabled: false}];
+    session.msgs[1].content = '<think>想</think>正文<hide>' + 'a'.repeat(60) + '!';
+    assert.strictEqual(translationHiddenPatterns(char, session.msgs[1], session).length, 2);
+    assert.strictEqual((await buildMessageTranslationPlan(session.msgs[1], char, session)).runs.length, 1);
+    char.regexScripts = [];
   `);
 }
 

@@ -192,6 +192,24 @@ runStreamPage(async scenario => {
     await generateQuietForCharacter(char, session, '概括', {});
     assert.deepStrictEqual(limits, [77, 4000], '/gen length= 只对这次请求生效，不写时用设置里的上限');
   `);
+  await scenario('后台生成不带出思考', `
+    const {char, session} = await reset({visible: true});
+    let content;
+    window.fetch = async () => Response.json({choices: [{message: {content}, finish_reason: 'stop'}]});
+    for (const [prefix, suffix] of [['<think>', '</think>'], ['【思考】', '【思考完】']]) {
+      D.settings.reasoningTemplates = [{id: 'test', name: 'test', prefix, suffix, separator: '\\n\\n'}];
+      D.settings.activeReasoningTemplateId = 'test';
+      content = prefix + '先想一下怎么答' + suffix + '三点钟';
+      assert.strictEqual(await generateQuietForCharacter(char, session, '几点', {}), '三点钟', '/gen 与 /sysgen 只拿到正文');
+      assert.deepStrictEqual(parseStyleAuditResult({content: prefix + '想想' + suffix + '无问题'}), {valid: true, hint: ''});
+      const draft = '{"returnBrief":"草稿","summary":"草稿"}', answer = '{"returnBrief":"结果","summary":"结果"}';
+      content = prefix + '先写一版 ' + draft + suffix + answer;
+      for (const schema of ['historySummary', 'branchReturn'])
+        assert.deepStrictEqual(await requestStructuredJson('s', 'u', {schema}), JSON.parse(answer), '思考里的草稿不当成 ' + schema + ' 的结果');
+      content = '{"summary":"他把' + prefix + '密码' + suffix + '写在纸上"}';
+      assert.deepStrictEqual(await requestStructuredJson('s', 'u', {schema: 'historySummary'}), JSON.parse(content), '完整的结果不因字段里的标记被删改');
+    }
+  `);
 
   await scenario('helper 原生 schema 与独立自定义路由', `
     const {session} = await reset();

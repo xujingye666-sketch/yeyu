@@ -387,60 +387,97 @@ function promptTemplateJsonEqual(left, right) {
 function promptTemplateLines(entry) {
   return Array.isArray(entry && entry.decoratorLines) ? entry.decoratorLines.map(String) : [];
 }
-function promptTemplateDecoratorRows(entry) {
-  var rows = [];
-  promptTemplateLines(entry).forEach(function (line) {
-    var match = line.trim().match(/^@@([a-z_]+)(?:\s+([\s\S]*))?$/i);
-    if (match && PROMPT_TEMPLATE_DECORATORS.has(String(match[1]).toLowerCase()))
-      rows.push({ name: String(match[1]).toLowerCase(), value: String(match[2] || '').trim() });
+var PROMPT_TEMPLATE_PHASE_KINDS = ['generate_before', 'generate_after', 'render_before', 'render_after'],
+  _promptTemplateEntryMetaCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+function promptTemplateSameDecoratorLines(lines, snapshot) {
+  if (!Array.isArray(lines)) return snapshot === null;
+  if (!snapshot || lines.length !== snapshot.length) return false;
+  for (var i = 0; i < lines.length; i++) if (lines[i] !== snapshot[i]) return false;
+  return true;
+}
+function promptTemplateParseDecorators(rawLines) {
+  var decorators = new Map();
+  if (!rawLines) return decorators;
+  for (var i = 0; i < rawLines.length; i++) {
+    var match = String(rawLines[i]).trim().match(/^@@([a-z_]+)(?:\s+([\s\S]*))?$/i);
+    if (!match) continue;
+    var name = String(match[1]).toLowerCase();
+    if (PROMPT_TEMPLATE_DECORATORS.has(name) && !decorators.has(name))
+      decorators.set(name, String(match[2] || '').trim());
+  }
+  return decorators;
+}
+function promptTemplateClassifyKind(commentUpper, decorators) {
+  if (decorators.has('initial_variables') || commentUpper.startsWith('[INITIALVARIABLES]')) return 'initial_variables';
+  if (commentUpper.startsWith('@INJECT')) return 'inject';
+  if (decorators.has('only_preload')) return 'only_preload';
+  var phaseMatch = /^\[(?:GENERATE:(\d+)|(GENERATE|RENDER)):(BEFORE|AFTER)\]/.exec(commentUpper);
+  if (phaseMatch)
+    return (phaseMatch[1] ? 'index_' : phaseMatch[2].toLowerCase() + '_') + phaseMatch[3].toLowerCase();
+  var decorated = PROMPT_TEMPLATE_PHASE_KINDS.find(function (kind) {
+    return decorators.has(kind);
   });
-  return rows;
+  if (decorated) return decorated;
+  return /\[INITIALVARIABLES\]|@INJECT|\[GENERATE:|\[RENDER:/.test(commentUpper) ? 'special' : '';
+}
+function promptTemplateComputeEntryMeta(entry) {
+  var rawLines = Array.isArray(entry && entry.decoratorLines) ? entry.decoratorLines : null,
+    decoratorSnapshot = rawLines ? rawLines.slice() : null,
+    decorators = promptTemplateParseDecorators(rawLines),
+    commentUpper = String((entry && entry.comment) || (entry && entry.name) || '')
+      .trim()
+      .toUpperCase(),
+    specialKind = promptTemplateClassifyKind(commentUpper, decorators),
+    enabledResult = decorators.has('always_enabled')
+      ? true
+      : specialKind
+        ? entry && entry.enabled === false
+        : !!(entry && entry.enabled);
+  return {
+    enabled: entry ? entry.enabled : undefined,
+    comment: entry ? entry.comment : undefined,
+    name: entry ? entry.name : undefined,
+    decoratorSnapshot: decoratorSnapshot,
+    decorators: decorators,
+    commentUpper: commentUpper,
+    specialKind: specialKind,
+    enabledResult: enabledResult,
+  };
+}
+function promptTemplateEntryMeta(entry) {
+  if (!entry || typeof entry !== 'object') return promptTemplateComputeEntryMeta(entry);
+  var cached = _promptTemplateEntryMetaCache ? _promptTemplateEntryMetaCache.get(entry) : null;
+  if (
+    cached &&
+    cached.enabled === entry.enabled &&
+    cached.comment === entry.comment &&
+    cached.name === entry.name &&
+    promptTemplateSameDecoratorLines(entry.decoratorLines, cached.decoratorSnapshot)
+  )
+    return cached;
+  var computed = promptTemplateComputeEntryMeta(entry);
+  if (_promptTemplateEntryMetaCache) _promptTemplateEntryMetaCache.set(entry, computed);
+  return computed;
 }
 function promptTemplateHasDecorator(entry, name) {
-  name = String(name || '').toLowerCase();
-  return promptTemplateDecoratorRows(entry).some(function (row) {
-    return row.name === name;
-  });
+  return promptTemplateEntryMeta(entry).decorators.has(String(name || '').toLowerCase());
 }
 function promptTemplateDecoratorValue(entry, name) {
-  name = String(name || '').toLowerCase();
-  var row = promptTemplateDecoratorRows(entry).find(function (value) {
-    return value.name === name;
-  });
-  return row ? row.value : '';
+  return promptTemplateEntryMeta(entry).decorators.get(String(name || '').toLowerCase()) || '';
 }
 // Titles match case-insensitively (a superset of upstream). Phases select titles by prefix like evaluate.ts
 // startsWith; any title containing a special tag stays special like worldinfo.ts isSpecialEntry includes.
 function promptTemplateEntryComment(entry) {
-  return String((entry && entry.comment) || (entry && entry.name) || '')
-    .trim()
-    .toUpperCase();
-}
-function promptTemplateCommentStartsWith(entry, tag) {
-  return promptTemplateEntryComment(entry).startsWith(String(tag).toUpperCase());
+  return promptTemplateEntryMeta(entry).commentUpper;
 }
 function promptTemplateCommentIncludes(entry, tag) {
   return promptTemplateEntryComment(entry).includes(String(tag).toUpperCase());
 }
-var PROMPT_TEMPLATE_PHASE_KINDS = ['generate_before', 'generate_after', 'render_before', 'render_after'];
 function promptTemplateSpecialKind(entry) {
-  var comment = promptTemplateEntryComment(entry),
-    match = /^\[(?:GENERATE:(\d+)|(GENERATE|RENDER)):(BEFORE|AFTER)\]/.exec(comment);
-  if (promptTemplateHasDecorator(entry, 'initial_variables') || comment.startsWith('[INITIALVARIABLES]'))
-    return 'initial_variables';
-  if (comment.startsWith('@INJECT')) return 'inject';
-  if (promptTemplateHasDecorator(entry, 'only_preload')) return 'only_preload';
-  if (match) return (match[1] ? 'index_' : match[2].toLowerCase() + '_') + match[3].toLowerCase();
-  var decorated = PROMPT_TEMPLATE_PHASE_KINDS.find(function (kind) {
-    return promptTemplateHasDecorator(entry, kind);
-  });
-  if (decorated) return decorated;
-  return /\[INITIALVARIABLES\]|@INJECT|\[GENERATE:|\[RENDER:/.test(comment) ? 'special' : '';
+  return promptTemplateEntryMeta(entry).specialKind;
 }
 function promptTemplateEntryEnabled(entry) {
-  if (promptTemplateHasDecorator(entry, 'always_enabled')) return true;
-  // Upstream runs a special entry while its switch is off, whatever state it was imported in.
-  return promptTemplateSpecialKind(entry) ? entry.enabled === false : !!(entry && entry.enabled);
+  return promptTemplateEntryMeta(entry).enabledResult;
 }
 function promptTemplateEntryLabel(entry) {
   return (
@@ -2960,20 +2997,23 @@ function promptTemplateForcedWorldInfoEntries(run) {
 // Message phases ('before'/'after') take the [GENERATE:i:*] entries of env.message_id; other phases take the
 // entries of their kind whose decorator carries no value.
 function promptTemplatePhaseEntries(transaction, kind, messageId) {
-  return (transaction.entries || [])
-    .map(function (entry) {
-      var hit = transaction.processed.get(promptTemplateWorldEntryKey(entry));
-      return hit && hit.allowed ? hit.entry : null;
-    })
-    .filter(function (entry) {
-      if (!entry || !promptTemplateEntryEnabled(entry)) return false;
-      if (kind === 'before' || kind === 'after')
-        return promptTemplateCommentStartsWith(entry, '[GENERATE:' + messageId + ':' + kind.toUpperCase() + ']');
-      return (
-        promptTemplateSpecialKind(entry) === kind &&
-        (!promptTemplateHasDecorator(entry, kind) || !promptTemplateDecoratorValue(entry, kind))
-      );
-    });
+  var source = transaction.entries || [],
+    isIndex = kind === 'before' || kind === 'after',
+    prefix = isIndex ? '[GENERATE:' + messageId + ':' + kind.toUpperCase() + ']' : '',
+    out = [];
+  for (var i = 0; i < source.length; i++) {
+    var hit = transaction.processed.get(promptTemplateWorldEntryKey(source[i]));
+    if (!hit || !hit.allowed || !hit.entry) continue;
+    var entry = hit.entry,
+      meta = promptTemplateEntryMeta(entry);
+    if (!meta.specialKind || !meta.enabledResult) continue;
+    if (isIndex) {
+      if (meta.commentUpper.startsWith(prefix)) out.push(entry);
+    } else if (meta.specialKind === kind && !meta.decorators.get(kind)) {
+      out.push(entry);
+    }
+  }
+  return out;
 }
 function promptTemplateWorldInfoSource(transaction, entry, env) {
   return applyRegexScriptsToText(
@@ -3463,9 +3503,7 @@ async function promptTemplateRecordReceive(char, session, message, waitOptions) 
     html = await promptTemplateAwaitRender(
       message,
       function () {
-        // Statistics do not scan older objective panels, which can schedule unrelated display transforms.
-        if (role === 'assistant')
-          return assistantStructuredDisplayHtml(source, char, message, options, markdownOptions, null, index);
+        if (role === 'assistant') return assistantStructuredDisplayHtml(source, char, message, options, markdownOptions);
         var body =
           role === 'system'
             ? esc(text)

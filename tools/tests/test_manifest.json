@@ -19,6 +19,17 @@
     }
   },
   "probes": {
+    "android-background-reply": {
+      "entry": "tools/probes/android_background_reply_probe.js",
+      "when": "应用在后台时回复的写完、保存与通知",
+      "domains": [],
+      "paths": [
+        "app/src/main/java/",
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/assets/js/app/63-reply-notice.js",
+        "app/src/main/assets/js/app/64-stream-drafts.js"
+      ]
+    },
     "android-smoke": {
       "entry": "tools/probes/run_android_emulator_smoke.ps1",
       "when": "Worker、CSP、原生桥、文件系统或 Android 生命周期在 WebView 上的行为",
@@ -31,6 +42,7 @@
         "app/src/main/assets/js/core/risu-lua.js",
         "app/src/main/assets/js/core/risu-regex-runtime.js",
         "app/src/main/assets/js/app/30-card-import.js",
+        "app/src/main/assets/js/app/63-reply-notice.js",
         "app/src/main/assets/js/app/64-stream-drafts.js",
         "app/src/main/assets/js/app/92-theme-ui.js",
         "app/src/main/assets/js/app/95-chat-io-mobile.js"
@@ -38,7 +50,7 @@
     },
     "real-card": {
       "entry": "tools/probes/card_package_browser_acceptance.js",
-      "when": "按发布清单「真实卡选测」选择具备相应能力的原卡验证",
+      "when": "按 docs/TESTING.md「真实卡选测」选择具备相应能力的原卡验证",
       "domains": ["import", "risu", "scripts"]
     }
   },
@@ -48,6 +60,7 @@
     "app/src/main/assets/js/app/99-*",
     "app/src/main/assets/js/core/pure.js",
     "tools/tests/source.js",
+    "tools/tests/helpers/",
     "app/src/main/assets/index.html",
     "app/src/main/assets/js/vendor/*",
     "tools/tests/run_all.js",
@@ -160,8 +173,10 @@
       "paths": [
         "app/src/main/assets/js/app/06-*.js",
         "app/src/main/assets/js/app/07-*.js",
+        "app/src/main/assets/js/app/08-*.js",
         "app/src/main/assets/js/app/54-*.js",
         "app/src/main/assets/js/app/62-*.js",
+        "app/src/main/assets/js/app/63-*.js",
         "app/src/main/assets/js/app/64-*.js",
         "app/src/main/assets/js/app/68-*.js",
         "app/src/main/assets/js/app/70-*.js",
@@ -242,10 +257,14 @@
     }
   },
   "tests": [
+    {"id": "behavior.save-snapshot-browser", "path": "tools/tests/save_snapshot_browser.js", "profile": "browser", "domain": "storage", "keep": "data"},
     {"id": "behavior.save-batch-browser", "path": "tools/tests/save_batch_browser.js", "profile": "browser", "domain": "storage", "keep": "data"},
     {"id": "behavior.preset-task-lifecycle-browser", "path": "tools/tests/preset_task_lifecycle_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
     {"id": "behavior.chat-viewport-lifecycle", "path": "tools/tests/chat_viewport_lifecycle.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
     {"id": "behavior.chat-history-window", "path": "tools/tests/chat_history_window.js", "profile": "browser", "domain": "messages", "keep": "main", "timeoutMs": 180000},
+    {"id": "behavior.reply-waiting-browser", "path": "tools/tests/reply_waiting_browser.js", "profile": "browser", "domain": "messages", "keep": "main"},
+    {"id": "behavior.reply-variables-left-browser", "path": "tools/tests/reply_variables_left_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
+    {"id": "behavior.recycle-bin-browser", "path": "tools/tests/recycle_bin_browser.js", "profile": "browser", "domain": "storage", "keep": "data", "gate": "fast", "timeoutMs": 60000},
     {"id": "behavior.recovery-ui", "path": "tools/tests/recovery_ui.js", "profile": "browser", "domain": "messages", "keep": "data"},
     {"id": "behavior.stream-draft-runtime", "path": "tools/tests/stream_draft_runtime.js", "profile": "browser", "domain": "messages", "keep": "data"},
     {"id": "behavior.prompt-transport", "path": "tools/tests/prompt_transport.js", "profile": "browser", "domain": "prompt", "keep": "main", "gate": "fast"},
@@ -273,13 +292,18 @@
     {"id": "behavior.script-message-numbers-browser", "path": "tools/tests/script_message_numbers_browser.js", "profile": "browser", "domain": "scripts", "keep": "data", "timeoutMs": 60000},
     {"id": "behavior.script-context-reads-browser", "path": "tools/tests/script_context_reads_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat", "timeoutMs": 60000},
     {"id": "behavior.immersive-readability-browser", "path": "tools/tests/immersive_readability_browser.js", "profile": "browser", "domain": "ui", "keep": "main", "timeoutMs": 60000},
+    {"id": "behavior.card-screen-escape-browser", "path": "tools/tests/card_screen_escape_browser.js", "profile": "browser", "domain": "scripts", "keep": "boundary", "timeoutMs": 60000},
     {"id": "behavior.script-host-nodes-browser", "path": "tools/tests/script_host_nodes_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat", "timeoutMs": 60000},
     {"id": "behavior.card-frontend-steady-height-browser", "path": "tools/tests/card_frontend_steady_height_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
     {"id": "behavior.card-frontend-code-intact-browser", "path": "tools/tests/card_frontend_code_intact_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
+    {"id": "behavior.card-script-download-browser", "path": "tools/tests/card_script_download_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
     {"id": "behavior.streaming-preview", "path": "tools/tests/streaming_preview.js", "profile": "browser", "domain": "messages", "keep": "main"},
     {"id": "behavior.manifest-selector", "path": "tools/tests/test_manifest_selector.js", "profile": "node-serial", "domain": "tooling", "keep": "boundary"},
     {"id": "behavior.web-assets-build", "path": "tools/tests/web_assets_build.js", "profile": "node-serial", "domain": "tooling", "keep": "boundary"},
     {"id": "behavior.browser-evaluate-settle", "path": "tools/tests/browser_evaluate_settle.js", "profile": "browser", "domain": "tooling", "keep": "boundary"},
+    {"id": "behavior.reply-notice-browser", "path": "tools/tests/reply_notice_browser.js", "profile": "browser", "domain": "messages", "keep": "main"},
+    {"id": "behavior.prompt-cache-browser", "path": "tools/tests/prompt_cache_browser.js", "profile": "browser", "domain": "messages", "keep": "main"},
+    {"id": "behavior.provider-cache-usage-browser", "path": "tools/tests/provider_cache_usage_browser.js", "profile": "browser", "domain": "messages", "keep": "main"},
     {"id": "behavior.provider-capability-cache", "path": "tools/tests/provider_capability_cache.js", "profile": "browser", "domain": "messages", "keep": "main"},
     {"id": "behavior.non-destructive-regex-scripts", "path": "tools/tests/non_destructive_regex_scripts.js", "profile": "browser", "domain": "prompt", "keep": "compat"},
     {"id": "behavior.memory-branch-return-loss-guards", "path": "tools/tests/memory_branch_return_loss_guards.js", "profile": "browser", "domain": "memory", "keep": "data"},
@@ -302,6 +326,9 @@
     {"id": "behavior.reading-viewport-redisplay", "path": "tools/tests/reading_viewport_redisplay.js", "profile": "browser", "domain": "messages", "keep": "main", "timeoutMs": 420000},
     {"id": "behavior.world-info-alignment", "path": "tools/tests/world_info_alignment.js", "profile": "browser", "domain": "prompt", "keep": "compat", "timeoutMs": 420000},
     {"id": "behavior.mvu-zod-runtime", "path": "tools/tests/mvu_zod_runtime.js", "profile": "browser", "domain": "scripts", "keep": "compat", "timeoutMs": 180000},
+    {"id": "behavior.mvu-chat-state-browser", "path": "tools/tests/mvu_chat_state_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
+    {"id": "behavior.card-opening-variables-browser", "path": "tools/tests/card_opening_variables_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
+    {"id": "behavior.card-library-chats-browser", "path": "tools/tests/card_library_chats_browser.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
     {"id": "behavior.card-frontend-same-origin-runtime", "path": "tools/tests/card_frontend_same_origin_runtime.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
     {"id": "behavior.remote-execution-alignment", "path": "tools/tests/remote_execution_alignment.js", "profile": "browser", "domain": "scripts", "keep": "compat"},
     {"id": "behavior.card-frontend-rich-toastr", "path": "tools/tests/card_frontend_rich_toastr.js", "profile": "browser", "domain": "ui", "keep": "compat", "timeoutMs": 300000},
@@ -354,6 +381,7 @@
     {"id": "behavior.chat-chrome-browser", "path": "tools/tests/chat_chrome_browser.js", "profile": "browser", "domain": "ui", "keep": "main"},
     {"id": "behavior.modal-close-paths-browser", "path": "tools/tests/modal_close_paths_browser.js", "profile": "browser", "domain": "ui", "keep": "main"},
     {"id": "behavior.card-replace-import-pairing-browser", "path": "tools/tests/card_replace_import_pairing_browser.js", "profile": "browser", "domain": "import", "keep": "data"},
+    {"id": "behavior.card-update-import-browser", "path": "tools/tests/card_update_import_browser.js", "profile": "browser", "domain": "import", "keep": "data", "gate": "fast", "timeoutMs": 60000},
     {"id": "behavior.import-direct-risk-confirm-browser", "path": "tools/tests/import_direct_risk_confirm_browser.js", "profile": "browser", "domain": "import", "keep": "main"},
     {"id": "behavior.memory-branch-return-rewrite-browser", "path": "tools/tests/memory_branch_return_rewrite_browser.js", "profile": "browser", "domain": "memory", "keep": "data"}
   ]

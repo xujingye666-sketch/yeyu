@@ -105,11 +105,7 @@ function isBranchReturnRevertMessage(msg) {
   return !!(msg && msg.role === 'system' && msg.kind === 'branch-return-revert');
 }
 function branchReturnText(value, limit) {
-  var text =
-    typeof sanitizeGeneratedVisibleContent === 'function'
-      ? sanitizeGeneratedVisibleContent(value, { fromProvider: true })
-      : String(value || '').trim();
-  return String(text || '')
+  return String(value == null ? '' : value)
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, Math.max(0, Number(limit) || 1200));
@@ -416,31 +412,39 @@ function removeChatSessionCascade(box, cascade, mutation) {
     if (mutation) mutation.splice(box.sessions, i, 1);
     else box.sessions.splice(i, 1);
   }
+  unlinkCheckpoints(box, removed, mutation);
+  return Array.from(removed);
+}
+// Branches copy their parent's messages, so a checkpoint may be linked from several conversations.
+function unlinkCheckpoints(box, sessionIds, mutation) {
   (box.sessions || []).forEach(function (session) {
     (session.msgs || []).forEach(function (message) {
-      if (!message || !removed.has(message.checkpointSessionId)) return;
+      if (!message || !sessionIds.has(message.checkpointSessionId)) return;
       if (mutation) mutation.capture(message, ['checkpointSessionId', 'checkpointName'], true);
       delete message.checkpointSessionId;
       delete message.checkpointName;
     });
   });
-  return Array.from(removed);
 }
 
 // 删除角色或对话留下的派生数据：所属流式草稿与主数据在同一次保存里删除，资料库附件向量在保存成功后
-// 按剩余引用清理。
-function beginOwnedChatDataRemoval(charId, sessionIds, owners) {
+// 按剩余引用清理。`recycled` 是同一次保存移入回收站的内容，没有值得留的为 null。
+function beginOwnedChatDataRemoval(charId, sessionIds, owners, recycled) {
   var drafts = typeof holdStreamDraftsForRemoval === 'function' ? holdStreamDraftsForRemoval(charId, sessionIds) : null,
     urls = typeof dataBankAttachmentUrls === 'function' ? dataBankAttachmentUrls(owners) : [];
   return {
     saveOptions: function (options) {
-      return Object.assign({}, options, { clearStreamDraftIds: drafts ? drafts.ids : [] });
+      return Object.assign({}, options, {
+        clearStreamDraftIds: drafts ? drafts.ids : [],
+        recycle: { put: recycled ? [recycled] : [] },
+      });
     },
     release: function () {
       if (drafts) drafts.release();
     },
     commit: function () {
       if (drafts) drafts.commit().catch(function () {});
+      if (Array.isArray(sessionIds)) forgetChatRuntime(charId, sessionIds);
       if (urls.length && typeof dataBankForgetAttachments === 'function')
         dataBankForgetAttachments(urls).catch(function (error) {
           console.warn('资料库向量缓存清理失败', error);
@@ -448,8 +452,23 @@ function beginOwnedChatDataRemoval(charId, sessionIds, owners) {
     },
   };
 }
+// Work and view state kept in memory under conversations that are gone.
+function forgetChatRuntime(charId, sessionIds) {
+  forgetChatPages(charId, sessionIds);
+  forgetMessageImageRuns(charId, sessionIds);
+  clearStyleAuditStates(
+    sessionIds.map(function (id) {
+      return styleAuditStateKey(charId, id);
+    })
+  );
+  sessionIds.forEach(function (id) {
+    delete _providerCacheUsageBySession[id];
+  });
+}
 function confirmChatSessionDeletion(cascade) {
-  var lines = ['删除对话「' + cascade.target.name + '」？'];
+  var lines = [
+    '删除对话「' + cascade.target.name + '」？' + (recycledSessionRows(cascade.rows).length ? RECYCLE_BIN_NOTE : ''),
+  ];
   if (cascade.descendants.length)
     lines.push(
       '同时删除 ' +
@@ -461,11 +480,10 @@ function confirmChatSessionDeletion(cascade) {
           })
           .join('\n')
     );
-  lines.push('此操作不可撤销。');
   return appConfirm(lines.join('\n\n'), '删除对话', cascade.descendants.length ? '删除对话及支线' : '删除');
 }
 async function deleteSession(sid) {
-  if (blockDuringGeneration('删除对话')) return;
+  if (refuseWhileChatClears(false, true) || blockDuringGeneration('删除对话')) return;
   var char = getChar();
   if (!char) return;
   if (!chatBoxHeld(char.id)) {
@@ -495,7 +513,7 @@ async function deleteSession(sid) {
   else if (typeof stopStscriptRun === 'function') stopStscriptRun();
   if (getChar() !== char || D.chats[char.id] !== c || !chatSessionCascadeStillCurrent(c, cascade, true)) return;
   var mutation = createMutationJournal(),
-    ownedData = beginOwnedChatDataRemoval(char.id, cascade.ids, cascade.rows);
+    ownedData = beginOwnedChatDataRemoval(char.id, cascade.ids, cascade.rows, recycleSessions(char, c, cascade.rows));
   mutation.capture(c, ['activeSid'], true);
   removeChatSessionCascade(c, cascade, mutation);
   var leftActive = cascade.ids.includes(c.activeSid);
@@ -604,6 +622,16 @@ async function finishSessionSwitch(char, from, next) {
   }
   return live();
 }
+// The quick replies and preset tasks that start with a conversation just created or emptied.
+async function runNewChatScripts(char, session) {
+  function live() {
+    return getChar() === char && getActiveSession(char.id) === session;
+  }
+  if (typeof qrPerformAuto === 'function') await qrPerformAuto('executeOnNewChat', { current: live });
+  if (!live() || typeof presetTaskCall !== 'function') return;
+  await presetTaskCall('onSessionChanged', session.id);
+  await presetTaskCall('onChatCreated', { characterId: char.id, sessionId: session.id }, { current: live });
+}
 
 async function addSession() {
   if (blockDuringGeneration('新建对话')) return;
@@ -661,11 +689,7 @@ async function addSession() {
   updateChatUI();
   scrollChatToBottomAfterRender();
   if (selectedGreeting) queueOpeningMediaHydration(char, Number.isInteger(openingIndex) ? openingIndex : 0);
-  if (typeof qrPerformAuto === 'function') await qrPerformAuto('executeOnNewChat');
-  if (typeof presetTaskCall === 'function') {
-    await presetTaskCall('onSessionChanged', s.id);
-    await presetTaskCall('onChatCreated', { characterId: char.id, sessionId: s.id });
-  }
+  await runNewChatScripts(char, s);
   toast('新对话已创建', 'ok');
   offerRisuOnboarding(char, s);
 }
@@ -696,11 +720,8 @@ function detachSessionFromBranch(sess) {
     delete sess[key];
   });
 }
-function resetClearedSession(sess, mutation) {
-  if (typeof releaseRisuExecutionSession === 'function') releaseRisuExecutionSession(sess);
-  if (typeof cancelExpressionClassification === 'function') cancelExpressionClassification();
-  if (mutation) mutation.splice(sess.msgs, 0, sess.msgs.length);
-  else sess.msgs = [];
+function clearedSessionDraft(source, id) {
+  var sess = Object.assign({}, source, { id: id, msgs: [] });
   sess.memoryStore = makeEmptyMemoryStore();
   [
     'worldBookRuntime',
@@ -727,6 +748,15 @@ function resetClearedSession(sess, mutation) {
     delete sess[key];
   });
   sess.greetingChosen = true;
+  return sess;
+}
+
+// Keep both identities so a failed save can undo just this clear, leaving concurrent appends intact.
+function adoptClearedSession(sess, fresh, mutation) {
+  if (typeof releaseRisuExecutionSession === 'function') releaseRisuExecutionSession(sess);
+  mutation.splice(sess.msgs, 0, sess.msgs.length, fresh.msgs);
+  fresh.msgs = sess.msgs;
+  mutation.replaceRecord(sess, fresh);
 }
 
 function stscriptRefreshSessionUi(char, session) {
@@ -842,7 +872,9 @@ async function stscriptCreateSession(options) {
   if (cascade && !chatSessionCascadeStillCurrent(box, cascade, true)) return false;
   var mutation = createMutationJournal(),
     session = createBlankSession(String(options.name || '').trim() || nextSessionName(box, '对话 ')),
-    ownedData = cascade ? beginOwnedChatDataRemoval(char.id, cascade.ids, cascade.rows) : null;
+    ownedData = cascade
+      ? beginOwnedChatDataRemoval(char.id, cascade.ids, cascade.rows, recycleSessions(char, box, cascade.rows))
+      : null;
   mutation.capture(box, ['activeSid'], true);
   if (typeof risuApplyInheritedCardOptions === 'function')
     risuApplyInheritedCardOptions(
@@ -908,7 +940,7 @@ async function stscriptDeleteCurrentSession() {
   if (!chatSessionCascadeStillCurrent(box, cascade, true)) return false;
   var mutation = createMutationJournal(),
     inheritedOptions = typeof risuInheritedCardOptions === 'function' ? risuInheritedCardOptions(session) : null,
-    ownedData = beginOwnedChatDataRemoval(char.id, cascade.ids, cascade.rows);
+    ownedData = beginOwnedChatDataRemoval(char.id, cascade.ids, cascade.rows, recycleSessions(char, box, cascade.rows));
   mutation.capture(box, ['activeSid'], true);
   removeChatSessionCascade(box, cascade, mutation);
   if (!box.sessions.length) {
@@ -956,8 +988,24 @@ async function stscriptReloadCurrentChat() {
   await stscriptRefreshSessionUi(char, session);
   return true;
 }
+function confirmChatClearing(char, parent, descendants) {
+  var lines = [`清空与「${canonicalCharacterName(char)}」当前对话的所有记录？`];
+  if (descendants.length)
+    lines.push(
+      '同时删除 ' +
+        descendants.length +
+        ' 条后代支线：\n' +
+        descendants
+          .map(function (row) {
+            return '• ' + row.name;
+          })
+          .join('\n')
+    );
+  if (parent) lines.push('当前对话会解除与「' + parent.name + '」的支线关系，变成普通对话。');
+  return appConfirm(lines.join('\n\n'), '清空对话', descendants.length ? '清空并删除支线' : '清空');
+}
 async function clearChat(sessionId) {
-  if (blockDuringGeneration('清空对话')) return;
+  if (refuseWhileChatClears(false, true) || blockDuringGeneration('清空对话')) return;
   const char = getChar();
   if (!char) return;
   // Its branches may sit in conversations not read yet; the confirmation has to list them all.
@@ -983,21 +1031,8 @@ async function clearChat(sessionId) {
       sess.parentSessionId &&
       box.sessions.find(function (row) {
         return row.id === sess.parentSessionId;
-      }),
-    lines = [`清空与「${canonicalCharacterName(char)}」当前对话的所有记录？`];
-  if (descendants.length)
-    lines.push(
-      '同时删除 ' +
-        descendants.length +
-        ' 条后代支线：\n' +
-        descendants
-          .map(function (row) {
-            return '• ' + row.name;
-          })
-          .join('\n')
-    );
-  if (parent) lines.push('当前对话会解除与「' + parent.name + '」的支线关系，变成普通对话。');
-  if (!(await appConfirm(lines.join('\n\n'), '清空对话', descendants.length ? '清空并删除支线' : '清空'))) return;
+      });
+  if (!(await confirmChatClearing(char, parent, descendants))) return;
   function current() {
     return (
       getChar() === char &&
@@ -1012,43 +1047,64 @@ async function clearChat(sessionId) {
   var inheritedOptions = typeof risuInheritedCardOptions === 'function' ? risuInheritedCardOptions(sess) : null;
   var greet = await chooseGreeting(char, {}, sess);
   if (greet === null || !current()) return;
-  if (typeof qrStopAndAwait === 'function') await qrStopAndAwait();
-  else if (typeof stopStscriptRun === 'function') stopStscriptRun();
-  if (!current()) return;
+  // Clearing a conversation other than the one being read leaves that one's scripts and expression alone.
+  function open() {
+    var selected = getActiveSession(char.id);
+    return selected === sess || cascade.rows.includes(selected);
+  }
+  if (open()) {
+    if (typeof qrStopAndAwait === 'function') await qrStopAndAwait();
+    else if (typeof stopStscriptRun === 'function') stopStscriptRun();
+    if (!current()) return;
+    if (typeof cancelExpressionClassification === 'function') cancelExpressionClassification();
+  }
+  if (refuseWhileChatClears(false, true) || blockDuringGeneration('清空对话')) return;
   // Like switching or deleting a conversation, clearing it retires its pending post-reply work (memory
   // summary and its review), which would otherwise report on messages that are gone.
   if (typeof cancelGenerationPostCommit === 'function') cancelGenerationPostCommit(sess);
+  // An emptied conversation is a new chat to card scripts, as in ST where it is a new file: it takes a new
+  // id, and nothing kept under the old one can reach it.
   var mutation = createMutationJournal(),
-    removedIds = cascade.ids,
-    ownedData = beginOwnedChatDataRemoval(char.id, [sess.id].concat(removedIds), cascade.rows),
-    generatedBranchName = parent && branchSessionUsesGeneratedName(sess, parent);
-  mutation.capture(sess, undefined, true);
-  mutation.capture(box, ['activeSid'], true);
+    clearedId = sess.id,
+    freshId = uid(),
+    retiredIds = [clearedId].concat(cascade.ids),
+    fresh = clearedSessionDraft(sess, freshId),
+    clearedGreeting = typeof greet === 'object' ? greet.text : greet,
+    openingIndex = typeof greet === 'object' ? greet.index : null,
+    ownedData,
+    wasOpen;
+  _chatClearing = sess;
   try {
-    if (parent && generatedBranchName) sess.name = nextSessionName(box, '对话 ');
-    if (parent) {
-      (parent.msgs || []).forEach(function (message) {
-        if (message.checkpointSessionId !== sess.id) return;
-        mutation.capture(message, ['checkpointSessionId', 'checkpointName'], true);
-        delete message.checkpointSessionId;
-        delete message.checkpointName;
-      });
-      detachSessionFromBranch(sess);
+    // Replay off the live box: a flush while the worker runs must still see the old conversation.
+    if (parent && branchSessionUsesGeneratedName(sess, parent)) fresh.name = nextSessionName(box, '对话 ');
+    if (parent) detachSessionFromBranch(fresh);
+    if (typeof risuApplyInheritedCardOptions === 'function') risuApplyInheritedCardOptions(fresh, inheritedOptions);
+    if (clearedGreeting) appendOpeningGreeting(char, fresh, clearedGreeting, openingIndex);
+    if (mvuCanRun(char)) await refreshMvuAfterMutation(char, fresh, { mutation: mutation });
+    if (!current()) {
+      clearMvuSessionRuntime(char.id, [freshId]);
+      return;
     }
+    wasOpen = open();
+    var recycled = recycleSessions(char, box, [cloneData(sess)].concat(cascade.rows));
+    ownedData = beginOwnedChatDataRemoval(char.id, retiredIds, cascade.rows, recycled);
+    mutation.capture(box, ['activeSid'], true);
+    unlinkCheckpoints(box, new Set([clearedId]), mutation);
     removeChatSessionCascade(box, cascade, mutation);
-    if (removedIds.includes(box.activeSid)) box.activeSid = sess.id;
-    resetClearedSession(sess, mutation);
-    if (typeof risuApplyInheritedCardOptions === 'function') risuApplyInheritedCardOptions(sess, inheritedOptions);
-    var clearedGreeting = typeof greet === 'object' ? greet.text : greet,
-      openingIndex = typeof greet === 'object' ? greet.index : null;
-    if (clearedGreeting) appendOpeningGreeting(char, sess, clearedGreeting, openingIndex, mutation);
-    if (typeof clearMvuSessionRuntime === 'function') clearMvuSessionRuntime(char.id, removedIds.concat([sess.id]));
-    await refreshMessageMutation(char, sess, mutation);
+    adoptClearedSession(sess, fresh, mutation);
+    if (wasOpen) {
+      box.activeSid = freshId;
+      if (typeof adoptChatViewportReading === 'function') adoptChatViewportReading('clear-session');
+    }
+    if (clearedGreeting && typeof markCardFrontendChatCreated === 'function') markCardFrontendChatCreated(char, sess);
+    if (typeof clearMvuSessionRuntime === 'function') clearMvuSessionRuntime(char.id, retiredIds);
+    mutation.seal();
     await saveData('sessions', ownedData.saveOptions({ urgent: true }));
   } catch (error) {
     mutation.rollback();
-    ownedData.release();
-    if (typeof clearMvuSessionRuntime === 'function') clearMvuSessionRuntime(char.id, [sess.id]);
+    if (ownedData) ownedData.release();
+    if (typeof clearMvuSessionRuntime === 'function') clearMvuSessionRuntime(char.id, [clearedId, freshId]);
+    if (wasOpen && typeof adoptChatViewportReading === 'function') adoptChatViewportReading('clear-session-revert');
     if (typeof invalidateCardScriptStack === 'function') invalidateCardScriptStack(getChar());
     renderCharList();
     renderPersonaList();
@@ -1058,13 +1114,13 @@ async function clearChat(sessionId) {
     updateChatUI();
     toast('清空保存失败，原对话和全部支线已恢复：' + error.message, 'err');
     return;
+  } finally {
+    _chatClearing = null;
   }
   ownedData.commit();
+  refreshCardScriptLibraryContext(char, sess);
   if (typeof hostPromptReleaseSession === 'function') hostPromptReleaseSession(sess);
-  [sess.id].concat(removedIds).forEach(function (id) {
-    delete _historyLoadedBySession[id];
-  });
-  if (getChar() && getChar().id === char.id && getActiveSession(char.id) === sess) {
+  if (getChar() === char && getActiveSession(char.id) === sess) {
     tavernAudioClearRuntime('bgm');
     tavernAudioClearRuntime('ambient');
     renderChat();
@@ -1072,6 +1128,7 @@ async function clearChat(sessionId) {
     updateTokensBar(char);
     scrollChatToBottomAfterRender();
     if (clearedGreeting) queueOpeningMediaHydration(char, Number.isInteger(openingIndex) ? openingIndex : 0);
+    await runNewChatScripts(char, sess);
   }
   toast(descendants.length ? '对话已清空，' + descendants.length + ' 条后代支线已删除' : '对话已清空', 'info');
   offerRisuOnboarding(char, sess);

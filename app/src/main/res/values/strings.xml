@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">夜欲</string>
+    <string name="reply_channel_writing">正在回复</string>
+    <string name="reply_channel_result">回复写好时通知</string>
+    <string name="reply_writing">正在回复</string>
+    <string name="reply_saved">回复写好了</string>
+    <string name="reply_failed">回复没有写完</string>
+    <string name="card_screen_title">这张卡占满了屏幕</string>
+    <string name="card_screen_message">关不掉的话，可以停用它的脚本。夜欲会重新打开，聊天记录都在；想恢复就去「卡片设置」里打开。</string>
+    <string name="card_screen_stay">继续使用</string>
+    <string name="card_screen_leave">停用脚本</string>
 </resources>

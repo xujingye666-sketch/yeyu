@@ -10,4 +10,7 @@
         <item name="android:windowBackground">@color/ink_background</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+    <style name="AppDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#e6e0dc</item>
+    </style>
 </resources>

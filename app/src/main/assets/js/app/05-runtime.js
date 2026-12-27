@@ -922,7 +922,8 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
     return grokResponse;
   }
   var lastText = '',
-    lastStatus = 0;
+    lastStatus = 0,
+    promptCache = promptCacheAttempts(route, options.promptCache);
   function providerMessage() {
     return providerErrorText(lastText) || 'API错误 ' + lastStatus;
   }
@@ -951,6 +952,7 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
         headers: compatibleRequestHeaders(route),
         body: body,
       };
+    promptCache.mark(request.body);
     var resp = await racePromiseWithSignal(
       fetch(request.url, {
         method: 'POST',
@@ -960,7 +962,10 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
       }),
       signal
     );
-    if (resp.ok) return nativeProtocol ? nativeProviderResponse(route, resp, !!body.stream, signal) : resp;
+    if (resp.ok) {
+      promptCache.accepted();
+      return nativeProtocol ? nativeProviderResponse(route, resp, !!body.stream, signal, promptCache.served) : resp;
+    }
     lastStatus = resp.status;
     try {
       lastText = await racePromiseWithSignal(resp.text(), signal);
@@ -982,7 +987,10 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
       continue;
     }
     var rejected = rejectedCapability(resp);
-    if (rejected && attempt < 15 && rejectProviderCapability(route, rejected)) continue;
+    if (attempt < 15) {
+      if (promptCache.dropAfterRefusal(resp.status, lastText, rejected)) continue;
+      if (rejected && rejectProviderCapability(route, rejected)) continue;
+    }
     throw providerFailure(providerMessage());
   }
   throw providerFailure('API错误 ' + lastStatus);
@@ -1698,6 +1706,7 @@ function defaults() {
       presence_penalty: null,
       showThinking: true,
       streamOutput: true,
+      replyNotice: true,
       reasoningEffort: 'auto',
       innerOS: false,
       themeMode: 'auto',
@@ -1725,7 +1734,7 @@ function styleAuditSessionFor(charId, sessionId) {
       })
     : null;
 }
-function styleAuditVisibleReplies(session, char) {
+function styleAuditVisibleReplies(session) {
   return (session && Array.isArray(session.msgs) ? session.msgs : [])
     .filter(function (message) {
       return message && message.role === 'assistant';
@@ -1735,8 +1744,6 @@ function styleAuditVisibleReplies(session, char) {
         typeof splitAssistantResponseText === 'function'
           ? splitAssistantResponseText(message.content).content
           : String(message.content || '');
-      if (typeof StoryDirection === 'object' && StoryDirection && typeof StoryDirection.extractBlocks === 'function')
-        visible = StoryDirection.extractBlocks(visible, char).body;
       return String(visible || '').trim();
     })
     .filter(Boolean)
@@ -1762,9 +1769,7 @@ function buildStyleAuditMessages(session, char) {
 function parseStyleAuditResult(result) {
   var content = String((result && result.content) || ''),
     visible =
-      typeof sanitizeGeneratedVisibleContent === 'function'
-        ? sanitizeGeneratedVisibleContent(content, { fromProvider: true })
-        : content,
+      typeof splitAssistantResponseText === 'function' ? splitAssistantResponseText(content).content : content,
     text = String(visible || '')
       .trim()
       .replace(/[\r\n]+/g, ' ');
@@ -1819,12 +1824,14 @@ function setStyleAuditLastStatus(kind, text, replyCount) {
   };
   renderStyleAuditStatus();
 }
-function clearStyleAuditStates() {
-  Object.keys(_styleAuditStates).forEach(function (key) {
+// Without `keys`, every conversation's.
+function clearStyleAuditStates(keys) {
+  (keys || Object.keys(_styleAuditStates)).forEach(function (key) {
     var state = _styleAuditStates[key];
     if (state && state.controller && typeof state.controller.abort === 'function') state.controller.abort();
     delete _styleAuditStates[key];
   });
+  if (keys) return;
   _styleAuditLastStatus = null;
   renderStyleAuditStatus();
 }
@@ -2232,13 +2239,65 @@ const _saveSections = new Set(),
   _pendingPrimarySections = new Set(),
   _pendingPrimaryStreamDraftClearIds = new Set(),
   _pendingStreamDraftClearIds = new Set();
-async function writeSnapshot(sections, options) {
+// What the next save moves into or out of the recycle bin ({put, remove} as YeyuRepository.save takes it). It is asked
+// for in the same turn that changes the library, so whoever reads the library finds it here.
+let _pendingRecycle = { put: [], remove: [] };
+function addPendingRecycle(change) {
+  _pendingRecycle.put = _pendingRecycle.put.concat((change && change.put) || []);
+  _pendingRecycle.remove = _pendingRecycle.remove.concat((change && change.remove) || []);
+}
+function takePendingRecycle() {
+  var taken = _pendingRecycle;
+  _pendingRecycle = { put: [], remove: [] };
+  return taken.put.length || taken.remove.length ? taken : null;
+}
+function saveRefusedError() {
+  return new Error('本地存储写入失败，可能是存储空间不足');
+}
+// Everything asked for so far, as one save.
+function takeSaveBatch() {
+  var batch = {
+    promise: _saveDrainPromise,
+    resolve: _saveResolve,
+    reject: _saveReject,
+    sections: Array.from(new Set([..._pendingPrimarySections, ..._saveSections])),
+    clearStreamDraftIds: Array.from(new Set([..._pendingPrimaryStreamDraftClearIds, ..._pendingStreamDraftClearIds])),
+    recycle: takePendingRecycle(),
+  };
+  _saveDrainPromise = null;
+  _saveResolve = null;
+  _saveReject = null;
+  _saveSections.clear();
+  _pendingStreamDraftClearIds.clear();
+  _saveDirty = false;
+  return batch;
+}
+function keepSectionsPending(sections) {
+  sections.forEach(function (section) {
+    _pendingPrimarySections.add(section);
+  });
+}
+// The recovery snapshot has no recycle bin, so what was to move there is refused, and its callers put it back into the
+// library, before a snapshot is taken of it.
+function recyclePending() {
+  return _pendingRecycle.put.length > 0 || _pendingRecycle.remove.length > 0;
+}
+async function refusePendingRecycle() {
+  var refused = takeSaveBatch();
+  keepSectionsPending(refused.sections);
+  if (refused.reject) refused.reject(saveRefusedError());
+  await new Promise(function (resolve) {
+    setTimeout(resolve, 0);
+  });
+}
+// Saves the library: `take` gives the batch the save belongs to, once the library is read. False when only a recovery
+// snapshot could be written.
+async function writeSnapshot(take, onFallbackSaved) {
   if (_persistenceBlocked) throw new Error('当前处于只读恢复模式，未写入任何数据');
-  options = options || {};
   try {
     if (!window.YeyuRepository || typeof window.YeyuRepository.save !== 'function')
       throw new Error('结构化仓库模块未加载，无法安全保存');
-    await window.YeyuRepository.save(D, { sections: sections, clearStreamDraftIds: options.clearStreamDraftIds || [] });
+    await window.YeyuRepository.save(D, { take: take });
     removeFallbackSnapshot();
     _storageHealth.lastSaveAt = Date.now();
     _storageHealth.lastSaveMode = 'IndexedDB 正常保存';
@@ -2246,10 +2305,15 @@ async function writeSnapshot(sections, options) {
     if (typeof renderStorageHealthStatus === 'function') renderStorageHealthStatus();
     return true;
   } catch (primaryError) {
+    var batch = take();
+    // The snapshot has no recycle bin: what was to move there would be nowhere. The caller puts it back instead.
+    if (batch.recycle) throw primaryError;
     console.error('IndexedDB 写入失败，使用恢复快照', primaryError);
     try {
       var fallbackSnapshot, snapshotRevision, snapshotHeld;
       do {
+        // Nothing may come between the last look and the copy below.
+        while (recyclePending()) await refusePendingRecycle();
         snapshotRevision = _saveMutationRevision;
         // Taken with the copy below: a box read while the snapshot encodes is not in it.
         snapshotHeld = window.YeyuRepository ? window.YeyuRepository.heldChatState() : undefined;
@@ -2266,21 +2330,21 @@ async function writeSnapshot(sections, options) {
           clearedStreamDraftIds: Array.from(
             new Set([
               ..._pendingPrimaryStreamDraftClearIds,
-              ...(options.clearStreamDraftIds || []),
+              ...batch.clearStreamDraftIds,
               ..._pendingStreamDraftClearIds,
             ])
           ),
           chatHeld: snapshotHeld,
         })
       );
-      if (options.onFallbackSaved) options.onFallbackSaved();
+      onFallbackSaved();
       _storageHealth.lastSaveAt = Date.now();
       _storageHealth.lastSaveMode = '本地恢复快照';
       _storageHealth.lastError = String((primaryError && primaryError.message) || primaryError);
       if (typeof renderStorageHealthStatus === 'function') renderStorageHealthStatus();
       return false;
     } catch (fallbackError) {
-      var error = new Error('本地存储写入失败，可能是存储空间不足');
+      var error = saveRefusedError();
       error.cause = fallbackError;
       throw error;
     }
@@ -2314,6 +2378,7 @@ function triggerSaveDrain() {
     _saveSections.clear();
     _saveDirty = false;
     _pendingStreamDraftClearIds.clear();
+    takePendingRecycle();
     var blockedReject = _saveReject;
     _saveDrainPromise = null;
     _saveResolve = null;
@@ -2325,100 +2390,65 @@ function triggerSaveDrain() {
   }
   _saveRunning = true;
   (async function () {
-    var attemptedSections = [];
-    var batchResolve, batchReject;
+    var batch = null;
+    function take() {
+      if (!batch) {
+        batch = takeSaveBatch();
+        _saveActivePromise = batch.promise;
+      }
+      return batch;
+    }
     try {
       while (_saveDrainPromise) {
-        _saveActivePromise = _saveDrainPromise;
-        batchResolve = _saveResolve;
-        batchReject = _saveReject;
-        _saveDrainPromise = null;
-        _saveResolve = null;
-        _saveReject = null;
-        _saveDirty = false;
-        var merged = new Set(_pendingPrimarySections);
-        _saveSections.forEach(function (section) {
-          merged.add(section);
+        batch = null;
+        var primarySaved = await writeSnapshot(take, function () {
+          // Freeze callers in the same synchronous turn as the successful
+          // snapshot write. A later microtask belongs to the next batch.
+          var joined = takeSaveBatch();
+          [batch, joined].forEach(function (saved) {
+            keepSectionsPending(saved.sections);
+            saved.clearStreamDraftIds.forEach(function (id) {
+              _pendingPrimaryStreamDraftClearIds.add(id);
+            });
+          });
+          if (joined.resolve) joined.resolve();
         });
-        _saveSections.clear();
-        var sections = Array.from(merged),
-          clearStreamDraftIds = Array.from(
-            new Set([..._pendingPrimaryStreamDraftClearIds, ..._pendingStreamDraftClearIds])
-          );
-        _pendingStreamDraftClearIds.clear();
-        attemptedSections = sections.slice();
-        var capturedQueue = null;
-        var primarySaved = await writeSnapshot(sections, {
-          clearStreamDraftIds: clearStreamDraftIds,
-          onFallbackSaved: function () {
-            // Freeze callers in the same synchronous turn as the successful
-            // snapshot write. A later microtask belongs to the next batch.
-            capturedQueue = {
-              resolve: _saveResolve,
-              sections: Array.from(_saveSections),
-              clearIds: Array.from(_pendingStreamDraftClearIds),
-            };
-            _saveDrainPromise = null;
-            _saveResolve = null;
-            _saveReject = null;
-            _saveSections.clear();
-            _pendingStreamDraftClearIds.clear();
-            _saveDirty = false;
-          },
-        });
-        if (!primarySaved) {
-          sections.forEach(function (section) {
-            _pendingPrimarySections.add(section);
+        var saved = take();
+        if (primarySaved) {
+          saved.sections.forEach(function (section) {
+            _pendingPrimarySections.delete(section);
           });
-          capturedQueue.sections.forEach(function (section) {
-            _pendingPrimarySections.add(section);
+          if (typeof renderStorageHealthStatus === 'function') renderStorageHealthStatus();
+          saved.clearStreamDraftIds.forEach(function (id) {
+            _pendingPrimaryStreamDraftClearIds.delete(id);
           });
-          clearStreamDraftIds.forEach(function (id) {
-            _pendingPrimaryStreamDraftClearIds.add(id);
-          });
-          capturedQueue.clearIds.forEach(function (id) {
-            _pendingPrimaryStreamDraftClearIds.add(id);
-          });
-          if (capturedQueue.resolve) capturedQueue.resolve();
-          if (batchResolve) batchResolve();
-          batchResolve = null;
-          batchReject = null;
-          continue;
         }
-        sections.forEach(function (section) {
-          _pendingPrimarySections.delete(section);
-        });
-        if (typeof renderStorageHealthStatus === 'function') renderStorageHealthStatus();
-        clearStreamDraftIds.forEach(function (id) {
-          _pendingPrimaryStreamDraftClearIds.delete(id);
-        });
-        if (batchResolve) batchResolve();
-        batchResolve = null;
-        batchReject = null;
+        if (saved.resolve) saved.resolve();
       }
     } catch (e) {
-      attemptedSections.forEach(function (section) {
-        _pendingPrimarySections.add(section);
-      });
-      _saveSections.forEach(function (section) {
-        _pendingPrimarySections.add(section);
-      });
-      _saveSections.clear();
-      _saveDirty = true;
       // 被拒绝的保存由调用方回滚，随它一起请求的草稿删除也作废，否则下一次保存会删掉仍受保护的草稿。
-      _pendingStreamDraftClearIds.clear();
-      var reject = _saveReject;
-      _saveDrainPromise = null;
-      _saveResolve = null;
-      _saveReject = null;
-      if (batchReject) batchReject(e);
-      if (reject) reject(e);
+      var failed = [take(), takeSaveBatch()];
+      failed.forEach(function (refused) {
+        keepSectionsPending(refused.sections);
+      });
+      _saveDirty = true;
+      if (failed[0].recycle || failed[1].recycle) retryRefusedSave();
+      failed.forEach(function (refused) {
+        if (refused.reject) refused.reject(e);
+      });
     } finally {
       _saveActivePromise = null;
       _saveFlushRequested = false;
       _saveRunning = false;
     }
   })();
+}
+// A save refused for the recycle bin's sake may have carried other changes. Once its callers have taken theirs back,
+// what is left is saved again, by snapshot if need be.
+function retryRefusedSave() {
+  setTimeout(function () {
+    saveData(Array.from(_pendingPrimarySections)).catch(function () {});
+  }, 0);
 }
 function scheduleSaveDrain() {
   cancelScheduledSave();
@@ -2442,7 +2472,19 @@ function saveData(sections, options) {
   _saveDirty = true;
   _saveMutationRevision++;
   var normalizedSections = normalizeSaveSections(sections);
-  if (normalizedSections.indexOf('worldbook') >= 0) _worldBookRevision++;
+  if (normalizedSections.indexOf('worldbook') >= 0) {
+    var worldbookChanged =
+      options.checkWorldBookChanged !== true ||
+      !window.YeyuRepository ||
+      typeof window.YeyuRepository.changedSections !== 'function' ||
+      window.YeyuRepository.changedSections({ worldBook: D.worldBook }, ['worldbook']).includes('worldbook');
+    if (worldbookChanged) _worldBookRevision++;
+    else
+      normalizedSections = normalizedSections.filter(function (k) {
+        return k !== 'worldbook';
+      });
+    if (!normalizedSections.length) normalizedSections.push('meta');
+  }
   normalizedSections.forEach(function (k) {
     _saveSections.add(k);
   });
@@ -2451,6 +2493,7 @@ function saveData(sections, options) {
     var id = String(value || '').trim();
     if (id && id.length <= 160) _pendingStreamDraftClearIds.add(id);
   });
+  addPendingRecycle(options.recycle);
   if (!_saveDrainPromise)
     _saveDrainPromise = new Promise(function (resolve, reject) {
       _saveResolve = resolve;

@@ -906,6 +906,15 @@ function prepareCompletionPrompt(messages, target, options, route, s) {
     names: names,
   };
 }
+// How a main-chat request relates to its conversation's cached prompt (08-prompt-cache.js); nothing else is cached.
+function promptCacheRequest(target, options, mainChatRequest) {
+  if (!mainChatRequest || !target.sessionId) return null;
+  var kinds = { new: 'turn', regenerate: 'retake', swipe: 'retake' };
+  return {
+    conversation: String(target.sessionId),
+    kind: (!options.autoContinueBase && kinds[target.mode || 'new']) || 'other',
+  };
+}
 function completionRequestMessages(messages, route, names) {
   var processed = postProcessPromptMessages(messages, route.promptPostProcessing, names);
   return route.protocol === 'grok-subscription' ? grokRequestMessages(processed, names) : processed;
@@ -1095,6 +1104,7 @@ async function callDeepSeek(messages, target, options) {
         resp = await sendCompletionRequest(route, body, requestController.signal, {
           retryCapabilities: options.noRetry !== true,
           conversationId: conversationId,
+          promptCache: promptCacheRequest(target, options, mainChatRequest),
         });
       } catch (e) {
         if (e && /当前供应商或模型不支持关闭思考/.test(String(e.message || ''))) throw e;

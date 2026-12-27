@@ -100,13 +100,13 @@ let server;
 
   // When saving the new user message fails, nothing is sent and the cut-off reply stays open for another try.
   await page.evaluate(() => window.seedInterruptedConversation());
-  await page.locator('#user-input').fill('这条消息会保存失败。');
+  await page.locator('#send_textarea').fill('这条消息会保存失败。');
   const failed = await page.evaluate(async () => {
     const session = getActiveSession(D.currentCharId);
     let requested = false;
     saveData = async function() { throw new Error('synthetic save failure'); };
     doAPICall = async function() { requested = true; return ''; };
-    const sent = await doSendMessage(document.getElementById('user-input').value);
+    const sent = await doSendMessage(document.getElementById('send_textarea').value);
     return {sent, requested, roles: session.msgs.map(row => row.role), assistant: copyJsonData(session.msgs[1]),
       incomplete: messageIsIncomplete(session.msgs[1])};
   });
@@ -115,7 +115,7 @@ let server;
   assert.strictEqual(failed.incomplete, true, '保存失败必须恢复助手未完成状态');
   assert.strictEqual(failed.assistant.generationMeta.interruptionReason, 'network_error', '保存失败必须恢复中断原因');
   assert.strictEqual(failed.assistant.content, '我走到门边，手指刚触到冰冷的锁舌，便听见走廊尽头传来——');
-  assert.strictEqual(await page.locator('#user-input').inputValue(), '这条消息会保存失败。', '保存失败必须恢复输入内容供重试');
+  assert.strictEqual(await page.locator('#send_textarea').inputValue(), '这条消息会保存失败。', '保存失败必须恢复输入内容供重试');
   assert.strictEqual(failed.requested, false, '保存失败不得进入 API 请求');
 
   // 旧版多候选消息没有 swipeGenerationMeta：消息级未完成标记属于末尾候选（最后一次生成提交的候选），

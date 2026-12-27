@@ -10,9 +10,10 @@ var _themeState = 'dark',
   // What a card's surface puts under the status bar, 'dark' or 'light'; '' leaves it to the theme.
   _systemBarsGround = '',
   _currentPaletteSeeds = ['#5b5b5b', '#5b5b5b', '#5b5b5b'],
+  _currentPaletteClusters = [],
   _currentSemanticSourceColors = [],
   _currentPaletteNeutral = true;
-const PALETTE_ALGORITHM_VERSION = 1500;
+const PALETTE_ALGORITHM_VERSION = 1501;
 var _paletteCache = new Map();
 function applyTheme(theme) {
   theme = theme === 'light' ? 'light' : 'dark';
@@ -149,6 +150,7 @@ function commitBackgroundTheme(imgSrc, result, token, charId, done) {
         ? {
             colors: result.colors,
             semanticColors: result.semanticColors,
+            clusters: result.clusters,
             field: result.field,
             neutral: !!result.neutral,
           }
@@ -224,6 +226,7 @@ async function applyCharBackground(char) {
         {
           colors: cached.colors,
           semanticColors: cached.semanticColors,
+          clusters: cached.clusters,
           field: cached.field,
           metrics: cached.metrics,
           neutral: cached.neutral,
@@ -258,6 +261,7 @@ async function applyCharBackground(char) {
         src: imgSrc,
         colors: result.colors,
         semanticColors: result.semanticColors,
+        clusters: result.clusters,
         field: result.field,
         metrics: result.metrics,
         neutral: !!result.neutral,
@@ -349,6 +353,7 @@ function applyAccentPalette(colors, options) {
   root.dataset.palette = neutral ? 'neutral' : 'character';
   _currentPaletteSeeds = seeds;
   _currentPaletteNeutral = neutral;
+  _currentPaletteClusters = !neutral && Array.isArray(options.clusters) ? options.clusters.slice() : [];
   _currentSemanticSourceColors = semantic.slice(0, 4);
   applyReadingTones(_themeState);
   syncThemeColorMeta();
@@ -500,71 +505,213 @@ function ensureToneContrast(hex, backgrounds, darkInk, minRatio) {
     });
   });
 }
-// Reading tones take their hue from the background clusters; lightness is fixed per theme and the
-// chroma stays vivid enough that dialogue, asides and notes read as the character's colours.
-// Roles are listed in priority order: narration and bold keep their cluster hue first (it is the body
-// colour of character messages), then dialogue, asides and bracket notes. A role closer than
-// READING_HUE_GAP to an earlier one moves at most READING_HUE_REACH from its own cluster, so a
-// single-hue background yields four neighbouring tones of that hue family rather than colours the
-// picture does not have. The closer a role sits to its nearest neighbour, the further its lightness
-// moves from `light`/`dark` toward `crowdedLight`/`crowdedDark`; hues READING_HUE_CLEAR apart keep
-// the plain levels. The light theme has no room above its levels (4.5:1 on the grey bubble), so
-// its tiers step darker. `light` levels are the dark ink of the light theme's own surfaces; `dark`
-// levels are pale ink, used by the dark theme and by text on a picture in either theme.
-// Without a background every mark is grey; weight and the bracket tint tell them apart.
-const READING_TONES = [
-  { role: 'bold', source: 1, light: 0.44, dark: 0.9, crowdedLight: 0.44, crowdedDark: 0.9 },
-  { role: 'quote', source: 0, light: 0.46, dark: 0.88, crowdedLight: 0.27, crowdedDark: 0.78 },
-  { role: 'paren', source: 2, light: 0.48, dark: 0.86, crowdedLight: 0.36, crowdedDark: 0.7 },
-  { role: 'bracket', source: 3, light: 0.4, dark: 0.92, crowdedLight: 0.4, crowdedDark: 0.92 },
-];
+// Reading tones separate narration/bold, dialogue, annotations and user directives. The hues come from the picture:
+// dialogue takes the most vivid colour that is really seen in it, narration the companion hue carrying the most colour,
+// annotations a card hue far from both or else a warm/cool opposite the card may not have, directives a hue clear of
+// all three. Each tone is then placed in that order at the first lightness, then the first hue, whose final colour
+// keeps its distance from those already placed. A grey picture gets fixed hues; without a background every role is
+// grey, told apart by weight and the directive tint.
 const READING_TONE_ROLES = ['narration', 'bold', 'quote', 'paren', 'bracket'];
-const READING_HUE_GAP = 20;
-const READING_HUE_REACH = 40;
-const READING_HUE_CLEAR = 40;
-const READING_CHROMA_MIN = 0.1;
-// Pale tones cannot hold much chroma in blue and violet, and dark tones cannot in yellow; the level
-// steps toward mid lightness (within a bounded range) until the minimum chroma fits. `reach` (0–1)
-// shrinks that range for a tier that must keep its lightness apart from its neighbours.
-function readingToneHex(level, chroma, hue, darkInk, reach) {
+const READING_NEUTRAL_LEVELS = {
+  bold: { light: 0.44, dark: 0.9 },
+  quote: { light: 0.46, dark: 0.88 },
+  paren: { light: 0.48, dark: 0.86 },
+  bracket: { light: 0.4, dark: 0.92 },
+};
+// Least OKLab distance between two of narration, dialogue and annotations, and from a directive to any of them.
+const READING_GAP = 0.105;
+const READING_BRACKET_GAP = 0.085;
+// The share of the picture a hue family has to hold to count in full as a colour of the card; a small patch counts
+// for less, and below half of this it cannot colour the narration.
+const READING_PRESENCE = 0.15;
+function clampNumber(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+function readingHueGap(first, second) {
+  var diff = Math.abs((((Number(first) - Number(second)) % 360) + 360) % 360);
+  return Math.min(diff, 360 - diff);
+}
+function readingToneDistance(first, second) {
+  var a = hexOklch(first),
+    b = hexOklch(second),
+    cross = 2 * a.C * b.C * Math.cos(((a.H - b.H) * Math.PI) / 180);
+  return Math.sqrt(Math.max(0, (a.L - b.L) * (a.L - b.L) + a.C * a.C + b.C * b.C - cross));
+}
+function readingToneContrastHex(spec, ground, darkInk) {
   var p = pureApi(),
-    floor = Math.min(chroma, READING_CHROMA_MIN) * 0.95,
-    limit = level + (darkInk ? 0.08 : -0.14) * reach,
-    hex = p.oklchToHex(level, chroma, hue);
-  while (hexOklch(hex).C < floor && (darkInk ? level < limit : level > limit)) {
-    level += darkInk ? 0.02 : -0.02;
-    hex = p.oklchToHex(level, chroma, hue);
+    current = spec.L,
+    step = darkInk ? -0.015 : 0.015,
+    hex = p.oklchToHex(current, spec.C, spec.H);
+  for (var i = 0; i < 42; i++) {
+    if (p.contrastRatio(hex, ground) >= 4.5) return hex;
+    current = clampNumber(current + step, 0.08, 0.98);
+    hex = p.oklchToHex(current, spec.C, spec.H);
   }
-  return hex;
+  return ensureToneContrast(hex, [ground], darkInk, 4.5);
 }
-// 0 when every other role is at least READING_HUE_CLEAR away, 1 at READING_HUE_GAP or closer.
-function readingHueCrowding(hues, index) {
-  var nearest = hues.reduce(function (min, hue, other) {
-    var d = Math.abs(hue - hues[index]) % 360;
-    return other === index ? min : Math.min(min, d, 360 - d);
-  }, 180);
-  return Math.max(0, Math.min(1, (READING_HUE_CLEAR - nearest) / (READING_HUE_CLEAR - READING_HUE_GAP)));
+// The picture's colours; saved background themes keep no clusters, so each of their colours counts in full.
+function readingSourceCandidates() {
+  var clusters = _currentPaletteClusters.length
+    ? _currentPaletteClusters
+    : _currentSemanticSourceColors.map(function (hex) {
+        return { hex: hex, share: 1, support: 1 };
+      });
+  return clusters
+    .map(function (cluster) {
+      var lch = hexOklch(cluster.hex);
+      return { C: lch.C, H: lch.H, share: cluster.share, presence: Math.min(1, cluster.support / READING_PRESENCE) };
+    })
+    .filter(function (source) {
+      return source.C >= ACHROMATIC_CHROMA;
+    });
 }
-function readingToneSet(sourceLch, hues, darkInk, contrastSurfaces) {
+function readingBest(sources, score) {
+  return sources.reduce(function (best, source) {
+    return !best || score(source) > score(best) ? source : best;
+  }, null);
+}
+// Hues at least `clear` from every used one: the card's own, most vivid and distant first, then the wheel's by
+// closeness to `anchor`.
+function readingFreeHues(candidates, used, clear, anchor) {
+  function room(hue) {
+    return Math.min.apply(
+      null,
+      used.map(function (other) {
+        return readingHueGap(hue, other);
+      })
+    );
+  }
+  var card = candidates
+      .filter(function (source) {
+        return room(source.H) >= clear;
+      })
+      .sort(function (a, b) {
+        return room(b.H) * 0.6 + b.C * 300 - room(a.H) * 0.6 - a.C * 300;
+      })
+      .map(function (source) {
+        return { C: clampNumber(source.C, 0.115, 0.18), H: source.H };
+      }),
+    wheel = [];
+  for (var hue = 0; hue < 360; hue += 4) if (room(hue) >= clear) wheel.push({ C: 0.12, H: hue });
+  function penalty(source) {
+    return readingHueGap(source.H, anchor) * 1.15 - Math.min(room(source.H), 100) * 0.85;
+  }
+  return card.concat(
+    wheel.sort(function (a, b) {
+      return penalty(a) - penalty(b);
+    })
+  );
+}
+// What each role may take, in order of preference. Null when the picture has no hue of its own.
+function readingPictureHues() {
+  var candidates = _currentPaletteNeutral ? [] : readingSourceCandidates(),
+    quote = readingBest(candidates, function (source) {
+      return source.C * source.presence;
+    });
+  if (!quote)
+    return {
+      quote: { C: 0.145, H: 352 },
+      bold: { C: 0.01, H: 250 },
+      paren: [{ C: 0.14, H: 68 }],
+      bracket: [{ C: 0.14, H: 168 }],
+    };
+  var companion = readingBest(
+      candidates.filter(function (source) {
+        return source.presence >= 0.5 && readingHueGap(source.H, quote.H) >= 35;
+      }),
+      function (source) {
+        return source.C * source.share;
+      }
+    ),
+    // A card of one hue narrates in a soft neighbouring tint.
+    bold = companion
+      ? { C: clampNumber(companion.C, 0.1, 0.14), H: companion.H }
+      : { C: Math.min(0.045, quote.C * 0.4), H: (quote.H + 35) % 360 },
+    paren = readingFreeHues(candidates, [quote.H, bold.H], 55, (companion ? bold.H : quote.H) + 180);
+  return {
+    quote: quote,
+    bold: bold,
+    paren: paren,
+    bracket: readingFreeHues(candidates, [quote.H, bold.H, paren[0].H], 40, paren[0].H + 180),
+  };
+}
+// Pale blue and violet hold little chroma, so a tone may start at a lower lightness, down to `floor`, to keep its hue.
+function readingVividLevel(source, level, floor) {
+  while (level > floor && hexOklch(pureApi().oklchToHex(level, source.C, source.H)).C < source.C * 0.9) level -= 0.02;
+  return level;
+}
+// The first source and lightness, stepping through `levels` from its first end, that stands `gap` clear of every placed tone; the
+// clearest one when none does.
+function placeReadingTone(sources, levels, placed, gap, contrast) {
+  var from = levels[0],
+    to = levels[1],
+    best = '',
+    bestGap = -1,
+    steps = Math.round(Math.abs(to - from) / 0.02);
+  for (var source of sources) {
+    for (var i = 0; i <= steps; i++) {
+      var hex = contrast({ L: from + (to > from ? 0.02 : -0.02) * i, C: source.C, H: source.H }),
+        nearest = Math.min.apply(
+          null,
+          placed.map(function (other) {
+            return readingToneDistance(hex, other);
+          })
+        );
+      if (nearest >= gap) return hex;
+      if (nearest > bestGap) {
+        best = hex;
+        bestGap = nearest;
+      }
+    }
+  }
+  return best;
+}
+function readingToneSet(darkInk, immersive, contrastSurfaces) {
+  // Ink that reads on the surface nearest its own lightness reads on all of them.
   var p = pureApi(),
-    tones = {};
-  READING_TONES.forEach(function (tone, index) {
-    var lch = sourceLch[index],
-      crowding = lch ? readingHueCrowding(hues, index) : 0,
-      plainLevel = darkInk ? tone.light : tone.dark,
-      tierShift = (darkInk ? tone.crowdedLight : tone.crowdedDark) - plainLevel,
-      level = plainLevel + tierShift * crowding,
-      candidate = lch
-        ? readingToneHex(
-            level,
-            Math.max(READING_CHROMA_MIN, Math.min(0.22, lch.C)),
-            hues[index],
-            darkInk,
-            tierShift ? 1 - crowding : 1
-          )
-        : p.oklchToHex(level, 0, 0);
-    tones[tone.role] = ensureToneContrast(candidate, contrastSurfaces, darkInk, 4.5);
-  });
+    ground = contrastSurfaces.reduce(function (near, surface) {
+      var lighter = p.contrastRatio(surface, '#000000') > p.contrastRatio(near, '#000000');
+      return lighter === darkInk ? near : surface;
+    });
+  function contrast(spec) {
+    return readingToneContrastHex(spec, ground, darkInk);
+  }
+  var tones = {};
+  if (document.documentElement.getAttribute('data-background') !== 'image' && _currentPaletteNeutral) {
+    Object.keys(READING_NEUTRAL_LEVELS).forEach(function (role) {
+      tones[role] = contrast({ L: READING_NEUTRAL_LEVELS[role][darkInk ? 'light' : 'dark'], C: 0, H: 0 });
+    });
+  } else {
+    var hues = readingPictureHues(),
+      quote = hues.quote,
+      bold = hues.bold;
+    tones.quote = contrast(
+      darkInk
+        ? { L: 0.41, C: clampNumber(quote.C * 1.25, 0.15, 0.24), H: quote.H }
+        : { L: immersive ? 0.83 : 0.8, C: clampNumber(quote.C * 1.15, 0.11, 0.19), H: quote.H }
+    );
+    tones.bold = placeReadingTone(
+      [bold],
+      darkInk ? [0.4, 0.24] : [readingVividLevel(bold, 0.9, 0.8), 0.98],
+      [tones.quote],
+      READING_GAP,
+      contrast
+    );
+    tones.paren = placeReadingTone(
+      hues.paren,
+      darkInk ? [0.41, 0.35] : [0.84, 0.9],
+      [tones.quote, tones.bold],
+      READING_GAP,
+      contrast
+    );
+    tones.bracket = placeReadingTone(
+      hues.bracket,
+      darkInk ? [0.4, 0.32] : [0.9, 0.94],
+      [tones.quote, tones.bold, tones.paren],
+      READING_BRACKET_GAP,
+      contrast
+    );
+  }
   tones.narration = tones.bold;
   return tones;
 }
@@ -734,20 +881,8 @@ function applyReadingTones(theme) {
     contrastSurfaces = immersive
       ? immersive.surfaces
       : (darkInk ? [surface, '#b5b5bd'] : [surface]).concat(bubbleReadingUnderlays(theme)),
-    sources = _currentSemanticSourceColors.slice(0, 4),
     primary = hexOklch(_currentPaletteSeeds[0]),
-    sourceLch = READING_TONES.map(function (tone) {
-      var source = sources[tone.source] || sources[tone.source % Math.max(1, sources.length)];
-      return _currentPaletteNeutral || !source ? null : hexOklch(source);
-    }),
-    hues = p.spreadHues(
-      sourceLch.map(function (lch) {
-        return lch && lch.H;
-      }),
-      READING_HUE_GAP,
-      READING_HUE_REACH
-    ),
-    tones = readingToneSet(sourceLch, hues, darkInk, contrastSurfaces),
+    tones = readingToneSet(darkInk, !!immersive, contrastSurfaces),
     plain = p.oklchToHex(
       darkInk ? 0.27 : 0.95,
       _currentPaletteNeutral ? 0 : Math.min(0.016, primary.C * 0.07),
@@ -768,8 +903,6 @@ function applyReadingTones(theme) {
     ['--light-shade', '--tone-link', '--tone-accent', '--danger-on-image'].forEach(function (name) {
       root.removeProperty(name);
     });
-  root.setProperty('--tone-invalid', darkInk ? '#9f2035' : onPicture('#ff9aa8'));
-  root.setProperty('--tone-invalid-bg', darkInk ? 'rgba(159,32,53,.10)' : 'rgba(255,120,140,.14)');
   READING_TONE_ROLES.forEach(function (role) {
     root.setProperty('--tone-' + role, tones[role]);
   });

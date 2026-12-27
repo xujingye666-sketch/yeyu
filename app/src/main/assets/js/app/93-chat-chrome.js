@@ -96,8 +96,28 @@ function syncContextRing(percent) {
   ring.dataset.level = percent > 90 ? 'danger' : percent > 80 ? 'warn' : '';
   ring.style.setProperty('--used', String(Math.min(100, percent)));
 }
+const COMPOSER_MENU_SEEN_KEY = 'yeyu_composer_menu_seen';
+function composerMenuSeen() {
+  try {
+    return localStorage.getItem(COMPOSER_MENU_SEEN_KEY) === '1';
+  } catch {
+    // Storage unavailable in restricted views; skip the one-time hint rather than failing.
+    return true;
+  }
+}
+function markComposerMenuSeen() {
+  var toggle = $('composer-menu-toggle');
+  if (toggle) toggle.classList.remove('is-hint');
+  try {
+    localStorage.setItem(COMPOSER_MENU_SEEN_KEY, '1');
+  } catch {
+    // Best-effort UI hint flag; failure does not block opening the menu.
+  }
+}
 function syncComposerSelf() {
   $('composer-self-avatar').innerHTML = getUserAvatarHtml() || uiIcon('user');
+  var toggle = $('composer-menu-toggle');
+  if (toggle) toggle.classList.toggle('is-hint', !composerMenuSeen());
 }
 function closeComposerMenu() {
   var menu = $('composer-menu'),
@@ -113,6 +133,7 @@ function closeComposerMenu() {
 function toggleComposerMenu() {
   var menu = $('composer-menu');
   if (!menu.hidden) return closeComposerMenu();
+  markComposerMenuSeen();
   refreshSpeechUi();
   closeChatTools();
   closeSessionManager();
@@ -235,19 +256,31 @@ function readingPassages(ct, scene) {
   });
   return near;
 }
-// Brings an element's property from where it is drawn to a value and holds it there, or lets it go once it is back.
+// The registered properties that say what stands in the light (chat.css).
+var READING_LIGHT_HOLDS = { opacity: '--reading-ink', scale: '--reading-size' };
+function dropReadingLight(node, ids) {
+  node.getAnimations().forEach(function (motion) {
+    if (ids.includes(motion.id)) motion.cancel();
+  });
+}
+// Moves an element's property from where it is drawn to a value, and keeps it there or lets it go. The browser gives
+// whatever has an animation of opacity or scale a surface of its own for as long as there is one, over or not, and what
+// lies above it another. So the movement ends with its time, and what stays lit is held by a registered property, which
+// takes no surface and leaves the element's markup alone.
 function moveReadingLight(node, property, to, options) {
   var from = getComputedStyle(node)[property],
-    motion = node.animate([{ [property]: from === 'none' ? '1' : from }, { [property]: String(to) }], {
-      duration: options.instant ? 0 : uiMotionDuration('--motion-theme') || 0,
-      easing: getComputedStyle(document.documentElement).getPropertyValue('--motion-ease').trim(),
-      fill: 'both',
-    });
-  node.getAnimations().forEach(function (other) {
-    if (other !== motion && other.id === 'reading-' + property) other.cancel();
+    ids = ['reading-' + property, 'reading-hold-' + property],
+    duration = options.instant ? 0 : uiMotionDuration('--motion-theme') || 0,
+    held = READING_LIGHT_HOLDS[property];
+  dropReadingLight(node, ids);
+  if (options.hold) node.animate({ [held]: [String(to), String(to)] }, { duration: 0, fill: 'both' }).id = ids[1];
+  if (!duration) return;
+  var motion = node.animate([{ [property]: from === 'none' ? '1' : from }, { [property]: String(to) }], {
+    duration: duration,
+    easing: getComputedStyle(document.documentElement).getPropertyValue('--motion-ease').trim(),
+    fill: 'both',
   });
-  motion.id = 'reading-' + property;
-  if (options.hold) return;
+  motion.id = ids[0];
   motion.finished.then(
     function () {
       motion.cancel();
@@ -285,9 +318,7 @@ function bringReadingNear(passages) {
 // Gives the passages back to the page's own style, which without a light has one size for all.
 function releaseReadingNear() {
   _readingLight.near.forEach(function (node) {
-    node.getAnimations().forEach(function (motion) {
-      if (motion.id === 'reading-scale') motion.cancel();
-    });
+    dropReadingLight(node, ['reading-scale', 'reading-hold-scale']);
   });
   _readingLight.near = new Set();
 }
@@ -310,7 +341,7 @@ function readingLightScene(ct) {
     reach: readingLightSpan(line, view.top + top, height, READING_LIGHT_REACH),
     long: !!row && row.offsetHeight > height * READING_LIGHT_LONG,
     at: head ? 'head' : foot ? 'foot' : 'mid',
-    top: Math.round(view.top - $('main').getBoundingClientRect().top),
+    top: Math.round(view.top - $('sheld').getBoundingClientRect().top),
   };
 }
 function placeReadingShade(ct, scene) {
@@ -340,10 +371,10 @@ function paintReadingLight() {
     lightReadingRows(new Set(), true);
     releaseReadingNear();
     _readingLight.state = '';
-    return $('main').classList.remove('is-all-lit');
+    return $('sheld').classList.remove('is-all-lit');
   }
   var scene = readingLightScene(ct);
-  $('main').classList.toggle('is-all-lit', scene.all);
+  $('sheld').classList.toggle('is-all-lit', scene.all);
   lightReadingRows(scene.lit, scene.all);
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) releaseReadingNear();
   else if (speed > READING_LIGHT_SPEED) _readingLight.wait = setTimeout(scheduleReadingLight, 90);
@@ -373,7 +404,7 @@ var CHAT_RAIL_TICKS = 48,
 function chatRailReady() {
   return (
     document.body.classList.contains('message-style-immersive') &&
-    !$('main').classList.contains('is-all-lit') &&
+    !$('sheld').classList.contains('is-all-lit') &&
     chatNavigationConversation().msgs.length > 2
   );
 }

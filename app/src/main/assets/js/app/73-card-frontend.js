@@ -210,6 +210,15 @@ function cardFrontendAbortError(label) {
   error.name = 'AbortError';
   return error;
 }
+// A wait that a stop ends early.
+function cardFrontendPause(ms, signal) {
+  return cardFrontendAwaitWithTimeout(
+    new Promise(function (resolve) {
+      setTimeout(resolve, ms);
+    }),
+    { signal: signal, label: '等待卡片脚本' }
+  );
+}
 function cardFrontendAwaitWithTimeout(promise, options) {
   options = options || {};
   var signal = options.signal,
@@ -328,34 +337,25 @@ function cardFrontendInstallLazyVendor() {
 }
 cardFrontendInstallLazyVendor();
 
-// The blocks a reader never sees: thinking, variable updates, leaked provider tags, author notes and comments.
-// Each rule tells how such a block opens and closes and what happens while it is open: `tail` hides the rest
-// of the text, otherwise an unclosed one is ordinary text. `thinking` belongs to the thinking split, `note`
-// also occurs in the code of a page, and `prose` rules leave ordinary code blocks alone and a space behind,
-// like the clean-up.
+// The blocks a reader never sees: the active reasoning template and HTML comments.
+// `tail` hides the rest of the text when an active reasoning block has not closed yet.
 // `fence` holds the Markdown fence rules: both delimiters start a line, and the closing run repeats the
 // opening character at least as many times. A card frontend template regularly contains ``` inside its own
 // JavaScript, so a mid-line run must not be read as the end of the block. `looseFence` also ends a block
 // where a hidden block follows the closing run on its line; see cardFrontendNextFence.
 function cardFrontendHiddenRules() {
   var markers = reasoningDisplayMarkers(),
-    key = markers.prefix + '\u0000' + markers.suffix,
+    key = (markers ? markers.prefix : '') + '\u0000' + (markers ? markers.suffix : ''),
     cached = cardFrontendHiddenRules.cache;
   if (cached && cached.key === key) return cached;
-  var names = '(?:thinking|think|analysis|reasoning|thought)',
-    rules = [
-      { open: escapeRegexText(markers.prefix), close: escapeRegexText(markers.suffix), thinking: true },
-      { open: '<\\s*' + names + '\\b[^>]*>', end: cardFrontendThinkingEnd, thinking: true },
-      { open: '<\\|' + names + '\\|>', close: '<\\|end_' + names + '\\|>', thinking: true },
-      { open: '\\[' + names + '\\]', close: '\\[\\/' + names + '\\]', thinking: true },
-      { open: '<!--', close: '-->', note: true, comment: true },
-      { open: '<\\s*note\\b[^>]*>', close: '<\\s*\\/\\s*note\\s*>', note: true },
-      { open: '<\\s*UpdateVariable\\b[^>]*>', close: '<\\s*\\/\\s*UpdateVariable\\s*>', tail: true, update: true },
-    ];
-  generatedArtifactTagPatterns().forEach(function (tag) {
-    rules.push({ open: tag.open.source, close: tag.close.source, tail: true, prose: true });
-    rules.push({ open: tag.entityOpen.source, close: tag.entityClose.source, tail: true, prose: true });
-  });
+  var rules = [{ open: '<!--', close: '-->', note: true, comment: true }];
+  if (markers)
+    rules.unshift({
+      open: escapeRegexText(markers.prefix),
+      close: escapeRegexText(markers.suffix),
+      thinking: true,
+      tail: true,
+    });
   var open = rules
     .map(function (rule) {
       rule.opens = new RegExp(rule.open, 'iy');
@@ -399,13 +399,6 @@ function cardFrontendNextFence(text, from, rules) {
   if (!strict || !loose) return strict || loose;
   return loose.start < strict.start || (loose.end < strict.end && loose.whole) ? loose : strict;
 }
-// The same end the thinking split finds: an unclosed block runs up to a written-out final answer.
-function cardFrontendThinkingEnd(text, from, opener) {
-  var end = window.YeyuPure.reasoningBlockEnd(text, from, /[a-z]+/i.exec(opener)[0], true);
-  if (end >= 0) return { bodyEnd: text.lastIndexOf('<', end - 1), end: end };
-  var answer = window.YeyuPure.reasoningAnswerMarker(text.slice(from));
-  return answer ? { bodyEnd: from + answer.start, end: from + answer.end } : { bodyEnd: text.length, end: text.length };
-}
 function cardFrontendHiddenClose(text, from, rule) {
   var close = new RegExp(rule.close, 'gi');
   close.lastIndex = from;
@@ -413,27 +406,16 @@ function cardFrontendHiddenClose(text, from, rule) {
   if (match) return { bodyEnd: match.index, end: close.lastIndex };
   return rule.tail ? { bodyEnd: text.length, end: text.length } : null;
 }
-// Thinking that breaks into a written-out final answer has ended there when its closing tag only turns up in the
-// code of a frontend in that answer.
-function cardFrontendAnswerEnd(text, from, ends, walk) {
-  var answer = window.YeyuPure.reasoningAnswerMarker(text.slice(from, ends.bodyEnd));
-  if (!answer) return ends;
-  var start = from + answer.end,
-    code = cardFrontendCodeEnd(cardFrontendWalk(text.slice(start), walk.unfinished, walk.rules), ends.bodyEnd - start);
-  return code >= 0 ? { bodyEnd: from + answer.start, end: start } : ends;
-}
 // The hidden block that opens at `at`, or null.
 function cardFrontendHiddenBlock(text, at, walk) {
   var rules = walk.rules.rules;
   for (var i = 0; i < rules.length; i++) {
     var rule = rules[i];
-    if (rule.prose && walk.inCodeBlock) continue;
     rule.opens.lastIndex = at;
     var opener = rule.opens.exec(text);
     if (!opener) continue;
     var from = at + opener[0].length,
-      ends = rule.end ? rule.end(text, from, opener[0]) : cardFrontendHiddenClose(text, from, rule);
-    if (ends && rule.thinking) ends = cardFrontendAnswerEnd(text, from, ends, walk);
+      ends = cardFrontendHiddenClose(text, from, rule);
     if (ends)
       return {
         start: at,
@@ -443,8 +425,7 @@ function cardFrontendHiddenBlock(text, at, walk) {
         thinking: !!rule.thinking,
         note: !!rule.note,
         comment: !!rule.comment,
-        update: !!rule.update,
-        gap: rule.prose ? ' ' : '',
+        gap: '',
       };
   }
   return null;
@@ -633,7 +614,7 @@ function cardFrontendTopLevelNodes(source) {
       });
     if (token.kind === 'open') {
       var end = cardFrontendElementEnd(source, token);
-      nodes.push({ type: 'element', start: token.start, end: end });
+      nodes.push({ type: 'element', name: token.name, start: token.start, end: end });
       cursor = end;
     } else {
       nodes.push({
@@ -648,6 +629,34 @@ function cardFrontendTopLevelNodes(source) {
     nodes.push({ type: String(source.slice(cursor)).trim() ? 'text' : 'blank', start: cursor, end: source.length });
   return nodes;
 }
+const CARD_FRONTEND_HTML_TAGS = new Set(
+  (
+    'a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption cite code col ' +
+    'colgroup data datalist dd del details dfn dialog div dl dt em embed fieldset figcaption figure footer form ' +
+    'h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins kbd label legend li link main map mark ' +
+    'math menu meta meter nav noscript object ol optgroup option output p param picture pre progress q rp rt ruby ' +
+    's samp script search section select slot small source span strong style sub summary sup svg table tbody td ' +
+    'template textarea tfoot th thead time title tr track u ul var video wbr'
+  ).split(' ')
+);
+// Unknown bare tags like <note> or <analysis> are prose wrappers, not part of an adjacent frontend.
+// Standard HTML/SVG tags, custom elements (containing '-'), elements with attributes, or wrappers
+// around layout/executable HTML stay eligible to join an adjacent frontend run.
+function cardFrontendIsProseElement(node, markup, executable) {
+  if (executable) return false;
+  var name = node.name;
+  if (CARD_FRONTEND_HTML_TAGS.has(name) || name.indexOf('-') >= 0) return false;
+  var openTag = cardFrontendNextTag(markup, 0);
+  if (openTag && /\s[a-z_:@][a-z0-9_.:-]*\s*=/i.test(markup.slice(openTag.start, openTag.end))) return false;
+  if (
+    /<\s*(?:style|script|div|section|article|table|form|button|input|canvas|svg|iframe|html|head|body)\b/i.test(
+      markup.slice(openTag ? openTag.end : 0)
+    )
+  )
+    return false;
+  return true;
+}
+const CARD_FRONTEND_HTML_RESOURCE_TAGS = new Set(['script', 'style', 'link', 'meta']);
 function cardFrontendRuns(source) {
   var nodes = cardFrontendTopLevelNodes(source),
     runs = [],
@@ -663,9 +672,30 @@ function cardFrontendRuns(source) {
     }
     if (node.type === 'blank') return;
     var markup = source.slice(node.start, node.end),
-      executable = cardFrontendExecutable(markup);
-    if (!current) current = { start: node.start, end: node.end, executable: false };
-    current.end = node.end;
+      executable = cardFrontendExecutable(markup),
+      isHtml = node.name === 'html',
+      isResource = CARD_FRONTEND_HTML_RESOURCE_TAGS.has(node.name);
+    if (cardFrontendIsProseElement(node, markup, executable)) {
+      flush();
+      return;
+    }
+    // A complete <html> document only merges with adjacent resource tags (<script>/<style>/<link>/<meta>);
+    // a second <html> starts its own frontend and trailing prose tags like <p> stay outside it.
+    if (current && current.hasHtml && !isResource) flush();
+    if (isHtml && current && !current.resourceOnly) flush();
+    if (!current) {
+      current = {
+        start: node.start,
+        end: node.end,
+        executable: false,
+        hasHtml: isHtml,
+        resourceOnly: isResource,
+      };
+    } else {
+      current.end = node.end;
+      if (isHtml) current.hasHtml = true;
+      if (!isResource) current.resourceOnly = false;
+    }
     if (executable) current.executable = true;
   });
   flush();
@@ -881,15 +911,9 @@ function cardFrontendOpenTailStart(source) {
   var last = cardFrontendLocate(source, true).segments.at(-1);
   return last && last.unfinished ? last.start : -1;
 }
-// The text without its hidden blocks; `keepUpdates` leaves variable updates. Tags spelled in frontend code are
-// code and stay.
-function cardFrontendDropHidden(value, keepUpdates) {
-  return cardFrontendCut(
-    value,
-    cardFrontendLocate(value).hidden.filter(function (block) {
-      return !(keepUpdates && block.update);
-    })
-  );
+// The text without its hidden blocks. Tags spelled in frontend code are code and stay.
+function cardFrontendDropHidden(value) {
+  return cardFrontendCut(value, cardFrontendLocate(value).hidden);
 }
 // The text without the given ranges, in order and not overlapping: `filler`, or else the range's own gap, takes
 // the place of each.
@@ -1651,9 +1675,8 @@ function cardFrontendActiveLive(token, source) {
   return live && !_cardFrontendRetiring.has(live.token) ? live : null;
 }
 function cardFrontendDirectConfig(token, source) {
-  var live = cardFrontendActiveLive(token, source);
-  if (!live) throw new Error('卡片运行实例已经失效');
-  var context = cardFrontendRequireCurrent(live),
+  var live = cardFrontendDirectLive(token, source),
+    context = cardFrontendRequireCurrent(live),
     library = live.kind === 'library',
     config = cardFrontendConfig(context.char, context.session, live.owner, live.token, library);
   if (!library && live.normalGeometry) config.viewportHeight = live.normalGeometry.viewportHeight;
@@ -1666,6 +1689,7 @@ function cardFrontendDirectChatRows(token, source, pendingOnly) {
   var live = cardFrontendActiveLive(token, source);
   if (!live || !cardFrontendLiveIsCurrent(live)) return [];
   var context = cardFrontendRequireCurrent(live);
+  cardFrontendMarkRead(live);
   return sessionMessagesShown(context.session)
     .slice(pendingOnly ? context.session.msgs.length : 0)
     .map(function (message) {
@@ -1693,9 +1717,21 @@ function cardFrontendDirectAlive(token, source) {
 function cardFrontendDirectStartup(token, source) {
   var live = cardFrontendActiveLive(token, source);
   if (!live) return null;
+  if (live.kind === 'library') {
+    if (live.started) {
+      cardScriptLibraryReloaded(live);
+      return null;
+    }
+    live.started = true;
+  }
   try {
     var config = cardFrontendDirectConfig(token, source);
-    if (live.kind !== 'library') live.seenState = cardFrontendSeenState(live);
+    if (live.kind !== 'library') {
+      live.seenState = cardFrontendSeenState(live);
+      live.seenIndex = live.owner.messageIndex;
+      live.hasRead = false;
+      live.missed = new Map();
+    }
     return config;
   } catch (error) {
     if (!error || error.cardFrontendStale !== true) throw error;
@@ -1720,6 +1756,75 @@ function cardFrontendSeenState(live) {
         ])
       )
     : '';
+}
+// A frontend shows what it has read of the chat, and is out of date once that reads differently. One that never looked
+// shows the same whatever is written there, so nothing it has loaded or been told since is thrown away for that.
+function cardFrontendMarkRead(live) {
+  if (live.kind === 'library' || live.hasRead || live.seenState === undefined) return;
+  live.hasRead = true;
+  live.seenState = cardFrontendSeenState(live);
+}
+var CARD_FRONTEND_STATE_READS = new Set([
+  'getAllVariables',
+  'mvuCall',
+  'substitudeMacros',
+  'formatAsDisplayedMessage',
+  'retrieveDisplayedMessage',
+]);
+function cardFrontendNoteStateCall(live, name, args) {
+  if (live.kind === 'library' || !live.missed) return;
+  // Announced to scripts that are not there to answer yet.
+  if ((name === 'eventEmit' || name === 'eventEmitAndWait') && !cardScriptLibraryReady()) {
+    var event = cardFrontendEventName(args && args.name);
+    live.missed.set('eventEmit ' + event, function () {
+      return _cardFrontendEventListeners.some(function (row) {
+        return row.name === event && row.live === _cardScriptLibraryLive;
+      });
+    });
+  }
+  if (live.hasRead) return;
+  var type = String((args && (args.type || (args.option && args.option.type))) || 'chat');
+  if (
+    CARD_FRONTEND_STATE_READS.has(name) ||
+    // Messages looked up for something the reader just did are part of that, not of what the page shows.
+    (name === 'getChatMessages' && !live.actedAt) ||
+    ((name === 'getVariables' || name === 'facadeVariable') && (type === 'chat' || type === 'message'))
+  )
+    cardFrontendMarkRead(live);
+}
+// A frontend reached for something of the script library or the app: `name` when it looked it up on the page itself.
+function cardFrontendNoteRead(token, name) {
+  var live = Array.from(_cardFrontendLive.values()).find(function (row) {
+    return row.token === token;
+  });
+  if (!live || !live.missed) return;
+  if (name !== undefined && (!(name in window) || cardScriptLibraryAwayWith(name))) {
+    live.missed.set(name, function () {
+      return name in window;
+    });
+    return;
+  }
+  // One that keeps looking has found it by itself.
+  live.missed.delete(name);
+  cardFrontendMarkRead(live);
+}
+function cardFrontendOutdated(live) {
+  return (
+    live.seenState !== cardFrontendSeenState(live) &&
+    (live.hasRead || live.seenState === '' || live.seenIndex !== live.owner.messageIndex)
+  );
+}
+var CARD_FRONTEND_LOOK_MS = 500;
+// The library has started, or got to this chat: frontends that wanted something of it too early start again.
+function cardFrontendRebuildMissed() {
+  var missed = function (live) {
+    return Array.from((live.missed || new Map()).values()).some(function (arrived) {
+      return arrived();
+    });
+  };
+  Array.from(_cardFrontendLive.values()).forEach(function (live) {
+    if (missed(live)) cardFrontendRebuildWhenIdle(live, missed);
+  });
 }
 function cardFrontendCancelStartup(live) {
   if (!live) return false;
@@ -1755,6 +1860,7 @@ function cardFrontendDirectCall(token, source, name, args, eventSource) {
   if (retiring && name === 'setLorebookSettings') return hostWriteSetLorebookSettings(retiring, args && args.value);
   var live = cardFrontendDirectLive(token, source, eventSource);
   var called;
+  cardFrontendNoteStateCall(live, name, args);
   try {
     called = cardFrontendCall(live, name, args);
   } catch (error) {
@@ -1771,6 +1877,7 @@ function cardFrontendDirectCall(token, source, name, args, eventSource) {
 function cardFrontendDirectLive(token, source, eventSource) {
   var live = cardFrontendActiveLive(token, source);
   if (!live) throw new Error('卡片运行实例已经失效');
+  if (live.kind === 'library' && !cardFrontendLiveIsCurrent(live)) live.refused = true;
   cardFrontendRequireCurrent(live);
   cardFrontendEventSourceOptions(live, eventSource);
   return live;
@@ -2504,6 +2611,9 @@ function cardFrontendFinalizeRetire(live, force) {
 // The instance whose exit handlers are running now: it may still look up nodes on the host page.
 var _cardFrontendLeaving = '';
 function cardFrontendRetireFrame(live, container) {
+  Array.from(live.eventsWaiting || []).forEach(function (answered) {
+    answered();
+  });
   if (live) live.state = 'disposed';
   var frame = live && live.frame;
   if (!frame) return;
@@ -3291,6 +3401,7 @@ function cardFrontendDispose(key, keepFrame) {
   _cardFrontendLive.delete(key);
   if (live.releaseHold) live.releaseHold();
   clearTimeout(live.receiveTimer);
+  clearTimeout(live.rebuildTimer);
   if (live.fullscreenHostScrollTimer) clearTimeout(live.fullscreenHostScrollTimer);
   cardFrontendClearInteraction(live);
   if (_cardFrontendLayoutObserver && live.node)
@@ -3315,6 +3426,8 @@ function cardScriptLibraryDispose() {
   var live = _cardScriptLibraryLive;
   if (!live) return false;
   _cardScriptLibraryLive = null;
+  clearTimeout(live.leaveTimer);
+  clearCardScriptDownloads(live);
   if (live.readyResolve) {
     live.readyResolve(null);
     live.readyResolve = null;
@@ -3404,7 +3517,18 @@ function cardScriptLibraryMount(char, scan, page) {
       readyPromise: readyPromise,
       readyResolve: readyResolve,
       extensionSettingsBase: cardFrontendExtensionSettingsSnapshot(),
-      sillyTavernPending: cardFrontendChatOpenedEvents(char, cardFrontendSession(char)),
+      opening: cardFrontendChatOpenedEvents(char, cardFrontendSession(char)),
+      sillyTavernPending: [],
+      // Listeners and opening events of its chat still being handled, and calls of its own that wait their turn.
+      eventRuns: 0,
+      turnsWaiting: 0,
+      // Until when it may finish up after its chat was left, 0 while it is in its chat.
+      leaveUntil: 0,
+      leaveTimer: 0,
+      // A script was refused a call because the chat it worked for is no longer open.
+      refused: false,
+      // Commands its scripts are running.
+      commands: 0,
     };
   _cardScriptLibraryLive = live;
 
@@ -3590,6 +3714,8 @@ function cardFrontendRound(target) {
   var round = _cardFrontendRounds.get(target);
   if (!round) {
     round = {
+      // Past the wait for the variable scripts: from here on the chat is what the reply answers.
+      underWay: false,
       swiped: false,
       started: false,
       beforeGeneration: false,
@@ -3610,9 +3736,14 @@ async function cardFrontendRoundBeforePrompt(target, stage) {
   var round = cardFrontendRound(target),
     send = typeof stage.pendingContent === 'string',
     eventOptions = function () {
-      return { signal: stage.signal() };
+      return { signal: stage.signal(), session: generationSessionForTarget(target) };
     },
     args = [stage.type, {}, false];
+  if (stage.interactive) {
+    await cardScriptLibraryAwaitVariables(target, stage.signal());
+    stage.check();
+    round.underWay = true;
+  }
   // ST announces a new swipe before Generate('swipe') starts; the candidate is written on commit.
   if (stage.interactive && target.mode === 'swipe' && !round.swiped) {
     round.swiped = true;
@@ -3630,7 +3761,11 @@ async function cardFrontendRoundBeforePrompt(target, stage) {
   }
   if (!round.beforeGeneration) {
     if (send) round.beforeGeneration = true;
-    await qrPerformAuto('executeBeforeGeneration');
+    await qrPerformAuto('executeBeforeGeneration', {
+      current: function () {
+        return !cardFrontendEventElsewhere({ session: generationSessionForTarget(target) });
+      },
+    });
     stage.check();
   }
   var intercepted = null;
@@ -3778,6 +3913,13 @@ function cardScriptLibraryAwaitReady(live, options) {
   live = live || _cardScriptLibraryLive;
   if (!live) return Promise.resolve(null);
   options = options || {};
+  // Ready is ready for the open chat. The one to get there may be a library started in its place.
+  if (live === _cardScriptLibraryLive && live.leaveUntil && !cardScriptLibraryOwner(getChar()))
+    return Promise.resolve(null);
+  if (live === _cardScriptLibraryLive && live.leaveUntil)
+    return cardScriptLibraryAwaitChat(options.signal).then(function () {
+      return cardScriptLibraryAwaitReady(null, options);
+    });
   if (live.state === 'ready') return Promise.resolve(live);
   return cardFrontendAwaitWithTimeout(live.readyPromise, {
     signal: options.signal,
@@ -3793,7 +3935,8 @@ async function cardScriptLibrarySillyTavernEmitAsync(name, args, live, options) 
   live = live || _cardScriptLibraryLive;
   if (!live || isRisuCharacter(cardFrontendCharacter(live))) return false;
   options = options || {};
-  if (!(await cardScriptLibraryAwaitReady(live, options))) return false;
+  live = await cardScriptLibraryAwaitReady(live, options);
+  if (!live) return false;
   // A library which is already ready resolves without touching the signal, so a stopped
   // generation must be caught here instead of delivering one more event to the card.
   if (options.signal && options.signal.aborted) throw cardFrontendAbortError('脚本库事件 ' + String(name || ''));
@@ -3848,21 +3991,235 @@ async function cardFrontendMessageReceived(target, options) {
     String(session.id || '') !== String(target.sessionId || '')
   )
     return false;
-  var live = _cardScriptLibraryLive;
-  if (cardFrontendLiveOwns(live, char.id, session.id)) {
+  var reply = session.msgs[index];
+  if (_cardScriptLibraryLive) {
     try {
-      await cardScriptLibraryAwaitReady(live, options);
+      await cardScriptLibraryAwaitReady(_cardScriptLibraryLive, options);
     } catch (error) {
       if (options && options.signal && options.signal.aborted) throw error;
     }
-    refreshCardScriptLibraryContext(char, session);
+    if (cardFrontendLiveOwns(_cardScriptLibraryLive, char.id, session.id))
+      refreshCardScriptLibraryContext(char, session);
   }
-  await cardFrontendAwaitBroadcastEvent(
-    CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_RECEIVED,
-    [index, generationTypeForTarget(target)],
-    options
-  );
+  await cardReplyAnnounce(char, session, reply, generationTypeForTarget(target), options);
   return true;
+}
+// ===== Replies whose variables are still to be worked out =====
+// MVU works out a reply's variables when it hears MESSAGE_RECEIVED, and it hears of the open chat only. So a reply of
+// such a card is saved with `receiptPending` in its generation metadata, and keeps it until the scripts are done with
+// it. One saved while another chat was open, or left right after it was saved, is announced when its chat is open again
+// and the library has settled there; until then nothing is sent in that chat. MVU counts on from the message before, so
+// a reply it hears of twice ends up with the same variables.
+// MVU takes no notice of a second MESSAGE_RECEIVED within three seconds of the last.
+var CARD_REPLY_GAP_MS = 3200,
+  // How often a script has written the variables of a message.
+  _cardReplyWrites = new WeakMap(),
+  // Replies the scripts are dealing with, and until when a message a script sends waits for them. None of them is
+  // announced a second time meanwhile.
+  _cardRepliesHeard = new WeakMap();
+function cardReplyPending(message) {
+  var meta = message && message.role === 'assistant' ? message.generationMeta : null;
+  return (meta && meta.receiptPending) || '';
+}
+// The metadata to save with a reply of this card.
+function cardReplyPendingMeta(char, meta, type) {
+  if (!mvuEnabled(char) || mvuRuntimeOwner(char) !== 'bundle') return meta;
+  return Object.assign({}, meta, { receiptPending: type });
+}
+function noteCardReplyWrite(message) {
+  _cardReplyWrites.set(message, (_cardReplyWrites.get(message) || 0) + 1);
+}
+function cardReplyInChat(live, owner) {
+  return live === _cardScriptLibraryLive && live.owner === owner && cardScriptLibraryInChat();
+}
+// Resolves once every listener has answered; `settled` in turn when the scripts are done with the reply.
+async function cardReplyAnnounce(char, session, message, type, options) {
+  var heard = _cardRepliesHeard.get(message);
+  if (heard) {
+    await heard.told;
+    return { settled: heard.settled };
+  }
+  var live = _cardScriptLibraryLive,
+    pending = cardReplyPending(message),
+    // Without the library there the reply stays pending; frontends in the chat hear of it all the same.
+    counted =
+      !!pending && !!live && live.state === 'ready' && cardFrontendLiveOwns(live, char.id, session.id)
+        ? live.owner
+        : null,
+    tell = async function () {
+      var index = session.msgs.indexOf(message);
+      if (index < 0) return;
+      await cardFrontendAwaitBroadcastEvent(
+        CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_RECEIVED,
+        [index, type],
+        Object.assign({}, options, { session: session })
+      );
+    };
+  if (!counted) {
+    await tell();
+    return { settled: Promise.resolve(false) };
+  }
+  // Another swipe shown meanwhile is another reply: this one stays pending until it is shown again.
+  var swipe = messageActiveSwipeIndex(message),
+    writes = _cardReplyWrites.get(message) || 0,
+    here = function () {
+      return (
+        cardReplyInChat(live, counted) &&
+        session.msgs.includes(message) &&
+        messageActiveSwipeIndex(message) === swipe &&
+        !!cardReplyPending(message)
+      );
+    };
+  heard = { until: Date.now() + CARD_REPLY_GAP_MS + CARD_SCRIPT_TURN_MS };
+  _cardRepliesHeard.set(message, heard);
+  heard.told = (async function () {
+    while (here() && Date.now() < (live.receivedAt || 0) + CARD_REPLY_GAP_MS)
+      await cardFrontendPause(CARD_SCRIPT_CHECK_MS, options && options.signal);
+    heard.telling = here();
+    if (heard.telling) await tell();
+  })();
+  heard.settled = heard.told
+    .then(function () {
+      return cardReplySettle(live, message, writes, here);
+    })
+    .finally(function () {
+      _cardRepliesHeard.delete(message);
+    });
+  // Whoever announced it hears of a failure from `told`.
+  heard.settled.catch(function () {});
+  await heard.told;
+  return { settled: heard.settled };
+}
+// Resolves true once the scripts are done with the reply, which then is pending no more; false when they were cut off.
+async function cardReplySettle(live, message, writes, here) {
+  var quietSince = Date.now();
+  while (here()) {
+    // A script may ask a model first, so without variables only a while of quiet tells that none are coming.
+    if ((_cardReplyWrites.get(message) || 0) !== writes) {
+      if (!cardScriptLibraryAtWork(live)) return cardReplySettled(message);
+    } else if (cardScriptLibraryBusy(live)) quietSince = Date.now();
+    else if (Date.now() - quietSince >= CARD_SCRIPT_QUIET_MS) return cardReplySettled(message);
+    await cardFrontendPause(CARD_SCRIPT_SETTLE_CHECK_MS);
+  }
+  return false;
+}
+function cardReplySettled(message) {
+  delete message.generationMeta.receiptPending;
+  if (!Object.keys(message.generationMeta).length) delete message.generationMeta;
+  Promise.resolve(saveData('sessions')).catch(cardFrontendSettingsSaveFailed);
+  return true;
+}
+// The replies at the end of a chat that no script has dealt with yet. Behind a reply that has been dealt with there is
+// nothing to make up for: what came after has been counted already. Messages that scripts added behind one that is
+// left come along, for they may hold its variables.
+function cardRepliesLeft(session) {
+  var left = [],
+    added = [];
+  for (var index = session.msgs.length - 1; index > 0; index--) {
+    var message = session.msgs[index];
+    if (!message || message.role !== 'assistant' || message.opening === true) continue;
+    if (cardReplyPending(message)) {
+      left = [message].concat(added, left);
+      added = [];
+    } else if (message.generationMeta) break;
+    else added.unshift(message);
+  }
+  return left;
+}
+function cardMessageState(message) {
+  var record = mvuMessageRecord(message, messageActiveSwipeIndex(message));
+  return JSON.stringify(objectRecord(record && record.state) || null);
+}
+// On opening a chat MVU gives its newest message the variables it finds, so one that was added holds those from before
+// the reply that is left. It is worked out again after that reply, unless a script gave it variables of its own.
+function cardRepliesMarkAdded(session, left) {
+  var stale = 'null';
+  for (var index = session.msgs.indexOf(left[0]) - 1; index >= 0 && stale === 'null'; index--)
+    stale = cardMessageState(session.msgs[index]);
+  // The reader's messages are not worked out again; without the old ones, the next reply counts on from this one.
+  session.msgs.slice(session.msgs.indexOf(left[0])).forEach(function (message) {
+    if (message.role === 'user' && stale !== 'null' && cardMessageState(message) === stale) delete message.yeyuMvu;
+  });
+  return left.filter(function (message) {
+    if (cardReplyPending(message)) return true;
+    if (!['null', stale].includes(cardMessageState(message))) return false;
+    message.generationMeta = { receiptPending: 'normal' };
+    return true;
+  });
+}
+function cardRepliesUnderWay(session) {
+  return cardRepliesLeft(session).filter(function (message) {
+    return _cardRepliesHeard.has(message);
+  });
+}
+function cardRepliesCatchUp(live) {
+  if (!live || live.replies || live.downloads || !cardScriptLibraryInChat() || live.settledOwner !== live.owner) return;
+  var owner = live.owner,
+    char = cardFrontendCharacter(live),
+    session = char && cardFrontendSession(char),
+    left = session
+      ? cardRepliesLeft(session).filter(function (message) {
+          return !_cardRepliesHeard.has(message);
+        })
+      : [];
+  if (!left.some(cardReplyPending)) return;
+  left = cardRepliesMarkAdded(session, left);
+  live.replies = (async function () {
+    for (var message of left) {
+      var type = cardReplyPending(message);
+      if (!type) continue;
+      if (!cardReplyInChat(live, owner)) return;
+      var announced = await cardReplyAnnounce(char, session, message, type),
+        index = session.msgs.indexOf(message);
+      if (index >= 0 && cardReplyInChat(live, owner))
+        await cardFrontendAwaitBroadcastEvent(
+          CARD_FRONTEND_TAVERN_EVENT_VALUES.CHARACTER_MESSAGE_RENDERED,
+          [index, type],
+          { session: session }
+        );
+      await announced.settled;
+    }
+  })()
+    .catch(function (error) {
+      cardFrontendReportEventError(live, error, CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_RECEIVED);
+    })
+    .finally(function () {
+      live.replies = null;
+    });
+}
+// Another swipe is not shown while the scripts work on this one: they write to the one that is shown.
+async function cardReplyAwaitWritten(message) {
+  var heard = _cardRepliesHeard.get(message);
+  if (!heard || !heard.telling || (_cardScriptLibraryLive && _cardScriptLibraryLive.commands)) return;
+  var done = false;
+  heard.settled
+    .catch(function () {})
+    .then(function () {
+      done = true;
+    });
+  while (
+    !done &&
+    (Date.now() < heard.until || (_cardScriptLibraryLive && cardScriptLibraryBusy(_cardScriptLibraryLive)))
+  )
+    await cardFrontendPause(CARD_SCRIPT_CHECK_MS);
+}
+// Whether a message has to wait for them: the reader's for as long as the scripts are at it, which the reader may call
+// off. A script that sends one itself while it is dealing with a reply waits for nobody but itself, so there is an end
+// to that.
+function cardRepliesHold() {
+  var live = _cardScriptLibraryLive;
+  cardRepliesCatchUp(live);
+  if (!live || !cardScriptLibraryInChat()) return false;
+  var session = cardFrontendOwnedSession(live),
+    underWay = session ? cardRepliesUnderWay(session) : [];
+  // Between two replies that are made up for, none is under way for a moment.
+  if (!underWay.length) return !!live.replies && !live.commands;
+  return (
+    (!live.commands && cardScriptLibraryBusy(live)) ||
+    underWay.some(function (message) {
+      return Date.now() < _cardRepliesHeard.get(message).until;
+    })
+  );
 }
 function cardScriptLibraryGenerationCommitted(target) {
   var round = _cardFrontendRounds.get(target),
@@ -3876,8 +4233,283 @@ function cardScriptLibraryGenerationCommitted(target) {
   if (!char || isRisuCharacter(char) || !session) return false;
   return refreshCardScriptLibraryContext(char, session);
 }
-function cardScriptLibraryPage(owner, signature) {
-  return owner ? [owner.charId, owner.sessionId, signature].join('|') : '';
+// One library runs for a card's set of scripts, whichever of its chats is open.
+function cardScriptLibraryPage(char, signature) {
+  return char ? [String(char.id || ''), signature].join('|') : '';
+}
+// ===== The library and the open chat =====
+// As under TavernHelper, scripts run per card: another chat of the card only announces CHAT_CHANGED to them. But
+// what a script began in the chat before must never end up in the next one, and once a script is suspended nothing
+// tells which chat the call it makes next belongs to. So the library moves on only while no script has anything
+// under way. Until then its calls are refused; a script that was refused one is left half done, and a library that
+// does not come to rest might be next, so either starts afresh in the new chat.
+var CARD_SCRIPT_LEAVE_MS = 1000,
+  CARD_SCRIPT_CHECK_MS = 20,
+  CARD_SCRIPT_PULSE_MS = 10000;
+// Whether a timer that has kept repeating since `began` is the script's own pulse and not a job that will end.
+function cardScriptPulse(began) {
+  return Date.now() - began >= CARD_SCRIPT_PULSE_MS;
+}
+function cardScriptLibraryInChat() {
+  var live = _cardScriptLibraryLive;
+  return !live || (!live.leaveUntil && cardFrontendLiveIsCurrent(live));
+}
+function cardScriptLibraryReady() {
+  return !!_cardScriptLibraryLive && _cardScriptLibraryLive.state === 'ready' && cardScriptLibraryInChat();
+}
+// Between two chats what the library has put on the page still answers for the one left.
+function cardScriptLibraryAwayWith(name) {
+  var frame = !cardScriptLibraryInChat() && _cardScriptLibraryLive.frame.contentWindow;
+  return !!frame && typeof frame.__yeyuPublished === 'function' && frame.__yeyuPublished(name);
+}
+function cardScriptLibraryBusy(live) {
+  return live.eventRuns > 0 || cardFrontendUnfinishedWork(live) > 0;
+}
+// Brings a running library to the open chat; `owner` is null while that chat still waits for its greeting. Returns
+// false when the library cannot go on.
+function cardScriptLibraryFollow(live, char, owner) {
+  if (live.refused) return false;
+  if (owner && cardFrontendLiveOwns(live, owner.charId, owner.sessionId)) {
+    // Back before it had got away: the chat has been opened anew all the same, and what is under way belongs there.
+    if (live.leaveUntil) cardScriptLibraryEnter(live, char, owner);
+    else refreshCardScriptLibraryContext(char, cardFrontendSession(char));
+    return true;
+  }
+  if (!live.leaveUntil) cardScriptLibraryLeave(live);
+  var left = live.leaveUntil - Date.now(),
+    busy = cardScriptLibraryBusy(live);
+  // What cannot be over in time is not waited for.
+  if (busy && (left < 0 || cardFrontendUnfinishedWork(live) > cardFrontendUnfinishedWork(live, left))) return false;
+  if (!busy && owner) {
+    cardScriptLibraryEnter(live, char, owner);
+    return true;
+  }
+  clearTimeout(live.leaveTimer);
+  if (busy)
+    live.leaveTimer = setTimeout(function () {
+      if (live !== _cardScriptLibraryLive || !live.leaveUntil) return;
+      syncCardScriptLibrary(getChar());
+      cardFrontendCreationAnnounced();
+    }, CARD_SCRIPT_CHECK_MS);
+  return true;
+}
+// What the chat left behind on screen or in progress stays with it.
+function cardScriptLibraryLeave(live) {
+  live.leaveUntil = Date.now() + CARD_SCRIPT_LEAVE_MS;
+  cardScriptSendInterceptDispose(live);
+  stopCardFrontendGenerationsForLive(live, false);
+  cardFrontendClearToasts(live);
+  cardHostPopupDropFor(live);
+}
+function cardScriptLibraryEnter(live, char, owner) {
+  var session = cardFrontendSession(char);
+  hostPromptReleaseOwner(live);
+  live.owner = owner;
+  live.settling = null;
+  live.recovering = !!(live.downloads && live.downloads.busy);
+  live.opening = cardFrontendChatOpenedEvents(char, session);
+  _cardFrontendEventListeners.forEach(function (row) {
+    if (row.live === live) row.opened = row.late = false;
+  });
+  refreshCardScriptLibraryContext(char, session);
+  clearTimeout(live.leaveTimer);
+  live.leaveUntil = 0;
+  scheduleCardScriptDownloads();
+  if (live.state === 'ready') cardScriptLibraryOpenEvents(live, live);
+}
+// MVU reads a message's variables, works them out and writes them back to whichever candidate is shown by then. Showing
+// another greeting in between would give that one the variables of the greeting left, so it takes its turn when no
+// script is at work. Returns null when that is now, or else the promise of `run` once it is. A call made by a library
+// script waits for the others only, not for the listener it may itself be part of.
+var CARD_SCRIPT_TURN_MS = 5000,
+  CARD_SCRIPT_TURN_TIMER_MS = 1000,
+  // Turns being waited for, and until when a message waits for them: what a script does on hearing of the new
+  // greeting is part of the turn, and may itself be a message.
+  _cardScriptLibraryTurns = 0,
+  _cardScriptLibraryTurnsUntil = 0;
+function cardScriptLibraryTurn(caller, run) {
+  var live = _cardScriptLibraryLive,
+    own = !!live && caller === live,
+    until = Date.now() + CARD_SCRIPT_TURN_MS,
+    waits = function () {
+      return (
+        live === _cardScriptLibraryLive &&
+        cardScriptLibraryInChat() &&
+        (own ? cardScriptLibraryTasks(live) > live.turnsWaiting : cardScriptLibraryAtWork(live))
+      );
+    };
+  if (!live || mvuRuntimeOwner(live.char) !== 'bundle' || !waits()) return null;
+  return (async function () {
+    _cardScriptLibraryTurns++;
+    _cardScriptLibraryTurnsUntil = until + CARD_SCRIPT_TURN_TIMER_MS;
+    if (own) live.turnsWaiting++;
+    try {
+      while (Date.now() < until && waits()) await cardFrontendPause(CARD_SCRIPT_CHECK_MS);
+      // Whatever is still at it could write long after, so it goes, and the scripts start again on the new greeting.
+      if (!own && waits()) cardScriptLibraryRestart(live);
+      return await run();
+    } finally {
+      if (own) live.turnsWaiting--;
+      _cardScriptLibraryTurns--;
+    }
+  })();
+}
+// What scripts are about to finish. A request that has been open for long is not about the chat's variables.
+function cardScriptLibraryTasks(live) {
+  return cardFrontendUnfinishedWork(live, CARD_SCRIPT_TURN_TIMER_MS, CARD_SCRIPT_TURN_MS);
+}
+function cardScriptLibraryAtWork(live) {
+  return live.eventRuns > 0 || cardScriptLibraryTasks(live) > 0;
+}
+// A script reloaded the library's page, as many do on CHAT_CHANGED. All of them start again in a new library, which
+// hears of the chat as it stands. CHAT_CHANGED itself has been announced: hearing it once more would only have the
+// script reload again.
+function cardScriptLibraryReloaded(live) {
+  Promise.resolve().then(function () {
+    if (live !== _cardScriptLibraryLive) return;
+    var char = cardFrontendCharacter(live),
+      left = !cardScriptLibraryInChat();
+    if (char !== getChar() || left) return cardScriptLibraryDispose() && syncCardScriptLibrary(getChar());
+    var fresh = cardScriptLibraryRestart(live);
+    if (!fresh) return;
+    fresh.opening = fresh.opening.filter(function (event) {
+      return event.name !== CARD_FRONTEND_TAVERN_EVENT_VALUES.CHAT_CHANGED;
+    });
+  });
+}
+// A message has been sent but still waits, so that a greeting picked before it can take its turn.
+function cardFrontendSendHeld() {
+  return _generationState === 'preparing' && !!generationTarget && !cardFrontendRound(generationTarget).underWay;
+}
+// Resolves once the library works for the open chat; at once when it does, or when there is none. A chat that has no
+// greeting yet has none either: its first message is what brings the library there.
+async function cardScriptLibraryAwaitChat(signal) {
+  while (_cardScriptLibraryLive && _cardScriptLibraryLive.leaveUntil && cardScriptLibraryOwner(getChar()))
+    await cardFrontendPause(CARD_SCRIPT_CHECK_MS, signal);
+}
+// MVU takes a greeting's variables only while the greeting is all there is in the chat; later it falls back on the
+// card's empty defaults, for good. So a message waits until the variable scripts have dealt with the chat as it was
+// opened. Cards without such scripts send as before.
+var CARD_SCRIPT_SETTLE_MS = 20000,
+  CARD_SCRIPT_QUIET_MS = 1500,
+  CARD_SCRIPT_SETTLE_CHECK_MS = 50;
+function cardScriptLibrarySettled(live) {
+  if (live.settledOwner === live.owner || live.state === 'failed') return true;
+  var written = hostWriteIsMvuDataReady(cardFrontendOwnedSession(live)),
+    now = Date.now();
+  if (live.state !== 'ready' || !cardScriptLibraryInChat() || (live.downloads && !written)) {
+    live.settling = null;
+    return false;
+  }
+  var settling = (live.settling = live.settling || { until: now + CARD_SCRIPT_SETTLE_MS, quietSince: now });
+  if (written && !settling.written) {
+    settling.written = true;
+    settling.until = Math.min(settling.until, now + CARD_SCRIPT_TURN_MS);
+  }
+  // Until they are written, whatever is still under way may be what leads to them.
+  if (written ? cardScriptLibraryAtWork(live) : cardScriptLibraryBusy(live)) settling.quietSince = now;
+  // With no variables and no script at work, none are coming: the variable script is switched off or has failed. One
+  // that is at work for this long is not busy with the opening any more.
+  else if (written || now - settling.quietSince >= CARD_SCRIPT_QUIET_MS) live.settledOwner = live.owner;
+  if (now >= settling.until) live.settledOwner = live.owner;
+  return live.settledOwner === live.owner;
+}
+// Noted as soon as it is so: a script that sends a message itself is at work until the reply is there, and must not
+// be waited for then.
+function cardScriptLibraryWatchSettle(live) {
+  var owner = live.owner;
+  if (mvuRuntimeOwner(live.char) !== 'bundle') return;
+  (function look() {
+    if (live !== _cardScriptLibraryLive || live.owner !== owner || live.downloads || live.leaveUntil) return;
+    if (cardScriptLibrarySettled(live)) cardRepliesCatchUp(live);
+    else setTimeout(look, CARD_SCRIPT_SETTLE_CHECK_MS);
+  })();
+}
+function cardScriptLibraryUnsettled(char) {
+  return (
+    !!_cardScriptLibraryLive && !!cardScriptLibraryOwner(char) && !cardScriptLibrarySettled(_cardScriptLibraryLive)
+  );
+}
+function cardScriptOnlyOpening(session) {
+  return session.msgs.length === 1 && session.msgs[0].opening === true;
+}
+// The reader has tapped something in the opening and its page is still carrying that out: perhaps a greeting is picked.
+function cardScriptOpeningPicked(target, session) {
+  return (
+    target.mode === 'new' &&
+    cardScriptOnlyOpening(session) &&
+    Array.from(_cardFrontendLive.values()).some(cardFrontendAtWork)
+  );
+}
+// A message that a command or a card's page adds, as an option tapped in the opening does, waits for the variables of
+// the opening just the same. One of a library script does not: the scripts may be busy with nothing else.
+async function cardScriptLibraryAwaitOpening(session, signal) {
+  var char = getChar(),
+    from = Date.now(),
+    told = false,
+    open = function () {
+      return getChar() === char && getActiveSession(char.id) === session;
+    };
+  if (!char || !cardScriptOnlyOpening(session) || mvuRuntimeOwner(char) !== 'bundle') return;
+  while (open() && cardScriptLibraryUnsettled(char) && !_cardScriptLibraryLive.commands) {
+    if (!told && Date.now() - from > 500) {
+      told = true;
+      toast('正在等卡片脚本启动', 'info');
+    }
+    await cardScriptLibraryAskDownloads(_cardScriptLibraryLive);
+    await cardFrontendPause(CARD_SCRIPT_SETTLE_CHECK_MS, signal);
+  }
+  if (!open()) throw cardFrontendAbortError('发送');
+}
+// A greeting picked before the message was sent comes first. Leaving the chat meanwhile calls the message off, for the
+// scripts leave with the reader; its text stays in the composer.
+async function cardScriptLibraryAwaitVariables(target, signal) {
+  var char = cardFrontendCharacter(target),
+    session = generationSessionForTarget(target),
+    until = Date.now() + CARD_SCRIPT_TURN_MS,
+    open = function () {
+      return getChar() === char && getActiveSession(char.id) === session;
+    },
+    waits = function () {
+      if (_cardScriptLibraryTurns && Date.now() < _cardScriptLibraryTurnsUntil) return true;
+      if (mvuRuntimeOwner(char) !== 'bundle') return false;
+      return (
+        cardScriptLibraryUnsettled(char) ||
+        cardRepliesHold() ||
+        (Date.now() < until && cardScriptOpeningPicked(target, session))
+      );
+    };
+  if (!char || !open()) return;
+  try {
+    await cardScriptLibraryAwaitChat(signal);
+    while (open() && waits()) {
+      noteGenerationWait('正在等卡片脚本启动');
+      if (_cardScriptLibraryLive) await cardScriptLibraryAskDownloads(_cardScriptLibraryLive);
+      await cardFrontendPause(CARD_SCRIPT_SETTLE_CHECK_MS, signal);
+    }
+  } finally {
+    noteGenerationWait('');
+  }
+  if (open()) return;
+  toast('已经换到别的对话，刚才' + (target.mode === 'new' ? '的消息没有发出' : '的生成没有开始'), 'info');
+  throw cardFrontendAbortError('发送');
+}
+// Once retrying has been given up and there are still no variables, the reader decides.
+async function cardScriptLibraryAskDownloads(live) {
+  var job = live.downloads;
+  if (!job || !job.notice || hostWriteIsMvuDataReady(cardFrontendOwnedSession(live))) return;
+  // Those that did arrive may be about to write them.
+  job.askAt = job.askAt || Date.now() + CARD_SCRIPT_TURN_MS;
+  if (Date.now() < job.askAt && cardScriptLibraryAtWork(live)) return;
+  var choice = await appChooseAction(
+    '卡片的变量脚本没下载下来。现在发送，状态栏可能一直是空的。',
+    '脚本没下载下来',
+    '重新下载',
+    '照样发送'
+  );
+  if (!choice) throw cardFrontendAbortError('发送');
+  if (choice === 'alternative') live.settledOwner = live.owner;
+  else if (live === _cardScriptLibraryLive) cardScriptLibraryRestart(live);
 }
 // After a change to which books are in use, or to a book: a book taken out of use stops its scripts, a new one asks. A
 // running library that this does not concern is left alone.
@@ -3889,7 +4521,7 @@ function scheduleCardScriptLibrarySync() {
     var char = getChar(),
       live = _cardScriptLibraryLive;
     if (!char) return;
-    if (!live || live.key !== cardScriptLibraryPage(cardScriptLibraryOwner(char), cardScriptLibrarySignature(char)))
+    if (!live || live.key !== cardScriptLibraryPage(char, cardScriptLibrarySignature(char)))
       syncCardScriptLibrary(char);
     else askWorldBookScripts();
   }, 100);
@@ -3899,29 +4531,22 @@ function syncCardScriptLibrary(char) {
     scan = target ? cardScriptLibraryScan(target) : { active: [] },
     signature = target ? cardScriptLibrarySignature(target) : '',
     owner = target && cardScriptLibraryOwner(target),
-    page = cardScriptLibraryPage(owner, signature);
+    page = cardScriptLibraryPage(target, signature),
+    live = _cardScriptLibraryLive;
   if (owner && cardFrontendReady(target)) askWorldBookScripts();
   if (
     !target ||
     !scan.active.length ||
     !cardFrontendReady(target) ||
-    !owner ||
     _cardScriptLibraryStopped[String(target.id || '')] === signature
   ) {
     cardScriptLibraryDispose();
     return null;
   }
-  if (
-    _cardScriptLibraryLive &&
-    _cardScriptLibraryLive.key === page &&
-    _cardScriptLibraryLive.frame &&
-    _cardScriptLibraryLive.frame.isConnected
-  ) {
-    refreshCardScriptLibraryContext(target, cardFrontendSession(target));
-    return _cardScriptLibraryLive;
-  }
+  if (live && live.key === page && live.frame.isConnected && cardScriptLibraryFollow(live, target, owner))
+    return owner ? live : null;
   cardScriptLibraryDispose();
-  return cardScriptLibraryMount(target, scan, page);
+  return owner ? cardScriptLibraryMount(target, scan, page) : null;
 }
 function openCurrentCardScriptLibrary() {
   var live = syncCardScriptLibrary(getChar());
@@ -3984,6 +4609,183 @@ function cardScriptLibraryRecordScriptFailure(live, id, name, message) {
   } else rows.push({ id: scriptId, name: label, message: text });
   return true;
 }
+// A missing download is not a failed library: a send must be able to use all the scripts that
+// already started. Only the original chat may resume this batch; neither rendering nor sending
+// resets its budget. The frame owns the rows themselves.
+var CARD_SCRIPT_RETRY_MS = [1000, 2000, 4000, 8000];
+function clearCardScriptDownloads(live) {
+  var job = live.downloads;
+  if (!job) return;
+  clearTimeout(job.timer);
+  if (job.notice) job.notice.abort();
+  live.downloads = null;
+}
+function cardScriptDownloadsActive(live) {
+  return (
+    live === _cardScriptLibraryLive &&
+    !document.hidden &&
+    document.visibilityState !== 'hidden' &&
+    cardFrontendLiveIsCurrent(live)
+  );
+}
+// A manual retry is a new library, not another import into a running group. Retiring the
+// old one cancels any generation it owns, so finish the current reply and its events first.
+function retryCardScriptDownloads(live) {
+  live = live || _cardScriptLibraryLive;
+  var job = live && live.downloads;
+  if (!job || !job.notice || job.busy || job.restart || !cardScriptDownloadsActive(live)) return;
+  job.restart = true;
+  job.notice.abort();
+  clearTimeout(job.timer);
+  if (cardEventGenerationActive()) {
+    renderCardScriptStatus(live.char);
+    toast('回复结束后会重新下载脚本', 'info');
+    return;
+  }
+  resumeCardScriptRestart();
+}
+function resumeCardScriptRestart() {
+  var live = _cardScriptLibraryLive,
+    job = live && live.downloads;
+  if (!job || !job.restart) return;
+  // The generation's own finally runs before its caller receives the reply.
+  clearTimeout(job.timer);
+  job.timer = setTimeout(function () {
+    if (job !== live.downloads || !cardScriptDownloadsActive(live) || cardEventGenerationActive()) return;
+    cardScriptLibraryRestart(live);
+  }, 0);
+}
+function cardScriptLibraryRestart(live) {
+  cardScriptLibraryDispose();
+  var fresh = syncCardScriptLibrary(live.char);
+  if (fresh) fresh.restarted = true;
+  return fresh;
+}
+function scheduleCardScriptDownloads(event) {
+  var live = _cardScriptLibraryLive,
+    job = live && live.downloads;
+  if (!job || job.busy) return;
+  if (job.restart) return resumeCardScriptRestart();
+  clearTimeout(job.timer);
+  if (!cardScriptDownloadsActive(live)) return;
+  var offline = navigator.onLine === false;
+  if (job.pending && (!offline || !job.offlineTried)) {
+    var due = offline ? job.offlineNoticeAt : job.due;
+    if (!offline && event && event.type === 'online') due = Date.now() + CARD_SCRIPT_RETRY_MS[0];
+    job.timer = setTimeout(
+      function () {
+        if (job !== live.downloads || !cardScriptDownloadsActive(live)) return;
+        if (offline !== (navigator.onLine === false)) return scheduleCardScriptDownloads();
+        job.busy = true;
+        live.recovering = true;
+        if (offline) job.offlineTried = true;
+        else job.attempt++;
+        renderCardScriptStatus(live.char);
+        cardFrontendSend(live, 'retryDownloads', {
+          last: offline || job.attempt >= CARD_SCRIPT_RETRY_MS.length,
+          offline: offline,
+        });
+      },
+      Math.max(0, due - Date.now())
+    );
+    return;
+  }
+  if (job.notice) return;
+  job.notice = new AbortController();
+  toast('卡片需要的脚本没下载下来', 'err', {
+    label: '重新下载',
+    signal: job.notice.signal,
+    run: function () {
+      retryCardScriptDownloads(live);
+    },
+  });
+  renderCardScriptStatus(live.char);
+}
+function cardScriptLibraryLoadResult(live, payload) {
+  var failures = Array.isArray(payload.failures) ? payload.failures : [],
+    failed =
+      failures.some(function (row) {
+        return row.download;
+      }) ||
+      (live.downloads && live.downloads.failed);
+  failures.forEach(function (row) {
+    if (cardScriptLibraryRecordScriptFailure(live, row.id, row.name, row.message) && !failed)
+      toast('脚本库「' + row.name + '」加载失败：' + row.message, 'err');
+  });
+  if (!payload.downloads && !failed) clearCardScriptDownloads(live);
+  else {
+    var job =
+      live.downloads ||
+      (live.downloads = {
+        attempt: 0,
+        offlineNoticeAt:
+          Date.now() +
+          CARD_SCRIPT_RETRY_MS.reduce(function (total, delay) {
+            return total + delay;
+          }, 0),
+      });
+    job.busy = false;
+    job.pending = !!payload.downloads;
+    job.failed = failed;
+    job.due = Date.now() + (CARD_SCRIPT_RETRY_MS[job.attempt] || 0);
+    scheduleCardScriptDownloads();
+  }
+  renderCardScriptStatus(live.char);
+}
+// A resumed script, including one waiting for a global in the original frame, may register listeners
+// during the first opening or during a later listener's callback. Each registration belongs to one
+// delivery only. Re-read the current chat; do not replay messages sent while the network was out.
+// `only` is the library when no frontend is to hear them: it has moved here from another chat or was restarted. `late`
+// delivers to what registered after the opening was announced.
+async function cardScriptLibraryOpenEvents(live, only, late) {
+  var context = cardFrontendRequireCurrent(live),
+    owner = live.owner,
+    events = late ? cardFrontendChatOpenedEvents(context.char, context.session) : live.opening;
+  live.eventRuns++;
+  try {
+    // The chat is drawn before any of them is heard, as in ST.
+    await null;
+    for (var event of events) {
+      // Once the chat has been left the rest is of no interest, also when it has been opened again since.
+      if (live !== _cardScriptLibraryLive || live.owner !== owner || !cardScriptLibraryInChat()) return;
+      if (!late) event.started = true;
+      try {
+        await cardFrontendDispatchEvent(event.name, event.args, {
+          opening: live,
+          live: only || null,
+          late: !!late,
+        });
+      } catch (error) {
+        if (live === _cardScriptLibraryLive) cardFrontendReportEventError(live, error, event.name);
+      }
+    }
+    cardFrontendRebuildMissed();
+  } finally {
+    live.eventRuns--;
+    if (live === _cardScriptLibraryLive) cardScriptLibraryWatchSettle(live);
+  }
+}
+function cardScriptLibraryCatchUp(live) {
+  if (live.state !== 'ready' || live.catchUpQueued) return;
+  live.catchUpQueued = true;
+  live.catchUp = Promise.resolve(live.catchUp).then(function () {
+    live.catchUpQueued = false;
+    if (live === _cardScriptLibraryLive && cardFrontendLiveIsCurrent(live))
+      return cardScriptLibraryOpenEvents(live, live, true);
+  });
+}
+function cardScriptDownloadStatus(live, failures) {
+  var job = live.downloads,
+    retry = !!job.notice && !job.busy && !job.restart;
+  return {
+    kind: retry ? 'failed' : 'loading',
+    label: job.restart ? '回复结束后重新下载' : retry ? '有脚本没下载下来' : '正在重试下载',
+    downloading: true,
+    retry: retry,
+    failures: failures,
+    error: live.lastError,
+  };
+}
 function cardScriptLibraryStatus(char) {
   var target = char || getChar(),
     scan = target ? cardScriptLibraryScan(target) : { active: [] };
@@ -3998,12 +4800,13 @@ function cardScriptLibraryStatus(char) {
   var failures = (Array.isArray(live.scriptFailures) ? live.scriptFailures : []).map(function (row) {
     return { id: String(row.id || ''), name: String(row.name || ''), message: String(row.message || '') };
   });
+  if (live.downloads) return cardScriptDownloadStatus(live, failures);
   return {
     kind: live.state,
     label:
       (live.state === 'ready' ? '常驻运行中' : live.state === 'failed' ? '启动失败' : '正在载入') +
       (failures.length ? '（' + failures.length + ' 段脚本失败）' : ''),
-    error: live.lastError || '',
+    error: live.lastError,
     failures: failures,
   };
 }
@@ -4268,9 +5071,9 @@ function cardFrontendRunScheduler(char, pinnedOnly) {
 }
 // Runs a message's frontends again in place, as TavernHelper does whenever their message is rendered, updated or
 // swiped: a card reads its message once, at start, and the frame survives every repaint of an unchanged block.
-// `force` is for an explicit request; otherwise only a frontend whose message has changed since it started is
-// rebuilt, and one waiting for its reply to be received not before that. One that has not started yet will read the
-// current state by itself.
+// `force` is for an explicit request; otherwise only a frontend that shows something out of date is rebuilt, and one
+// waiting for its reply to be received not before that. One that has not started yet will read the current state by
+// itself.
 function cardFrontendRebuildMessage(messageIndex, force) {
   var char = getChar(),
     session = char && cardFrontendSession(char);
@@ -4280,11 +5083,45 @@ function cardFrontendRebuildMessage(messageIndex, force) {
       live.seenState === undefined ||
       live.owner.messageIndex !== messageIndex ||
       !cardFrontendLiveOwns(live, char.id, session.id) ||
-      (!force && (live.receiveTimer || live.seenState === cardFrontendSeenState(live)))
+      (!force && (live.receiveTimer || !cardFrontendOutdated(live)))
     )
       return;
-    cardFrontendRebuild(char, live);
+    cardFrontendRebuildWhenIdle(
+      live,
+      force
+        ? function () {
+            return true;
+          }
+        : cardFrontendOutdated
+    );
   });
+}
+// Starting a page over between a finger going down and coming up, or while the page carries out what the reader just
+// asked of it, would drop that halfway.
+var CARD_FRONTEND_PRESS_HOLD_MS = 700,
+  CARD_FRONTEND_ACTION_HOLD_MS = 10000;
+function cardFrontendAtWork(live) {
+  var now = Date.now();
+  return (
+    now < live.pressedUntil ||
+    (now < live.actedAt + CARD_FRONTEND_ACTION_HOLD_MS && cardFrontendUnfinishedWork(live, 1000) > 0)
+  );
+}
+function cardFrontendUnfinishedWork(live, withinMs, patienceMs) {
+  var frame = live.frame && live.frame.contentWindow,
+    count = frame && frame.__yeyuUnfinishedWork;
+  return typeof count === 'function' ? count(withinMs, patienceMs) : 0;
+}
+// `due` tells whether it is still to be rebuilt once it is idle.
+function cardFrontendRebuildWhenIdle(live, due) {
+  clearTimeout(live.rebuildTimer);
+  live.rebuildTimer = 0;
+  if (!cardFrontendAtWork(live)) return cardFrontendRebuild(getChar(), live);
+  live.rebuildTimer = setTimeout(function () {
+    live.rebuildTimer = 0;
+    if (_cardFrontendLive.get(live.key) !== live || !cardFrontendLiveIsCurrent(live)) return;
+    if (due(live)) cardFrontendRebuildWhenIdle(live, due);
+  }, 50);
 }
 // A frontend that started while its reply was still streaming read a message that was not in the chat yet, so it starts
 // again on the saved one. The scripts that hear MESSAGE_RECEIVED usually write to that message first (MVU its
@@ -4325,9 +5162,20 @@ function cardFrontendReplaceInstance(char, live) {
     ['position', 'absolute'],
     ['inset', '0'],
     ['z-index', '1'],
-    ['pointer-events', 'none'],
   ].forEach(function (style) {
     live.canvas.style.setProperty(style[0], style[1], 'important');
+  });
+  var targets = cardFrontendTapTargets(live);
+  live.frame.style.setProperty('pointer-events', 'none', 'important');
+  live.canvas.addEventListener('pointerdown', function () {
+    live.pressedUntil = Date.now() + CARD_FRONTEND_PRESS_HOLD_MS;
+  });
+  live.canvas.addEventListener('pointercancel', function () {
+    live.pressedUntil = 0;
+  });
+  live.canvas.addEventListener('click', function (event) {
+    live.pressedUntil = 0;
+    cardFrontendCarryTap(live, targets, event);
   });
   cardFrontendMount(char, live.node, key, live.canvas);
   var next = _cardFrontendLive.get(key),
@@ -4336,12 +5184,83 @@ function cardFrontendReplaceInstance(char, live) {
   cardFrontendSetOwnedStyle(next.canvas, 'opacity', '0');
   next.releaseHold = function () {
     clearTimeout(timer);
+    if (_cardFrontendLive.get(key) === next && Date.now() < live.pressedUntil) {
+      timer = setTimeout(next.releaseHold, 50);
+      return;
+    }
     next.releaseHold = null;
     cardFrontendSetOwnedStyle(next.canvas, 'opacity', null);
     cardFrontendSetOwnedStyle(next.slot, 'position', null);
     cardFrontendRetireFrame(live, live.canvas);
   };
   timer = setTimeout(next.releaseHold, CARD_FRONTEND_REBUILD_HOLD_MS);
+}
+// The new frame shows once its document is there with its scripts run: drawn any earlier, a tap would reach a page that
+// does not answer yet.
+function cardFrontendShowSuccessor(live) {
+  var page = live.frame.contentDocument;
+  if (!page || page.readyState !== 'loading') return live.releaseHold();
+  page.addEventListener(
+    'DOMContentLoaded',
+    function () {
+      if (live.releaseHold) live.releaseHold();
+    },
+    { once: true }
+  );
+}
+// A tap that falls on the old frame is meant for its successor: what lay under the finger is looked for there, at the
+// same place and with the same words, until it has been drawn. Frameworks listen on any element, so it is the innermost
+// one that counts, and the click rises from there.
+var CARD_FRONTEND_TAP_MS = 3000;
+function cardFrontendTapTargets(live) {
+  var page = live.frame.contentDocument;
+  return Array.from(page ? page.querySelectorAll('body *') : [], function (node) {
+    return { node: node, box: node.getBoundingClientRect() };
+  });
+}
+// `targets` are those of the old frame when it was replaced: it may be gone by the time the tap arrives.
+function cardFrontendCarryTap(live, targets, event) {
+  var frame = live.slot.getBoundingClientRect(),
+    x = event.clientX - frame.left,
+    y = event.clientY - frame.top,
+    under = function (rows) {
+      return rows
+        .filter(function (row) {
+          var box = row.box;
+          return (
+            box.left <= x && x < box.right && box.top <= y && y < box.bottom && typeof row.node.click === 'function'
+          );
+        })
+        .map(function (row) {
+          return row.node;
+        });
+    },
+    words = function (node) {
+      return node.nodeName + node.textContent;
+    },
+    meant = under(targets).map(words),
+    until = Date.now() + CARD_FRONTEND_TAP_MS,
+    look = function () {
+      var next = _cardFrontendLive.get(live.key);
+      if (!next || live.carried !== event || Date.now() > until) return;
+      var page = next.frame.contentDocument,
+        node =
+          page &&
+          page.readyState !== 'loading' &&
+          under(cardFrontendTapTargets(next)).findLast(function (node) {
+            var style = page.defaultView.getComputedStyle(node);
+            return style.pointerEvents !== 'none' && style.visibility === 'visible';
+          });
+      if (!node || !meant.includes(words(node)) || node.closest(':disabled') || cardFrontendUnfinishedWork(next, 0)) {
+        setTimeout(look, 50);
+        return;
+      }
+      next.actedAt = Date.now();
+      node.click();
+    };
+  // Only the last tap counts.
+  live.carried = event;
+  look();
 }
 // `held` is the canvas of the instance this one replaces, left in the slot until the new one shows.
 function cardFrontendMount(char, node, key, held) {
@@ -4404,6 +5323,10 @@ function cardFrontendMount(char, node, key, held) {
     fullscreenRequestId: 0,
     fullscreenRequestPending: false,
     receiveTimer: 0,
+    rebuildTimer: 0,
+    // When the reader last touched it, and until when a press still under way is waited for.
+    actedAt: 0,
+    pressedUntil: 0,
   };
   _cardFrontendLive.set(key, mounted);
   cardFrontendApplyHostContainerStyles(mounted, false);
@@ -4442,8 +5365,11 @@ function cardFrontendMount(char, node, key, held) {
 function syncCardFrontends(char) {
   var target = char || getChar();
   if (syncCardFrontendSlots(target)) syncCardScriptLibrary(target);
-  // The render that opened a newly created chat has announced it.
-  _cardFrontendCreatedPage = '';
+  cardFrontendCreationAnnounced();
+}
+// The render that opened a newly created chat has announced it, to the script library once that has got there.
+function cardFrontendCreationAnnounced() {
+  if (cardScriptLibraryInChat()) _cardFrontendCreatedPage = '';
 }
 // Reconciles the message frontends on the page and nothing else. A stream repaint calls this alone:
 // the reply is not in the chat until it commits, so pushing the chat to the script library on every
@@ -4507,7 +5433,10 @@ function syncCardFrontendSlots(char) {
   if (page !== _cardFrontendPage) {
     generationPromptInvalidateNetwork();
     _cardFrontendPage = page;
-    cardFrontendEmitInOrder(cardFrontendChatOpenedEvents(target, session));
+    // The script library hears of the chat once it has got there (cardScriptLibraryEnter).
+    var owners = cardFrontendListeningOwners();
+    owners.delete(_cardScriptLibraryLive);
+    cardFrontendEmitInOrder(cardFrontendChatOpenedEvents(target, session), owners);
   }
   // The newest card keeps running through every repaint. The rest is decided one frame later, once
   // this render's reading position has been restored and the distances are the real ones.
@@ -4613,7 +5542,14 @@ function cardFrontendRegisterEvent(live, name, handler, once, position) {
       return !matches(row);
     });
   else if (existing) return false;
-  var record = { live: live, name: key, handler: handler, once: once === true };
+  // A global can become ready inside CHAT_CHANGED. A listener registered then missed
+  // CHAT_CHANGED, but may still be in time for the greeting's MESSAGE_RECEIVED.
+  var late =
+    !!live.recovering ||
+    (live.opening || []).some(function (event) {
+      return event.started && event.name === key;
+    });
+  var record = { live: live, name: key, handler: handler, once: once === true, late: late };
   if (position === 'first') _cardFrontendEventListeners.unshift(record);
   else _cardFrontendEventListeners.push(record);
   return true;
@@ -4840,6 +5776,22 @@ async function cardFrontendAwaitEvent(live, callback, options) {
     if (controller && parentSignal) parentSignal.removeEventListener('abort', forwardAbort);
   }
 }
+// The answer of a listener. Nothing goes on in a page once it has been taken down, so one that was still at work then
+// would never answer; it is taken as done.
+function cardFrontendEventAnswer(live, run) {
+  var library = live.kind === 'library',
+    waiting = (live.eventsWaiting = live.eventsWaiting || new Set());
+  if (library) live.eventRuns++;
+  return new Promise(function (resolve, reject) {
+    var ended = function () {
+      waiting.delete(resolve);
+      if (library) live.eventRuns--;
+    };
+    waiting.add(resolve);
+    run.then(ended, ended);
+    run.then(resolve, reject);
+  });
+}
 async function cardFrontendInvokeEventListener(row, args, options) {
   var run = options.stscriptRun,
     frame = row.live && row.live.frame && row.live.frame.contentWindow,
@@ -4875,11 +5827,20 @@ function cardFrontendRebuildForEvent(event, force) {
       CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED,
     ].includes(event.key)
   )
-    cardFrontendRebuildMessage(event.args[0], force === true);
+    cardFrontendRebuildMessage(event.args[0], force);
 }
 // The one event SillyTavern itself acts on when a script emits it.
 function cardFrontendHandleOwnEvent(event) {
   if (event.key === CARD_FRONTEND_TAVERN_EVENT_VALUES.WORLDINFO_FORCE_ACTIVATE) worldBookForceActivate(event.args[0]);
+  // A script has put a global in place after the chat was announced. Frontends that keep looking get to it first.
+  if (/^global_.+_initialized$/.test(event.key) && cardScriptLibraryReady())
+    setTimeout(cardFrontendRebuildMissed, CARD_FRONTEND_LOOK_MS);
+}
+// An event about `options.session` is not for the scripts of another chat that has been opened since.
+function cardFrontendEventElsewhere(options) {
+  if (!options.session) return false;
+  var char = getChar();
+  return !char || getActiveSession(char.id) !== options.session;
 }
 async function cardFrontendDispatchEvent(name, args, options) {
   options = options || {};
@@ -4888,19 +5849,25 @@ async function cardFrontendDispatchEvent(name, args, options) {
       return cardFrontendDispatchEvent(name, args, Object.assign({}, options, { signal: controller.signal }));
     });
   var normalized = !isRisuCharacter(getChar()) && cardFrontendEventArguments(name, args);
-  if (!normalized) return Array.isArray(args) ? args : [];
+  if (!normalized || cardFrontendEventElsewhere(options)) return Array.isArray(args) ? args : [];
   cardFrontendHandleOwnEvent(normalized);
   if (options.dryRun !== true && !options.live) cardFrontendRebuildForEvent(normalized, options.rebuildFrames);
+  var away = cardScriptLibraryInChat() ? null : _cardScriptLibraryLive;
   var rows = cardFrontendClaimOwnRenders(
     _cardFrontendEventListeners.filter(function (row) {
       return (
         row.name === normalized.key &&
+        row.live !== away &&
         (!options.live || row.live === options.live) &&
+        (options.opening !== row.live || (!row.opened && row.late === !!options.late)) &&
         (!options.owners || options.owners.has(row.live))
       );
     }),
     normalized
   );
+  // The library may be in another chat by the time an earlier listener is done.
+  var library = _cardScriptLibraryLive,
+    owner = library && library.owner;
   // A dry run leaves the listeners as registered and their owners running: a cancelled preview only stops waiting.
   var dryRun = options.dryRun === true,
     reported = false,
@@ -4908,13 +5875,21 @@ async function cardFrontendDispatchEvent(name, args, options) {
   for (var i = 0; i < rows.length; i++) {
     var row = rows[i];
     if (options.signal && options.signal.aborted) throw cardFrontendAbortError('事件 ' + normalized.key);
-    if (Date.now() >= deadline) break;
+    if (Date.now() >= deadline || cardFrontendEventElsewhere(options)) break;
+    if (row.live === library && (library.owner !== owner || !cardScriptLibraryInChat())) continue;
+    if (options.opening === row.live) row.opened = true;
     if (row.once && !dryRun) cardFrontendRemoveEvent(row.live, row.name, row.handler);
+    // An earlier listener may take its time, so MVU hears of it no earlier than this.
+    if (row.live === library && !dryRun && row.name === CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_RECEIVED)
+      library.receivedAt = Date.now();
     var handle = function (signal, cancel) {
-        return cardFrontendInvokeEventListener(
-          row,
-          normalized.args,
-          signal ? Object.assign({}, options, { signal: signal, eventCancel: cancel }) : options
+        return cardFrontendEventAnswer(
+          row.live,
+          cardFrontendInvokeEventListener(
+            row,
+            normalized.args,
+            signal ? Object.assign({}, options, { signal: signal, eventCancel: cancel }) : options
+          )
         );
       },
       waitOptions = {
@@ -4960,8 +5935,9 @@ function cardFrontendDispatchSyncEvent(name, args, options) {
   if (!normalized) return;
   cardFrontendHandleOwnEvent(normalized);
   cardFrontendRebuildForEvent(normalized, options.rebuildFrames);
+  var away = cardScriptLibraryInChat() ? null : _cardScriptLibraryLive;
   var rows = _cardFrontendEventListeners.filter(function (row) {
-    return row.name === normalized.key;
+    return row.name === normalized.key && row.live !== away;
   });
   rows.forEach(function (row) {
     if (options.signal && options.signal.aborted) throw cardFrontendAbortError('事件 ' + normalized.key);
@@ -5066,13 +6042,13 @@ function cardFrontendListeningOwners() {
 // hears it from its own catch-up instead (the library's pending replay, a frame's own render).
 // Nothing waits on the returned promise before painting.
 function cardFrontendEmitInOrder(events, owners) {
-  var listening = owners || cardFrontendListeningOwners();
+  var listening = owners || cardFrontendListeningOwners(),
+    char = getChar(),
+    options = { owners: listening, session: char && getActiveSession(char.id) };
   function emit(event) {
-    return Promise.resolve(cardFrontendDispatchEvent(event.name, event.args, { owners: listening })).catch(
-      function (error) {
-        cardFrontendReportEventError(null, error, event.name);
-      }
-    );
+    return Promise.resolve(cardFrontendDispatchEvent(event.name, event.args, options)).catch(function (error) {
+      cardFrontendReportEventError(null, error, event.name);
+    });
   }
   return events.slice(1).reduce(
     function (previous, event) {
@@ -5089,10 +6065,12 @@ function cardFrontendEmitInOrder(events, owners) {
 function cardFrontendRedrawGreeting(redraw) {
   var owners = cardFrontendListeningOwners(),
     events = cardFrontendFirstMessageEvents(),
+    char = getChar(),
+    session = char && getActiveSession(char.id),
     received = cardFrontendEmitInOrder(events.slice(0, 1), owners);
   redraw();
   return received.then(function () {
-    return cardFrontendEmitInOrder(events.slice(1), owners);
+    if (!cardFrontendEventElsewhere({ session: session })) return cardFrontendEmitInOrder(events.slice(1), owners);
   });
 }
 // Main-chat STREAM_TOKEN_RECEIVED carries the text accumulated so far, as in ST. Chunks are coalesced
@@ -5349,12 +6327,12 @@ function cardFrontendSelectOpeningMessage(live, args) {
     throw new Error('setChatMessage 只允许选择第一条开场消息的既有候选');
   var active = cardFrontendWholeNumber(message.swipeId == null ? message.openingIndex : message.swipeId);
   if (active === target) return true;
-  return Promise.resolve(switchOpeningGreeting(index, target - active, { targetIndex: target, hostFacade: true })).then(
-    function (ok) {
-      if (!ok) throw new Error('开场白候选没有切换');
-      return true;
-    }
-  );
+  return Promise.resolve(
+    switchOpeningGreeting(index, target - active, { targetIndex: target, hostFacade: true, live: live })
+  ).then(function (ok) {
+    if (!ok) throw new Error('开场白候选没有切换');
+    return true;
+  });
 }
 function cardFrontendSubstitudeMacros(char, session, value, messageId) {
   if (typeof replaceCharacterMacros !== 'function') return String(value == null ? '' : value);
@@ -5367,7 +6345,7 @@ function cardFrontendSubstitudeMacros(char, session, value, messageId) {
   state.messageId = Math.max(0, state.messages.length - 1);
   state.helperMessageId = messageId;
   state.lastMessageId = state.messageId;
-  state.input = typeof $ === 'function' && $('user-input') ? $('user-input').value : '';
+  state.input = typeof $ === 'function' && $('send_textarea') ? $('send_textarea').value : '';
   return replaceCharacterMacros(
     String(value == null ? '' : value),
     char,
@@ -5445,8 +6423,11 @@ var CARD_FRONTEND_CALLS = {
       eventOptions = cardFrontendEventSourceOptions(live, args && args.eventSource),
       // A library's chat may have changed under the command, whichever way it ends.
       refresh = function () {
-        if (live.kind === 'library') refreshCardScriptLibraryContext(context.char, context.session);
+        if (live.kind !== 'library') return;
+        live.commands--;
+        refreshCardScriptLibraryContext(context.char, context.session);
       };
+    if (live.kind === 'library') live.commands++;
     return Promise.resolve(
       executeStscriptFromCardFrontend(
         command,
@@ -5735,6 +6716,8 @@ function cardFrontendClearToasts(live) {
 }
 // Seven positional parameters: the frame body's toastr calls this directly with them.
 function cardFrontendDirectToast(token, source, level, message, title, options, eventSource) {
+  // A script's notice about a chat that has been left is of no use in the one open now.
+  if (!cardScriptLibraryInChat() && cardFrontendActiveLive(token, source) === _cardScriptLibraryLive) return null;
   var live = cardFrontendDirectLive(token, source, eventSource);
   if (cardFrontendInDryRun(live)) return null;
   return cardFrontendToastShow(live, {
@@ -5769,10 +6752,19 @@ function cardFrontendDirectNotify(token, source, type, payload, eventSource) {
   }
   if (type === 'sillyTavernEventResult') return cardFrontendEventReceipt(live, payload, retiring);
   if (retiring) return;
-  if (!cardFrontendLiveIsCurrent(live)) return false;
+  if (!cardFrontendLiveIsCurrent(live) && !(live === _cardScriptLibraryLive && CARD_SCRIPT_LIBRARY_NOTICES.has(type)))
+    return false;
   if (Object.prototype.hasOwnProperty.call(CARD_FRONTEND_NOTICES, type))
     return CARD_FRONTEND_NOTICES[type](live, payload);
 }
+// What the library reports about itself and the settings scripts share, whichever chat is open.
+var CARD_SCRIPT_LIBRARY_NOTICES = new Set([
+  'libraryReady',
+  'libraryRetried',
+  'libraryRowSettled',
+  'libraryFailed',
+  'settings',
+]);
 // A library's answer to an awaited ST event. The event may itself switch the active conversation: its
 // originating frame, captured when dispatched, owns the reply regardless of the current UI, so the eventId
 // plus that frame already determine where this receipt belongs. Without a waiter it is the answer of the
@@ -5792,14 +6784,6 @@ function cardFrontendEventReceipt(live, payload, retiring) {
 // What a current frame reports, by type. The frame reads `false` as "not delivered", so a handler returns
 // nothing unless its answer is part of the protocol.
 var CARD_FRONTEND_NOTICES = {
-  globalWait: function (live, payload) {
-    var globalName = String(payload.name || '脚本组件'),
-      noticeKey = 'global-wait-' + globalName;
-    live.visibleRuntimeNotices = live.visibleRuntimeNotices || {};
-    if (live.visibleRuntimeNotices[noticeKey]) return;
-    live.visibleRuntimeNotices[noticeKey] = true;
-    toast('卡片仍在等待 ' + globalName + ' 初始化，超时后会结束本次等待', 'info');
-  },
   // The frame announces itself once its bridge is running; its own render follows when its scripts
   // have run (see cardFrontendDeliverOwnRender).
   ready: function (live) {
@@ -5807,45 +6791,38 @@ var CARD_FRONTEND_NOTICES = {
   },
   libraryReady: function (live, payload) {
     if (live.kind !== 'library') return;
-    var failures = Array.isArray(payload.failures) ? payload.failures : [];
     live.state = 'ready';
-    // A row that failed to load is exactly one dead script; the rest of the library is running and
-    // must keep answering generation events, so the failure stays on that row.
-    failures.forEach(function (row) {
-      cardScriptLibraryRecordScriptFailure(
-        live,
-        row && row.id,
-        row && row.name,
-        String((row && row.message) || '加载失败')
-      );
-    });
+    cardScriptLibraryLoadResult(live, payload);
     if (live.readyResolve) {
       live.readyResolve(live);
       live.readyResolve = null;
     }
+    // Nothing to announce while its chat is not the open one; that follows when it gets to one.
+    if (!cardScriptLibraryInChat()) return;
     var context = cardFrontendRequireCurrent(live);
     refreshCardScriptLibraryContext(context.char, context.session);
-    failures.forEach(function (row) {
-      toast(
-        '脚本库「' +
-          String((row && row.name) || '未命名脚本') +
-          '」加载失败：' +
-          String((row && row.message) || '未知错误'),
-        'err'
-      );
-    });
     var queued = (live.sillyTavernPending || []).slice();
     live.sillyTavernPending = [];
     // One at a time, each awaited as ST awaits it, so the chat's opening events keep their order.
-    queued.reduce(function (previous, event) {
-      return previous.then(function () {
-        if (live !== _cardScriptLibraryLive) return;
-        return cardScriptLibrarySillyTavernEmitAsync(event.name, event.args, live).catch(function (error) {
-          if (live === _cardScriptLibraryLive) cardFrontendReportEventError(live, error, event.name);
+    queued.reduce(
+      function (previous, event) {
+        return previous.then(function () {
+          if (live !== _cardScriptLibraryLive) return;
+          return cardScriptLibrarySillyTavernEmitAsync(event.name, event.args, live).catch(function (error) {
+            if (live === _cardScriptLibraryLive) cardFrontendReportEventError(live, error, event.name);
+          });
         });
-      });
-    }, Promise.resolve());
-    renderCardScriptStatus(context.char);
+      },
+      cardScriptLibraryOpenEvents(live, live.restarted ? live : null)
+    );
+  },
+  libraryRetried: function (live, payload) {
+    if (live.kind !== 'library' || !live.downloads || !live.downloads.busy) return;
+    cardScriptLibraryLoadResult(live, payload);
+    if (payload.resumed) cardScriptLibraryCatchUp(live);
+  },
+  libraryRowSettled: function (live) {
+    if (live.kind === 'library') cardScriptLibraryCatchUp(live);
   },
   libraryFailed: function (live, payload) {
     if (live.kind !== 'library') return;
@@ -5873,7 +6850,7 @@ var CARD_FRONTEND_NOTICES = {
     // A live bottom follow outranks them as well. Pinning before them meant pinning again after
     // them; going last writes the newest message once and skips the write when it is already there.
     if (following) cardFrontendNotifyLayout(live);
-    if (live.releaseHold) live.releaseHold();
+    if (live.releaseHold) cardFrontendShowSuccessor(live);
     // Its text is back, whatever the height: a reader who was in it gets their place again.
     if (lostChatReading()) applyChatReadingAnchor(lostChatReading());
     // The frontend that was holding the start queue has laid out; the next one may begin.
@@ -5936,7 +6913,9 @@ var CARD_FRONTEND_NOTICES = {
     renderCardScriptStatus(cardFrontendCharacter(live));
     if (changed) toast('卡片脚本运行失败：' + message, 'err');
   },
-  userAction: function (live) {
+  userAction: function (live, payload) {
+    live.actedAt = Date.now();
+    live.pressedUntil = payload.press ? live.actedAt + CARD_FRONTEND_PRESS_HOLD_MS : 0;
     cardFrontendBeginInteraction(live);
     CardFrontendGenerationCycle.resume();
   },
@@ -5985,6 +6964,8 @@ function cardFrontendBind() {
   _cardFrontendBound = true;
   document.addEventListener('fullscreenchange', cardFrontendSyncFullscreen);
   document.addEventListener('webkitfullscreenchange', cardFrontendSyncFullscreen);
+  document.addEventListener('visibilitychange', scheduleCardScriptDownloads);
+  window.addEventListener('online', scheduleCardScriptDownloads);
   var resizeFrame = 0,
     scheduleResize = function () {
       if (resizeFrame) return;

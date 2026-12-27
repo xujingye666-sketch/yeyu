@@ -603,7 +603,7 @@ function messageDisplayParts(char, message, options) {
   }
   return parts;
 }
-function messageHtml(char, m, i, messagePanelContext, depth, templateRenderContext) {
+function messageHtml(char, m, i, depth, templateRenderContext) {
   var timeStr = m.time ? relativeTime(m.time) : '',
     displayOptions = { depth: depth, index: i, templateRenderContext: templateRenderContext };
   if (isBranchReturnMessage(m)) return branchReturnCardHtml(char, m, i);
@@ -662,15 +662,7 @@ function messageHtml(char, m, i, messagePanelContext, depth, templateRenderConte
       // Keep an interrupted frontend as collapsed source until continuation completes its fence.
       frontendIncomplete: messageIsIncomplete(m),
     },
-    assistantBody = assistantMessageDisplayHtml(
-      parts.content,
-      char,
-      m,
-      displayOptions,
-      markdownOptions,
-      messagePanelContext,
-      i
-    );
+    assistantBody = assistantMessageDisplayHtml(parts.content, char, m, displayOptions, markdownOptions, i);
   return assistantRowHtml(char, m, i, parts.reasoning, assistantBody);
 }
 // A reply's row around its rendered body, for the chat render and for the commit of a streamed reply.
@@ -807,7 +799,7 @@ function appendMessageDom(char, msg, idx) {
     tail = ct.querySelector(':scope > #stream-pending-indicator') || liveStreamRow(ct) || end;
   tail.insertAdjacentHTML(
     'beforebegin',
-    chatDayDividerHtml(msgs, idx) + messageHtml(char, msg, idx, null, regexScriptMessageDepths(msgs)[idx])
+    chatDayDividerHtml(msgs, idx) + messageHtml(char, msg, idx, regexScriptMessageDepths(msgs)[idx])
   );
   // The reply that was last no longer takes a new candidate.
   var previousTail = replyTailIndex(msgs.slice(0, idx)),
@@ -1142,7 +1134,7 @@ function redrawMessageRow(row) {
       : -1;
   if (index < 0 || !row.isConnected || row.id === 'stream-msg') return;
   var depth = regexScriptMessageDepths(session.msgs)[index];
-  reconcileMessageRow(row, messageHtml(char, session.msgs[index], index, null, depth));
+  reconcileMessageRow(row, messageHtml(char, session.msgs[index], index, depth));
   syncCardFrontends(char);
 }
 // Takes back the marks one script left on the message rows.
@@ -1340,7 +1332,7 @@ function patchRegexDisplayMessages(targets) {
     anchor = follow ? null : captureChatReadingAnchor(true),
     depths = regexScriptMessageDepths(sess.msgs);
   rows.forEach(function (row, index) {
-    reconcileMessageRow(row, messageHtml(char, sess.msgs[index], index, null, depths[index]));
+    reconcileMessageRow(row, messageHtml(char, sess.msgs[index], index, depths[index]));
   });
   syncLastMessageRow(host);
   updateChatAnchors();
@@ -1379,6 +1371,16 @@ function rememberCurrentChatPosition() {
   if (!key) return;
   _chatReadingPositions.set(key, currentChatReadingPosition(host));
   _chatPositionSavedForSwitch = key;
+}
+// Conversations that are gone, by their ids: the page still showing one is not remembered when it leaves.
+function forgetChatPages(charId, sessionIds) {
+  var host = $('chat');
+  sessionIds.forEach(function (id) {
+    var key = chatPageKey(charId, id);
+    delete _historyLoadedBySession[id];
+    _chatReadingPositions.delete(key);
+    if (host && host.getAttribute('data-chat-reconcile') === key) host.removeAttribute('data-chat-reconcile');
+  });
 }
 function renderChat(risuDisplayCompleted) {
   if (risuDisplayCompleted !== true) _risuDisplayClockEpoch++;
@@ -1507,7 +1509,6 @@ function renderChatContent() {
     templateRenderContext = {},
     compressed = getSessionCompressedUntil(sess, msgs),
     depths = regexScriptMessageDepths(msgs),
-    messagePanelContext = createMessagePanelRenderContext(msgs, char, start),
     rows = [];
   if (start > 0)
     rows.push(
@@ -1524,7 +1525,7 @@ function renderChatContent() {
       );
     var dayDivider = chatDayDividerHtml(msgs, i);
     if (dayDivider) rows.push(dayDivider);
-    rows.push(messageHtml(char, msgs[i], i, messagePanelContext, depths[i], templateRenderContext));
+    rows.push(messageHtml(char, msgs[i], i, depths[i], templateRenderContext));
   }
   var earlierShown = showChatRows(ct, char, sess, rows);
   updateChatAnchors();
@@ -1579,7 +1580,7 @@ function chatSearchableMessage(msg) {
   return msg.role === 'system' && msg.kind === 'stscript-system' && msg.excludeFromMemory !== true;
 }
 function chatSearchEnvironment(char, sess) {
-  var signature = JSON.stringify([
+  var values = [
     displayName('user'),
     displayName('char'),
     characterPromptName(char),
@@ -1625,36 +1626,68 @@ function chatSearchEnvironment(char, sess) {
           window.innerHeight,
           _risuTriggerIds.get(sess) && _risuTriggerIds.get(sess).value,
         ]
-      : null,
-  ]);
-  // Compare the potentially large lorebook signature once per search, not once per message.
+      : [
+          typeof cardRegexesEnabled === 'function' ? cardRegexesEnabled(char) : true,
+          typeof regexScriptScopeId === 'function' ? regexScriptScopeId(char, 'display') : '',
+          typeof effectiveRegexScriptRows === 'function'
+            ? effectiveRegexScriptRows(char).map(function (row) {
+                var s = row && row.script;
+                return s ? [row.scope, row.ownerId, s.id, !!s.enabled, regexScriptFingerprint(s)] : null;
+              })
+            : null,
+          ((sess && sess.msgs) || []).length,
+        ],
+  ];
+  // Compare the potentially large lorebook state via flat snapshot instead of serializing every call.
   if (
     !_chatSearchEnvironment ||
     _chatSearchEnvironment.char !== char ||
     _chatSearchEnvironment.session !== sess ||
-    _chatSearchEnvironment.signature !== signature
+    !window.YeyuRepository.matchesValueSnapshot(values, _chatSearchEnvironment.snapshot)
   )
-    _chatSearchEnvironment = { char: char, session: sess, signature: signature };
+    _chatSearchEnvironment = {
+      char: char,
+      session: sess,
+      snapshot: window.YeyuRepository.createValueSnapshot(values),
+    };
   return _chatSearchEnvironment;
 }
-function chatSearchReadableText(char, sess, msg, env, evaluated) {
-  var source = JSON.stringify([msg.content, msg.risu, msg.role, msg.opening]),
+function chatSearchReadableText(char, sess, msg, env, options) {
+  options = options || {};
+  var evaluated = options.evaluated,
+    depth = options.depth,
+    markers = reasoningDisplayMarkers(),
+    source = JSON.stringify([
+      msg.content,
+      msg.risu,
+      msg.role,
+      msg.opening,
+      (markers && markers.prefix) || '',
+      (markers && markers.suffix) || '',
+      depth == null ? '' : depth,
+    ]),
     cached = _chatSearchTextCache ? _chatSearchTextCache.get(msg) : null,
     revision = isRisuCharacter(char) ? _risuDisplayCache : null;
   if (cached && cached.source === source && cached.env === env && cached.revision === revision) return cached.text;
-  var body = messageDisplayParts(char, msg).content;
+  var body = messageDisplayParts(char, msg).content,
+    cacheable = true;
   if (msg.role !== 'system') {
     if (isRisuCharacter(char)) {
       if (evaluated === undefined) throw new Error('Risu 搜索正文尚未完成计算');
       body = risuStripAssetMacros(evaluated);
+    } else if (typeof regexScriptCachedDisplayText === 'function') {
+      var cachedDisplay = regexScriptCachedDisplayText(body, msg.role, char, msg, depth);
+      body = cachedDisplay.text;
+      cacheable = cachedDisplay.ready === true;
     }
     body = cardFrontendCut(body, cardFrontendSegments(body), '\n');
-    body = cleanDisplayText(body, msg.role, { char: char });
+    body = cleanDisplayText(body, msg.role);
     body = window.YeyuPure.decodeAttrText(window.YeyuPure.readableMessageText(body));
   }
   // System narration is escaped literally by chat: macros, Markdown and entities are all text.
   var text = body.replace(/\s+/g, ' ').trim();
-  if (_chatSearchTextCache) _chatSearchTextCache.set(msg, { source: source, env: env, revision: revision, text: text });
+  if (_chatSearchTextCache && cacheable)
+    _chatSearchTextCache.set(msg, { source: source, env: env, revision: revision, text: text });
   return text;
 }
 function chatSearchResults(char, msgs, keyword, options) {
@@ -1664,7 +1697,8 @@ function chatSearchResults(char, msgs, keyword, options) {
     hits = [];
   if (!needle) return hits;
   var sess = getActiveSession(char && char.id),
-    env = chatSearchEnvironment(char, sess);
+    env = chatSearchEnvironment(char, sess),
+    depths = typeof regexScriptMessageDepths === 'function' ? regexScriptMessageDepths(msgs) : [];
   if (isRisuCharacter(char))
     return (async function () {
       var pending = msgs.filter(function (message) {
@@ -1674,11 +1708,21 @@ function chatSearchResults(char, msgs, keyword, options) {
           if (_chatSearchTextCache) _chatSearchTextCache.delete(message);
           return true;
         }
+        var markers = reasoningDisplayMarkers();
         return (
           !cached ||
           cached.env !== env ||
           cached.revision !== _risuDisplayCache ||
-          cached.source !== JSON.stringify([message.content, message.risu, message.role, message.opening])
+          cached.source !==
+            JSON.stringify([
+              message.content,
+              message.risu,
+              message.role,
+              message.opening,
+              (markers && markers.prefix) || '',
+              (markers && markers.suffix) || '',
+              '',
+            ])
         );
       });
       var values = pending.length
@@ -1699,12 +1743,33 @@ function chatSearchResults(char, msgs, keyword, options) {
       });
       return collect(evaluated);
     })();
+  if (typeof prepareRegexScriptTexts === 'function' && typeof regexScriptCachedDisplayText === 'function') {
+    var pendingRegex = [];
+    for (var idx = 0; idx < msgs.length; idx++) {
+      var candidate = msgs[idx];
+      if (!chatSearchableMessage(candidate) || candidate.role === 'system') continue;
+      if (typeof regexScriptMessageEligible === 'function' && !regexScriptMessageEligible(candidate)) continue;
+      var rawBody = messageDisplayParts(char, candidate).content,
+        state = regexScriptCachedDisplayText(rawBody, candidate.role, char, candidate, depths[idx]);
+      if (!state.ready) pendingRegex.push({ role: candidate.role, phase: 'display', text: rawBody, depth: depths[idx] });
+    }
+    if (pendingRegex.length) {
+      return (async function () {
+        await prepareRegexScriptTexts(char, pendingRegex, { signal: options && options.signal });
+        if (chatSearchEnvironment(char, sess) !== env) throw risuAbortError();
+        return collect();
+      })();
+    }
+  }
   return collect();
   function collect(evaluated) {
     for (var i = 0; i < msgs.length; i++) {
       var m = msgs[i];
       if (!chatSearchableMessage(m)) continue;
-      var text = chatSearchReadableText(char, sess, m, env, evaluated && evaluated.get(m));
+      var text = chatSearchReadableText(char, sess, m, env, {
+        evaluated: evaluated && evaluated.get(m),
+        depth: isRisuCharacter(char) ? undefined : depths[i],
+      });
       if (text.toLowerCase().indexOf(needle) < 0) continue;
       hits.push({ index: i, role: m.role, hidden: m.hidden === true, text: text });
     }

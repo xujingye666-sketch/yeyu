@@ -80,7 +80,7 @@ const calls = `async (id) => {
     `);
     await page.waitForFunction(() => _cardScriptLibraryLive && _cardScriptLibraryLive.state === 'ready');
     await page.evaluate(() => {
-      document.getElementById('user-input').value = '用户第二句';
+      document.getElementById('send_textarea').value = '用户第二句';
       window.__sending = sendMessage();
     });
     await page.waitForFunction(() => {

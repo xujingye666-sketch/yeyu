@@ -638,7 +638,11 @@ async function saveStreamDraftHandoff(draftId, reply, partitions) {
         console.warn('流式草稿提交准备失败', error);
       }
     }
-    await saveData(partitions, { urgent: true, clearStreamDraftIds: draftId ? [draftId] : [] });
+    await saveData(partitions, {
+      urgent: true,
+      clearStreamDraftIds: draftId ? [draftId] : [],
+      checkWorldBookChanged: true,
+    });
   } catch (error) {
     if (draft) delete draft._committing;
     throw error;

@@ -1173,7 +1173,7 @@ var CHARACTER_MACRO_HANDLERS = [
     /^\{\{input\}\}$/i,
     function (m, ctx) {
       if (ctx.state.input != null) return String(ctx.state.input);
-      var input = typeof $ === 'function' ? $('user-input') : null;
+      var input = typeof $ === 'function' ? $('send_textarea') : null;
       return String((input && input.value) || '');
     },
   ],

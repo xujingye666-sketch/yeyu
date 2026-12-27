@@ -58,7 +58,7 @@ const until = `
       await reset({visible: true});
       switchAppPage('chat');
       updateChatUI();
-      Object.assign(D.settings, {useMemory: false, embeddingEnabled: false, styleAuditEnabled: false});
+      Object.assign(D.settings, {useMemory: false, embeddingEnabled: false, styleAuditEnabled: false, showThinking: false});
       let stream;
       window.fetch = async () => new Response(new ReadableStream({start(controller) { stream = controller; }}),
         {headers: {'content-type': 'text/event-stream'}});
@@ -67,7 +67,7 @@ const until = `
       await until(() => stream, '请求发出');
       const fence = '\`'.repeat(3), heights = [], cursor = () => document.querySelector('#chat .stream-cursor');
       let painted = null;
-      for (const text of ['正文。\\n' + fence + 'html\\n<html><body style="margin:0"><p>天气栏</p></body></html>\\n' + fence, '\\n', '<Upda', 'teVariable>', '变量']) {
+      for (const text of ['正文。\\n' + fence + 'html\\n<html><body style="margin:0"><p>天气栏</p></body></html>\\n' + fence, '\\n', '<thi', 'nk>', '思考中']) {
         stream.enqueue(chunk(text));
         // Every paint puts a new cursor.
         await until(() => cursor() && cursor() !== painted && live(), '画出 ' + text);

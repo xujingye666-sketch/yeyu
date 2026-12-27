@@ -414,12 +414,12 @@ async function commitEditMessage() {
     closeModal('edit-msg-modal');
     // As in messageEditDone of ST, MESSAGE_EDITED listeners run before the redraw, so a rewrite they
     // make is what the reader sees; MESSAGE_UPDATED follows the redraw.
-    await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_EDITED, [idx]);
+    await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_EDITED, [idx], { session: sess });
     renderChat();
     openingMedia.assets.forEach(function (asset) {
       queueOpeningMediaHydration(char, Number.isInteger(Number(asset.greetingIndex)) ? Number(asset.greetingIndex) : 0);
     });
-    await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_UPDATED, [idx]);
+    await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_UPDATED, [idx], { session: sess });
     toast('消息已更新', 'ok');
     return true;
   } finally {
@@ -505,7 +505,9 @@ async function deleteMessage(idx) {
   // identifies the remaining message even after indexes shift during the save.
   renderChat();
   updateTokensBar(getChar());
-  await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_DELETED, [sess.msgs.length]);
+  await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_DELETED, [sess.msgs.length], {
+    session: sess,
+  });
 }
 
 // The candidate a switch asks for: an explicit targetIndex, else one step from the active index.
@@ -513,8 +515,19 @@ function messageSwipeStepTarget(model, indexKey, step, options) {
   var requested = Number(options.targetIndex);
   return Number.isFinite(requested) ? Math.floor(requested) : model[indexKey] + (Number(step) < 0 ? -1 : 1);
 }
-async function switchOpeningGreeting(idx, step, options) {
-  options = options || {};
+// Waits its turn behind the variable scripts; a command being run is part of their work and does not.
+function switchOpeningGreeting(idx, step, options) {
+  options = Object.assign({}, options, { picked: _generationState === 'idle' });
+  var char = getChar(),
+    sess = char && getActiveSession(char.id),
+    turn =
+      !_qrRun &&
+      cardScriptLibraryTurn(options.live, function () {
+        return getChar() === char && getActiveSession(char.id) === sess && switchOpeningGreetingNow(idx, step, options);
+      });
+  return turn || switchOpeningGreetingNow(idx, step, options);
+}
+async function switchOpeningGreetingNow(idx, step, options) {
   var char = getChar(),
     sess = char && getActiveSession(char.id);
   var msg = sess && sess.msgs && sess.msgs[idx];
@@ -556,13 +569,18 @@ async function switchOpeningGreeting(idx, step, options) {
   var next = choice.next;
   // After the validity checks, so an out-of-range step or a message without candidates stays silent
   // instead of blaming the background task for a call that would have done nothing anyway.
-  if (blockDuringGenerationOrPostCommit('切换开场白', sess, options)) return false;
+  var blocked = function () {
+    return (
+      !(options.picked && cardFrontendSendHeld()) && blockDuringGenerationOrPostCommit('切换开场白', sess, options)
+    );
+  };
+  if (blocked()) return false;
   playSound('flip');
   var target = messageTransactionTarget(idx),
     hydrate = hydrateIndex(choice.model, next);
   if (hydrate >= 0) await queueOpeningMediaHydration(char, hydrate);
   idx = messageTransactionTargetIndex(target);
-  if (idx < 0 || blockDuringGenerationOrPostCommit('切换开场白', sess, options)) return false;
+  if (idx < 0 || blocked()) return false;
   var before = beginMessageMutation(char, sess, msg);
   try {
     if (choice.activeId != null) msg.swipeId = choice.activeId;
@@ -856,8 +874,22 @@ async function messageSwipeCommitMutation(change, eventName, eventArgs, onSaveEr
   await markStreamDraftsStaleForSession(char.id, sess.id, 'base_changed');
   renderChat();
   updateTokensBar(char);
-  if (eventName) await cardFrontendAwaitBroadcastEvent(eventName, eventArgs || []);
+  if (eventName) await cardFrontendAwaitBroadcastEvent(eventName, eventArgs || [], { session: sess });
   return true;
+}
+// Waits until the scripts have written the variables of the swipe shown; false when it is not the one shown any more.
+async function messageSwipeSettled(char, sess, idx, options, action) {
+  var message = sess.msgs[idx],
+    active = messageActiveSwipeIndex(message);
+  if (blockDuringGenerationOrPostCommit(action, sess, options)) return false;
+  await cardReplyAwaitWritten(message);
+  return (
+    getChar() === char &&
+    getActiveSession(char.id) === sess &&
+    sess.msgs[idx] === message &&
+    messageActiveSwipeIndex(message) === active &&
+    !blockDuringGenerationOrPostCommit(action, sess, options)
+  );
 }
 async function switchMessageSwipe(idx, step, options) {
   options = options || {};
@@ -877,18 +909,20 @@ async function switchMessageSwipe(idx, step, options) {
   if (next < 0 && options.wrapLeft === true) next = model.swipes.length - 1;
   if (next < 0 || next >= model.swipes.length || next === model.active) return false;
   // After the validity checks, so an out-of-range or no-op switch stays silent.
-  if (blockDuringGenerationOrPostCommit('切换回复候选', sess, options)) return false;
+  if (!(await messageSwipeSettled(char, sess, idx, options, '切换回复候选'))) return false;
   playSound('flip');
   var before = beginMessageMutation(char, sess, message);
   message.swipes = model.swipes;
   message.swipeId = model.active;
   messageSwipeSetActive(message, next);
   try {
-    return await messageSwipeCommitMutation(
+    var switched = await messageSwipeCommitMutation(
       { char: char, sess: sess, message: message, index: idx, mutation: before },
       CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED,
       [idx]
     );
+    cardRepliesCatchUp(_cardScriptLibraryLive);
+    return switched;
   } catch (error) {
     toast('候选切换保存失败，原选择已恢复：' + error.message, 'err');
     return false;
@@ -908,6 +942,7 @@ async function addMessageSwipeCandidate(text, options) {
     value = String(text == null ? '' : text);
   if (!char || !sess || !message || message.role !== 'assistant' || message.opening === true)
     throw new Error('当前最后一条不是可添加候选的普通回复');
+  if (!(await messageSwipeSettled(char, sess, index, options, '添加回复候选'))) return null;
   var before = beginMessageMutation(char, sess, message),
     model = messageSwipeNormalize(message),
     newIndex = model.swipes.length;
@@ -938,6 +973,7 @@ async function deleteMessageSwipeCandidate(swipeIndex, options) {
     message = sess && sess.msgs[index];
   if (!char || !sess || !message || message.role !== 'assistant' || message.opening === true)
     throw new Error((options.messageIndex == null ? '当前最后一条' : '这条消息') + '不是可删除候选的普通回复');
+  if (!(await messageSwipeSettled(char, sess, index, options, '删除回复候选'))) return null;
   var before = beginMessageMutation(char, sess, message),
     model = messageSwipeState(message);
   if (model.swipes.length <= 1) throw new Error('不能删除唯一的候选回复');
@@ -975,10 +1011,15 @@ async function deleteMessageSwipeCandidate(swipeIndex, options) {
       null,
       null
     );
-    await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPE_DELETED, [
-      { messageId: index, swipeId: remove, newSwipeId: newActive },
-    ]);
-    if (removedActive) await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED, [index]);
+    await cardFrontendAwaitBroadcastEvent(
+      CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPE_DELETED,
+      [{ messageId: index, swipeId: remove, newSwipeId: newActive }],
+      { session: sess }
+    );
+    if (removedActive)
+      await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_SWIPED, [index], {
+        session: sess,
+      });
     return newActive;
   } catch (error) {
     throw new Error('候选删除保存失败，原消息已恢复：' + error.message);
@@ -1008,6 +1049,75 @@ function cleanTranslationResult(text) {
 // back; every other branch and every structural marker is copied from the stored text unchanged.
 // The text handed to the model comes from the pre-translation original whenever the two trees still
 // line up, so translating the same branch twice never translates a translation.
+// Card frontends and thinking stay verbatim in `base` and never reach the translator. What a card's display regex
+// hides is not looked for here: those patterns only run in the Worker that protects each run.
+function translationExcludedSpans(whole, role) {
+  var located = cardFrontendLocate(whole),
+    thinking = located.hidden.filter(function (block) {
+      return role === 'assistant' && block.thinking;
+    });
+  return located.segments.concat(thinking).sort(function (left, right) {
+    return left.start - right.start;
+  });
+}
+function sliceTranslatableRuns(whole, excluded, baseOffset) {
+  var offset = Number(baseOffset) || 0;
+  if (!excluded.length) {
+    if (!whole.trim()) return { sliced: false, runs: [] };
+    return {
+      sliced: false,
+      runs: [
+        {
+          start: offset,
+          end: offset + whole.length,
+          lead: /^\s*/.exec(whole)[0],
+          tail: /\s*$/.exec(whole)[0],
+          source: whole.trim(),
+        },
+      ],
+    };
+  }
+  var runs = [],
+    cursor = 0;
+  function pushSlice(start, end) {
+    if (end <= start) return;
+    var chunk = whole.slice(start, end);
+    if (!chunk.trim()) return;
+    runs.push({
+      start: offset + start,
+      end: offset + end,
+      lead: /^\s*/.exec(chunk)[0],
+      tail: /\s*$/.exec(chunk)[0],
+      source: chunk.trim(),
+    });
+  }
+  excluded.forEach(function (span) {
+    if (span.start > cursor) pushSlice(cursor, span.start);
+    cursor = Math.max(cursor, span.end);
+  });
+  pushSlice(cursor, whole.length);
+  return { sliced: true, runs: runs };
+}
+function translationHiddenPatterns(char, message, session) {
+  var patterns = isRisuCharacter(char) ? risuHiddenTriggerPatterns(char) : [];
+  if (!isRisuCharacter(char) && typeof standardHiddenDisplayPatterns === 'function') {
+    var msgs = (session && session.msgs) || [],
+      index = msgs.indexOf(message),
+      depth =
+        index >= 0 && typeof regexScriptMessageDepths === 'function' ? regexScriptMessageDepths(msgs)[index] : undefined;
+    patterns = patterns.concat(standardHiddenDisplayPatterns(char, message.role, depth));
+  }
+  if (isRisuCharacter(char) && message && message.role === 'assistant') {
+    var markers = reasoningDisplayMarkers();
+    if (markers) {
+      patterns.push(
+        new RegExp(escapeRegexText(markers.prefix) + '[\\s\\S]*?(?:' + escapeRegexText(markers.suffix) + '|$)', 'gi')
+      );
+    }
+  }
+  patterns.push(/<!--[\s\S]*?-->/g);
+  return patterns;
+}
 async function buildMessageTranslationPlan(message, char, session, signal) {
   var base = String((message && message.content) || ''),
     earlier = message && typeof message.original_content === 'string' ? message.original_content : '',
@@ -1022,11 +1132,20 @@ async function buildMessageTranslationPlan(message, char, session, signal) {
     );
   }
   if (!spans) {
-    var whole = earlier || base;
+    var whole = earlier || base,
+      excluded = translationExcludedSpans(whole, message && message.role);
+    if (!excluded.length) {
+      return {
+        conditional: false,
+        base: whole,
+        runs: [{ start: 0, end: whole.length, lead: '', tail: '', source: whole }],
+      };
+    }
+    var split = sliceTranslatableRuns(whole, excluded, 0);
     return {
-      conditional: false,
+      conditional: split.sliced,
       base: whole,
-      runs: [{ start: 0, end: whole.length, lead: '', tail: '', source: whole }],
+      runs: split.runs,
     };
   }
   var runs = [];
@@ -1035,13 +1154,30 @@ async function buildMessageTranslationPlan(message, char, session, signal) {
     if (!text.trim()) return;
     var source = span.earlierStart >= 0 ? earlier.slice(span.earlierStart, span.earlierEnd) : text;
     if (!source.trim()) source = text;
-    runs.push({
-      start: span.start,
-      end: span.end,
-      lead: /^\s*/.exec(text)[0],
-      tail: /\s*$/.exec(text)[0],
-      source: source.trim(),
-    });
+    var textExcluded = translationExcludedSpans(text, message && message.role),
+      sourceExcluded =
+        source === text ? textExcluded : translationExcludedSpans(source, message && message.role),
+      textSplit = sliceTranslatableRuns(text, textExcluded, span.start),
+      sourceSplit = source === text ? textSplit : sliceTranslatableRuns(source, sourceExcluded, 0);
+    if (textSplit.runs.length === sourceSplit.runs.length) {
+      textSplit.runs.forEach(function (run, index) {
+        runs.push({
+          start: run.start,
+          end: run.end,
+          lead: run.lead,
+          tail: run.tail,
+          source: sourceSplit.runs[index].source,
+        });
+      });
+    } else {
+      runs.push({
+        start: span.start,
+        end: span.end,
+        lead: /^\s*/.exec(text)[0],
+        tail: /\s*$/.exec(text)[0],
+        source: source.trim(),
+      });
+    }
   });
   return { conditional: true, base: base, runs: runs };
 }
@@ -1177,7 +1313,7 @@ var translateMessage = (function () {
     var controller = abortController;
     try {
       var plan = await buildMessageTranslationPlan(m, char, sess, controller.signal),
-        hiddenPatterns = risuHiddenTriggerPatterns(char),
+        hiddenPatterns = translationHiddenPatterns(char, m, sess),
         guardedRuns = (
           await risuComputeInWorker(
             'protect-translation',
@@ -1288,6 +1424,6 @@ async function restoreOriginalMessage(idx, continued) {
   await markStreamDraftsStaleForSession(char.id, sess.id, 'base_changed');
   renderChat();
   updateTokensBar(getChar());
-  await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_UPDATED, [idx]);
+  await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.MESSAGE_UPDATED, [idx], { session: sess });
   toast(continued ? '已撤销续写' : '已恢复原文', 'ok');
 }

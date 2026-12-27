@@ -232,6 +232,7 @@ async function hostFacadeAction(live, name, args) {
     return switchMessageSwipe(index, args[0] === 'left' ? -1 : 1, {
       targetIndex: option.forceSwipeId,
       hostFacade: true,
+      live: live,
     });
   }
   if (name === 'writeExtensionField') {

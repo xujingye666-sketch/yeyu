@@ -95,7 +95,7 @@
  * @property {string} charId
  * @property {string} sid
  * @property {RepoSession} session
- * @property {string} hash
+ * @property {RepoValueSnapshot | null} [snapshot]
  * @property {undefined} [box]
  */
 /**
@@ -103,7 +103,7 @@
  * @typedef {Object} RepoBoxWrite
  * @property {string} charId
  * @property {RepoChatBox} box
- * @property {string} hash
+ * @property {RepoValueSnapshot | null} [snapshot]
  * @property {undefined} [sid]
  * @property {undefined} [session]
  */
@@ -115,7 +115,8 @@
  * @property {string[][]} deletes  Record keys.
  * @property {Map<string, RepoHeld>} held  What the page holds once the save commits.
  * @property {string[]} released  Boxes to forget, so they are read again.
- * @property {Map<string, string>} boxHashes
+ * @property {Map<string, RepoValueSnapshot>} boxSnapshots
+ * @property {boolean} indexChanged
  * @property {boolean} mediaChanged
  */
 /**
@@ -153,7 +154,9 @@
   var INDEX_KEY = 'index',
     INDEX_VERSION = 1,
     request = db.request,
-    hashValue = db.hashValue;
+    hashValue = db.hashValue,
+    createValueSnapshot = db.createValueSnapshot,
+    matchesValueSnapshot = db.matchesValueSnapshot;
 
   /**
    * @param {string} charId
@@ -491,18 +494,18 @@
     if (!result || (!result.whole && !result.order)) return;
     if (result.whole) {
       state.chatLoad.set(charId, 'whole');
-      state.boxHashes.set(charId, 'whole:' + hashValue(result.box));
+      state.boxSnapshots.set(charId, createValueSnapshot(result.box));
       return;
     }
     var held = state.chatLoad.get(charId);
     if (!(held instanceof Set)) {
       held = new Set();
       state.chatLoad.set(charId, held);
-      state.boxHashes.set(charId, hashValue(result.fields));
+      state.boxSnapshots.set(charId, createValueSnapshot(result.fields));
     }
     result.sessions.forEach(function (session) {
       /** @type {Set<string>} */ (held).add(session.id);
-      state.sessionHashes.set(hashKey(charId, session.id), hashValue(session));
+      state.sessionSnapshots.set(hashKey(charId, session.id), createValueSnapshot(session));
     });
   }
 
@@ -587,8 +590,9 @@
       held = new Map(),
       /** @type {string[]} */
       released = [],
-      /** @type {Map<string, string>} */
-      boxHashes = new Map(),
+      /** @type {Map<string, RepoValueSnapshot>} */
+      boxSnapshots = new Map(),
+      indexChanged = false,
       mediaChanged = false;
     Object.keys(chats || {}).forEach(function (charId) {
       var box = chats[charId],
@@ -605,8 +609,7 @@
         return;
       }
       if (!splittable(box)) {
-        var wholeHash = 'whole:' + hashValue(box);
-        if (entry && entry.whole && state.boxHashes.get(charId) === wholeHash) {
+        if (entry && entry.whole && matchesValueSnapshot(box, state.boxSnapshots.get(charId))) {
           held.set(charId, 'whole');
           return;
         }
@@ -614,10 +617,10 @@
           entry.sessions.forEach(function (sid) {
             deletes.push(sessionKey(charId, sid));
           });
-        writes.push({ charId: charId, box: box, hash: wholeHash });
+        writes.push({ charId: charId, box: box, snapshot: null });
         next.boxes[charId] = { whole: true, media: null };
         held.set(charId, 'whole');
-        boxHashes.set(charId, wholeHash);
+        indexChanged = true;
         mediaChanged = true;
         return;
       }
@@ -630,7 +633,7 @@
         }),
         present = new Set(memoryIds),
         fields = boxFields(box),
-        fieldsHash = hashValue(fields),
+        fieldsSame = !wasWhole && !!entry && matchesValueSnapshot(fields, state.boxSnapshots.get(charId)),
         order = mergedOrder(storedOrder, heldSet, memoryIds),
         /** @type {RepoSplitIndexEntry} */
         nextEntry = {
@@ -638,7 +641,7 @@
           sessions: order,
           media: Object.assign({}, entry && !wasWhole ? /** @type {RepoSplitIndexEntry} */ (entry).media : {}),
         },
-        changed = wasWhole || !entry || fieldsHash !== state.boxHashes.get(charId) || !sameList(order, storedOrder);
+        changed = wasWhole || !entry || !fieldsSame || !sameList(order, storedOrder);
       if (wasWhole) deletes.push(boxKey(charId));
       storedOrder.forEach(function (sid) {
         if (heldSet.has(sid) && !present.has(sid)) {
@@ -653,10 +656,9 @@
           console.error('会话「' + session.id + '」尚未读取，未写入内存里的同名会话');
           return;
         }
-        var hash = hashValue(session),
-          known = state.sessionHashes.get(hashKey(charId, session.id));
-        if (!wasWhole && heldSet.has(session.id) && known === hash) return;
-        writes.push({ charId: charId, sid: session.id, session: session, hash: hash });
+        var known = state.sessionSnapshots.get(hashKey(charId, session.id));
+        if (!wasWhole && heldSet.has(session.id) && matchesValueSnapshot(session, known)) return;
+        writes.push({ charId: charId, sid: session.id, session: session, snapshot: null });
         changed = true;
       });
       if (!changed) {
@@ -672,7 +674,8 @@
           })
         )
       );
-      boxHashes.set(charId, fieldsHash);
+      boxSnapshots.set(charId, createValueSnapshot(fields));
+      indexChanged = true;
     });
     // A held box that is gone was deleted by the page: every stored record of it goes, read or not.
     state.chatLoad.forEach(function (_, charId) {
@@ -694,6 +697,7 @@
       }))
         mediaChanged = true;
       delete next.boxes[charId];
+      indexChanged = true;
     });
     return {
       index: next,
@@ -701,7 +705,8 @@
       deletes: deletes,
       held: held,
       released: released,
-      boxHashes: boxHashes,
+      boxSnapshots: boxSnapshots,
+      indexChanged: indexChanged,
       mediaChanged: mediaChanged,
     };
   }
@@ -717,6 +722,7 @@
         entry = plan.index.boxes[write.charId];
       if (write.box !== undefined) {
         entry.media = wholeBoxMedia(value);
+        write.snapshot = createValueSnapshot(value);
         store.put(value, boxKey(write.charId));
         mediaChanged = true;
         return;
@@ -726,6 +732,7 @@
       if (hashValue(refs) !== hashValue(/** @type {RepoSplitIndexEntry} */ (entry).media[write.sid] || {}))
         mediaChanged = true;
       /** @type {RepoSplitIndexEntry} */ (entry).media[write.sid] = refs;
+      write.snapshot = createValueSnapshot(value);
       store.put(value, sessionKey(write.charId, write.sid));
     });
     plan.deletes.forEach(function (key) {
@@ -739,9 +746,9 @@
   function release(index, charId) {
     var entry = index && index.boxes[charId];
     state.chatLoad.delete(charId);
-    state.boxHashes.delete(charId);
+    state.boxSnapshots.delete(charId);
     ((entry && entry.sessions) || []).forEach(function (sid) {
-      state.sessionHashes.delete(hashKey(charId, sid));
+      state.sessionSnapshots.delete(hashKey(charId, sid));
     });
   }
 
@@ -749,15 +756,17 @@
   /** @type {RepoChatsModule['commitSave']} */
   function commitSave(plan) {
     plan.writes.forEach(function (write) {
-      if (write.box === undefined) state.sessionHashes.set(hashKey(write.charId, write.sid), write.hash);
+      if (!write.snapshot) return;
+      if (write.box !== undefined) state.boxSnapshots.set(write.charId, write.snapshot);
+      else state.sessionSnapshots.set(hashKey(write.charId, write.sid), write.snapshot);
     });
-    plan.boxHashes.forEach(function (hash, charId) {
-      state.boxHashes.set(charId, hash);
+    plan.boxSnapshots.forEach(function (snapshot, charId) {
+      state.boxSnapshots.set(charId, snapshot);
     });
     state.chatLoad.forEach(function (_, charId) {
       if (!plan.held.has(charId) && !plan.index.boxes[charId]) {
         state.chatLoad.delete(charId);
-        state.boxHashes.delete(charId);
+        state.boxSnapshots.delete(charId);
       }
     });
     plan.held.forEach(function (held, charId) {
@@ -783,7 +792,7 @@
     return out;
   }
   // Takes over what a recovery snapshot held, so the next save treats its chats as the page's own.
-  // Hashes are forgotten: every held session is written again. `complete` holds every stored box.
+  // Snapshots are forgotten: every held session is written again. `complete` holds every stored box.
   /** @type {RepoChatsModule['adoptHeldState']} */
   function adoptHeldState(held, index, chats) {
     if (!index) {
@@ -791,8 +800,8 @@
       return;
     }
     state.chatLoad.clear();
-    state.sessionHashes.clear();
-    state.boxHashes.clear();
+    state.sessionSnapshots.clear();
+    state.boxSnapshots.clear();
     if (held === 'complete') {
       Object.keys((index && index.boxes) || {}).forEach(function (charId) {
         var entry = index.boxes[charId];

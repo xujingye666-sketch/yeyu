@@ -7,7 +7,7 @@ function renderStscriptRunStatus() {
     bar.hidden = false;
     if (label) label.textContent = '正在运行 ' + (_qrRun.set ? _qrRun.set + ' / ' : '') + (_qrRun.label || '脚本');
   } else bar.hidden = true;
-  var btn = $('composer-action-btn');
+  var btn = $('send_but');
   if (btn && typeof _generationState !== 'undefined' && _generationState === 'idle') {
     btn.classList.remove('has-label');
     if (_qrRun) {

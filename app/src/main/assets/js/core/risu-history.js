@@ -42,6 +42,9 @@
  * @typedef {Object} RisuHistoryApi
  * @property {(before: string, after: string, trace: RisuHistoryTraceRow[]) => string} retainTemplate
  *   `after` with the macros of `before` that survived the edit put back as source.
+ * @property {(before: string, first: RisuHistoryTraceRow[], later: RisuHistoryTraceRow[]) => RisuHistoryTraceRow[] | null} followTrace
+ *   The trace of two evaluations in a row, `later` being that of `before`, which `first` rendered; null when the
+ *   two do not line up.
  * @property {(before: string, after: string, offset: number) => number} mapOffset
  */
 /** @param {typeof globalThis} g */
@@ -242,7 +245,8 @@ function installYeyuRisuHistory(g) {
         hunks.filter((h) => h.end <= pos).reduce((sum, h) => sum + h.text.length - (h.end - h.start), 0);
       retained.push({ ...block, source, start: block.start + shift(block.start), end: block.end + shift(block.end) });
     }
-    retained.sort((a, b) => a.start - b.start || b.end - a.end || a.id - b.id);
+    // Ids run through the source, a block before what it holds: a macro that shows nothing keeps its turn as well.
+    retained.sort((a, b) => a.start - b.start || a.id - b.id);
     let out = '',
       at = 0;
     /** @type {Set<number>} */
@@ -274,6 +278,79 @@ function installYeyuRisuHistory(g) {
     return out + after.slice(at);
   }
 
+  /** @type {RisuHistoryApi['followTrace']} */
+  function followTrace(before, first, later) {
+    /** @param {'source' | 'text'} key @param {RisuHistoryTraceRow[]} rows */
+    const joined = (key, rows) => rows.map((row) => row[key]).join('');
+    if (joined('text', first) !== before || joined('source', later) !== before) return null;
+    const result = joined('text', later);
+    /**
+     * Where a place in `before` ends up; null inside a macro, whose result has no such place.
+     * @param {number} at
+     */
+    function place(at) {
+      let left = 0,
+        right = 0;
+      for (const row of later) {
+        if (at <= left) break;
+        if (at < left + row.source.length) return row.macro || row.source !== row.text ? null : right + at - left;
+        left += row.source.length;
+        right += row.text.length;
+      }
+      return right;
+    }
+    /**
+     * @param {RisuHistoryTraceRow} row
+     * @param {number} start  Of the row's text in `before`.
+     * @returns {RisuHistoryTraceRow | null}
+     */
+    function follow(row, start) {
+      const from = place(start),
+        to = place(start + row.text.length);
+      if (from === null || to === null) return null;
+      const text = result.slice(from, to);
+      // Children are kept only when every one has its exact place: with one missing, the rest would be looked up by
+      // their words, and the same words may stand elsewhere. Without them an edited block is stored as it reads.
+      let children = [],
+        at = start;
+      if (joined('text', row.children) === row.text)
+        for (const child of row.children) {
+          const followed = follow(child, at);
+          if (!followed) {
+            children = [];
+            break;
+          }
+          children.push(followed);
+          at += child.text.length;
+        }
+      return { ...row, text, macro: row.macro || text !== row.text, children };
+    }
+    /** @type {RisuHistoryTraceRow[]} */
+    const rows = [];
+    /** @type {RisuHistoryTraceRow | null} */
+    let open = null;
+    let at = 0;
+    for (const row of first) {
+      // Rows that only together made up a macro give one result and stand as one.
+      open = open
+        ? {
+            source: open.source + row.source,
+            text: open.text + row.text,
+            macro: true,
+            start: open.start,
+            end: row.end,
+            children: [],
+          }
+        : row;
+      const followed = follow(open, at);
+      if (!followed) continue;
+      rows.push(followed);
+      at += open.text.length;
+      open = null;
+    }
+    return rows;
+  }
+
   /** @type {RisuHistoryApi['mapOffset']} */
   function mapOffset(before, after, offset) {
     let left = 0,
@@ -290,7 +367,11 @@ function installYeyuRisuHistory(g) {
     }
     return right;
   }
-  g.YeyuRisuHistory = Object.freeze({ retainTemplate: retainedTemplate, mapOffset: mapOffset });
+  g.YeyuRisuHistory = Object.freeze({
+    retainTemplate: retainedTemplate,
+    followTrace: followTrace,
+    mapOffset: mapOffset,
+  });
 }
 installYeyuRisuHistory(typeof window !== 'undefined' ? window : globalThis);
 (typeof window !== 'undefined' ? window : globalThis).YeyuRisuHistoryInstaller = installYeyuRisuHistory;

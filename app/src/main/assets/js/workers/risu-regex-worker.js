@@ -209,14 +209,21 @@ function yeyuRisuRegexWorkerMain() {
     var inputHistory;
     context.render = function (text, phase) {
       var tracking = cbs.trackHistory && phase.phase === 'input';
-      // Only the initial CBS pass describes the message's original macro addresses.
-      // Replacement CBS must not append its already-expanded nodes to that history.
+      // Only the passes over the message itself describe its original macro addresses, each following up the one
+      // before. Replacement CBS must not append its already-expanded nodes to that history.
       // evaluate reads a null trace as none; RisuCBSContext does not list null.
       cbs.outputTrace = tracking ? [] : null;
       var rendered = scope.YeyuRisuCBS.evaluate(text, cbs);
       // Set to an array above when tracking.
-      if (tracking)
-        inputHistory = { source: text, text: rendered, trace: /** @type {RisuHistoryTraceRow[]} */ (cbs.outputTrace) };
+      if (tracking) {
+        var trace = /** @type {RisuHistoryTraceRow[]} */ (cbs.outputTrace);
+        if (!inputHistory) inputHistory = { source: text, text: rendered, trace: trace };
+        else if (rendered !== text) {
+          var followed = scope.YeyuRisuHistory.followTrace(inputHistory.text, inputHistory.trace, trace);
+          if (followed && inputHistory.text === text)
+            inputHistory = { source: inputHistory.source, text: rendered, trace: followed };
+        }
+      }
       return rendered;
     };
     context.onDiagnostic = function (row) {

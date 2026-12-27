@@ -65,8 +65,8 @@ function embeddedPath(uri) {
 
 (async () => {
   const [referenceRoot, ...cardPaths] = process.argv.slice(2);
-  if (!referenceRoot || cardPaths.length !== 2)
-    throw new Error('Usage: node tools/probes/risu_reference.js <RisuAI directory> <card1.charx> <card2.charx>');
+  if (!referenceRoot || !cardPaths.length)
+    throw new Error('Usage: node tools/probes/risu_reference.js <RisuAI directory> <card.charx> [more.charx...]');
   const officialMap = fs.readFileSync(path.join(referenceRoot, 'src/ts/rpack/rpack_map.bin'));
     const localMap = Buffer.from(require('../../app/src/main/assets/js/vendor/rpack-map.js'));
   assert.deepStrictEqual(localMap, officialMap, '随应用保存的映射必须与固定官方版本逐字节一致');

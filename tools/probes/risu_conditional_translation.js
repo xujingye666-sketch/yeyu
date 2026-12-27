@@ -10,6 +10,7 @@ const path = require('path');
 const {createHash} = require('crypto');
 const {createAssetServer,listenOnBrowserSafePort,loadPlaywright}=require('../tests/source');
 const {waitForAppReady}=require('../tests/helpers/app-ready');
+const {importCardFile}=require('../tests/helpers/app-session');
 const {readTestCredentials,keepKeyOutOfPage,pageHoldsKey}=require('./helpers/test-credentials');
 
 function parseArguments(argv) {
@@ -51,12 +52,7 @@ let server, browser;
   }else route=await keepKeyOutOfPage(credentials,page);
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
   await waitForAppReady(page);
-  await page.evaluate(()=>{openModal('import-modal');resetImport();});
-  await page.locator('#file-input').setInputFiles(path.resolve(options.card));
-  await page.waitForFunction(()=>pending.length===1&&!_importProgressActive);
-  await page.evaluate(()=>{setPendingImportMode(0,'direct');appConfirm=async()=>true;});
-  await page.locator('#import-preview button.primary').click();
-  await page.waitForFunction(()=>D.characters.length===1&&!_importProgressActive);
+  await importCardFile(page, path.resolve(options.card), {viaButton:true, timeout:180000});
   const report=await page.evaluate(async({options,route,filename})=>{
     const record={requests:[],finishReasons:[]};
     const nativeFetch=window.fetch,completionUrl=route.apiUrl+'/chat/completions';

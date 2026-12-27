@@ -78,15 +78,27 @@ function parseJsonObjectTexts(text, strictWhole) {
     }
     return results;
   }
-  var variants = strictWhole ? [raw] : [raw, stripAuxiliaryReasoningBlocks(raw), cleanAuxiliaryResponseText(raw)];
+  function withoutFence(text) {
+    return String(text || '')
+      .replace(/^\s*```(?:json)?\s*/i, '')
+      .replace(/```\s*$/, '')
+      .trim();
+  }
+  // A reply that is one JSON object is the answer as it stands, whatever its fields spell. Otherwise the answer comes
+  // before a draft of it written in the thinking, and the text as sent is the last resort.
+  var variants =
+    strictWhole || parseCandidate(withoutFence(raw))
+      ? [raw]
+      : [
+          splitAssistantResponseText(raw).content,
+          stripAuxiliaryReasoningBlocks(raw),
+          cleanAuxiliaryResponseText(raw),
+          raw,
+        ];
   var results = [];
   for (var n = 0; n < variants.length; n++) {
     var candidate = String(variants[n] || '').trim();
-    if (!strictWhole)
-      candidate = candidate
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/```\s*$/, '')
-        .trim();
+    if (!strictWhole) candidate = withoutFence(candidate);
     scan(candidate).forEach(function (row) {
       addResult(results, row);
     });

@@ -292,7 +292,9 @@ function syncKeyboardViewport() {
   });
   if (open && getChar()) scheduleTokensBar(getChar());
 }
+// 'card-screen' leaves the answer to the native side, whose dialog no card script can cover or block.
 window.handleNativeBack = function () {
+  if (cardHostHoldsScreen()) return 'card-screen';
   if (typeof closeAppSelect === 'function' && closeAppSelect()) return true;
   if (document.querySelector('.msg-more.open')) {
     closeMessageMore();
@@ -494,6 +496,13 @@ loadDataAsync()
     if (wheelHuesAdded) saveData('wheels').catch(function () {});
     if (typeof initPresetTaskRuntime === 'function') initPresetTaskRuntime();
     startAppUpdateChecks();
+    setupReplyNotice();
+    // Not worth making a start wait for.
+    setTimeout(function () {
+      purgeExpiredRecycleBin().catch(function (error) {
+        console.warn('回收站到期清理失败', error);
+      });
+    }, 5000);
     if (_storageHealth.readOnlyFallback) renderStorageHealthStatus();
     else if (_pendingPrimarySections.size) {
       renderStorageHealthStatus();

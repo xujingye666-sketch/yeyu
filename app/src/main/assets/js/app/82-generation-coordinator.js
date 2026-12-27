@@ -63,6 +63,7 @@ var {
     return false;
   }
   function refuseWhileGenerating() {
+    if (refuseWhileChatClears()) return true;
     if (_generationState === 'idle') return false;
     toast('当前回复仍在生成', 'info');
     return true;
@@ -195,7 +196,7 @@ var {
   }
   async function sendMessage(options) {
     if (refuseWhileGenerating()) return false;
-    const content = $('user-input').value.trim();
+    const content = $('send_textarea').value.trim();
     if (!content) return;
     if (!activeGenerationChat()) return false;
     if (content.charAt(0) === '/') return await executeStscriptFromChat(content);
@@ -244,7 +245,7 @@ var {
       StoryDirection.reconcile(sess, sess.msgs);
     }
     turn.releaseOperation();
-    let input = $('user-input');
+    let input = $('send_textarea');
     if (input && D.currentCharId === char.id && getActiveSession(char.id) === sess) {
       if (!turn.submittedMessage) input.value = turn.sourceContent;
       else if (String(input.value || '').trim() === turn.sourceContent) input.value = '';
@@ -261,7 +262,7 @@ var {
     return false;
   }
   function clearSentComposerText(sourceContent) {
-    let input = $('user-input');
+    let input = $('send_textarea');
     if (input && String(input.value || '').trim() === sourceContent) {
       input.value = '';
       input.style.height = 'auto';
@@ -286,6 +287,7 @@ var {
         releaseOperation: null,
       };
     playSound('send');
+    askForReplyNotice();
     generationTarget = bindGenerationTargetOwnership(target, sess);
     followChatBottomForSend();
     turn.releaseOperation = beginGenerationSessionOperation(target, sess);
@@ -313,6 +315,7 @@ var {
       if (interceptResult && typeof interceptResult === 'object') {
         content = String(interceptResult.content == null ? content : interceptResult.content);
         if (interceptResult.deleted === true) {
+          target.replyOutcome = 'none';
           turn.releaseOperation();
           finishGeneration(target);
           return true;
@@ -328,7 +331,7 @@ var {
           { risu: { source: content, text: risuInput, template: target.risuInputTemplate } },
           { char: char, session: sess }
         );
-      } else turn.submittedMessage = await saveMsg('user', content);
+      } else turn.submittedMessage = await saveMsg('user', content, null, { char: char, session: sess });
       assertGenerationTargetOwnership(target, sess);
       await broadcastSentMessageEvent('MESSAGE_SENT', sess, turn.submittedMessage);
       assertGenerationTargetOwnership(target, sess);
@@ -339,7 +342,7 @@ var {
       });
       assertGenerationTargetOwnership(target, sess);
       clearSentComposerText(turn.sourceContent);
-      await qrPerformAuto('executeOnUser');
+      await qrPerformAuto('executeOnUser', { current: () => !cardFrontendEventElsewhere({ session: sess }) });
       assertGenerationTargetOwnership(target, sess);
       // Quick replies in ST are the first USER_MESSAGE_RENDERED listener, so executeOnUser runs before it.
       await broadcastSentMessageEvent('USER_MESSAGE_RENDERED', sess, turn.submittedMessage);
@@ -373,6 +376,7 @@ var {
     if (index < 0) return;
     await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES[eventKey], [index], {
       signal: abortController?.signal,
+      session: sess,
     });
   }
   return {
@@ -452,7 +456,7 @@ var finishGeneration = (function () {
               await cardFrontendAwaitBroadcastEvent(
                 CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_ENDED,
                 [session && Array.isArray(session.msgs) ? session.msgs.length : 0],
-                { signal: endController.signal }
+                { signal: endController.signal, session: session }
               );
             if (waitOptions.current()) cardScriptLibraryGenerationCommitted(target);
           },
@@ -481,6 +485,7 @@ var finishGeneration = (function () {
       epochSession = (target && _generationTargetOwnership.get(target)?.session) || finishSession;
     if (generationFinishSuperseded(target, epoch, epochSession)) return;
     if (epoch && epochSession) _generationFinishedEpochs.set(epochSession, epoch);
+    settleReplyStatus(target);
     var endRun = generationEndRun(target, finishSession, epoch);
     hostPromptFinish(finishSession);
     var releaseFinishEvent = beginGenerationFinishEvent(target, finishSession),
@@ -581,8 +586,8 @@ var requestGenerationWithRetry = (function () {
   }
   return requestGenerationWithRetry;
 })();
-function mergeContinuationContent(base, addition, char) {
-  return StoryDirection.mergeContinuation(base, addition, char);
+function mergeContinuationContent(base, addition) {
+  return joinContinuationText(base, addition);
 }
 // ===== doAPICall =====
 // One chat generation from target to committed reply, with the one-shot auto-continuation of a cut-off reply.
@@ -606,7 +611,7 @@ var doAPICall = (function () {
       template = String((raw && raw.continue_nudge_prompt) || DEFAULT_CONTINUATION_POST_HISTORY_TPL || '').trim();
     return presetContinuationNudge(template, partialContent);
   }
-  function buildAutoContinueMessages(prompt, partialContent, char) {
+  function buildAutoContinueMessages(prompt, partialContent) {
     var next = prompt.messages.slice(),
       controls = prompt.built.continuationControls,
       assistant = controls && controls.find((row) => row.identifier === 'continueTarget'),
@@ -614,7 +619,7 @@ var doAPICall = (function () {
         ? next.findLastIndex((row) => row.role === 'assistant' && row.content === assistant.content)
         : -1;
     if (index >= 0) {
-      var combined = mergeContinuationContent(assistant.content, partialContent, char);
+      var combined = mergeContinuationContent(assistant.content, partialContent);
       next[index] = Object.assign({}, next[index], { content: combined });
       var nudgeRow = controls.find((row) => row.identifier === 'continueNudge'),
         template = prompt.built.continuationNudgeTemplate;
@@ -634,7 +639,7 @@ var doAPICall = (function () {
       return next;
     }
     // A preset can omit the history slot. A script may instead have replaced the assembled turn.
-    if (controls && !assistant) partialContent = mergeContinuationContent(prompt.baseText, partialContent, char);
+    if (controls && !assistant) partialContent = mergeContinuationContent(prompt.baseText, partialContent);
     next.push({ role: 'assistant', content: partialContent });
     var nudge = resolveAutoContinueNudgeText(partialContent);
     if (nudge) next.push({ role: 'user', content: nudge });
@@ -642,10 +647,10 @@ var doAPICall = (function () {
   }
   // The continued segment's result carries every field forward; only the fields both segments
   // contribute to are combined.
-  function mergeAutoContinuationResult(char, first, second) {
+  function mergeAutoContinuationResult(first, second) {
     var added = String(second.content || ''),
       mergedContent = String(first.content || '');
-    if (added.trim()) mergedContent = mergeContinuationContent(mergedContent, added, char);
+    if (added.trim()) mergedContent = mergeContinuationContent(mergedContent, added);
     return Object.assign({}, first, second, {
       content: mergedContent,
       display: cleanDisplayText(mergedContent, 'assistant'),
@@ -702,7 +707,7 @@ var doAPICall = (function () {
       if (text) toast('你已离开那个对话，代拟的文字没有填入输入框', 'info');
       return false;
     }
-    var input = $('user-input');
+    var input = $('send_textarea');
     if (input) {
       input.value = text;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -745,12 +750,11 @@ var doAPICall = (function () {
     return result;
   }
   async function autoContinueApiGenerationReply(call, result, interruptedError) {
-    var target = call.target,
-      char = call.char;
+    var target = call.target;
     target.autoContinuationUsed = true;
     toast('回复异常中断，正在自动补写一次…', 'info');
-    call.tokenRelay.continueFrom(result.providerContent, (base, piece) => mergeContinuationContent(base, piece, char));
-    var continuationMessages = buildAutoContinueMessages(call.promptBuild, result.content, char),
+    call.tokenRelay.continueFrom(result.providerContent, mergeContinuationContent);
+    var continuationMessages = buildAutoContinueMessages(call.promptBuild, result.content),
       continuationOptions = Object.assign({}, call.requestOptions, {
         skipPrefill: true,
         autoContinueBase: result.content,
@@ -761,7 +765,7 @@ var doAPICall = (function () {
       if (String(continuedResult.finishReason).toLowerCase() === 'refusal')
         throw Object.assign(new Error('模型拒绝了自动补写'), { finishReason: 'refusal' });
       if (!String(continuedResult.content || '').trim()) throw new Error('补写未返回正文');
-      return mergeAutoContinuationResult(char, result, continuedResult);
+      return mergeAutoContinuationResult(result, continuedResult);
     } catch (continueError) {
       return keepReplyAfterFailedAutoContinue(call, result, interruptedError, autoContinueFailure(continueError));
     }
@@ -794,7 +798,6 @@ var doAPICall = (function () {
       if (draft) checkpointStreamDraft(target, call.sess, result.content, { draft: draft, force: true });
     } else if (failure.partial) {
       result = mergeAutoContinuationResult(
-        call.char,
         result,
         Object.assign({}, failure.partial, { finishReason: result.finishReason })
       );
@@ -865,6 +868,7 @@ var doAPICall = (function () {
           [body],
           {
             signal: promptSignal,
+            session: call.sess,
           }
         );
       };
@@ -877,6 +881,8 @@ var doAPICall = (function () {
       ownedSession = generationSessionForTarget(target);
     if (!ownedSession) throw new Error('当前对话不可用');
     bindGenerationTargetOwnership(target, ownedSession);
+    // A card may send again within the same generation; the last request decides how it ended.
+    delete target.replyOutcome;
     var releaseApiOperation = beginGenerationSessionOperation(target, ownedSession),
       call = apiGenerationCall(target);
     try {
@@ -908,10 +914,13 @@ var doAPICall = (function () {
       if (target.mode === 'impersonate') {
         call.finishTokens();
         var impersonated = String(result.display || '');
-        if (offerImpersonation(target, impersonated))
+        target.replyOutcome = 'none';
+        if (offerImpersonation(target, impersonated)) {
+          target.replyOutcome = 'saved';
           await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.IMPERSONATE_READY, [impersonated], {
             signal: promptController.signal,
           });
+        }
         publishUsage(result.usage || null, target);
         scheduleTokensBar(call.char);
         return impersonated;
@@ -1941,7 +1950,8 @@ var generateQuietForCharacter = (function () {
       if (controller.signal.aborted) throw cardFrontendGenerationAbortError();
       var result = await callDeepSeek(messages, target, quietGenerationRequestOptions(options, controller));
       if (controller.signal.aborted) throw cardFrontendGenerationAbortError();
-      content = sanitizeGeneratedVisibleContent(String((result && result.content) || ''), { fromProvider: true });
+      // As in ST's generateQuietPrompt, the caller gets the answer without the thinking of the current template.
+      content = splitAssistantResponseText(result && result.content).content;
     } catch (error) {
       failed = true;
       failure = error;

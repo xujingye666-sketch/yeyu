@@ -955,6 +955,9 @@ async function stscriptSendCommandMessage(args, message) {
   var returnType = stscriptMessageReturnType(args),
     session = stscriptSess();
   if (!session) throw new Error('当前没有可用对话');
+  await stscriptWithRequestController(args, function (controller) {
+    return cardScriptLibraryAwaitOpening(session, controller.signal);
+  });
   var text = message.content.trim(),
     saved = await stscriptSaveMsg(message.role, text, message.extra, stscriptInsertIndex(args.at, session.msgs.length));
   await stscriptRenderSentMessage(session, saved, message.role === 'assistant', args);
@@ -973,14 +976,14 @@ async function stscriptRenderSentMessage(session, message, character, commandArg
       await cardFrontendAwaitBroadcastEvent(
         CARD_FRONTEND_TAVERN_EVENT_VALUES[character ? 'MESSAGE_RECEIVED' : 'MESSAGE_SENT'],
         args,
-        { stscriptRun: run, signal: requestController.signal }
+        { stscriptRun: run, signal: requestController.signal, session: session }
       );
     if (typeof renderChat === 'function') renderChat();
     if (broadcast)
       await cardFrontendAwaitBroadcastEvent(
         CARD_FRONTEND_TAVERN_EVENT_VALUES[character ? 'CHARACTER_MESSAGE_RENDERED' : 'USER_MESSAGE_RENDERED'],
         args,
-        { stscriptRun: run, signal: requestController.signal }
+        { stscriptRun: run, signal: requestController.signal, session: session }
       );
   });
 }
@@ -1217,7 +1220,7 @@ stscriptAddCommand({
 stscriptAddCommand({
   name: 'setinput',
   callback: function (args, value) {
-    var input = $('user-input'),
+    var input = $('send_textarea'),
       text = Array.isArray(value) ? value.join(' ') : String(value == null ? '' : value);
     if (input) {
       input.value = text;

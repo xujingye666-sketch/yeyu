@@ -725,27 +725,18 @@
   color: var(--tone-paren);
   font-style: normal;
 }
-.msg-bubble .tone-bracket,
-.msg-bubble .tone-invalid-directive {
+.msg-bubble .tone-bracket {
   padding: 0 0.2em;
+  border: 1px solid var(--tone-bracket-border);
   border-radius: var(--radius-xs);
+  background: var(--tone-bracket-bg);
+  color: var(--tone-bracket);
   font-style: normal;
   font-weight: var(--weight-chat-strong);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
-.msg-bubble .tone-bracket {
-  border: 1px solid var(--tone-bracket-border);
-  background: var(--tone-bracket-bg);
-  color: var(--tone-bracket);
-}
-.msg-bubble .tone-invalid-directive {
-  border-bottom: 1px dashed currentColor;
-  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
-  background: var(--tone-invalid-bg, var(--red-bg));
-  color: var(--tone-invalid, var(--danger));
-}
-.msg-bubble :is(.tone-bracket, .tone-invalid-directive) * {
+.msg-bubble .tone-bracket * {
   color: inherit;
   font-style: inherit;
 }

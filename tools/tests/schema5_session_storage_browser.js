@@ -103,7 +103,7 @@ let browser, server;
   // ⓪ An upgrade whose read-back does not match aborts: the database stays exactly the schema 4 one.
   const abortPage = await context.newPage();
   await abortPage.goto(origin + '/schema4-seed');
-  for (const file of ['repository-db', 'repository-media', 'repository-chats', 'repository']) {
+  for (const file of ['repository-db', 'repository-media', 'repository-chats', 'repository-bin', 'repository']) {
     let source = fs.readFileSync(path.join(__dirname, `../../app/src/main/assets/js/core/${file}.js`), 'utf8');
     if (file === 'repository-chats') {
       assert.ok(source.includes('function sameStoredValue(a, b) {'), '迁移回读比对函数存在');
@@ -120,11 +120,11 @@ let browser, server;
   // conversations is untouched, the meta record only changes its schema number, and the conversations
   // compose back to exactly the old whole record.
   // The repository files from the source tree: a packaged build merges them into its bundle.
-  for (const file of ['repository-db', 'repository-media', 'repository-chats', 'repository'])
+  for (const file of ['repository-db', 'repository-media', 'repository-chats', 'repository-bin', 'repository'])
     await page.addScriptTag({content: fs.readFileSync(path.join(__dirname, `../../app/src/main/assets/js/core/${file}.js`), 'utf8')});
   const composed = await page.evaluate(async () => window.__encode((await YeyuRepository.readAll()).data.chats));
   const upgraded = await stored();
-  assert.strictEqual(upgraded.version, 5, '数据库升级到 schema 5');
+  assert.strictEqual(upgraded.version, 6, '数据库升级到最新版本');
   for (const name of ['characters', 'personas', 'worldbook', 'wheel_schemes', 'media', 'vector_cache'])
     assert.deepStrictEqual(upgraded.stores[name], before.stores[name], `升级不得改动 ${name}`);
   const metaBefore = rows(before.stores, 'app_meta'), metaAfter = rows(upgraded.stores, 'app_meta');

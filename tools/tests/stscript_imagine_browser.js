@@ -226,7 +226,7 @@ function lastImage() {
   });
   for (let i = 0; i < 200 && state.chatBodies.length === chatsBeforeStop; i++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.strictEqual(state.chatBodies.length, chatsBeforeStop + 1, '/imagine 写提示词请求已发出');
-  assert.strictEqual(await page.evaluate(() => document.querySelector('#composer-action-btn').classList.contains('stop-mode')), true,
+  assert.strictEqual(await page.evaluate(() => document.querySelector('#send_but').classList.contains('stop-mode')), true,
     '/imagine 写提示词期间输入区可停止');
   await page.evaluate(() => stopGeneration());
   assert.strictEqual(await page.evaluate(() => window.__imagineRun), '', '停止后 /imagine 返回空串');
@@ -314,13 +314,13 @@ function lastImage() {
     const before = (await msgs(page)).length;
     const pending = page.evaluate(text => _cardScriptLibraryLive.frame.contentWindow.TavernHelper.triggerSlash(text)
       .then(value => ({value}), error => ({error: String(error && error.message || error)})), command);
-    await page.waitForFunction(() => document.getElementById('composer-action-btn').classList.contains('stop-mode'));
+    await page.waitForFunction(() => document.getElementById('send_but').classList.contains('stop-mode'));
     await new Promise(resolve => { const wait = () => state.imageHung ? resolve() : setTimeout(wait, 20); wait(); });
-    assert.ok(await page.evaluate(() => document.getElementById('composer-action-btn').classList.contains('stop-mode')), command + ' 出图阶段应显示停止键');
-    await page.click('#composer-action-btn');
+    assert.ok(await page.evaluate(() => document.getElementById('send_but').classList.contains('stop-mode')), command + ' 出图阶段应显示停止键');
+    await page.click('#send_but');
     const settled = await pending;
     assert.ok(settled.value === '' || /已由你停止/.test(settled.error || ''), command + ' 停止后命令结束：' + JSON.stringify(settled));
-    assert.strictEqual(await page.evaluate(() => document.getElementById('composer-action-btn').classList.contains('stop-mode')), false);
+    assert.strictEqual(await page.evaluate(() => document.getElementById('send_but').classList.contains('stop-mode')), false);
     assert.strictEqual((await msgs(page)).length, before, command + ' 停止后不建图片消息');
     await state.imageHung.abort().catch(() => {});
     state.image = 'ok';

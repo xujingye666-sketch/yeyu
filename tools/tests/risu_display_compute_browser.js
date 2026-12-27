@@ -92,7 +92,7 @@ const {waitForAppReady} = require('./helpers/app-ready');
       await _risuExecutionQueues.get(session);
       await new Promise((resolve) => setTimeout(resolve, 0));
       const output = {
-        firstClock, secondClock, impersonated, input: $('user-input').value, displaySaved,
+        firstClock, secondClock, impersonated, input: $('send_textarea').value, displaySaved,
         firstScript, secondScript: _risuDisplayCache.get(session.msgs[0]).text, mainCalls,
       };
       window.YeyuRisuCBS = originalCBS;

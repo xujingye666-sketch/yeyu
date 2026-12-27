@@ -29,7 +29,6 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 | Markdown 与 showdown 的差异 | `#` 后须有空格；文字下的 `---` 只作分隔线，不作 setext 标题；行首 `- `/`* ` 须带空格。不支持四空格缩进代码、引用/列表懒续行、引用式链接、`<url>` 自动链接、emoji 短码和下划线强调。表格遇空行或无竖线行结束，分隔列至少两个 `-`，单元格 HTML 不解析；空行保持换行、不合并段落。只有 HTTP(S) 链接生成 `<a>`；与卡片 HTML 行内元素同行的文字不成块。HTML、卡片前端及围栏先保护，输出仍净化。 |
 | 消息 HTML 的属性 | 外观、控件类型与尺寸属性同 ST 保留。有意差异：`popover`/`command` 与图片热区（`usemap`）不生效，文件选择控件禁用，`label for`、`list` 与页内链接只指向本条消息，单选组和同名 `details` 只在本条消息内互斥（ST 会跨消息互相取消）。聊天图片认宽度（百分比或像素）；只给高度时作最大高度，比例不变。 |
 | MVU 执行所有者 | 有 bundle 就由卡片 bundle 接管；没有 bundle 的单一 Zod Schema 才本地回放。bundle＋Zod 的原脚本仍执行，但本地引擎退出，共用既有候选而不双写或迁移。 |
-| ERA 未闭合控制块 | 只在助手显示正则前隐藏未闭合 `VariableThink/Insert/Edit/Delete`、`era_data` 段，保留后续控制段和状态占位边界。完整块仍交原卡有序正则；区分正文代码示例和控制块围栏。不补 JSON、不改原文或发送/编辑正则，自动结束不代表块完整。验证：`tools/tests/era_control_display.js`。 |
 | 远程网页与裸 iframe | 完整 HTML/head/body 前端和启用脚本产生的元素保留浏览器网络行为；裸 iframe 文本不提升为卡片前端。卡片自己的远程字体也保留浏览器行为。宿主本地图标版本与加载约定见[发行依赖](THIRD_PARTY.md)。 |
 | 普通态与全屏布局 | 普通态宽度取气泡内容盒/沉浸消息网格，高度由内容撑开，聊天页负责纵向滚动；排版参考高度取聊天可用高度扣操作栏与边框，TH 高度变量同时写子文档和 iframe。卡片 Fullscreen API 统一映射宿主画布，嵌套调用不再建一层；Android 使用独立运行态，不依赖延迟 Promise 或 CSS 全屏伪类。Android 全屏画面避开挖孔与底部手势区，空出部分为纯黑：横屏左右各让出一个挖孔宽度，竖屏左右不缩；让开的边距不再经 `env(safe-area-inset-*)` 交给卡片，避免重复扣除。脚本在宿主页自建、不透明且铺满屏的界面（含竖屏里自转 90 度的）按同样边距缩进，文字、按钮、画布和内嵌页都已避开的那条边不再缩；半透明遮罩、小窗和悬浮按钮不动。电脑版为 1080px 逻辑视口，实际内容独立滚动，1–4 倍用户缩放不改变内容范围。 |
 | 卡片横向溢出与父页几何 | 只有被 `hidden` 祖先截断且祖先确有横向余量的可见交互元素才取得内部横向滚动所有者，不按卡名/DOM 名特判，装饰溢出不触发。可信交互维持宿主物理阅读锚点；补偿限同轮并让位新手势，不反复固定旧位置。父页任意新增/改写的 style 仅在引用当前 frame 且改变普通态宿主几何时停用；可信交互期的祖先 inline 几何恢复交互前值。不改变 CSSOM 或同源访问合同。 |
@@ -86,11 +85,11 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
   - 正在写的回复从显示起就能按 `mesid` 读到，`getChatMessages`、`getLastMessageId` 与 `SillyTavern.chat` 都把它算作最后一条，内容是到目前为止的原文；按序号工作的消息、变量、刷新和格式化接口都这样计数，倒数也从它算起，读到哪条就写到哪条。提交前它只读：变量读到空对象，写入、删除、刷新、切换候选不生效也不报错，插入和旋转只动它前面的消息，`saveChat` 不写回（ST 里这些会改到它）。变量的 `latest`、宏（如 `{{lastMessageId}}`、`{{lastMessage}}`）和 STScript 命令仍只认已提交的消息，免得没写完的内容进入发给模型的文字。消息内前端的 `SillyTavern.chat` 是只读快照，改消息用 `setChatMessages`。
   - 隐藏的消息 `is_system` 仍为 `false`，与 `SillyTavern.chat` 一致。代拟用户消息时的临时气泡不是消息，不带 `.mes`。
   - 前端代码块在 `.mes_text` 里只有运行中的界面，不保留 ST 折叠的源码 `pre`。
-  - 脚本加到宿主页的节点和样式不论写法，都随它退出（停止、重新载入、切换角色或会话）清掉，脚本自己的 `pagehide` 清理也照常找得到它们；被它包住的应用节点留在原位，被它挪走的放回原处，被它改写的消息重新显示。消息行之外，脚本直接改在应用节点上的内联样式、属性、类名和文字不还原，由脚本自己清理。ST 不替脚本清理。
+  - 脚本加到宿主页的节点和样式不论写法，都随它退出（停止、重新载入、切换角色；消息里的前端还包括切换会话）清掉，脚本自己的 `pagehide` 清理也照常找得到它们；被它包住的应用节点留在原位，被它挪走的放回原处，被它改写的消息重新显示。消息行之外，脚本直接改在应用节点上的内联样式、属性、类名和文字不还原，由脚本自己清理。ST 不替脚本清理。
   - `setChatMessages`、`setChatMessage` 重绘后逐条发 `USER_MESSAGE_RENDERED` 或 `CHARACTER_MESSAGE_RENDERED`，`refresh: 'all'` 也只对改过的消息发；ST 此时重新载入整段聊天，改发 `CHAT_CHANGED`。
-  - 脚本加在 `.mes_text` 之外的元素、类名和属性在重绘后保留；加进思考块、图片、头像内部的，以及应用自己也用的属性（`title`、`hidden`、`aria-*` 等）会随那一部分重绘被换掉。消息里的前端离屏收回也算退出，重新挂载后再加；同一条消息的行离开页面（收回历史、切换对话）后也要重新加，可监听 `MORE_MESSAGES_LOADED`。直接加在 `#chat` 下、不在消息行里的元素不保留。
-- `waitGlobalInitialized('Mvu')` 必须同时等到父页真实 Mvu，以及第 0 楼或末 10 楼任一当前 swipe 的 stat_data；只读最多 11 个候选，不刷新上下文。默认一直等待，五秒只提示仍在等待；显式 timeout 才拒绝，取消/销毁按 AbortError 清理，不能计时假成功。
-- 父页 DOM/jQuery 的输入与发送映射真实控件；失效 frame 的旧异步回调不能再取得输入控件，错误在主界面可见。标准两类 ResizeObserver loop 通知不算脚本失败，其余错误仍报告。
+  - 脚本加在 `.mes_text` 之外的元素、类名和属性在重绘后保留；加进思考块、图片、头像内部的，以及应用自己也用的属性（`title`、`hidden`、`aria-*` 等）会随那一部分重绘被换掉。消息里的前端离屏收回也算退出，重新挂载后再加；同一条消息的行离开页面（收回历史、切换对话）后也要重新加，可监听 `MORE_MESSAGES_LOADED` 和 `CHAT_CHANGED`。直接加在 `#chat` 下、不在消息行里的元素不保留。
+- `waitGlobalInitialized('Mvu')` 必须同时等到父页真实 Mvu，以及第 0 楼或末 10 楼任一当前 swipe 的 stat_data；只读最多 11 个候选，不刷新上下文。默认静默等待，显式 timeout 才拒绝，取消/销毁按 AbortError 清理，不能计时假成功。脚本未下载时由[脚本库](FRONTEND_MODULES.md#脚本等待与本地资源)统一恢复和提示，消息页面不各自提示。
+- 聊天页、消息列表、输入框与发送按钮直接用酒馆的 id（`#sheld`、`#chat`、`#send_textarea`、`#send_but`），父页 DOM/jQuery 取到的就是真实控件；失效 frame 的旧异步回调不能再取得输入控件，错误在主界面可见。标准两类 ResizeObserver loop 通知不算脚本失败，其余错误仍报告。
 
 ### 3.2 `TavernHelper` 顶层公开成员
 
@@ -117,7 +116,7 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 3. GENERATION_ENDED 在回复 received/rendered 之后，ST 流式在前；停止顺序为 STOPPED → RECEIVED → RENDERED → ENDED，ST 为 ENDED → STOPPED → RECEIVED。
 4. STOPPED 仅在停止进行中的主生成时发，ST 无条件；STREAM_TOKEN_RECEIVED 至少 100ms 合并，整段 JSON 回复不发。
 5. 重新生成不发 MESSAGE_DELETED，因为保留原回复并在失败还原。
-6. 切会话时旧、新脚本库各收一次 CHAT_CHANGED(新 id)。
+6. 切会话时脚本库等手头的事做完才收到 CHAT_CHANGED(新 id)，1 秒内做不完或期间又调用了接口的就重新启动；ST 立刻派发，没做完的会写进新会话。与某段会话有关的事件派发到一半换了会话，剩下的监听器收不到。
 7. 消息 frame 脚本运行后给自身楼层补 rendered，并按 frame/楼层/事件/seq/正文哈希去重；上游收不到自身楼层 rendered。
 
 临时 helper 不伪造 tavern started/ended；预览按 ST dryRun 派发并消费参数改写、跳过 QR 生成前脚本。`GENERATE_AFTER_DATA` 的附加 chat 是 prompt 的读写别名，原地改动与整体替换一致。不要从 UI 停止按钮推导事件来源。
@@ -163,7 +162,7 @@ generate/generateRaw 在配置转换前发 GENERATION_REQUESTED，监听器可�
 | 动态 Regex | 保留 basic 首次 RegExp 丢 flags、maxDepth 取 minDepth、message after 无调用方。HTML 规则在 Markdown/系统转义后只执行一次，产物与参考一样不再 DOMPurify；原文不变、规则不落库、切会话清理。 |
 | JSON patch | 保留数组删除空位、copy 共享内部引用、test 失败返回原文档、remove 失败提示、无效路径抛错、未知操作提示后继续；不能当作通用标准补丁库擅改。 |
 | faker 就绪 | 本地懒加载，首次成功 context 等就绪；上游 ready 后延迟加载。失败同样保持 undefined，不阻断其余生成/渲染；版本与升级见[发行依赖](THIRD_PARTY.md)。 |
-| Token/字符统计 | CHARS 为 UTF-16 长度，TOKENS 为 estTokens 估算，不保证同 ST tokenizer；LAST_RECEIVE 不含目标面板，仅回复提交后更新（参考任何非 dry-run 渲染后更新），编辑/刷新不同。不复制后台 timer 晚写。 |
+| Token/字符统计 | CHARS 为 UTF-16 长度，TOKENS 为 estTokens 估算，不保证同 ST tokenizer；LAST_RECEIVE 仅回复提交后更新（参考任何非 dry-run 渲染后更新），编辑/刷新不同。不复制后台 timer 晚写。 |
 
 ### 4.3 `globalThis.EjsTemplate` 导出边界
 

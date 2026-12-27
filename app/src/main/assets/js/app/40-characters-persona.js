@@ -567,6 +567,33 @@ async function refreshCharacterData(char, options) {
   }
 }
 
+// The character's name, with what tells it from others of that name.
+function characterTellingName(char) {
+  var name = canonicalCharacterName(char),
+    namesakes = D.characters.filter(function (row) {
+      return canonicalCharacterName(row) === name;
+    }),
+    version = String(char.character_version || '').trim();
+  if (namesakes.length < 2) return name;
+  var alone =
+    version &&
+    namesakes.filter(function (row) {
+      return String(row.character_version || '').trim() === version;
+    }).length === 1;
+  return name + '（' + (alone ? version : '第 ' + (namesakes.indexOf(char) + 1) + ' 个') + '）';
+}
+// Resolves to the character picked in a dialog, or null. `first` lead the list.
+async function chooseCharacter(message, title, chosen, first) {
+  var id = await appInput(message, chosen || '', title, '角色', {
+    choices: Array.from(new Set((first || []).concat(D.characters))).map(function (char) {
+      return {
+        value: char.id,
+        label: characterTellingName(char) + ' · ' + window.YeyuRepository.storedSessionCount(char.id) + ' 段对话',
+      };
+    }),
+  });
+  return characterById(id);
+}
 async function deleteCharacter(id) {
   if (blockDuringGeneration('删除角色')) return;
   const ch = D.characters.find((c) => c.id === id);
@@ -590,7 +617,9 @@ async function deleteCharacter(id) {
     $('app-prompt-message').innerHTML =
       '<p>删除“' +
       esc(canonicalCharacterName(ch)) +
-      '”及其所有对话？</p><p>以下世界书分类随这张角色卡导入，共 ' +
+      '”及其所有对话？' +
+      RECYCLE_BIN_NOTE +
+      '</p><p>以下世界书分类随这张角色卡导入，共 ' +
       totalEntries +
       ' 条内容：</p><ul class="wb-delete-source-list">' +
       details +
@@ -603,7 +632,10 @@ async function deleteCharacter(id) {
     });
     if (!confirmed) return;
     deleteOwnedBooks = !!$('delete-owned-worldbooks')?.checked;
-  } else if (!(await appConfirm(`删除「${canonicalCharacterName(ch)}」及其所有对话？`, '删除角色', '删除'))) return;
+  } else if (
+    !(await appConfirm(`删除「${canonicalCharacterName(ch)}」及其所有对话？${RECYCLE_BIN_NOTE}`, '删除角色', '删除'))
+  )
+    return;
   if (typeof qrStopAndAwait === 'function') await qrStopAndAwait();
   else if (typeof stopStscriptRun === 'function') stopStscriptRun();
   try {
@@ -630,9 +662,12 @@ async function deleteCharacterData(id, options) {
     return char.id === id;
   });
   if (!target) return false;
-  var successor = D.currentCharId === id ? D.characters.find(function (char) {
-    return char.id !== id;
-  }) : null;
+  var successor =
+    D.currentCharId === id
+      ? D.characters.find(function (char) {
+          return char.id !== id;
+        })
+      : null;
   if (!chatBoxHeld(id) || (successor && !chatBoxHeld(successor.id))) {
     await ensureChatBoxes([id, successor && successor.id]);
     if (!D.characters.includes(target)) return false;
@@ -645,7 +680,13 @@ async function deleteCharacterData(id, options) {
     });
   var journal = createMutationJournal(),
     deletingCurrent = D.currentCharId === id,
-    ownedData = beginOwnedChatDataRemoval(id, null, [target].concat((D.chats[id] && D.chats[id].sessions) || []));
+    voices = D.settings.speech && D.settings.speech.characters,
+    ownedData = beginOwnedChatDataRemoval(
+      id,
+      null,
+      [target].concat((D.chats[id] && D.chats[id].sessions) || []),
+      recycleCharacter(target, D.chats[id], deleteOwnedBooks ? ownedBooks : [])
+    );
   if (deletingCurrent) {
     invalidateBackgroundThemeRequest();
     setThemeProgress(false);
@@ -653,7 +694,6 @@ async function deleteCharacterData(id, options) {
   journal.splice(D.characters, D.characters.indexOf(target), 1);
   journal.capture(D.chats, [id], true);
   delete D.chats[id];
-  var voices = D.settings.speech && D.settings.speech.characters;
   if (voices && Object.prototype.hasOwnProperty.call(voices, id)) {
     journal.capture(voices, [id], true);
     delete voices[id];
@@ -779,7 +819,11 @@ function syncLeadSessionName(char, name) {
 }
 function characterMatches(char, query) {
   return (
-    [char.name, char.localizedName].concat(char.nameAliases || []).join(' ').toLowerCase().includes(query) ||
+    [char.name, char.localizedName]
+      .concat(char.nameAliases || [])
+      .join(' ')
+      .toLowerCase()
+      .includes(query) ||
     (char.tags || []).some(function (tag) {
       return tag.toLowerCase().includes(query);
     }) ||

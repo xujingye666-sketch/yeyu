@@ -27,7 +27,7 @@
     "slashModeMap": {"single": "repeat_one", "repeat": "repeat_all", "random": "shuffle", "stop": "play_one_and_stop"},
     "eventDelivery": "async listeners run sequentially in registration order; sync delivery invokes without awaiting",
     "slashConcurrency": "no host-wide or per-frame single-request mutex",
-    "domAliases": {"#send_textarea": "#user-input", "#send_but": "#composer-action-btn", "#user_avatar_image": "active persona IMG"},
+    "domAliases": {"#user_avatar_image": "active persona IMG"},
     "onlineUpdate": "explicitly rejected because the local compatibility target is pinned"
   }
 }

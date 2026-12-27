@@ -6,32 +6,27 @@ const crypto = require('crypto');
 const {isDeepStrictEqual} = require('util');
 const path = require('path');
 const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('../tests/source');
+const {importCardFile} = require('../tests/helpers/app-session');
 
 const root = path.resolve(__dirname, '../..');
 const assetsRoot = path.join(root, 'app/src/main/assets');
-const usage = '用法：node tools/probes/card_package_browser_acceptance.js --package <卡包目录>（或 -p <卡包目录>）\n'
-  + '或：node tools/probes/card_package_browser_acceptance.js [--card <原卡路径>] [--worldbook <世界书路径>] [--preset <预设路径>]\n'
-  + '只验证给出的样本；可加 --generation [--ejs-probe]，此时原卡、世界书与预设须齐全。卡包相对文件名见本脚本 samples，可用各文件参数覆盖。';
-function option(name, fallback = null) {
+const usage = '用法：node tools/probes/card_package_browser_acceptance.js [--card <原卡路径>] [--worldbook <世界书路径>] [--preset <预设路径>]\n'
+  + '只验证给出的样本；可加 --generation [--ejs-probe]，此时原卡、世界书与预设须齐全。';
+function option(name) {
   const index = process.argv.indexOf(name);
-  if (index < 0) return fallback;
+  if (index < 0) return null;
   assert(process.argv[index + 1] && !process.argv[index + 1].startsWith('-'), name + ' 需要路径。\n' + usage);
   return path.resolve(process.argv[index + 1]);
-}
-const packageRoot = option('--package', option('-p'));
-function packageSample(...parts) {
-  return packageRoot ? path.join(packageRoot, ...parts) : null;
 }
 const generation = process.argv.includes('--generation');
 const ejsProbe = process.argv.includes('--ejs-probe');
 const samples = {
-  communityCard: option('--card', packageSample('角色卡', '类脑-魔法少女们最严厉的母亲-v1.2.png')),
-  unknownExtensionCard: process.argv.includes('--card') ? null : packageSample('角色卡', 'RisuAI-Sign here hero.png'),
-  communityWorldBook: option('--worldbook', packageSample('世界书', '类脑-五官世界书-v8.0.json')),
-  communityPreset: option('--preset', packageSample('预设', '咩咩预设 - ver 5.7.8.json'))
+  communityCard: option('--card'),
+  communityWorldBook: option('--worldbook'),
+  communityPreset: option('--preset')
 };
 assert(samples.communityCard || samples.communityWorldBook || samples.communityPreset,
-  '必须提供卡包目录，或至少一个原卡、世界书或预设路径。\n' + usage);
+  '必须提供至少一个原卡、世界书或预设路径。\n' + usage);
 assert(!generation || (samples.communityCard && samples.communityWorldBook && samples.communityPreset),
   '--generation 需要原卡、世界书与预设齐全。\n' + usage);
 
@@ -86,8 +81,8 @@ async function checkGeneration(page) {
     await cardScriptLibraryAwaitReady(syncCardScriptLibrary(char));
     return '我观察了一下周围，准备继续交谈。' + keys.join('，');
   }, {origin: new URL(page.url()).origin, ejsProbe});
-  await page.locator('#user-input').fill(input);
-  await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill(input);
+  await page.locator('#send_but').click();
   await page.waitForFunction(reply => _generationState === 'idle' && getMsgs(getChar().id).some(message => message.role === 'assistant' && message.content.includes(reply)), reply);
   assert(outbound && outbound.length, '发送入口没有产生模型请求');
   await page.waitForFunction(reply => document.querySelector('#chat').textContent.includes(reply), displayedReply);
@@ -137,42 +132,31 @@ async function checkGeneration(page) {
     await page.waitForFunction(() => typeof D === 'object' && D && typeof confirmImport === 'function'
       && typeof confirmWBImport === 'function' && typeof loadPromptManager === 'function');
 
-    const cardFiles = [samples.communityCard, samples.unknownExtensionCard].filter(Boolean);
+    const cardFiles = [samples.communityCard].filter(Boolean);
     const cardCount = cardFiles.length;
     const parsedCards = [];
     for (const cardFile of cardFiles) {
-      await page.evaluate(() => { openModal('import-modal'); resetImport(); });
-      await page.locator('#file-input').setInputFiles(cardFile);
-      await page.waitForFunction(() => !_importProgressActive && pending.length === 1);
-      parsedCards.push(await page.evaluate(() => {
-        const card = pending[0];
-        const bookAnalysis = analyzeCharacterBookEntries(rawCharacterBookForCard(card));
-        const blank = bookAnalysis.records.filter(row => !hasSemanticWorldBookValue(row.value)).length;
-        return {
-          name: canonicalCharacterName(card),
-          format: card.importMeta && card.importMeta.format,
-          worldBookEntries: bookAnalysis.source,
-          worldBookImportableEntries: bookAnalysis.records.length - blank,
-          worldBookBlankEntries: blank,
-          worldBookUnrecognizedEntries: bookAnalysis.unrecognized,
-          alternateGreetings: getGreetings(card).length - 1,
-          regexScripts: Array.isArray(card.regexScripts) ? card.regexScripts.length : 0,
-          preservedPrivateKeys: card.extensions && card.extensions.risuai
-            ? Object.keys(card.extensions.risuai).filter(key => /script|trigger|virtual/i.test(key)).length : 0
-        };
-      }));
-      await page.evaluate(async () => {
-        const original = {confirm: appConfirm, toast};
-        appConfirm = async () => true;
-        toast = () => {};
-        try {
-          setPendingImportMode(0, 'direct');
-          await confirmImport();
-        } finally {
-          appConfirm = original.confirm;
-          toast = original.toast;
-        }
+      const result = await importCardFile(page, cardFile, {
+        timeout: 300000,
+        afterStage: (activePage) => activePage.evaluate(() => {
+          const card = pending[0];
+          const bookAnalysis = analyzeCharacterBookEntries(rawCharacterBookForCard(card));
+          const blank = bookAnalysis.records.filter(row => !hasSemanticWorldBookValue(row.value)).length;
+          return {
+            name: canonicalCharacterName(card),
+            format: card.importMeta && card.importMeta.format,
+            worldBookEntries: bookAnalysis.source,
+            worldBookImportableEntries: bookAnalysis.records.length - blank,
+            worldBookBlankEntries: blank,
+            worldBookUnrecognizedEntries: bookAnalysis.unrecognized,
+            alternateGreetings: getGreetings(card).length - 1,
+            regexScripts: Array.isArray(card.regexScripts) ? card.regexScripts.length : 0,
+            preservedPrivateKeys: card.extensions && card.extensions.risuai
+              ? Object.keys(card.extensions.risuai).filter(key => /script|trigger|virtual/i.test(key)).length : 0
+          };
+        }),
       });
+      parsedCards.push(result.staged);
     }
     assert.strictEqual(parsedCards.length, cardCount);
     const committedCards = await page.evaluate(() => {

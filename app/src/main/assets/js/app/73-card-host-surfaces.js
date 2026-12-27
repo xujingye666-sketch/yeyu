@@ -200,6 +200,19 @@ function cardHostFindScreen(area) {
   }
   return covering.length && hides && seen > 0.98 ? covering : null;
 }
+// Whether a press anywhere on the screen would land on something a script laid over the page, in however many pieces.
+// What it wrote into the chat scrolls with the messages and is not in the way.
+function cardHostHoldsScreen() {
+  var area = cardHostScreenArea(),
+    height = area.height - area.top - area.bottom,
+    steps = [0.1, 0.5, 0.9];
+  return steps.every(function (y) {
+    return steps.every(function (x) {
+      var node = document.elementFromPoint(area.width * x, area.top + height * y);
+      return !!node && !!cardHostHolder(node) && !node.closest('#chat');
+    });
+  });
+}
 // Which edges a screen has to give way at. Seen in landscape both sides give way alike, by the wider of the cutout and
 // the navigation area, and the lower edge by the gesture bar; upright it is the top and the bottom.
 function cardHostScreenEdges(area, turns) {

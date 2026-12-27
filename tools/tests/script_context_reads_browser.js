@@ -98,7 +98,8 @@ const {openStreamPage} = require('./helpers/stream-page');
     assert.deepStrictEqual(result.isolated, [2, '另一张卡', ['原值'], '世界书正文', {kept: [1]}, ['原值'], '另一张卡'], 'changes stay with the script');
     assert.deepStrictEqual(result.fresh, ['新描述', ['新值']]);
 
-    // The context taken before a switch keeps naming the old chat, which is how scripts notice the switch.
+    // The context taken before a switch keeps naming the old chat, which is how scripts notice the switch. Its message
+    // list is the one list there is, as in SillyTavern, and holds the chat that is open.
     const switched = await page.evaluate(async () => {
       const st = () => _cardScriptLibraryLive.frame.contentWindow.SillyTavern, before = st().getContext(), chat = before.chat;
       const session = createBlankSession('另一段对话', 'second');
@@ -111,7 +112,7 @@ const {openStreamPage} = require('./helpers/stream-page');
       const after = st().getContext();
       return {ids: [before.chatId === after.chatId, after.chatId], chats: [chat[0].mes, after.chat[0].mes], cards: before.characters[1].data.name};
     });
-    assert.deepStrictEqual(switched, {ids: [false, 'second'], chats: ['第一句', '另一段'], cards: '另一张卡'});
+    assert.deepStrictEqual(switched, {ids: [false, 'second'], chats: ['另一段', '另一段'], cards: '另一张卡'});
   } finally {
     await close();
   }

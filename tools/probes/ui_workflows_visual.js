@@ -119,8 +119,8 @@ async function recordMotionPreview() {
   await step('selector-close',() => page.keyboard.press('Escape'),500);
   await step('chat-return',() => page.locator('#bottom-nav [data-page=chat]').click());
   await step('message-actions',() => page.evaluate(() => toggleMessageActions(2)));
-  await step('composer-grow',() => page.locator('#user-input').fill('沿着山路慢慢走。\n听她说灯塔的故事。\n等一阵晚风。\n再去镇上看看。'));
-  await step('composer-shrink',() => page.locator('#user-input').fill('走慢一点吧。'));
+  await step('composer-grow',() => page.locator('#send_textarea').fill('沿着山路慢慢走。\n听她说灯塔的故事。\n等一阵晚风。\n再去镇上看看。'));
+  await step('composer-shrink',() => page.locator('#send_textarea').fill('走慢一点吧。'));
   await step('light-theme',() => page.evaluate(() => {document.activeElement.blur();applyTheme('light');}),1200);
   await step('dark-theme',() => page.evaluate(() => applyTheme('dark')),1200);
   await cdp.send('Page.stopScreencast');

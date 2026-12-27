@@ -138,6 +138,7 @@ try {
         'fetchCardImage(Ljava/lang/String;Ljava/lang/String;)V',
         'cancelCardImage(Ljava/lang/String;)V',
         'hapticLongPress()V',
+        'onReplyStatusChanged()V',
         'onWebViewPauseReady(Ljava/lang/String;Z)V',
         'saveFile(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;',
         'setCardFrontendFullscreenMode(Ljava/lang/String;)V',

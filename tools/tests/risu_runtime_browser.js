@@ -3,7 +3,8 @@ const assert = require('assert');
 const path = require('path');
 const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
 const { archive, risum, image } = require('../fixtures/charx_fixture');
-const {waitForAppReady} = require('./helpers/app-ready');
+const { waitForAppReady } = require('./helpers/app-ready');
+const { stageImportCard } = require('./helpers/app-session');
 let browser, server;
 (async () => {
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
@@ -19,9 +20,7 @@ let browser, server;
   payload.data.description += repairedCBS;
   payload.data.first_mes += repairedCBS;
   const moduleData = { name: '独立核心', regex: [{type:'editdisplay',in:'LIFECYCLE_PANEL',out:'{{#when::{{chat_index}}::is::{{lastmessageid}}}}<style>.lifecycle-panel{border-top:7px solid rgb(1,2,3)}</style><div class="lifecycle-panel" data-branch="active">活动面板</div>{{:else}}<div class="lifecycle-panel" data-branch="static">静态历史</div>{{/}}'}], trigger: [{type:'manual',comment:'reload-lifecycle',conditions:[],effect:[{type:'v2UpdateGUI'}]}], assets:[['module-image','asset/source.png','png'],['missing','asset/absent.png','png']], unknown: { exact: 13 } };
-  await page.evaluate(() => { openModal('import-modal'); resetImport(); });
-  await page.locator('#file-input').setInputFiles({name:'核心.charx',mimeType:'application/octet-stream',buffer:archive({'card.json':JSON.stringify(payload),'module.risum':risum(moduleData,[image])},{prefix:'JPEG preview'})});
-  await page.waitForFunction(() => pending.length === 1 && !_importProgressActive);
+  await stageImportCard(page, {name:'核心.charx',mimeType:'application/octet-stream',buffer:archive({'card.json':JSON.stringify(payload),'module.risum':risum(moduleData,[image])},{prefix:'JPEG preview'})});
   const dependencyPreview = await page.evaluate(() => {
     const pendingText = document.getElementById('import-preview').textContent;
     const card = {
@@ -100,8 +99,8 @@ let browser, server;
     });
     await route.fulfill({status:200,contentType:'text/event-stream',body:'data: '+JSON.stringify({choices:[{delta:{content:'回复 {{getvar::score}} {{#when::keep::route::tis::2}}BRANCH_TWO{{:else}}BRANCH_OTHER{{/}}'+repairedCBS},finish_reason:null}]})+'\n\ndata: '+JSON.stringify({choices:[{delta:{},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n'});
   });
-  await page.locator('#user-input').fill('继续测试');
-  await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('继续测试');
+  await page.locator('#send_but').click();
   await page.waitForFunction(() => _generationState === 'idle' && getMsgs(getChar().id).some(message=>message.role==='assistant'&&!message.opening));
   assert(requests.length > 0,'send entry reached provider');
   const outbound = requests[0].messages.map(message=>message.content).join('\n');
@@ -134,7 +133,7 @@ let browser, server;
   assert(restored.body.includes('PICK='+snapshot.pick)&&restored.body.includes('a{{// note}}b'),'reloaded display stays stable');
   const lifecycle = await page.evaluate(() => {
     const char=getChar(),session=getActiveSession(char.id);
-    resetClearedSession(session);
+    adoptClearedSession(session, clearedSessionDraft(session, 'fresh'), createMutationJournal());
     return {clear:!Object.prototype.hasOwnProperty.call(session,'risu')};
   });
   assert.deepStrictEqual(lifecycle,{clear:true});
@@ -326,6 +325,35 @@ let browser, server;
     '{{history}} 不重放开场白写过的变量，也不带出它定义的函数');
   assert.deepStrictEqual(engine.spans,['甲','乙'],'循环里两支都显示过，两支都算可见');
   assert.deepStrictEqual(engine.edits,[[true,true],[true,true],[true,true]],'改动带缩进的循环内容后仍能还原模板');
+  // What a message is stored as keeps the macros it was sent with, also where one gave another.
+  assert.deepStrictEqual(await page.evaluate(async()=>{
+    const send=async(data,scripts=[])=>{
+      const result=await YeyuRisuRegexRuntime.run({data,scripts:scripts.map(row=>({type:'editinput',...row})),mode:'editinput',context:{chatIndex:-1},
+        cbsContext:{trackHistory:true,runVar:true,messages:[],chatVariables:{outer:'{{getvar::inner}}',inner:'Alice',part:'{{getvar::',n:'1'}}});
+      return [result.data,result.template,result.effects.map(row=>row.value)];
+    };
+    return [
+      await send('X={{getvar::outer}} Y={{getvar::inner}}'),
+      await send('X={{getvar::outer}} hey',[{in:'hey',out:'你好 {{getvar::outer}}'}]),
+      await send('甲{{#when::1}}乙{{getvar::outer}}丙{{/when}}丁',[{in:'乙',out:'改'}]),
+      await send('甲{{getvar::part}}inner}}丁'),
+      await send('{{addvar::n::1}}X={{getvar::outer}} {{getvar::n}}'),
+      await send('{{getvar::outer}}'),
+      await send('{{#when::1}}\nAlice {{getvar::outer}}\n{{/when}}',[{in:'^Alice',out:'Z'}]),
+      await send('{{#when::1}}{{getvar::part}}inner}} {{getvar::inner}}{{/when}}',[{in:'^Alice',out:'Z'}]),
+      await send('{{setvar::n::5}}{{getvar::inner}}{{setvar::n::6}}'),
+    ];
+  }),[
+    ['X=Alice Y=Alice','X={{getvar::outer}} Y={{getvar::inner}}',[]],
+    ['X=Alice 你好 Alice','X={{getvar::outer}} 你好 Alice',[]],
+    ['甲改Alice丙丁','甲{{#when::1}}改{{getvar::outer}}丙{{/when}}丁',[]],
+    ['甲Alice丁','甲{{getvar::part}}inner}}丁',[]],
+    ['X=Alice 2','{{addvar::n::1}}X={{getvar::outer}} {{getvar::n}}',['2']],
+    ['Alice','{{getvar::outer}}',[]],
+    ['Z Alice','Z Alice',[]],
+    ['Z Alice','Z Alice',[]],
+    ['Alice','{{setvar::n::5}}{{getvar::inner}}{{setvar::n::6}}',['5','6']],
+  ],'存盘的消息要么保留原来的宏，要么就是显示的样子，不能改错位置');
   const greeting=await page.evaluate(async()=>{
     const char={id:'risu-greeting-index',name:'Greeting',first_mes:'默认',alternate_greetings:['','第三个'],extensions:{risuai:{}}};
     const reply={role:'assistant',content:'{{firstmsgindex}} {{lastcharmessage}}',seq:2};

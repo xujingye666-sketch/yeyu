@@ -125,34 +125,103 @@ function Resolve-ReleaseIdentity {
     }
 }
 
+function Get-QualityGateRepoState {
+    param([string]$Root)
+    $head = ([string](& git -C $Root rev-parse HEAD 2>$null)).Trim().ToLowerInvariant()
+    $headOk = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($head))
+    if (-not $headOk) { $head = "" }
+    $rawDirty = @(& git -C $Root -c core.quotepath=false status --porcelain=v1 2>$null)
+    $statusOk = ($LASTEXITCODE -eq 0)
+    $dirty = if ($statusOk) { @($rawDirty | Where-Object { $_ } | Sort-Object) } else { @() }
+    $gitStatusOk = ($headOk -and $statusOk)
+    $fingerprint = ""
+    if ($gitStatusOk) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes(($dirty -join "`n"))
+            $fingerprint = ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
+    }
+    [pscustomobject][ordered]@{
+        gitStatusOk = $gitStatusOk
+        headCommit = $head
+        shortCommit = if ($head.Length -ge 8) { $head.Substring(0, 8) } else { $head }
+        workingTreeClean = ($gitStatusOk -and $dirty.Count -eq 0)
+        dirtyCount = $dirty.Count
+        dirtyFingerprint = $fingerprint
+        dirtySample = @($dirty | Select-Object -First 20)
+    }
+}
+
 function Get-QualityGateOutcome {
     param(
         [ValidateSet("Fast", "Release")]
         [string]$Gate,
         [AllowNull()]
-        [string]$Failure = $null
+        [string]$Failure = $null,
+        [object[]]$TriggeredProbes = @(),
+        [object]$TestCounts = $null,
+        [object]$RepoState = $null,
+        [string]$ReportPath = "",
+        [bool]$RepoMutatedDuringRun = $false
     )
 
     $checksPassed = [string]::IsNullOrWhiteSpace($Failure)
+    $probes = @($TriggeredProbes | Where-Object { $_ })
     [pscustomobject][ordered]@{
-        schemaVersion = 4
+        schemaVersion = 5
         kind = "yeyu-quality-gate-summary"
         gate = $Gate
         checksPassed = $checksPassed
         validGatePass = $checksPassed
         failure = $Failure
         exitCode = if ($checksPassed) { 0 } else { 1 }
+        gitStatusOk = if ($RepoState) { [bool]$RepoState.gitStatusOk } else { $false }
+        repoMutatedDuringRun = [bool]$RepoMutatedDuringRun
+        headCommit = if ($RepoState) { [string]$RepoState.headCommit } else { "" }
+        shortCommit = if ($RepoState) { [string]$RepoState.shortCommit } else { "" }
+        workingTreeClean = if ($RepoState) { [bool]$RepoState.workingTreeClean } else { $false }
+        dirtyCount = if ($RepoState) { [int]$RepoState.dirtyCount } else { 0 }
+        triggeredProbes = $probes
+        pendingProbes = $probes
+        testCounts = $TestCounts
+        reportPath = $ReportPath
+        finishedAt = (Get-Date).ToString("o")
     }
 }
 
 function Write-QualityGateConclusion {
     param([Parameter(Mandatory = $true)][psobject]$Outcome)
 
+    $status = if ($Outcome.checksPassed) { "PASSED" } else { "FAILED" }
+    $tree = if ($Outcome.workingTreeClean) { "clean" } else { "dirty:$($Outcome.dirtyCount)" }
+    $commit = if ($Outcome.shortCommit) { $Outcome.shortCommit } else { "unknown" }
+    $testPart = if ($Outcome.testCounts) {
+        " | tests=$($Outcome.testCounts.passed)/$($Outcome.testCounts.selected) (stableFail=$($Outcome.testCounts.stableFailed), flakyFail=$($Outcome.testCounts.flakyFailed))"
+    } else { "" }
+    $pending = @($Outcome.pendingProbes | Where-Object { $_ })
+    $probeIds = @($pending | ForEach-Object { [string]$_.id })
+
+    if ($Outcome.reportPath) { Write-Host "QUALITY_GATE_REPORT=$($Outcome.reportPath)" }
+    Write-Host "QUALITY_GATE_RESULT=$status | gate=$($Outcome.gate) | commit=$commit ($tree) | exitCode=$($Outcome.exitCode)$testPart"
+    if ($pending.Count -gt 0) {
+        $probeDesc = ($pending | ForEach-Object { "$($_.id) ($($_.entry))" }) -join "; "
+        Write-Host "QUALITY_GATE_PENDING_PROBES=$($probeIds -join ',')"
+        Write-Host "Pending probes (not yet supplied): $probeDesc"
+    } else {
+        Write-Host "QUALITY_GATE_PENDING_PROBES=none"
+    }
     if (-not $Outcome.checksPassed) {
         Write-Host "Quality gate failed: $($Outcome.failure)"
         return
     }
-    Write-Host "Quality gate passed: $($Outcome.gate)"
+    if ($pending.Count -gt 0) {
+        Write-Host "Quality gate passed: $($Outcome.gate) (commit $commit, $tree) — pending probes: $($probeIds -join ', ')"
+        return
+    }
+    Write-Host "Quality gate passed: $($Outcome.gate) (commit $commit, $tree)"
 }
 
 function Get-QualityGateExitCode {

@@ -10,6 +10,7 @@
 MainActivity
   ├─ WebChromeClient → 系统文件选择器
   ├─ AndroidBridge → 受限平台能力
+  ├─ ReplyService、ReplyNotifier → 后台写回复与通知
   └─ assets/index.html → 经典脚本 SPA → IndexedDB / 模型 API
 ```
 
@@ -20,7 +21,7 @@ MainActivity
 | `app/src/main/assets/index.html` | 页面骨架、脚本加载顺序与入口事件 |
 | `app/src/main/assets/css/`、`audio/` | 视觉与音效，规则见 [DESIGN.md](../DESIGN.md)，外来资产见[本地发行依赖](THIRD_PARTY.md) |
 | `app/src/main/assets/js/core/`、`js/app/`、`js/workers/` | 无页面 DOM 的底层引擎/仓储、业务及界面模块、Worker 入口；`js/vendor/` 见[本地发行依赖](THIRD_PARTY.md) |
-| `app/src/main/java/com/yeyu/app/MainActivity.java` | WebView、系统栏、文件选择、返回与桥 |
+| `app/src/main/java/com/yeyu/app/` | `MainActivity`：WebView、系统栏、文件选择、返回与桥；`ReplyService`：后台写回复时的前台服务；`ReplyNotifier`：全部系统通知 |
 | `app/src/main/AndroidManifest.xml`、`res/` | 组件、权限、窗口及应用资源 |
 | `.github/` | Issue 表单、PR 模板与 CI（静态检查与 Debug 构建，命令同[贡献指南](../CONTRIBUTING.md)） |
 | `tools/` | 门禁、测试与 fixture；`packaging/` 生成 APK 装载的打包资源；`probes/` 是环境取证、固定上游复现及 vendor 重打包，不进入应用运行时 |
@@ -31,13 +32,13 @@ MainActivity
 
 `index.html` 按固定顺序加载经典脚本，通过全局函数协作；跨文件同名顶层声明禁止，调整顺序须核对全局声明、DOM 引用和启动入口。全局表由 [classic_globals.js](../tools/qa/classic_globals.js) 从实际装载脚本生成；序列化进 iframe/Worker 的函数内 `window.X =` 不算主页面全局，检查配置见 [eslint.config.js](../eslint.config.js)。
 
-APK 装载的不是源码目录本身，而是 [build_web_assets.js](../tools/packaging/build_web_assets.js) 由它生成的打包资源：`index.html` 列出的脚本按原顺序合并为 `js/yeyu-core.js`，自有脚本压缩但保留顶层名（全局函数、内联事件和序列化进 iframe/Worker 的函数照常按名解析），vendor 原样拼接并保留许可说明；`index.html` 连续列出的 `css/` 根目录自有样式表按原顺序合并为同目录的 `css/yeyu-core.css`，只去掉空白、注释并统一引号，规则不合并不改写，CSS 变量取值逐字不变（脚本会按文本读取变量、按选择器查找规则，构建核对变量取值），相对字体路径和 `url(#id)` 照常解析，`css/vendor/` 的样式表不合并；其余文件原样复制，按路径加载的脚本（Worker、wasmoon、pdf 等）保持原路径，`risu-lua.js`/`risu-regex-runtime.js` 在包内以文档相对的 `js/` 为资源根。合并会让文件级 `'use strict'` 波及其后文件、让加载期 `typeof` 探测到后续文件的声明，被序列化的局部函数声明会被压缩改名，构建遇到这三类写法直接拒绝，并核对顶层名与受保护默认 Prompt 不变；自有样式表含 `@import`/`@charset`（合并后不在表头会被忽略）、有语法错误或压缩会改变变量取值时同样拒绝。
+APK 装载的不是源码目录本身，而是 [build_web_assets.js](../tools/packaging/build_web_assets.js) 由它生成的打包资源：`index.html` 列出的脚本按原顺序合并为 `js/yeyu-core.js`，自有脚本压缩但保留顶层名（全局函数、内联事件和序列化进 iframe/Worker 的函数照常按名解析），vendor 原样拼接并保留许可说明；`index.html` 连续列出的 `css/` 根目录自有样式表按原顺序合并为同目录的 `css/yeyu-core.css`，只去掉空白、注释并统一引号，规则不合并不改写，CSS 变量取值逐字不变（脚本会按文本读取变量、按选择器查找规则，构建核对变量取值），相对字体路径和 `url(#id)` 照常解析，`css/vendor/` 的样式表不合并；其余文件原样复制，按路径加载的脚本（Worker、wasmoon、pdf 等）保持原路径，`risu-lua.js`/`risu-regex-runtime.js` 在包内以文档相对的 `js/` 为资源根。合并会让文件级 `'use strict'` 波及其后文件、让加载期 `typeof` 探测到后续文件的声明，被序列化的局部函数声明会被压缩改名，构建遇到这三类写法直接拒绝，并核对顶层名与默认提示词不变；自有样式表含 `@import`/`@charset`（合并后不在表头会被忽略）、有语法错误或压缩会改变变量取值时同样拒绝。
 
-`99-bootstrap.js` 经仓储读取后初始化；启动/升级边界见 [DATA_MODEL.md](DATA_MODEL.md#10-维护基线)。本地 CSS/JS 不带缓存参数：`versionCode` 变化时原生清一次资源缓存，并以 `index.html?version=<versionName>` 加载；页面显示的版本和更新比较都读取该参数，版本唯一来源仍为 `app/build.gradle.kts`。
+`99-bootstrap.js` 经仓储读取后初始化；启动/升级边界见 [DATA_MODEL.md](DATA_MODEL.md#10-维护基线)。本地 CSS/JS 不带缓存参数，由 WebView 直接从安装包读取（`file:///android_asset/`），不进网页缓存，覆盖安装后就是新版；升级时不清网页缓存，第三方脚本和卡片页面照常命中。页面以 `index.html?version=<versionName>` 加载，页面显示的版本和更新比较都读取该参数，版本唯一来源仍为 `app/build.gradle.kts`。
 
 ### 3.2 仓储与生成链路
 
-数据库事务、媒体、对话分条存储及业务门面分别由 `repository-db.js`、`repository-media.js`、`repository-chats.js`、`repository.js` 所有；正式数据只走该链路。对话按角色按需读入，持有范围与未读入保护见[数据模型 §1](DATA_MODEL.md#1-store-与组合数据)。
+数据库事务、媒体、对话分条存储、回收站及业务门面分别由 `repository-db.js`、`repository-media.js`、`repository-chats.js`、`repository-bin.js`、`repository.js` 所有；正式数据只走该链路。对话按角色按需读入，持有范围与未读入保护见[数据模型 §1](DATA_MODEL.md#1-store-与组合数据)。
 
 ```text
 82-generation-coordinator
@@ -62,7 +63,7 @@ APK 装载的不是源码目录本身，而是 [build_web_assets.js](../tools/pa
 - 预览真实干跑 EJS、MVU、注入过滤及卡片发送事件；宿主写入留在副本或事务，模型调用回占位并注记，原有卡片联网仍真实执行；取消不撤回已经发生的远端动作，同轮复用边界见[兼容矩阵](COMPATIBILITY_MATRIX.md#联网与同轮复用)。
 - 预览不与派发卡片事件的生成及其尾部处理重叠，翻译等不触达卡片脚本的请求不影响它；共享本轮随机、可复用网络结果和检索缓存，但第三方脚本自己的随机、时间与 dryRun 分支不保证逐字相同。
 
-显示副本与持久消息的规则归 [DATA_MODEL.md](DATA_MODEL.md)，受保护默认 Prompt 的边界见 [§9](#9-产品边界)。
+显示副本与持久消息的规则归 [DATA_MODEL.md](DATA_MODEL.md)，默认提示词的边界见 [§9](#9-产品边界)。
 
 ### 3.4 专项功能
 
@@ -80,6 +81,8 @@ APK 装载的不是源码目录本身，而是 [build_web_assets.js](../tools/pa
 - Gemini 原生及兼容请求只有在 400 明示拒绝末尾 model 轮次时，才保留全部原消息并追加 user 续写提示重试；接受原请求的旧模型不改写末尾预填。规则作用请求副本并带着原请求的思考意图，不改用户预设或历史。
 - `custom_api.apiurl` 与 `xbgenraw.apiurl` 覆盖地址时，只在协议、主机和有效端口同源时保留当前路由凭据及 headers；跨源清空继承的 Key/headers，再应用调用者自己的凭据。单次覆盖不修改供应商设置。
 - 主聊天与辅助读取器对一帧内容（正文、思考、拒答、结束原因、用量、流内错误）的解释相同，终止规则、清洗与结果组装各自保留。主聊天的 Anthropic、Gemini 及 OpenAI 兼容 SSE 流须有协议结束事件或结束原因才算完成。读到 EOF 时仍无终止信号，按中断保留已收到的正文；已有结束原因后连接断开，与正常关闭同样算完成。跳过非 JSON 数据帧。已有正文或推理内容时不自动重试；helper 收到终止标记后不再消费后续事件。
+- Anthropic 主对话请求由 `08-prompt-cache.js` 打一小时缓存标记。系统提示词按行比较，只在打标记和复用旧切点时把同一段拆成相邻块，保留所有空白、文字、顺序与角色。这样世界书的关键词条目出现或消失时，它之前的固定设定仍能命中。首次只标系统提示词，在末尾之外也保留最长行末尾的读点，不延长付费范围。写入为原价两倍，后续按这条对话近几轮的稳定前文决定写到哪里：每轮都变的前文、超限裁剪、隔几小时才聊一句和从不命中的线路都不会反复付写入费。续写与代拟只读已有缓存，翻译、摘要与脚本请求不带标记、不参与判断。带标记的请求被拒（点名缓存字段，或未点名任何可协商参数的 400/422）时去掉标记重发一次，成功才在本次运行内对该地址与模型停用。依据为 [Prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)（2026-12-26 核对）。OpenAI 兼容与 Gemini 的缓存由供应商自动进行。
+- 上下文面板按当前对话显示上一轮供应商报告的缓存命中数。Gemini 原生接口有用量、没有命中字段时显示 0，流式分段返回的用量合并后再计数；没有用量或其他接口未报告命中数时隐藏。
 - 连通性测试使用当前未保存的表单路由，经真实传输/消费者发送最短非流式请求，可取消但不写对话和设置；其显式检测期限与正常生成的无默认期限分开。
 
 Grok 订阅由 `07-grok-subscription.js` 所有：授权及续期只访问固定 `auth.x.ai`，授权链接只接受 `https://accounts.x.ai/oauth2/device` 并交系统浏览器；凭据只发往 `api.x.ai/v1` 的聊天、模型及图片白名单端点，不接受自定义地址/鉴权头。网络失败不清账号，登录轮询也继续等到代码过期，明确失效凭据才清除并要求重登；并发刷新共用一次，401 只刷新重试一次。
@@ -94,6 +97,10 @@ Grok 订阅由 `07-grok-subscription.js` 所有：授权及续期只访问固定
 
 每次创建/崩溃恢复都先配置导航、注册受限桥，再挂载加载页面；业务脚本运行前桥必须可用。重复 renderer 崩溃达到保护阈值后交用户重载，不能无限自动重建，系统回收不计入崩溃。
 
+主对话的回复在应用离开前台后继续写：`MainActivity` 在 `onStop` 发现回复仍在写时启动 `ReplyService`（`dataSync` 前台服务加唤醒锁，锁最长一小时），写完、停止、失败或回到前台立即退出。服务只保住进程，请求与保存仍由页面完成；系统拒绝启动或到时收回时，回复照常在无保护下继续。页面渲染进程崩溃或 Activity 被系统销毁时，正在写的回复按没有写完处理。
+
+通知只在应用离开前台期间出现：写作中是静默常驻的「正在回复」，之后换成「回复写好了」或「回复没有写完」，用户停止则直接消失，回到应用全部清除。文案固定，不含角色名、对话名和正文；点开按回复所属对话的编号回到那条对话，不重建页面。是否写好由 `63-reply-notice.js` 依正式提交判定，只存下部分内容（中断、被拦截、到输出长度上限）不算写好。设置里的开关只管结果提醒，并显示系统是否真的允许；通知权限在第一次发消息时问一次，之后只在用户打开开关时再问或转到系统设置。
+
 后台持久化完成且活动工作结束才暂停；`pauseTimers` 是进程级状态，新 WebView 挂载和 Activity 回前台必须无条件 `resumeTimers`。方向、分屏、小窗和 uiMode 由 Activity 接管，不重建 WebView；应用固定浅色，系统深色模式不改页面外观。
 
 ## 5. 数据边界
@@ -106,17 +113,19 @@ WebView 远程调试常开，仅在设备开启 USB 调试并授权主机时可�
 
 `setAllowUniversalAccessFromFileURLs(true)` 是允许内置 file 页面直连未开放 CORS 供应商的产品取舍；同源卡片帧和带 allow-same-origin 的 Risu 帧也继承此访问能力，不新增通用原生网络接口。Risu 消息帧额外用 allow-forms 派发表单提交事件，仍禁脚本；CSP form-action 'none' 与宿主 preventDefault 阻止导航。
 
-`AndroidBridge` 白名单由 `MainActivity.java` 的 `@JavascriptInterface` 声明维护，仅承担预设保存、系统栏、卡片全屏方向、图片下载/取消、暂停握手和长按触感；不得扩展为通用文件系统、网络或命令接口。图片下载允许 HTTP(S) 本机/局域网/自定义端口，保留重定向、实际解码与系统证书校验，只设连接/单次读取超时，不设总期限或大小上限。
+`AndroidBridge` 白名单由 `MainActivity.java` 的 `@JavascriptInterface` 声明维护，仅承担预设保存、系统栏、卡片全屏方向、图片下载/取消、暂停握手、长按触感和回复状态变化提示；不得扩展为通用文件系统、网络或命令接口。图片下载允许 HTTP(S) 本机/局域网/自定义端口，保留重定向、实际解码与系统证书校验，只设连接/单次读取超时，不设总期限或大小上限。
 
 顶层仅加载内置 `index.html?version=<versionName>`，HTTP(S) 导航交系统浏览器，其余本地或自定义 scheme 阻止。安全区与 IME 可用视口由原生生命周期统一同步，全屏视图的避让由原生容器完成，聊天只补未被系统缩放处理的剩余高度，弹窗按同一可用视口限高；不提供前端键盘适配开关。
 
 普通消息富文本保留卡片 HTML 的外观与控件属性；会加载、跳转或按 id 引用的属性由 `RichDisplay` 的 `guardReferences` 限定为安全地址和本条消息自己的元素，会盖到应用上层的浮层属性不保留，文件选择控件禁用。富文本在前端取消表单默认提交，保留按钮和脚本事件交互，不依赖不覆盖 POST 的原生导航回调；CSS 重写后的样式文本和行内值在序列化前转义 `<`，避免再次解析 HTML 时闭合标签。
 
-Android 返回先关闭前端当前层，无层才退出 Activity；文件选择用系统选择器，预设导出用受限桥和 MediaStore，触感跟随系统设置而不新增震动权限。
+回复状态的桥方法不带参数，只提示有变化，状态由原生读主页面的 `nativeReplyStatus()`：卡片脚本调用它既发不出通知，也带不进文字。
+
+Android 返回先关闭前端当前层，无层才退出 Activity；卡片脚本的界面盖住整个屏幕时改由原生对话框询问是否停用该卡脚本并重载页面，因为页面里的提示会被脚本盖住或吞掉点击；文件选择用系统选择器，预设导出用受限桥和 MediaStore，触感跟随系统设置而不新增震动权限。
 
 ## 7. 构建边界
 
-身份、SDK 与版本取自 `app/build.gradle.kts`，名称图标取自 `res/`；assets 只来自 `buildWebAssets` 生成的打包资源（构建需要 Node.js 与 `npm ci`），产物对同一源码和锁定的 esbuild 逐字节可复现；身份约束见 [§9](#9-产品边界)，构建发布归 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)。
+身份、SDK 与版本取自 `app/build.gradle.kts`，名称图标取自 `res/`；assets 只来自 `buildWebAssets` 生成的打包资源（构建需要 Node.js 与 `npm ci`），产物对同一源码和锁定的 esbuild 逐字节可复现；身份约束见 [§9](#9-产品边界)，构建步骤见 [CONTRIBUTING.md](../CONTRIBUTING.md#构建)。
 
 ## 8. 兼容能力边界
 
@@ -126,6 +135,7 @@ Android 返回先关闭前端当前层，无层才退出 Activity；文件选择
 
 - 包名固定为 `com.yeyu.app`。官方发布 APK 的签名证书 SHA-256 为 `626d882b93d4a37ac03ecce4c177cd8321a83f6856969718c808e8faabf07bc5`，覆盖安装官方版必须使用同一证书。正式 APK 必须由 Gradle 生成，不得 ZIP 替换、二进制修改或 apktool 重打包。
 - 角色卡、世界书、人格、原始聊天、媒体、API 设置和未知主数据字段不得因整理、升级或候选清理删除；持久化、迁移和派生数据以 [DATA_MODEL.md](DATA_MODEL.md) 为准。
-- `00-defaults.js` 的全部 `DEFAULT_*` 和所有助手 `defaultText` 受保护，身份与哈希以 `tools/fixtures/protected_prompt_manifest.json` 为准，哈希取求值后的文本，`${}` 引用的常量同样受保护，门禁入口是 `tools/qa/protected_prompts.js`；改动须经维护者明确决定，并同步清单。
+- 默认预设里的提示词受保护，改动须经维护者明确决定；翻译、生图、记忆整理、转盘等其余默认提示词可随功能调整，改了哪段、为什么要写明。两类都在 `00-defaults.js`，全部登记在 `tools/fixtures/protected_prompt_manifest.json`（`editor.key` 以 `defaultRaw.` 开头的属默认预设），改动须同步清单；哈希取求值后的文本，`${}` 引用的常量一并计入，门禁入口是 `tools/qa/protected_prompts.js`。
 - 默认只加载 `file:///android_asset/index.html`；外部导航须经 scheme/host allowlist 或交给系统浏览器。`addJavascriptInterface` 只暴露必要的 `@JavascriptInterface` 白名单方法，不得扩展为通用文件、网络或命令接口，见 [§6](#6-原生桥与导航边界)。
-- 普通和圆形图标使用 [月牙对话气泡源图](../artwork/app-icon.png)，保留月牙、气泡尾部、星芒与配色；保留文件选择器与 `AndroidBridge.saveFile`（仅预设导出）；不增加无必要权限。更新检查只读取公开仓库的最新正式发布信息，下载交给系统浏览器，不做后台服务、系统通知或静默安装。
+- 普通和圆形图标使用 [月牙对话气泡源图](../artwork/app-icon.png)，保留月牙、气泡尾部、星芒与配色；保留文件选择器与 `AndroidBridge.saveFile`（仅预设导出）；不增加无必要权限。
+- 前台服务与系统通知只用于主对话的回复（见 [§4](#4-webview-创建与恢复)）；不申请忽略电池优化，不做开机自启或常驻。更新检查只读取公开仓库的最新正式发布信息，下载交给系统浏览器，不用后台服务、系统通知，也不静默安装。

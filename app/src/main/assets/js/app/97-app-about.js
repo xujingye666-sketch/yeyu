@@ -1,9 +1,9 @@
 // ===== About and release update notice =====
 // Update checks read only the public latest-release record of the project; they send no chat, key or
 // setting. Only a stable release (vX.Y.Z, not draft or prerelease) newer than this build counts.
-const APP_REPOSITORY = 'xujingye666-sketch/yeyu';
-const APP_PROJECT_URL = 'https://github.com/' + APP_REPOSITORY;
-const APP_LATEST_RELEASE_API = 'https://api.github.com/repos/' + APP_REPOSITORY + '/releases/latest';
+// The repository is looked up by its id, which survives a rename; release pages carry its current name.
+const APP_LATEST_RELEASE_API = 'https://api.github.com/repositories/1433326189/releases/latest';
+const APP_RELEASE_PAGE = /^https:\/\/github\.com\/xujingye666-sketch\/\w[\w.-]*\/releases\/tag\/v[\d.]+$/;
 const APP_CONTACT_EMAIL = 'xujingye666@gmail.com';
 const APP_UPDATE_STATE_KEY = 'yeyu_update_check_v1';
 const APP_UPDATE_AUTO_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -66,7 +66,7 @@ function fetchLatestAppRelease() {
       return response.json().then(function (release) {
         var version = parseReleaseVersion(release && release.tag_name),
           url = String((release && release.html_url) || '');
-        if (!version || release.draft || release.prerelease || url.indexOf(APP_PROJECT_URL + '/releases/') !== 0)
+        if (!version || release.draft || release.prerelease || !APP_RELEASE_PAGE.test(url))
           throw new Error('发布信息无效');
         return { version: version.join('.'), url: url };
       });

@@ -75,7 +75,7 @@ module.exports = async function probeNativeLifecycle({client, connect, pageTarge
       } catch { return false; }
     });
     assert.deepStrictEqual(await evaluate('Object.keys(AndroidBridge).sort()'), [
-      'cancelCardImage', 'fetchCardImage', 'hapticLongPress', 'onWebViewPauseReady',
+      'cancelCardImage', 'fetchCardImage', 'hapticLongPress', 'onReplyStatusChanged', 'onWebViewPauseReady',
       'saveFile', 'setCardFrontendFullscreenMode', 'setSystemBars'
     ], 'Restored WebView must expose exactly the existing bridge');
   };

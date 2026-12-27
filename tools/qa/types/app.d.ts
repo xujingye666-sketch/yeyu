@@ -74,6 +74,7 @@ declare let _storageHealth: {
   readOnlyFallback: boolean;
 };
 declare function getActiveSession(charId: string): AppChatSession;
+declare function streamDraftHash(value: unknown): string;
 declare function normalizeApiBase(url: unknown): string;
 declare function providerThinkingDisableDialect(body: OpenRecord): string;
 declare function rejectedProviderCapability(status: number, text: string, body: OpenRecord): string;
@@ -99,6 +100,8 @@ declare function stopMvuRuntime(char: AppCharacter, session: AppChatSession | nu
 // 57-preset-round-preview.js
 declare function cancelPresetRoundPreviewBuild(): void;
 declare function resumePresetRoundPreview(): void;
+// 63-reply-notice.js
+declare function syncReplyStatus(): void;
 // 64-stream-drafts.js
 declare function flushStreamDrafts(reason?: string): Promise<boolean>;
 // 66-stscript-commands.js
@@ -147,6 +150,7 @@ declare var CARD_FRONTEND_TAVERN_EVENT_VALUES: {
 declare function cardFrontendBroadcastEvent(name: string, args: unknown[]): number;
 declare function cardFrontendRoundForgetReply(target: GenerationTarget): void;
 declare function cardScriptSendInterceptHostStop(): boolean;
+declare function resumeCardScriptRestart(): void;
 // 76-preset-task-runtime.js
 declare function presetTaskCall(method: string, value?: unknown, options?: unknown): Promise<unknown>;
 // 80-messages-generation.js

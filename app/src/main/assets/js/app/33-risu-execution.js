@@ -306,8 +306,11 @@ async function risuWithExecution(char, session, options, action) {
 // record `tx` holds the copies and everything the scripts stage until then.
 var risuExecuteTransaction = (function () {
   // What a transaction works on. Everything else on the session belongs to others, who may change it meanwhile.
-  function ownedRevision(session) {
-    return JSON.stringify([session.msgs, session.risu || null]);
+  function captureOwnedState(session) {
+    return window.YeyuRepository.createValueSnapshot([session.msgs, session.risu || null]);
+  }
+  function ownedStateMatches(session, snapshot) {
+    return window.YeyuRepository.matchesValueSnapshot([session.msgs, session.risu || null], snapshot);
   }
   function openTransaction(char, session, options, controller) {
     var previewState = options.previewState,
@@ -333,9 +336,11 @@ var risuExecuteTransaction = (function () {
         }),
         // Only a writing transaction replaces messages, so only it compares them. A
         // display that may write its own variables compares just the variables it would overwrite.
-        sourceRevision: options.readOnly ? null : ownedRevision(session),
+        sourceRevision: options.readOnly ? null : captureOwnedState(session),
         variableRevision:
-          options.readOnly && options.displayVars && !options.preview ? JSON.stringify(session.risu || null) : null,
+          options.readOnly && options.displayVars && !options.preview
+            ? window.YeyuRepository.createValueSnapshot(session.risu || null)
+            : null,
         dirtyCharacter: new Set(),
         dirtyPersona: false,
         dirtyAuthorNote: false,
@@ -784,7 +789,7 @@ var risuExecuteTransaction = (function () {
     var char = tx.char,
       session = tx.session,
       sourceMessages = tx.sourceMessages;
-    if (ownedRevision(session) !== tx.sourceRevision) throw new Error('Risu 执行期间对话已改变，请重试');
+    if (!ownedStateMatches(session, tx.sourceRevision)) throw new Error('Risu 执行期间对话已改变，请重试');
     var changedIndex = sourceMessages.findIndex(function (message, index) {
       var row = context.messages[index];
       return (
@@ -856,7 +861,7 @@ var risuExecuteTransaction = (function () {
     var session = tx.session,
       state = tx.state,
       options = tx.options;
-    if (JSON.stringify(session.risu || null) !== tx.variableRevision)
+    if (!window.YeyuRepository.matchesValueSnapshot(session.risu || null, tx.variableRevision))
       throw new Error('Risu 显示期间对话已改变，请重试');
     var displayMutation = createMutationJournal();
     displayMutation.capture(session, ['risu'], true);
@@ -879,8 +884,8 @@ var risuExecuteTransaction = (function () {
       refreshRequest = tx.refreshRequest;
     risuScriptErrors(tx.state.diagnostics, tx.options.readOnly ? risuDisplayErrorsTold(session) : new Set());
     if (tx.pendingInput !== null && risuChatShown(char, session)) {
-      $('user-input').value = tx.pendingInput;
-      $('user-input').dispatchEvent(new Event('input'));
+      $('send_textarea').value = tx.pendingInput;
+      $('send_textarea').dispatchEvent(new Event('input'));
     }
     // A reload asked for during the transaction drops cached displays and repaints only once its writes are
     // saved; a transaction that failed, stopped or was only previewed leaves the chat as it is. A transaction

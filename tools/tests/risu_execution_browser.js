@@ -2,7 +2,8 @@
 const assert = require('assert');
 const path = require('path');
 const { createAssetServer, listenOnBrowserSafePort, loadPlaywright } = require('./source');
-const {waitForAppReady} = require('./helpers/app-ready');
+const { waitForAppReady } = require('./helpers/app-ready');
+const { importCardFile } = require('./helpers/app-session');
 let browser, server;
 (async () => {
   server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
@@ -23,12 +24,7 @@ let browser, server;
     {type:'output',comment:'output',conditions:[],effect:[{type:'setvar',var:'count',operator:'+=',value:'10'}]},
     {type:'manual',comment:'increment',conditions:[],effect:[{type:'setvar',var:'count',operator:'+=',value:'100'}]},
   ]},regex_scripts:[{findRegex:'INPUT|RAW_REPLY|OUTPUT_SAVED',replaceString:'ST_LEAK',placement:[1,2],disabled:false}]}}};
-  await page.evaluate(() => { openModal('import-modal'); resetImport(); });
-  await page.locator('#file-input').setInputFiles({name:'Risu execution.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(card))});
-  await page.waitForFunction(() => pending.length === 1 && !_importProgressActive);
-  await page.evaluate(() => {setPendingImportMode(0, 'direct');appConfirm=async()=>true;});
-  await page.locator('#import-preview button.primary').click();
-  await page.waitForFunction(() => D.characters.length === 1);
+  await importCardFile(page, {name:'Risu execution.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(card))}, {viaButton:true});
   await page.evaluate(async () => {
     const char=D.characters[0];D.currentCharId=char.id;
     const session=getActiveSession(char.id);session.greetingChosen=true;session.creatorNotesSeen=true;
@@ -189,8 +185,8 @@ let browser, server;
   });
   assert.deepStrictEqual(greetingShown, {old: {scriptstate: {$kept: 'OLD'}}, opened: {$shown: 'GREETB'},
     storedOld: {scriptstate: {$kept: 'OLD'}}, storedOpened: {$shown: 'GREETB'}}, '选定的开场白正式显示时写入照常落盘，原对话不变');
-  await page.locator('#user-input').fill('INPUT');
-  await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('INPUT');
+  await page.locator('#send_but').click();
   await page.waitForFunction(() => _generationState === 'idle' && getMsgs(getChar().id).some(message=>message.role==='assistant'));
   await page.waitForFunction(() => document.querySelector('#chat').textContent.includes('DISPLAY_ONLY'));
   const outbound=requests[0].messages.map(message=>message.content).join('\n');
@@ -215,7 +211,7 @@ let browser, server;
   // A start stop effect must stop the actual send path before any provider request.
   await page.evaluate(()=>{risuCardSources(getChar()).triggers.unshift({type:'start',comment:'stop',conditions:[],effect:[{type:'stop'}]});});
   const before=requests.length;
-  await page.locator('#user-input').fill('STOP');await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('STOP');await page.locator('#send_but').click();
   await page.waitForFunction(()=>_generationState==='idle');
   assert.equal(requests.length,before);
   await page.evaluate(()=>{
@@ -233,7 +229,7 @@ let browser, server;
       listenEdit('editDisplay', function(id, text, meta) setChatVar(id, 'luaDisplay', '1') return text .. ' LUA_DISPLAY' end)
     `}]});
   });
-  await page.locator('#user-input').fill('LUA_SEND');await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('LUA_SEND');await page.locator('#send_but').click();
   await page.waitForFunction(()=>_generationState==='idle'&&getActiveSession(getChar().id).risu.scriptstate.$luaCBS==='LUA');
   await page.waitForFunction(()=>document.querySelector('#chat').textContent.includes('LUA_OUTPUT LUA_DISPLAY'));
   const luaResult=await page.evaluate(async()=>{
@@ -262,12 +258,12 @@ let browser, server;
   assert.equal(await page.evaluate(()=>runRisuManualTrigger('commands')),true);
   const commandResult=await page.evaluate(async()=>{
     const session=getActiveSession(getChar().id), stored=(await YeyuRepository.readAll()).data.chats[getChar().id].sessions.find(row=>row.id===session.id);
-    return {value:session.risu.scriptstate.$commandValue,nested:session.risu.scriptstate.$commandNested,last:session.msgs.at(-1).content,stored:stored.msgs.at(-1).content,input:$('user-input').value};
+    return {value:session.risu.scriptstate.$commandValue,nested:session.risu.scriptstate.$commandNested,last:session.msgs.at(-1).content,stored:stored.msgs.at(-1).content,input:$('send_textarea').value};
   });
   assert.deepStrictEqual(commandResult,{value:'5',nested:'5',last:'COMMAND_ROW',stored:'COMMAND_ROW',input:'COMMAND_INPUT'});
   await page.evaluate(()=>{risuCardSources(getChar()).card.lowLevelAccess=true;risuCardSources(getChar()).triggers.push({type:'output',comment:'one resend',conditions:[{type:'var',var:'resend',operator:'null',value:''}],effect:[{type:'setvar',var:'resend',operator:'=',value:'1'},{type:'sendAIprompt'}]});});
   const beforeResend=requests.length;
-  await page.locator('#user-input').fill('RESEND_ONCE');await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('RESEND_ONCE');await page.locator('#send_but').click();
   await page.waitForFunction(()=>_generationState==='idle'&&getActiveSession(getChar().id).risu.scriptstate.$resend==='1');
   assert.equal(requests.length,beforeResend+2,'sendAIprompt starts exactly one additional generation');
   // simpleLLM follows upstream: one raw user row, a {success,result} table, and failures returned instead of thrown.
@@ -339,6 +335,18 @@ let browser, server;
   assert.deepStrictEqual(await page.evaluate(()=>['<Thoughts>a</Thoughts>正文<Thoughts>b</Thoughts>尾','<Thoughts>a<Thoughts>b</Thoughts>c</Thoughts>尾','前<Thoughts>a<Thoughts>b</Thoughts>尾','前<Thoughts>未闭合'].map(risuStripThoughts)),['正文尾','尾','前尾','前<Thoughts>未闭合']);
   // A script that changes nothing must not evaluate the macros again.
   assert.equal(await page.evaluate(()=>YeyuRisuRegex.run('A',[{type:'editdisplay',in:'zzz',out:'x'},{type:'editdisplay',in:'A',out:'B'}],'editdisplay',{render:text=>text+'+'}).data),'B++');
+  // As upstream: a macro that gives another is followed up, whichever way a script brought it in, and never endlessly.
+  assert.deepStrictEqual(await page.evaluate(()=>{
+    const once=text=>text.includes('{{outer}}')?text.replaceAll('{{outer}}','{{marker}}'):text.replaceAll('{{marker}}','PARSED');
+    const run=(text,rows,extra)=>YeyuRisuRegex.run(text,rows.map(row=>({type:'editdisplay',...row})),'editdisplay',{render:once,...extra}).data;
+    let count=0;
+    return [
+      run('foo bar',[{in:'foo',out:'{{outer}}'}]),run('{{outer}} bar',[]),
+      run('foo bar',[{in:'foo',out:'@@move_top {{marker}} $&'},{in:'bar',out:'{{marker}} $&',flag:'g<move_bottom>',ableFlag:true}]),
+      run('foo',[{in:'zzz',out:'@@repeat_back end'}],{chatIndex:1,previousSameRole:'zzz'}),run('foo',[{in:'\\{\\{outer\\}\\}',out:'@@repeat_back end'}],{chatIndex:1,previousSameRole:'{{outer}}'}),
+      YeyuRisuRegex.run('foo',[{type:'editdisplay',in:'foo',out:'{{loop}}'}],'editdisplay',{render:text=>text.includes('{{loop}}')?'{{loop}}-'+ ++count:text}).data,
+    ];
+  }),['PARSED bar','PARSED bar','PARSED foo\n \nPARSED bar','foozzz','fooPARSED','{{loop}}-5']);
   await page.evaluate(()=>{
     const char=getChar(),session=getActiveSession(char.id),card=risuCardSources(char).card;
     session.msgs=[];session.risu.scriptstate.$historyCount='0';session.risu.scriptstate.$historyValue='BEFORE';char.nickname='BEFORE';
@@ -346,7 +354,7 @@ let browser, server;
   });
   modelReply='BASE {{addvar::historyCount::100}}{{char}}';
   const historyRaw='{{addvar::historyCount::1}}Name={{char}} value={{getvar::historyValue}} literal';
-  await page.locator('#user-input').fill(historyRaw);await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill(historyRaw);await page.locator('#send_but').click();
   await page.waitForFunction(()=>_generationState==='idle'&&getActiveSession(getChar().id).risu.scriptstate.$historyCount==='101');
   assert.equal(await page.evaluate(()=>runRisuManualTrigger('tweakHistory')),true);
   await page.evaluate(()=>{const char=getChar(),session=getActiveSession(char.id);char.nickname='AFTER';session.risu.scriptstate.$historyValue='AFTER';renderChat();});
@@ -362,7 +370,7 @@ let browser, server;
   assert.equal(continuedHistory.raw,'BASE {{addvar::historyCount::100}}{{char}} TAIL {{addvar::historyCount::10}}{{getvar::historyCount}}');
   assert(!continuedHistory.template.includes('BASE '));assert(continuedHistory.template.includes('{{char}}'));
   modelReply='FOLLOWUP';
-  await page.locator('#user-input').fill('HISTORY_NEXT');await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('HISTORY_NEXT');await page.locator('#send_but').click();
   await page.waitForFunction(()=>_generationState==='idle');
   assert(requests.at(-1).messages.some(row=>String(row.content).includes('PREFIX Name=AFTER value=AFTER SCRIPT')));
   const historyState=await page.evaluate(async()=>{
@@ -405,7 +413,7 @@ let browser, server;
     return kept;
   });
   modelReply='{{char}} strikes [HIT:30]\n<Status>'+Array.from({length:60},(_,row)=>'角色'+row+'|位置:客厅|心情:平静').join('\n')+'</Status>{{getvar::hp}}';
-  await page.locator('#user-input').fill('BROKEN_CARD');await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('BROKEN_CARD');await page.locator('#send_but').click();
   await page.waitForFunction(()=>_generationState==='idle'&&getActiveSession(getChar().id).msgs.length===2);
   const survived=await page.evaluate(()=>{
     const session=getActiveSession(getChar().id),template=risuMessageTemplate(session.msgs[1]);
@@ -419,10 +427,10 @@ let browser, server;
     risuCardSources(getChar()).triggers.push({type:'manual',comment:'cancel loop',conditions:[],effect:[{type:'triggerlua',code:"function onInput(id) setChatVar(id, 'cancelledWrite', 'bad') while true do end end"}]});
   });
   const beforeCancel=requests.length;
-  await page.locator('#user-input').fill('CANCEL_INPUT');await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('CANCEL_INPUT');await page.locator('#send_but').click();
   await page.waitForFunction(()=>_generationState==='preparing'&&_risuExecutions.size>0);
   await page.waitForFunction(()=>Date.now()-_generationActiveSince>=generationStopTapGuardMs());
-  await page.locator('#composer-action-btn').click();
+  await page.locator('#send_but').click();
   await page.waitForFunction(()=>_generationState==='idle',null,{timeout:2000});
   assert.equal(requests.length,beforeCancel);
   assert.equal(await page.evaluate(()=>getActiveSession(getChar().id).risu.scriptstate.$cancelledWrite),undefined);

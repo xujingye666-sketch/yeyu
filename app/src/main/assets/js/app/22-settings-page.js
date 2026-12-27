@@ -27,6 +27,7 @@ function openSettingsSection(key, instant) {
   if (instant) showSettingsLeafOf(entry);
   if (key === 'regex') renderRegexScriptManager();
   if (key === 'qr') renderQuickReplyManager();
+  if (key === 'bin') renderRecycleBin();
   turnSettingsSection(section, true, instant);
   section.querySelector('.modal-body').scrollTop = 0;
   syncAppSelects(section);
@@ -111,6 +112,9 @@ var SETTINGS_SUMMARIES = {
   qr: function () {
     var count = qrState().sets.length;
     return count ? count + ' 个集合' : '没有集合';
+  },
+  bin: function () {
+    return '';
   },
 };
 // Blank, off and absent read the same: capturing a form writes the ones a record never stored.

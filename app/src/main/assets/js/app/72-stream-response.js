@@ -2,11 +2,16 @@
 // 光标跟在最后一个字后面：沿最后一个能容纳行内内容的元素往下走，自成一块的节点停在它外面。
 var STREAM_CURSOR_INLINE_HOSTS =
   /^(?:P|DIV|SPAN|EM|STRONG|B|I|U|S|DEL|SMALL|MARK|CODE|PRE|BLOCKQUOTE|UL|OL|LI|H1|H2|H3|H4|H5|H6)$/;
-// 第一个字节到达前不画空气泡，只在消息列表底部留一行「生成中」。它只服务于会新建一条回复的生成：
-// 续写和重生成的气泡本来就在原位，不存在空气泡。
+// 一条回复还没有看得见的内容时，聊天里由三个点占着它的位置：新回复在列表底部另起一行，重新生成和新候选
+// 就在原来那一行里，旧内容先收起，停止或失败时原样放回。续写的前文一直在，等待时由状态条说明。
+// 等到画得出东西才换成正文，见 streamResponse 的 streamShowsReply；整段返回的回复由提交换上。
 var _streamPendingIndicatorOwner = null,
   // 指示行被整屏重绘拿掉后会原样补回；入场动效每个归属只放一次。
-  _streamPendingIndicatorArrived = null;
+  _streamPendingIndicatorArrived = null,
+  // 已经画出内容的那一轮；同一轮自动重试、自动补写时，屏幕上还有正文就不再退回三个点。
+  _streamShownTarget = null;
+var STREAM_PENDING_DOTS =
+  '<span class="stream-pending-dots" aria-hidden="true"><span></span><span></span><span></span></span>';
 function streamPendingIndicatorHtml(char) {
   var avatar = displayImageSrc(char, 'avatar_image'),
     avatarHtml = avatar ? '<img src="' + escAttr(avatar) + '" alt="">' : '';
@@ -15,16 +20,51 @@ function streamPendingIndicatorHtml(char) {
     avatarHtml +
     '</div>' +
     immersiveMessageHeadHtml(char, 'assistant', avatarHtml) +
-    '<div class="msg-body"><span class="stream-pending-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>'
+    '<div class="msg-body">' +
+    STREAM_PENDING_DOTS +
+    '</div>'
   );
 }
+// The row of the reply a regeneration or new candidate replaces, null for a new reply.
+function streamPendingRow(ct, owner) {
+  if (!owner || !['regenerate', 'swipe'].includes(owner.mode)) return null;
+  return ct.querySelector(':scope > [data-msg-seq="' + Number(owner.messageSeq) + '"]');
+}
+function syncStreamPendingRow(ct, waiting) {
+  ct.querySelectorAll(':scope > .stream-waiting:not(#stream-msg)').forEach(function (row) {
+    if (row === waiting) return;
+    writeChatRows(function () {
+      row.classList.remove('stream-waiting');
+      row.querySelectorAll('.msg-bubble > .stream-pending-dots').forEach(function (dots) {
+        dots.remove();
+      });
+    });
+  });
+  var bubble = waiting && waiting.querySelector('.msg-bubble');
+  if (
+    !bubble ||
+    (waiting.classList.contains('stream-waiting') && bubble.querySelector(':scope > .stream-pending-dots'))
+  )
+    return;
+  writeChatRows(function () {
+    waiting.classList.add('stream-waiting');
+    bubble.insertAdjacentHTML('afterbegin', STREAM_PENDING_DOTS);
+  });
+}
 function syncStreamPendingIndicator() {
-  var ct = $('chat'),
-    existing = ct ? ct.querySelector('#stream-pending-indicator') : null,
+  var ct = $('chat');
+  if (!ct) return;
+  var existing = ct.querySelector('#stream-pending-indicator'),
     owner = _streamPendingIndicatorOwner,
-    char = generationTargetCharacter(owner);
-  // 已经有气泡在吐字就不再留指示行，无论这一轮是怎么回到 preparing 的。
-  if (!ct || !char || ct.querySelector('.stream-active-bubble') || !chatViewportTargetVisible(owner)) {
+    char = generationTargetCharacter(owner),
+    // 已经有气泡在吐字就不再等，无论这一轮是怎么回到 preparing 的。
+    waits =
+      !!char &&
+      chatViewportTargetVisible(owner) &&
+      !(_streamShownTarget === owner && ct.querySelector('.stream-active-bubble')),
+    row = waits ? streamPendingRow(ct, owner) : null;
+  syncStreamPendingRow(ct, row);
+  if (!waits || owner.mode !== 'new' || newReplyRowShown(ct, owner)) {
     if (existing) existing.remove();
     syncGenerationStatusBar();
     return;
@@ -49,26 +89,75 @@ function syncStreamPendingIndicator() {
   }
   syncGenerationStatusBar();
 }
+// While a new reply is being saved, a redraw already shows its message.
+function newReplyRowShown(ct, owner) {
+  var session = Number.isInteger(owner.messageIndex) ? generationSessionForTarget(owner) : null,
+    reply = session && session.msgs[owner.messageIndex];
+  return !!(reply && ct.querySelector(':scope > [data-msg-seq="' + Number(reply.seq) + '"]'));
+}
 // 生成态每轮都会切好几次，只有归属真的变了才动列表，免得给无关的状态切换加上一次 DOM 往返。
+// 保存期间接着等：整段返回的回复要到提交才画出来。
 function noteGenerationStateForStreamIndicator(state) {
   var target = generationTarget,
     owner =
-      (state === 'preparing' || state === 'streaming') && target && String(target.mode || 'new') === 'new'
+      (state === 'preparing' || state === 'streaming') &&
+      target &&
+      ['new', 'regenerate', 'swipe'].includes(String(target.mode || 'new'))
         ? target
-        : null;
+        : state === 'committing' && _streamPendingIndicatorOwner === target
+          ? target
+          : null;
+  if (state === 'idle') _streamShownTarget = null;
   if (owner === _streamPendingIndicatorOwner) return;
   _streamPendingIndicatorOwner = owner;
-  syncStreamPendingIndicator();
+  holdChatReading(syncStreamPendingIndicator);
 }
-// 聊天里已经能看出这一轮在生成：底部有指示行，或者有气泡正在吐字。
+// 聊天里已经能看出这一轮在生成：三个点占着位置，或者新内容已经画出来了。
 function chatShowsGenerationInline() {
   var ct = typeof $ === 'function' ? $('chat') : null;
-  return !!(ct && (ct.querySelector('#stream-pending-indicator') || ct.querySelector('.stream-active-bubble')));
+  return !!(
+    ct &&
+    (ct.querySelector('#stream-pending-indicator, .stream-waiting:not(#stream-msg)') ||
+      (_streamShownTarget && _streamShownTarget === generationTarget && ct.querySelector('.stream-active-bubble')))
+  );
 }
 function clearStreamPendingIndicator() {
   if (!_streamPendingIndicatorOwner) return;
   _streamPendingIndicatorOwner = null;
   syncStreamPendingIndicator();
+}
+// What of a text can be seen: formatting characters, such as one without a width, draw nothing.
+function visibleText(value) {
+  return String(value || '')
+    .replace(/\p{Cf}/gu, '')
+    .trim();
+}
+// Whether markup draws anything for the reader: words, or something that is not text. Hidden notes a model writes
+// before its reply, comments and blank lines draw nothing.
+function displayHtmlShows(html) {
+  if (!String(html || '').trim()) return false;
+  var content = displayHtmlDrawn(html);
+  return (
+    !!visibleText(content.textContent) ||
+    !!content.querySelector(
+      'img, video, audio, canvas, svg, iframe, input, button, select, textarea, hr, ' +
+        '.yeyu-card-frontend, .yeyu-card-media-missing, .risu-display-host, [data-label]'
+    )
+  );
+}
+// The markup without the parts that say they are not to be seen.
+function displayHtmlDrawn(html) {
+  var template = document.createElement('template');
+  template.innerHTML = String(html || '');
+  template.content
+    .querySelectorAll(
+      'style, script, template, [hidden], input[type="hidden" i], [style*="display:none" i], ' +
+        '[style*="display: none" i], [style*="visibility:hidden" i], [style*="visibility: hidden" i]'
+    )
+    .forEach(function (node) {
+      node.remove();
+    });
+  return template.content;
 }
 function removeStreamCursor(root) {
   var host = root || document;
@@ -694,9 +783,12 @@ function reconcileMessageRow(node, html) {
   template.innerHTML = String(html || '').trim();
   var next = template.content.firstElementChild;
   if (!node || !next) return node;
-  return writeChatRows(function () {
-    return reconcileRowPart(node, next);
-  });
+  var waiting = node.classList.contains('stream-waiting'),
+    row = writeChatRows(function () {
+      return reconcileRowPart(node, next);
+    });
+  if (waiting) syncStreamPendingIndicator();
+  return row;
 }
 function reconcileStreamHtml(parent, html) {
   var template = document.createElement('template');
@@ -852,7 +944,6 @@ var streamResponse = (function () {
       isImpersonate: isImpersonate,
       targetMessage: targetMessage,
       continuedBase: isContinuation && targetMessage ? messageUntranslatedContent(targetMessage) : '',
-      streamPreviousObjective: isContinuation ? previousStoryObjectiveParsed(char, targetMessage) : null,
     });
     if (!isContinuation && !isRegeneration && !isImpersonate) openStreamReply(sess);
     // A continued or regenerated message may already host a mounted in-message sandbox frontend.
@@ -929,7 +1020,6 @@ var streamResponse = (function () {
       inputRevision: 0,
       paintedContent: false,
       slots: Object.create(null),
-      sources: Object.create(null),
       used: Object.create(null),
       mediaRevisions: Object.create(null),
     };
@@ -946,7 +1036,7 @@ var streamResponse = (function () {
       streamFrontendSeen: false,
       firstContentHandled: false,
       inlineReasoning: false,
-      statusBarHandedOver: false,
+      replyShown: false,
       streamRecoveryAttempted: false,
       streamMediaHydrationRevision: 0,
       hydratedContent: null,
@@ -1085,15 +1175,7 @@ var streamResponse = (function () {
   function streamStructuredHtml(run, value, message, slot, revision) {
     var displayOptions = streamDisplayOptions(run, slot, revision),
       paint = function () {
-        return assistantStructuredDisplayHtml(
-          value,
-          run.char,
-          message,
-          displayOptions,
-          run.streamMarkdownOptions,
-          run.streamPreviousObjective,
-          run.targetMessage ? run.sess.msgs.indexOf(run.targetMessage) : run.target.messageIndex
-        );
+        return assistantStructuredDisplayHtml(value, run.char, message, displayOptions, run.streamMarkdownOptions);
       };
     if (!run.risuStream) return paint();
     var partIndex = 0,
@@ -1163,7 +1245,7 @@ var streamResponse = (function () {
     if (!run.autoContinueBase) return received;
     return run.streamRefused
       ? run.autoContinueBase
-      : mergeContinuationContent(run.autoContinueBase, received, run.char);
+      : mergeContinuationContent(run.autoContinueBase, received);
   }
   function checkpointReceivedText(run, force) {
     if (run.isImpersonate || (!run.full && !run.autoContinueBase)) return;
@@ -1203,13 +1285,25 @@ var streamResponse = (function () {
   function streamPaintInterval(run) {
     return Math.max(MIN_PAINT_INTERVAL_MS, Math.min(240, Math.max(16, Math.round(run.paintCost * 3))));
   }
-  // 没有正文、也没有可显示的思考块时，这一轮什么都画不出来，底部的「生成中」指示继续留着。
-  function streamHasVisibleOutput(run) {
-    return (
-      !!String(run.full || '').trim() ||
-      !!run.autoContinueBase.trim() ||
-      !!(D.settings.showThinking && String(run.reasoningFull || '').trim())
-    );
+  // Whether what has arrived draws anything: an open thinking card or the body itself. Once it has, the reply stays
+  // on the page whatever later text hides. A continued reply has its earlier text there, so only a change counts.
+  function streamShowsReply(run, frame, structured) {
+    var thinking = joinReasoningText(run.autoContinueReasoning, joinReasoningText(run.reasoningFull, frame.reasoning));
+    if (D.settings.showThinking && visibleText(thinking)) return true;
+    if (!run.isContinuation) return displayHtmlShows(structured);
+    var row = targetStreamRow(run),
+      shown = row && row.querySelector('.mes_text'),
+      text = visibleText(displayHtmlDrawn(structured).textContent);
+    // Empty while a display script is still at work on it.
+    return !!shown && !!text && text !== visibleText(displayHtmlDrawn(shown.innerHTML).textContent);
+  }
+  function noteReplyShown(run) {
+    if (run.replyShown) return;
+    run.replyShown = true;
+    _streamShownTarget = run.target;
+    // The dots already hold the new reply's place, so it does not arrive a second time.
+    if (_streamPendingIndicatorOwner === run.target) run.bubbleArrived = true;
+    clearStreamPendingIndicator();
   }
   function notePaintCost(run, startedAt) {
     var spent = performance.now() - startedAt;
@@ -1269,20 +1363,24 @@ var streamResponse = (function () {
       streamedReasoning = continuationReasoning(streamContextText(run), receivedText(run), true);
     if (run.full.length) run.firstContentHandled = true;
     if (!finalPaint && document.visibilityState === 'hidden') return;
-    if (!finalPaint && !run.isContinuation && !run.isRegeneration && !streamHasVisibleOutput(run)) return;
-    clearStreamPendingIndicator();
+    var frame = streamPaintFrame(run, streamedReasoning),
+      first = !run.replyShown,
+      paint = null;
+    if (first) {
+      paint = streamFramePaint(run, frame);
+      if (streamShowsReply(run, frame, paint.structured)) noteReplyShown(run);
+      // Card scripts find the row of a new reply as soon as there is text, out of sight until it shows any.
+      else if (run.isRegeneration || (!run.isContinuation && !frame.combined.trim() && !run.full.trim()))
+        return notePaintCost(run, paintStartedAt);
+    }
     var el = ensureStreamingBubble(run);
     if (!el) return;
-    // 气泡就位后状态条让位给它；续写和重生成没有指示行，只能在这里通知一次。
-    if (!run.statusBarHandedOver) {
-      run.statusBarHandedOver = true;
-      syncGenerationStatusBar();
-    }
+    frame.el = el;
+    if (first) syncGenerationStatusBar();
     // 用户手动折叠或展开思考块的选择由 DOM 持有，重绘按它回写，标题换词不会把块重新弹开。
     run.reasoningTimer.readOpen(el.querySelector('.stream-reasoning-slot > details.think-block'));
     removeStreamCursor(el);
-    var frame = streamPaintFrame(run, el, streamedReasoning);
-    if (frame.key !== run.lastLiveText) repaintStreamSlots(run, frame);
+    if (frame.key !== run.lastLiveText) repaintStreamSlots(run, frame, paint || streamFramePaint(run, frame));
     // 光标只在正文开始吐字后出现；思考阶段和等待阶段气泡里没有它。
     if (!finalPaint && run.streamDisplayState.paintedContent && frame.combined.trim())
       placeStreamCursor(streamFrameSlots(frame).content);
@@ -1291,7 +1389,7 @@ var streamResponse = (function () {
   }
   // What one paint shows: the draft, its merge with a continued reply, and the live reasoning. A new
   // input moves the display revision on.
-  function streamPaintFrame(run, el, streamedReasoning) {
+  function streamPaintFrame(run, streamedReasoning) {
     var state = run.streamDisplayState,
       // The raw body, as the committed message starts from: display regexes run before any clean-up.
       draft = splitAssistantDisplayText(roundDraftText(run), true).content,
@@ -1299,7 +1397,7 @@ var streamResponse = (function () {
         ? // The same text the commit saves: a break inside code is no place for a paragraph.
           splitAssistantDisplayText(run.continuedBase + roundDraftText(run), true).content
         : run.isContinuation
-          ? mergeContinuationContent(run.continuedBase, draft, run.char)
+          ? mergeContinuationContent(run.continuedBase, draft)
           : draft,
       liveReasoning = joinReasoningText(
         run.isContinuation && run.targetMessage ? run.targetMessage.reasoning : '',
@@ -1312,8 +1410,9 @@ var streamResponse = (function () {
       state.inputRevision++;
     }
     return {
-      el: el,
+      el: null,
       slots: null,
+      reasoning: streamedReasoning,
       draft: draft,
       combined: combined,
       liveReasoning: liveReasoning,
@@ -1326,8 +1425,22 @@ var streamResponse = (function () {
     if (!frame.slots) frame.slots = streamContentSlots(frame.el);
     return frame.slots;
   }
-  function repaintStreamSlots(run, frame) {
+  // The body one paint shows and the display revisions it was made from.
+  function streamFramePaint(run, frame) {
     var state = run.streamDisplayState;
+    state.used = Object.create(null);
+    var structured = streamFrameStructuredHtml(run, frame);
+    return {
+      structured: structured,
+      used: Object.keys(state.used).map(function (name) {
+        return state.used[name];
+      }),
+    };
+  }
+  function repaintStreamSlots(run, frame, painted) {
+    var state = run.streamDisplayState,
+      structured = painted.structured,
+      used = painted.used;
     // Media hydration follows repaints rather than fragments: the prefix this repaint is about to
     // show is the only one whose assets are worth measuring, and a per-fragment call rescans the
     // same growing text dozens of times a second for the same answer.
@@ -1335,12 +1448,8 @@ var streamResponse = (function () {
       run.hydratedContent = run.full;
       queueStreamMediaHydration(run);
     }
-    state.used = Object.create(null);
-    var structured = streamFrameStructuredHtml(run, frame),
-      used = Object.keys(state.used).map(function (name) {
-        return state.used[name];
-      }),
-      preserveCommitted = (run.isContinuation || run.isRegeneration) && !state.paintedContent && !used.length;
+    // A continued reply keeps its saved display until its own is ready.
+    var preserveCommitted = run.isContinuation && !state.paintedContent && !used.length;
     if (!preserveCommitted) {
       var paint = function () {
         paintStreamSlots(run, frame, structured, used);
@@ -1355,25 +1464,7 @@ var streamResponse = (function () {
     settleViewportAfterMedia(frame.slots ? frame.slots.live : frame.el, run.viewportState);
   }
   function streamFrameStructuredHtml(run, frame) {
-    if (
-      !run.isContinuation ||
-      run.continuesFrontend ||
-      typeof StoryDirection !== 'object' ||
-      !StoryDirection ||
-      typeof StoryDirection.extractBlocks !== 'function'
-    )
-      return streamStructuredHtml(run, frame.combined, frame.previewMessage, 'body', frame.displayRevision);
-    var sources = run.streamDisplayState.sources,
-      baseParts = StoryDirection.extractBlocks(run.continuedBase, run.char),
-      draftParts = StoryDirection.extractBlocks(frame.draft, run.char),
-      bodySource = joinContinuationText(baseParts.body, draftParts.body),
-      objectiveCurrent = draftParts.objective || baseParts.objective;
-    if (objectiveCurrent) sources.objective = objectiveCurrent;
-    var objectiveSource = objectiveCurrent || sources.objective,
-      structured = streamStructuredHtml(run, bodySource, frame.previewMessage, 'body', frame.displayRevision);
-    if (objectiveSource)
-      structured += '<br><br>' + streamStructuredHtml(run, objectiveSource, null, 'objective', frame.displayRevision);
-    return structured;
+    return streamStructuredHtml(run, frame.combined, frame.previewMessage, 'body', frame.displayRevision);
   }
   // The frontends below `root` and how each is wrapped.
   function streamFrontendPlaces(root) {
@@ -1454,9 +1545,10 @@ var streamResponse = (function () {
       labelStreamRow(ct, run.char, run.sess);
       syncLastMessageRow(ct);
       run.lastLiveText = '';
-      if (!run.bubbleArrived) playChatArrival(row);
+      if (!run.bubbleArrived && run.replyShown) playChatArrival(row);
       run.bubbleArrived = true;
     }
+    row.classList.toggle('stream-waiting', !run.replyShown);
     return row;
   }
 

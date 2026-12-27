@@ -274,14 +274,21 @@ function imagePromptUserName(char) {
 function imagePromptTail(text, limit) {
   return text.length > limit ? text.slice(text.length - limit) : text;
 }
-// 消息里读者实际读到的正文：去掉思考、卡片前端、脚本、代码与标记，压成一行。
-function imagePromptMessageText(char, message) {
+// 消息里读者实际读到的正文：经显示正则后，去掉思考、卡片前端、脚本、代码与标记，压成一行。
+function imagePromptMessageText(char, message, options) {
+  options = options || {};
   var risu = isRisuCharacter(char),
     body;
-  if (risu) {
+  if (typeof options.displayBody === 'string') {
+    body = options.displayBody;
+  } else if (risu) {
     body = risuMessageText(message);
     if (message.role === 'assistant') body = splitAssistantResponseText(body).content;
-  } else body = messageDisplayParts(char, message).content;
+  } else {
+    body = messageDisplayParts(char, message).content;
+    if (typeof regexScriptCachedDisplayText === 'function')
+      body = regexScriptCachedDisplayText(body, message.role, char, message, options.depth).text;
+  }
   var located = cardFrontendLocate(body),
     segments = located.segments,
     // Hidden blocks between the elements of a frontend leave with it.
@@ -300,7 +307,27 @@ function imagePromptMessageText(char, message) {
     }),
     '\n'
   );
+  body = stripHtmlComments(body);
   return window.YeyuPure.decodeAttrText(window.YeyuPure.readableMessageText(body)).replace(/\s+/g, ' ').trim();
+}
+async function prepareImagePromptMessageText(char, session, message, depth, signal) {
+  if (!message) return '';
+  if (isRisuCharacter(char) && typeof risuEvaluateDisplayMessages === 'function') {
+    var values = await risuEvaluateDisplayMessages(char, session, [message], null, signal);
+    return imagePromptMessageText(char, message, { displayBody: risuStripAssetMacros(values[0]) });
+  }
+  if (
+    !isRisuCharacter(char) &&
+    typeof prepareRegexScriptTexts === 'function' &&
+    typeof regexScriptMessageEligible === 'function' &&
+    regexScriptMessageEligible(message)
+  ) {
+    var rawBody = messageDisplayParts(char, message).content;
+    await prepareRegexScriptTexts(char, [{ role: message.role, phase: 'display', text: rawBody, depth: depth }], {
+      signal: signal,
+    });
+  }
+  return imagePromptMessageText(char, message, { depth: depth });
 }
 function imagePromptContextMessage(message) {
   return !!(
@@ -1043,6 +1070,17 @@ function stopMessageImage(idx) {
   refreshMessageImages(char, session, message);
   return true;
 }
+// Ends the image work of conversations that are gone.
+function forgetMessageImageRuns(charId, sessionIds) {
+  _messageImageRuns.forEach(function (run) {
+    if (run.charId !== charId || !sessionIds.includes(run.sessionId)) return;
+    run.controller.abort();
+    cancelOwnedAppPrompt(run.controller.signal);
+  });
+  _messageImageSlides.forEach(function (_, key) {
+    if (sessionIds.includes(key.split('|')[0])) _messageImageSlides.delete(key);
+  });
+}
 async function storeMessageImages(result) {
   var entries = [];
   for (var i = 0; i < result.images.length; i++)
@@ -1132,14 +1170,17 @@ function stImagineLatestIndex(session) {
   throw new Error('对话里还没有可以配图的消息。');
 }
 // 按模式给出 runImageGeneration 的取材：cardPrompt（自由文本、raw_last）或写提示词输入 input。
-function stImagineMaterial(mode, trigger, char, session) {
+async function stImagineMaterial(mode, trigger, char, session, signal) {
   // ST 自由模式的 `char ` 前缀与 {{charPrefix}} 换成角色级 SD 前缀；夜欲没有这项设置，按空前缀去掉。
   if (mode === 'free') return { cardPrompt: trigger.replace(/^char(\s|,)|\{\{charPrefix\}\}/gi, '').trim() };
   var latest = stImagineLatestIndex(session);
-  if (mode === 'raw_last')
+  if (mode === 'raw_last') {
+    var depth = typeof regexScriptMessageDepths === 'function' ? regexScriptMessageDepths(session.msgs)[latest] : undefined,
+      visible = await prepareImagePromptMessageText(char, session, session.msgs[latest], depth, signal);
     return {
-      cardPrompt: imagePromptTail(imagePromptMessageText(char, session.msgs[latest]), IMAGE_PROMPT_MESSAGE_MAX_CHARS),
+      cardPrompt: imagePromptTail(visible, IMAGE_PROMPT_MESSAGE_MAX_CHARS),
     };
+  }
   if (mode === 'last' || mode === 'scene') return { message: session.msgs[latest] };
   var subjectName = mode === 'me' ? imagePromptUserName(char) : characterPromptName(char);
   return {
@@ -1254,13 +1295,13 @@ async function runStscriptImagine(args, trigger, char, session) {
     message,
     completed = false;
   try {
-    var material = stImagineMaterial(mode, trigger, char, session),
-      dimensions = stImagineDimensions(source, args, mode);
+    var dimensions = stImagineDimensions(source, args, mode);
     await stscriptWithRequestController(args, async function (controller) {
       // The whole command answers the composer's stop key, the image request included; writing the prompt also
       // registers its own model request.
       var release = registerTransientRequestController(controller);
       try {
+        var material = await stImagineMaterial(mode, trigger, char, session, controller.signal);
         var result = await runImageGeneration({
           source: source.id,
           char: char,

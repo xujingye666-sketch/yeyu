@@ -18,6 +18,10 @@ async function worldBookScenarios() {
   Object.assign(D.settings.providers[0], {apiUrl: 'https://api.example.test/v1', apiKey: 'key', model: 'test-model'});
   D.settings.streamOutput = false;
   D.settings.chatCompletionPresetInUse = presetRawDefault();
+  // This fixture checks that in_chat depth=0 sits before a trailing post-history jailbreak slot.
+  const fixtureOrder = D.settings.chatCompletionPresetInUse.prompt_order[0].order;
+  const jbIndex = fixtureOrder.findIndex(item => item.identifier === 'jailbreak');
+  if (jbIndex >= 0) fixtureOrder.push(fixtureOrder.splice(jbIndex, 1)[0]);
   // This fixture has no continuation control text, so only the continued assistant body ends the payload.
   D.settings.chatCompletionPresetInUse.continue_nudge_prompt = '';
   for (const prompt of D.settings.chatCompletionPresetInUse.prompts) {

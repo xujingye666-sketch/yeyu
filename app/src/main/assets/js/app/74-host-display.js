@@ -44,7 +44,7 @@ async function hostDisplayRefresh(live, value) {
   var depth = regexScriptMessageDepths(context.session.msgs)[index];
   _promptTemplateRenderCache.delete(message);
   await promptTemplateAwaitRender(message, function () {
-    return messageHtml(context.char, message, index, null, depth);
+    return messageHtml(context.char, message, index, depth);
   });
   var cache = _promptTemplateRenderCache.get(message);
   await prepareRegexScriptDisplayTexts(context.char, context.session.msgs);

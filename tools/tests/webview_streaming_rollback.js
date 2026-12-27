@@ -193,7 +193,7 @@ runStreamPage(async scenario => {
 
     await reset({visible: true});
     setGenerationState('idle');
-    const input = document.getElementById('user-input');
+    const input = document.getElementById('send_textarea');
     input.value = '';
     await stopAfterText(() => impersonateUser(''), [chunk('我抬起头。')]);
     assert.strictEqual(input.value, '我抬起头。', '代拟中途停止须保留已写文字');
@@ -214,7 +214,7 @@ runStreamPage(async scenario => {
       return session;
     };
     const row = () => document.querySelector('#chat [data-msg-seq="2"] .msg-bubble').textContent;
-    const input = document.getElementById('user-input');
+    const input = document.getElementById('send_textarea');
     const settle = async (check, message) => {
       for (let i = 0; i < 200 && !check(); i++) await wait(10);
       assert.ok(check(), message);

@@ -12,28 +12,16 @@
 
 512 字节互逆映射 SHA-256 为 `428e939c41617140ef2fad0420d9163cc80ce7c9b2f5e620223a25acc8afd498`。解码器按格式重写，未复制 rpack_js.js；上游说明 RPack.js 在 RisuAI 外适用 AGPL-3.0，许可证登记见[发行依赖](THIRD_PARTY.md)。
 
-## 参考原卡固定身份
-
-取证样本以原文件 SHA-256 为准，不因文件改名推断身份：
-
-| 原卡 | SHA-256 |
-| --- | --- |
-| Vi & Caitlyn with Jinx | `42339b9a6aaf155387c721b40e70d141834c16eb2c8b830d272bfe5478c5bf92` |
-| Adelheid Hitler | `1942ed801835be736750cf55ac711d4f57ebac02ae63e4990128f756faf93851` |
-| 허접허접 동위체♡ | `52ccda13a882c3ad667a00070d104a546b2df507ac8bdcb6d5e0aa55bfd22c8e` |
-| RisuAI-Iirena Koran | `5adfae0913a17bfdd72cb23214eca06999704df4ea4a40e57ab9ae8cb915050b` |
-| RisuAI-Sign here hero | `65f8407ac2707545b7c4e6089bee0e14a83083eac9545d40347655846a1d8694` |
-
 ## 取证与复测入口
 
-以下探针按需运行、不进门禁，只读固定参考及原卡；结果仅输出结构、计数、长度和哈希，不输出卡片、世界书或脚本正文。导入与显示探针须在命令中显式提供原卡路径，不设默认样本或环境变量回退；未传路径、原卡缺失或不是文件时，提示用法并失败。上表保留历史取证身份，不保证本机存在原卡；模块对照仍须显式提供两张原 CHARX，不能用 PNG 样本代替模块验证。
+以下探针按需运行、不进门禁，只读固定参考及原卡；结果仅输出结构、计数、长度和哈希，不输出卡片、世界书或脚本正文。导入与显示探针须在命令中显式提供原卡路径，不设默认样本或环境变量回退；未传路径、原卡缺失或不是文件时，提示用法并失败。样本身份以原文件 SHA-256 为准，不因文件改名推断；模块对照只认带 `module.risum` 的 CHARX，不能用 PNG 样本代替。
 
 | 探针 | 触发与命令 |
 | --- | --- |
-| `risu_reference.js` | 改解码器/映射或核对模块时：`node tools/probes/risu_reference.js <对照目录> <Vi 的 charx> <Adelheid 的 charx>`。必须按序恰好两张同时含 card.json/module.risum 的 CHARX；比较官方映射、独立读取器与本地解码器的 JSON、资产字节、容器结束位置及 CHARX 长度/CRC。 |
+| `risu_reference.js` | 改解码器/映射或核对模块时：`node tools/probes/risu_reference.js <对照目录> <原卡.charx> [更多原卡...]`。原卡须同时含 card.json 与 module.risum；比较官方映射、独立读取器与本地解码器的 JSON、资产字节、容器结束位置及 CHARX 长度/CRC。 |
 | `risu_cbs_reference.js` | 改 `core/risu-cbs.js` 或上游宏引擎更新时：先在空目录 `npm pack @panpka/rapidcbs@<登记版本>` 并解包，再 `node tools/probes/risu_cbs_reference.js <解包出的 package 目录> [条数] [种子]`。Risu 默认用这个引擎，探针把随机模板分别交给它和本地实现，比较文字与写下的聊天变量，须零差异。该引擎是 GPL-3.0，只作裁判，不进应用。 |
 | `risu_card_import.js` | 改导入、持久化、媒体或体系归属时：`node tools/probes/risu_card_import.js [--generation [--lore-regex-probe]] <原卡路径> [原卡路径...]`。真实文件选择/确认/导入及重载；generation 核对出站 CBS、回复修复、原文和重载 pick。 |
-| `risu_display_browser.js` | 改显示链、选项、情绪舞台或背景时：`node tools/probes/risu_display_browser.js <原卡路径> [原卡路径...]`。核对显示、原卡正则、隔离帧、选项分支、手动触发与重载；截图只在 `.tmp/risu-display/` 供人工查看。 |
+| `risu_display_browser.js` | 改显示链、选项、情绪舞台或背景时：`node tools/probes/risu_display_browser.js <原卡路径> [原卡路径...]`。把卡片自己的开场白（或一句能显示卡内图片的话）当回复真实发送一遍，核对显示正则、隔离帧、图片、明暗主题、手动触发与重载；截图只在 `.tmp/risu-display/` 供人工查看。 |
 
 后两项用 Playwright 自带 Chromium、450×974 无头视口，阻断非本地资源、固定 SSE 回复、自动接受导入，只证明桌面导入/显示，不能替代真实模型、Android 或门禁。
 
@@ -41,11 +29,11 @@
 
 能力名称以 `core/risu-cbs.js` / `core/risu-trigger.js` 的 capabilities 及 Lua 安装清单为准；真实应用验证入口为 `tools/tests/risu_runtime_browser.js`、`risu_execution_browser.js`、`risu_lorebook_browser.js`，固定上游取证沿上述探针执行。官方目录无 node_modules，未运行完整 Vitest；局部函数/源码取证不能称为官方整站差分。历史 v0551 VM 仅辅助佐证分支顺序，不作当前版本证据。
 
-## 两张真实卡的模块清单
+## 模块取证
 
-完整模块名称、字段、逐条正则和资产计数由 `risu_reference.js` 从固定原卡重建，不在文档另存一份清单。其独立官方读取器逐项比较模块 JSON、资产、结束位置；资产清单哈希按声明索引、规范 ZIP 路径和内容 SHA-256 顺序计算，并校验长度/CRC。
+模块名称、字段、逐条正则和资产计数由 `risu_reference.js` 从给出的原卡读出，不在文档另存清单。其独立官方读取器逐项比较模块 JSON、资产、结束位置；资产清单哈希按声明索引、规范 ZIP 路径和内容 SHA-256 顺序计算，并校验长度/CRC。
 
-取证中容易误判的结论：Vi 与 Adelheid 的 module 都没有内置资产，raw 宏实际引用同 CHARX 的 x-risu-asset；动态 raw 必须运行时按捕获组解析。两卡没有 mcp.url、模块 namespace、module 宏或扩展 modules，未发现卡外全局模块/插件依赖；Vi 的 fonts.cdnfonts.com、Adelheid 的 fonts.googleapis.com 是 HTML/CSS 网络字体，不是插件。`ableFlag=false` 只是采用默认 `g`，不是禁用；`disabled` 类型才不执行。
+容易误判的几点：module 可以没有内置资产，raw 宏引用的是同一 CHARX 的 x-risu-asset，动态 raw 必须运行时按捕获组解析；卡片 HTML/CSS 里的网络字体地址不是插件依赖；`ableFlag=false` 只是采用默认 `g`，不是禁用，`disabled` 类型才不执行。
 
 ## CBS 核心与宿主集成
 

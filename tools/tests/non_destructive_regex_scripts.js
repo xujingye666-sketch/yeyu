@@ -285,7 +285,7 @@ let server;
     for (let i = 0; i < 300 && list().includes('正在生成预览'); i++) await new Promise(resolve => setTimeout(resolve, 20));
     const candidates = getGreetings(char);
     const host = document.createElement('div');
-    host.innerHTML = messageHtml(char, {role: 'assistant', content: candidates[2], opening: true}, 0, null, 0);
+    host.innerHTML = messageHtml(char, {role: 'assistant', content: candidates[2], opening: true}, 0, 0);
     const result = {
       text: list(),
       chatBody: host.querySelector('.mes_text').textContent,

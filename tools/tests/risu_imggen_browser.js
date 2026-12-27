@@ -65,8 +65,8 @@ async function idle(page) {
 }
 async function send(page, text) {
   const count = await page.evaluate(() => getActiveSession('imggen-char').msgs.length + 2);
-  await page.locator('#user-input').fill(text);
-  await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill(text);
+  await page.locator('#send_but').click();
   await page.waitForFunction(n => _generationState === 'idle' && getActiveSession('imggen-char').msgs.length >= n, count);
 }
 async function lastToast(page) {
@@ -272,8 +272,8 @@ function between(text, from, to) {
   state.reply = 'Hello <ImgGen="a cat"> and {{ImgGen="a dog"}} end';
   let release;
   state.gate = {promise: new Promise(resolve => { release = resolve; })};
-  await page.locator('#user-input').fill('DRAW');
-  await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('DRAW');
+  await page.locator('#send_but').click();
   for (let i = 0; i < 200 && state.images.length < 1; i++) await new Promise(resolve => setTimeout(resolve, 50));
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.strictEqual(state.images.length, 1, '标签串行出图：第一张完成前不发第二张');
@@ -369,8 +369,8 @@ function between(text, from, to) {
   let releaseStop;
   state.gate = {promise: new Promise(resolve => { releaseStop = resolve; })};
   imageCount = state.images.length;
-  await page.locator('#user-input').fill('DRAW_STOP');
-  await page.locator('#composer-action-btn').click();
+  await page.locator('#send_textarea').fill('DRAW_STOP');
+  await page.locator('#send_but').click();
   for (let i = 0; i < 200 && state.images.length === imageCount; i++) await new Promise(resolve => setTimeout(resolve, 50));
   await page.evaluate(() => stopGeneration());
   state.gate = null;

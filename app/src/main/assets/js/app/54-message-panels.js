@@ -1,11 +1,4 @@
-// ===== Message-derived objective and announcement panels =====
-var MESSAGE_PANEL_MAX_INPUT_CHARS = 1000000,
-  MESSAGE_PANEL_MAX_BLOCKS = 24,
-  MESSAGE_PANEL_SCAN_MAX_MESSAGES = 200,
-  MESSAGE_PANEL_SCAN_MAX_CHARS = 200000,
-  STORY_OBJECTIVE_MAX_BLOCKS = 24,
-  STORY_OBJECTIVE_MAX_ITEMS = 40;
-
+// ===== Story direction and assistant message display =====
 // The body after the card's display template and regexes, before any clean-up.
 function messagePanelDisplayText(value, char, message, displayOptions) {
   if (
@@ -23,343 +16,6 @@ function messagePanelDisplayText(value, char, message, displayOptions) {
   return typeof regexScriptDisplayText === 'function'
     ? regexScriptDisplayText(template, 'assistant', char, message, displayOptions)
     : template;
-}
-function messagePanelCleanSource(value, message) {
-  var display = cleanDisplayText(value, 'assistant');
-  if (message && message.continued && storyObjectiveMatches(display).length > 1) {
-    var latest = StoryDirection.extractBlocks(display);
-    display =
-      latest.body && latest.objective ? latest.body + '\n\n' + latest.objective : latest.body || latest.objective;
-  }
-  return display;
-}
-// The display text a message's objectives are read from when it is not being rendered right now: the
-// same body the renderer and the display-regex prewarm start from (an opening's macros expanded), so a
-// back-scan hits the prewarmed transforms instead of queueing its own.
-function messagePanelMessageSource(char, message, depth) {
-  return messagePanelCleanSource(
-    messagePanelDisplayText(messageDisplayParts(char, message).content, char, message, { depth: depth }),
-    message
-  );
-}
-function storyObjectiveHeaderLine(value) {
-  return /^\s*(?:\*\*\s*【剧情目标】\s*\*\*|【剧情目标】)\s*$/.test(String(value || ''));
-}
-function storyObjectiveFieldLine(value) {
-  var match = /^\s*(目标|支线|已完成)\s*[：:]\s*(.*)$/.exec(String(value || ''));
-  return match ? { key: match[1], value: String(match[2] || '').trim() } : null;
-}
-function storyObjectiveItemText(value) {
-  return String(value || '')
-    .replace(/^\s*[-*+•]\s*/, '')
-    .trim();
-}
-function storyObjectiveMeaningfulItem(value) {
-  var text = storyObjectiveItemText(value);
-  return !!(text && !/^(?:无|暂无|没有|未有|无可记录|—|-)$/.test(text));
-}
-function storyObjectiveLineRecords(value) {
-  var source = String(value || ''),
-    rows = [],
-    pattern = /[^\r\n]*(?:\r\n|\r|\n|$)/g,
-    match;
-  while ((match = pattern.exec(source))) {
-    var raw = String(match[0] || '');
-    if (!raw && match.index >= source.length) break;
-    rows.push({ start: match.index, end: match.index + raw.length, text: raw.replace(/[\r\n]+$/, '') });
-    if (!raw.length) break;
-  }
-  return rows;
-}
-function storyObjectiveMatches(value) {
-  var source = String(value || ''),
-    matches = [];
-  if (!source || source.length > MESSAGE_PANEL_MAX_INPUT_CHARS) return matches;
-  var lines = storyObjectiveLineRecords(source);
-  for (var i = 0; i < lines.length && matches.length < STORY_OBJECTIVE_MAX_BLOCKS; i++) {
-    if (!storyObjectiveHeaderLine(lines[i].text)) continue;
-    var fields = { goals: [], branches: [], completed: [] },
-      seen = Object.create(null),
-      section = '',
-      lastEnd = lines[i].end;
-    for (var j = i + 1; j < lines.length; j++) {
-      var text = String(lines[j].text || ''),
-        trimmed = text.trim();
-      if (!trimmed) continue;
-      var field = storyObjectiveFieldLine(text),
-        bullet = /^\s*[-*+•]\s+(.+)$/.exec(text);
-      if (field) {
-        section = field.key;
-        seen[field.key] = true;
-        if (field.value) {
-          var inline = storyObjectiveItemText(field.value),
-            target = field.key === '目标' ? fields.goals : field.key === '支线' ? fields.branches : fields.completed;
-          if (target.length < STORY_OBJECTIVE_MAX_ITEMS) target.push(inline);
-        }
-        lastEnd = lines[j].end;
-        continue;
-      }
-      if (bullet && (section === '目标' || section === '支线' || section === '已完成')) {
-        var item = storyObjectiveItemText(bullet[1]),
-          items = section === '目标' ? fields.goals : section === '支线' ? fields.branches : fields.completed;
-        if (items.length < STORY_OBJECTIVE_MAX_ITEMS) items.push(item);
-        lastEnd = lines[j].end;
-        continue;
-      }
-      break;
-    }
-    if (
-      ['目标', '支线', '已完成'].every(function (key) {
-        return seen[key] === true;
-      })
-    ) {
-      var parsed = { goals: fields.goals, branches: fields.branches, completed: fields.completed };
-      matches.push({
-        start: lines[i].start,
-        end: lastEnd,
-        content: source.slice(lines[i].start, lastEnd),
-        kind: 'story-objective',
-        parsed: parsed,
-      });
-    }
-  }
-  return matches;
-}
-function assistantPanelBracketLine(value) {
-  var text = String(value || '').trim(),
-    last = text.slice(-1),
-    first = text.charAt(0);
-  if (text.length < 2 || !((first === '[' && last === ']') || (first === '【' && last === '】'))) return null;
-  return { text: text, inner: text.slice(1, -1).trim() };
-}
-function assistantPanelMatches(value, excludedMatches) {
-  var source = String(value || ''),
-    matches = [];
-  if (!source || source.length > MESSAGE_PANEL_MAX_INPUT_CHARS) return matches;
-  var lines = storyObjectiveLineRecords(source),
-    fenceChar = '',
-    fenceLength = 0,
-    group = [];
-  function overlapsExcluded(candidate) {
-    return (Array.isArray(excludedMatches) ? excludedMatches : []).some(function (match) {
-      return match && candidate.start < match.end && match.start < candidate.end;
-    });
-  }
-  function flush() {
-    if (group.length >= 2 && matches.length < MESSAGE_PANEL_MAX_BLOCKS) {
-      var start = group[0].line.start,
-        end = group[group.length - 1].line.end,
-        candidate = {
-          start: start,
-          end: end,
-          content: source.slice(start, end).replace(/[\r\n]+$/, ''),
-          kind: 'assistant-panel',
-          lineCount: group.length,
-          summary: group[0].bracket.inner,
-        };
-      if (!overlapsExcluded(candidate)) matches.push(candidate);
-    }
-    group = [];
-  }
-  lines.forEach(function (line) {
-    var marker = /^\s*(`{3,}|~{3,})/.exec(String(line.text || ''));
-    if (marker) {
-      flush();
-      var token = marker[1],
-        character = token.charAt(0);
-      if (!fenceChar) {
-        fenceChar = character;
-        fenceLength = token.length;
-      } else if (character === fenceChar && token.length >= fenceLength) {
-        fenceChar = '';
-        fenceLength = 0;
-      }
-      return;
-    }
-    if (fenceChar) {
-      flush();
-      return;
-    }
-    var bracket = assistantPanelBracketLine(line.text);
-    if (!bracket) {
-      flush();
-      return;
-    }
-    group.push({ line: line, bracket: bracket });
-  });
-  flush();
-  return matches;
-}
-function latestStoryObjectiveMatch(messages, char, options) {
-  options = options || {};
-  var rows = Array.isArray(messages) ? messages : [],
-    end = Math.max(
-      0,
-      Math.min(rows.length, Number.isFinite(Number(options.endIndex)) ? Number(options.endIndex) : rows.length)
-    ),
-    maxMessages = Math.max(1, Number(options.maxMessages) || MESSAGE_PANEL_SCAN_MAX_MESSAGES),
-    maxChars = Math.max(1, Number(options.maxChars) || MESSAGE_PANEL_SCAN_MAX_CHARS),
-    depths = options.display === true ? regexScriptMessageDepths(rows) : [],
-    scanned = 0,
-    chars = 0;
-  for (var i = end - 1; i >= 0 && scanned < maxMessages; i--, scanned++) {
-    var message = rows[i];
-    if (!message || message.role !== 'assistant' || message.reverted === true) continue;
-    var raw = String(message.content || '');
-    chars += raw.length;
-    if (chars > maxChars) return null;
-    var source = options.display === true ? messagePanelMessageSource(char, message, depths[i]) : raw,
-      matches = storyObjectiveMatches(source);
-    if (matches.length) {
-      var match = matches[matches.length - 1];
-      return {
-        message: message,
-        messageIndex: i,
-        source: source,
-        raw: source.slice(match.start, match.end),
-        match: match,
-        parsed: match.parsed,
-      };
-    }
-  }
-  return null;
-}
-function previousStoryObjectiveParsed(char, message) {
-  var session = char && typeof getActiveSession === 'function' ? getActiveSession(char.id) : null,
-    rows = session && Array.isArray(session.msgs) ? session.msgs : [],
-    index = rows.indexOf(message);
-  if (index < 0 && message && Number(message.seq) > 0)
-    index = rows.findIndex(function (row) {
-      return row && Number(row.seq) === Number(message.seq);
-    });
-  if (index <= 0) return null;
-  var found = latestStoryObjectiveMatch(rows, char, { endIndex: index, display: true });
-  return (found && found.parsed) || null;
-}
-function createMessagePanelRenderContext(messages, char, startIndex) {
-  var rows = Array.isArray(messages) ? messages : [],
-    start = Math.max(
-      0,
-      Math.min(rows.length, Number.isFinite(Number(startIndex)) ? Math.floor(Number(startIndex)) : 0)
-    ),
-    scanStart = Math.max(0, start - MESSAGE_PANEL_SCAN_MAX_MESSAGES),
-    depths = regexScriptMessageDepths(rows),
-    lastObjective = null,
-    lastObjectiveIndex = -1,
-    lastObjectiveCharsBefore = 0,
-    assistantChars = 0;
-  function previousObjectiveFor(index) {
-    return lastObjective &&
-      index - lastObjectiveIndex <= MESSAGE_PANEL_SCAN_MAX_MESSAGES &&
-      assistantChars - lastObjectiveCharsBefore <= MESSAGE_PANEL_SCAN_MAX_CHARS
-      ? lastObjective
-      : null;
-  }
-  function advance(message, index, source, objectiveMatches) {
-    if (!message || message.role !== 'assistant' || message.reverted === true) return;
-    var raw = String(message.content || ''),
-      charsBefore = assistantChars;
-    assistantChars += raw.length;
-    var display = source === undefined ? messagePanelMessageSource(char, message, depths[index]) : source,
-      objectives = Array.isArray(objectiveMatches) ? objectiveMatches : storyObjectiveMatches(display);
-    if (objectives.length) {
-      lastObjective = objectives[objectives.length - 1].parsed;
-      lastObjectiveIndex = index;
-      lastObjectiveCharsBefore = charsBefore;
-    }
-  }
-  for (var i = scanStart; i < start; i++) advance(rows[i], i);
-  return { previousObjectiveFor: previousObjectiveFor, advance: advance };
-}
-function assistantPanelSummaryText(match) {
-  var text =
-      String((match && match.summary) || '')
-        .replace(/\s+/g, ' ')
-        .trim() || '面板内容',
-    suffix = ' · 共 ' + Math.max(2, Number(match && match.lineCount) || 2) + ' 行',
-    limit = Math.max(1, 52 - suffix.length);
-  return (text.length > limit ? text.slice(0, Math.max(1, limit - 1)) + '…' : text) + suffix;
-}
-function assistantPanelBlockHtml(match) {
-  return (
-    '<details class="message-panel-card assistant-panel-card" data-panel-source="bracket-lines"><summary><span class="message-panel-head"><span class="message-panel-title">面板</span><span class="message-panel-summary">' +
-    esc(assistantPanelSummaryText(match)) +
-    '</span></span></summary><div class="message-panel-body"><div class="assistant-panel-raw">' +
-    esc((match && match.content) || '') +
-    '</div></div></details>'
-  );
-}
-function storyObjectiveEntryKey(value) {
-  return storyObjectiveItemText(value).replace(/\s+/g, ' ').toLowerCase();
-}
-function storyObjectiveComparison(parsed, previousParsed) {
-  if (!previousParsed) return null;
-  var previous = Object.create(null);
-  (previousParsed.completed || []).filter(storyObjectiveMeaningfulItem).forEach(function (item) {
-    previous[storyObjectiveEntryKey(item)] = true;
-  });
-  var fresh = Object.create(null);
-  (parsed.completed || []).filter(storyObjectiveMeaningfulItem).forEach(function (item) {
-    var key = storyObjectiveEntryKey(item);
-    if (!previous[key]) fresh[key] = true;
-  });
-  return { freshCompleted: fresh };
-}
-function storyObjectiveSummaryText(parsed) {
-  var goals = (Array.isArray(parsed && parsed.goals) ? parsed.goals : []).filter(storyObjectiveMeaningfulItem),
-    first = storyObjectiveItemText(goals[0] || ''),
-    text = first ? '进行中 ' + first + (goals.length > 1 ? ' 等 ' + goals.length + ' 项' : '') : '查看目标记录';
-  return text.length > 52 ? text.slice(0, 51) + '…' : text;
-}
-function storyObjectiveListHtml(items, completed, comparison) {
-  var rows = Array.isArray(items) ? items : [],
-    visible = completed ? rows.slice(-3) : rows;
-  if (!visible.length) visible = ['无'];
-  return (
-    '<span class="story-objective-list' +
-    (completed ? ' completed' : '') +
-    '">' +
-    visible
-      .map(function (item) {
-        var meaningful = storyObjectiveMeaningfulItem(item),
-          fresh = meaningful && comparison && comparison.freshCompleted[storyObjectiveEntryKey(item)],
-          text = esc(storyObjectiveItemText(item) || '无');
-        return (
-          '<span class="story-objective-entry' +
-          (meaningful ? '' : ' is-empty') +
-          '">' +
-          (completed && meaningful ? '<s>' + text + '</s>' : '<span>' + text + '</span>') +
-          (fresh ? '<b class="story-objective-new-badge">新完成</b>' : '') +
-          '</span>'
-        );
-      })
-      .join('') +
-    '</span>'
-  );
-}
-function storyObjectiveBlockHtml(match, previousParsed, options) {
-  options = options || {};
-  var parsed = match.parsed || {},
-    comparison = storyObjectiveComparison(parsed, previousParsed),
-    body =
-      '<div class="message-panel-row story-objective-list-row"><span class="message-panel-key">目标</span><span class="message-panel-value">' +
-      storyObjectiveListHtml(parsed.goals, false, comparison) +
-      '</span></div>' +
-      '<div class="message-panel-row story-objective-list-row"><span class="message-panel-key">支线</span><span class="message-panel-value">' +
-      storyObjectiveListHtml(parsed.branches, false, comparison) +
-      '</span></div>' +
-      '<div class="message-panel-row story-objective-list-row"><span class="message-panel-key">已完成</span><span class="message-panel-value">' +
-      storyObjectiveListHtml(parsed.completed, true, comparison) +
-      '</span></div>';
-  return (
-    '<details class="message-panel-card story-objective-card" data-objective-source="literal"' +
-    (options.open ? ' open' : '') +
-    '><summary><span class="message-panel-head"><span class="message-panel-title">目标</span><span class="message-panel-summary">' +
-    esc(storyObjectiveSummaryText(parsed)) +
-    '</span></span></summary><div class="message-panel-body">' +
-    body +
-    '</div></details>'
-  );
 }
 var StoryDirection = (function () {
   var MAX_LONG_TEXT = 4000,
@@ -575,41 +231,6 @@ var StoryDirection = (function () {
     }
     if (!parts.length) return null;
     return { role: 'system', content: '[剧情方向]\n' + parts.join('\n\n'), state: state };
-  }
-  function blockEntries(value) {
-    var source = String(value || ''),
-      entries = storyObjectiveMatches(source).map(function (match) {
-        return { type: 'objective', match: match };
-      }),
-      accepted = [],
-      cursor = 0;
-    entries.forEach(function (entry) {
-      if (entry.match.start < cursor) return;
-      accepted.push(entry);
-      cursor = entry.match.end;
-    });
-    return { source: source, entries: accepted };
-  }
-  function extractBlocks(value) {
-    var found = blockEntries(value),
-      source = found.source,
-      parts = [],
-      cursor = 0,
-      objective = null;
-    found.entries.forEach(function (entry) {
-      parts.push(source.slice(cursor, entry.match.start));
-      objective = source.slice(entry.match.start, entry.match.end).trim();
-      cursor = entry.match.end;
-    });
-    parts.push(source.slice(cursor));
-    return { body: parts.join('').replace(/^\s+|\s+$/g, ''), objective: objective };
-  }
-  function mergeContinuation(base, addition) {
-    var previous = extractBlocks(base),
-      next = extractBlocks(addition),
-      body = joinContinuationText(previous.body, next.body),
-      objective = next.objective || previous.objective;
-    return body && objective ? body + '\n\n' + objective : body || objective || '';
   }
   function queueRowHtml(row) {
     var completed = row.status === 'completed',
@@ -830,114 +451,37 @@ var StoryDirection = (function () {
     recordReplyRound: recordReplyRound,
     reconcile: reconcile,
     messageForBuild: messageForBuild,
-    extractBlocks: extractBlocks,
-    mergeContinuation: mergeContinuation,
     openPanel: openPanel,
     notifyAdvance: notifyAdvance,
     latestUserSeq: latestUserSeq,
   };
 })();
-function renderMessagePanelText(
-  value,
-  markdownOptions,
-  previousObjectiveParsed,
-  preparedObjectiveMatches,
-  preparedPanelMatches,
-  renderBody
-) {
-  var renderText =
-    renderBody ||
-    function (text) {
-      return md(text, markdownOptions || {});
-    };
-  var source = String(value || ''),
-    objectives = Array.isArray(preparedObjectiveMatches) ? preparedObjectiveMatches : storyObjectiveMatches(source),
-    panels = Array.isArray(preparedPanelMatches) ? preparedPanelMatches : assistantPanelMatches(source, objectives),
-    combined = objectives
-      .map(function (match) {
-        return { type: 'objective', match: match };
-      })
-      .concat(
-        panels.map(function (match) {
-          return { type: 'panel', match: match };
-        })
-      )
-      .sort(function (a, b) {
-        return a.match.start - b.match.start;
-      });
-  if (!combined.length) return renderText(source);
-  var html = '',
-    cursor = 0,
-    previousObjective = previousObjectiveParsed;
-  combined.forEach(function (entry) {
-    var match = entry.match;
-    if (match.start < cursor) return;
-    if (match.start > cursor) html += renderText(source.slice(cursor, match.start));
-    if (entry.type === 'objective') {
-      html += storyObjectiveBlockHtml(match, previousObjective);
-      previousObjective = match.parsed;
-    } else html += assistantPanelBlockHtml(match);
-    cursor = match.end;
-  });
-  if (cursor < source.length) html += renderText(source.slice(cursor));
-  return html;
-}
 function openLatestStoryObjective() {
   return StoryDirection.openPanel();
 }
-function assistantStructuredDisplayHtml(
-  value,
-  char,
-  message,
-  displayOptions,
-  markdownOptions,
-  previousObjective,
-  messageIndex,
-  prepared
-) {
+function assistantStructuredDisplayHtml(value, char, message, displayOptions, markdownOptions) {
   var options = displayOptions || {},
     marked = String(value || ''),
     markdown = markdownOptions || { role: 'assistant' },
     display = messagePanelDisplayText(marked, char, message, options),
-    // Frontends that will run sit out the clean-up and the panel scan, so their code reaches md() untouched.
+    // Frontends that will run sit out the clean-up, so their code reaches md() untouched.
     held = markdown.frontendOwner
       ? cardFrontendHold(display, !!(markdown.frontendStreaming || markdown.frontendIncomplete))
       : null,
-    displaySource = messagePanelCleanSource(held ? held.text : display, message),
+    displaySource = cleanDisplayText(held ? held.text : display, 'assistant'),
     bodyMarkdown = held ? Object.assign({}, markdown, { frontendHeld: held }) : markdown,
-    objectives = storyObjectiveMatches(displaySource),
-    panels = assistantPanelMatches(displaySource, objectives),
-    html = renderMessagePanelText(
-      displaySource,
-      bodyMarkdown,
-      previousObjective,
-      objectives,
-      panels,
-      options.renderBody
-    );
-  if (prepared) {
-    prepared.displaySource = displaySource;
-    prepared.objectives = objectives;
-  }
+    renderBody =
+      options.renderBody ||
+      function (text) {
+        return md(text, bodyMarkdown);
+      },
+    html = renderBody(displaySource);
   return typeof promptTemplateDisplayHtml === 'function'
     ? promptTemplateDisplayHtml(html, marked, 'assistant', char, message, options)
     : html;
 }
-function assistantMessageDisplayHtml(
-  value,
-  char,
-  message,
-  displayOptions,
-  markdownOptions,
-  renderContext,
-  messageIndex
-) {
-  var options = displayOptions || {},
-    previousObjective =
-      renderContext && typeof renderContext.previousObjectiveFor === 'function'
-        ? renderContext.previousObjectiveFor(messageIndex)
-        : previousStoryObjectiveParsed(char, message),
-    prepared = {};
+function assistantMessageDisplayHtml(value, char, message, displayOptions, markdownOptions, messageIndex) {
+  var options = displayOptions || {};
   if (
     typeof isRisuCharacter === 'function' &&
     isRisuCharacter(char) &&
@@ -952,22 +496,5 @@ function assistantMessageDisplayHtml(
       },
     });
   }
-  var html = assistantStructuredDisplayHtml(
-    value,
-    char,
-    message,
-    options,
-    markdownOptions,
-    previousObjective,
-    messageIndex,
-    prepared
-  );
-  if (renderContext && typeof renderContext.advance === 'function')
-    renderContext.advance(
-      message,
-      messageIndex,
-      options.preserveImages === true ? undefined : prepared.displaySource,
-      options.preserveImages === true ? undefined : prepared.objectives
-    );
-  return html;
+  return assistantStructuredDisplayHtml(value, char, message, options, markdownOptions);
 }

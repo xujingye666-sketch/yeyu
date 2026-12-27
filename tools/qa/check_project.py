@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""检查文档链接与锚点、受保护提示词和敏感文件边界。"""
+"""检查文档链接与锚点、默认提示词和敏感文件边界。"""
 
 from pathlib import Path
 import re
@@ -73,11 +73,11 @@ def check_prompt_identity_manifest(errors: list[str]) -> None:
             encoding="utf-8",
         )
     except OSError as error:
-        errors.append(f"受保护 Prompt 门禁无法运行：{error}")
+        errors.append(f"默认提示词门禁无法运行：{error}")
         return
     if result.returncode != 0:
         reported = [line for line in result.stdout.splitlines() if line.strip()]
-        errors.extend(reported or [f"受保护 Prompt 门禁运行失败：{result.stderr.strip()}"])
+        errors.extend(reported or [f"默认提示词门禁运行失败：{result.stderr.strip()}"])
 
 
 def main() -> int:

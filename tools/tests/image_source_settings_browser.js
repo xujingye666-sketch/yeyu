@@ -106,7 +106,7 @@ async function saveAndReload(page) {
     return {format: row.format, apiUrl: row.apiUrl, aspectRatio: row.aspectRatio, model: row.model, n: row.n};
   }), {format: 'gemini', apiUrl: 'https://uuapi.cc/v1beta', aspectRatio: '16:9', model: 'gemini-3.1-flash-image-preview', n: 3});
 
-  // 恢复默认后保存，回到受保护默认文本。
+  // 恢复默认后保存，回到默认文本。
   await openImageTab(page);
   assert.strictEqual(await page.locator('#image-source-model').inputValue(), 'gemini-3.1-flash-image-preview', '取消后重新进入按已保存设置载入');
   await page.locator('[data-assistant-prompt-group="imageGeneration"] .ui-group-hd button').click();

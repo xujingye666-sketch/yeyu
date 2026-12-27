@@ -180,7 +180,7 @@ let server;
     session.msgs = [{role: 'user', seq: 1, content: '保留'}]; session.nextMessageSeq = 2;
     D.characters.push(risu); D.chats[risu.id] = {activeSid: session.id, sessions: [session]};
     await saveData(['characters', 'sessions'], {urgent: true});
-    const notices = [], show = toast, input = document.getElementById('user-input'), results = [];
+    const notices = [], show = toast, input = document.getElementById('send_textarea'), results = [];
     window.toast = function (text, kind) { notices.push([text, kind]); return show.apply(this, arguments); };
     const script = '/setglobalvar key=beforeRisu 1 | /go Risu 角色 | /cut 0 | /send 泄漏 | /setglobalvar key=afterRisu 1';
     try {

@@ -41,7 +41,7 @@ let server;
     async function replace(previous, data) {
       const card = initializeCardForImport(parseCard(cardJson(data)));
       card.name = previous.name;
-      await commitPreparedCharacterCards([card], {replaceId: previous.id});
+      await commitPreparedCharacterCards([card], {replaceIds: [previous.id]});
       const char = D.characters.find(row => row.id === previous.id);
       return {
         world: (char.extensions && char.extensions.world) || '',

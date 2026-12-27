@@ -6,6 +6,8 @@
 // light: only the message being read stands on a shade, the others step back, and a card on screen lifts the light
 // everywhere. What opens over the picture is dark glass whose text reads on any picture, in either theme. Blur 0, bubbles and card blocks with a ground of their own stay as they are.
 const assert = require('assert');
+const {execFile} = require('child_process');
+const {promisify} = require('util');
 const {openStreamPage} = require('./helpers/stream-page');
 
 const CARD = `<style>.log{margin:8px 0;border-radius:8px;background:rgba(128,128,160,.06);font-size:12px}.log summary{padding:6px;color:#7a7f93;font-weight:700}
@@ -197,7 +199,50 @@ async function readCardMarkup(page) {
   }), {child: 'none', sibling: 'rgb(1, 2, 3)', own: [false, true], kept: 1}, '卡片按位置匹配的样式、自绘的块与流式中的图片不受分段影响');
 }
 
+// Narration, dialogue, annotations and the reader's directives are told apart at a glance on every kind of picture, and
+// dialogue takes a colour that is seen in it, not a small stray patch. Palettes as sampled: [colour, share, hue support].
+async function readTones(page) {
+  const palettes = {
+    暖肤与红: [['#ebcab7', 0.135, 0.904], ['#d7b3a7', 0.149, 0.903], ['#7c232f', 0.12, 0.154], ['#80675d', 0.071, 0.904]],
+    橙与暗红: [['#cc9567', 0.117, 0.491], ['#4f181e', 0.253, 0.316], ['#a27b5c', 0.114, 0.86], ['#e7cc9e', 0.073, 0.606]],
+    青蓝: [['#49a2c7', 0.168, 0.348], ['#afd1d3', 0.16, 0.55], ['#5b746f', 0.052, 0.399]],
+    粉底小块绿: [['#db9fb3', 0.14, 0.272], ['#b97791', 0.091, 0.275], ['#f1dccb', 0.301, 0.356], ['#c0b8cf', 0.052, 0.085], ['#c2f4ae', 0.021, 0.021]],
+    橙褐: [['#84401f', 0.196, 0.405], ['#d27e4e', 0.045, 0.431], ['#a08b64', 0.187, 0.869]],
+    单一蓝: [['#4a7bc7', 0.504, 1], ['#315798', 0.243, 1]],
+    灰: [],
+  };
+  const seen = await page.evaluate(palettes => {
+    document.documentElement.setAttribute('data-background', 'image');
+    const tone = role => document.documentElement.style.getPropertyValue('--tone-' + role), wrong = [], hues = {};
+    for (const [name, rows] of Object.entries(palettes)) {
+      const clusters = rows.map(([hex, share, support]) => ({hex, share, support})), colors = rows.slice(0, 3).map(row => row[0]);
+      _currentBackgroundMetrics = {luminance: 0.35, peak: '#d8d8d8'};
+      _backgroundPalette = {colors, semanticColors: YeyuPure.buildSemanticPalette(clusters), clusters, field: [], neutral: !rows.length};
+      for (const [mode, messageStyle, themeMode] of [['沉浸', 'immersive', 'dark'], ['气泡深色', 'bubble', 'dark'], ['气泡浅色', 'bubble', 'light']]) {
+        Object.assign(D.settings, {messageStyle, themeMode, immersiveBackgroundBlur: 50});
+        applyMessageStyle();
+        applyConfiguredTheme();
+        const [narration, quote, paren, bracket] = ['narration', 'quote', 'paren', 'bracket'].map(tone), gap = readingToneDistance,
+          apart = Math.min(gap(narration, quote), gap(narration, paren), gap(quote, paren)), directive = Math.min(...[narration, quote, paren].map(other => gap(other, bracket)));
+        if (apart < 0.1 || directive < 0.08) wrong.push([name, mode, apart.toFixed(3), directive.toFixed(3)].join(' '));
+        if (mode === '气泡浅色' && (hexOklch(quote).L < 0.36 || Math.min(...[narration, quote, paren, bracket].map(ink => YeyuPure.contrastRatio(ink, '#b5b5bd'))) < 4.5)) wrong.push(name + ' 浅色对白近黑或对比不足 ' + quote);
+        hues[name] = hexOklch(quote).H;
+      }
+    }
+    return {wrong, pink: Math.min(Math.abs(hues.粉底小块绿 - 355), 360 - Math.abs(hues.粉底小块绿 - 355))};
+  }, palettes);
+  assert.deepStrictEqual(seen.wrong, [], '四类字两两分得清');
+  assert(seen.pink < 15, '整张粉色的卡面，对白取粉色而不是零星的绿');
+}
+
+// Two independent halves, run side by side in a process of their own: `text` reads every surface on every picture, `light` follows the light.
 (async () => {
+  const half = process.argv[2];
+  if (!half) {
+    await Promise.all(['text', 'light'].map(name => promisify(execFile)(process.execPath, [__filename, name])));
+    console.log('immersive text reads on bright, busy and dark pictures, in the page and in Risu frames');
+    return;
+  }
   const {page, scenario, close} = await openStreamPage({viewport: {width: 411, height: 905}, deviceScaleFactor: SCALE});
   const show = (picture, settings, risu) => scenario('显示', `
     const {char, session} = await reset({visible: true});
@@ -262,36 +307,39 @@ async function readCardMarkup(page) {
   try {
     // A bright scene: white clouds, sky, blossom and hills. In the all but white one there is nothing darker.
     const bright = ['#ffffff', '#7ba7d6', '#e58fb0', '#5f8f86', '#f0d3b8', '#4e7a45'], pale = ['#fdfbf7', '#e8f0fa', '#f7e6da'], busy = ['#ffffff', '#101018', '#e8c37a', '#3b6ea5', '#b03a48'], dark = ['#0c0e16', '#1c2233', '#241c2e'];
-    for (const [name, picture, settings, risu] of [
-      ['亮图', bright], ['亮图浅色主题', bright, {themeMode: 'light'}], ['近白图', pale], ['花图', busy], ['暗图', dark],
-      ['Risu 近白图', pale, null, true], ['Risu 花图浅色主题', busy, {themeMode: 'light'}, true],
-    ]) {
-      await show(picture, settings, risu);
-      const {count, median, fifth, low} = await readTexts(page), seen = await state();
-      assert(count >= 14, `${name}：须量到用户与角色正文、名字、时间和卡片内容，实得 ${count} 处`);
-      const middle = picture === pale ? 3.2 : 4.5;
-      assert(median >= middle && fifth >= 2.3, `${name}：笔画边一圈的对比度中位须到 ${middle}、最低 5% 须到 2.3，实得 ${median.toFixed(2)}、${fifth.toFixed(2)}`);
-      assert.deepStrictEqual(low, [], `${name}：卡片自己上色的文字对垫底须达到 4.5:1`);
-      assert.strictEqual(seen.bar.length, risu ? 0 : 2);
-      seen.bar.forEach(([ink, halo]) => assert(halo !== 'none' && ink.match(/\d+/g).slice(0, 3).every(value => value > 200), `${name}：前端块的图标在图上是浅色并带暗影，实得 ${ink} ${halo}`));
-      assert.deepStrictEqual(seen.solid, ['rgb(91, 70, 54)', 'none', 'none'], `${name}：自带实底的卡片内容保持原配色，不带沉浸阴影`);
-      assert.strictEqual(seen.title[1], 'none', `${name}：卡片自定样式的内容不带沉浸阴影`);
-      assert.strictEqual(seen.code, '400', `${name}：等宽内容不加粗，中英文粗细一致`);
-      assert.match(seen.glow, /rgb\(255, 213, 79\).*inset/, `${name}：垫底时保留卡片自己的光晕`);
-      const [off, on] = await turnOn();
-      assert.notStrictEqual(off, 'rgb(90, 95, 115)', `${name}：未选中的暗色标签已提亮`);
-      assert.strictEqual(on, 'rgb(32, 24, 10)', `${name}：选中后有了实底，立即恢复卡片自己的配色`);
-    }
-    for (const [name, picture] of [['近白图', pale], ['花图', busy], ['暗图', dark]]) {
-      await show(picture, {themeMode: 'light'});
-      for (const [surface, open, shut] of [['chat-tools-panel', 'toggleChatTools()', 'closeChatTools(false)'], ['sidebar', 'setSidebarOpen(true)', 'setSidebarOpen(false)'], ['app-prompt-modal', "void appConfirm('清空后不能恢复。', '清空当前对话？', '清空')", 'handleNativeBack()']]) {
-        await page.evaluate(open);
-        await page.waitForTimeout(450);
-        const {count, low} = await readTexts(page, surface);
-        assert(count >= 2 && !low.length, `${name}：${surface} 的文字须达到 4.5:1，实得 ${count} 处 ${JSON.stringify(low)}`);
-        await page.evaluate(shut);
-        await page.waitForTimeout(350);
+    if (half === 'text') {
+      for (const [name, picture, settings, risu] of [
+        ['亮图', bright], ['亮图浅色主题', bright, {themeMode: 'light'}], ['近白图', pale], ['花图', busy], ['暗图', dark],
+        ['Risu 近白图', pale, null, true], ['Risu 花图浅色主题', busy, {themeMode: 'light'}, true],
+      ]) {
+        await show(picture, settings, risu);
+        const {count, median, fifth, low} = await readTexts(page), seen = await state();
+        assert(count >= 14, `${name}：须量到用户与角色正文、名字、时间和卡片内容，实得 ${count} 处`);
+        const middle = picture === pale ? 3.2 : 4.5;
+        assert(median >= middle && fifth >= 2.3, `${name}：笔画边一圈的对比度中位须到 ${middle}、最低 5% 须到 2.3，实得 ${median.toFixed(2)}、${fifth.toFixed(2)}`);
+        assert.deepStrictEqual(low, [], `${name}：卡片自己上色的文字对垫底须达到 4.5:1`);
+        assert.strictEqual(seen.bar.length, risu ? 0 : 2);
+        seen.bar.forEach(([ink, halo]) => assert(halo !== 'none' && ink.match(/\d+/g).slice(0, 3).every(value => value > 200), `${name}：前端块的图标在图上是浅色并带暗影，实得 ${ink} ${halo}`));
+        assert.deepStrictEqual(seen.solid, ['rgb(91, 70, 54)', 'none', 'none'], `${name}：自带实底的卡片内容保持原配色，不带沉浸阴影`);
+        assert.strictEqual(seen.title[1], 'none', `${name}：卡片自定样式的内容不带沉浸阴影`);
+        assert.strictEqual(seen.code, '400', `${name}：等宽内容不加粗，中英文粗细一致`);
+        assert.match(seen.glow, /rgb\(255, 213, 79\).*inset/, `${name}：垫底时保留卡片自己的光晕`);
+        const [off, on] = await turnOn();
+        assert.notStrictEqual(off, 'rgb(90, 95, 115)', `${name}：未选中的暗色标签已提亮`);
+        assert.strictEqual(on, 'rgb(32, 24, 10)', `${name}：选中后有了实底，立即恢复卡片自己的配色`);
       }
+      for (const [name, picture] of [['近白图', pale], ['花图', busy], ['暗图', dark]]) {
+        await show(picture, {themeMode: 'light'});
+        for (const [surface, open, shut] of [['chat-tools-panel', 'toggleChatTools()', 'closeChatTools(false)'], ['sidebar', 'setSidebarOpen(true)', 'setSidebarOpen(false)'], ['app-prompt-modal', "void appConfirm('清空后不能恢复。', '清空当前对话？', '清空')", 'handleNativeBack()']]) {
+          await page.evaluate(open);
+          await page.waitForTimeout(450);
+          const {count, low} = await readTexts(page, surface);
+          assert(count >= 2 && !low.length, `${name}：${surface} 的文字须达到 4.5:1，实得 ${count} 处 ${JSON.stringify(low)}`);
+          await page.evaluate(shut);
+          await page.waitForTimeout(350);
+        }
+      }
+      return;
     }
     // The picture keeps its own light; only the foot of the page, under the composer, sinks into shade.
     for (const [name, colour] of [['白图', '#ffffff'], ['蓝图', '#3b6ea5'], ['暗图', '#241c2e']]) {
@@ -323,6 +371,9 @@ async function readCardMarkup(page) {
       return {lit: lit.map(node => Number(node.getAttribute('mesid'))), nearer: nearer.map(node => Number(node.getAttribute('mesid'))), share, all: lit.length === rows.length};
     }, top);
     const last = await light(-1), first = await light(0), middle = await light(700);
+    // Once the light has settled nothing keeps a drawing surface of its own: an animation of opacity or scale would, over or not.
+    assert.deepStrictEqual(await page.evaluate(() => document.getElementById('chat').getAnimations({subtree: true})
+      .filter(motion => motion.effect.getKeyframes().some(frame => 'opacity' in frame || 'scale' in frame)).map(motion => motion.id)), [], '灯光停稳后不留透明度或缩放动画');
     assert(last.nearer.includes(13) && first.nearer.includes(0), '停在两端时最末与最前一条在亮处：' + JSON.stringify([last, first]));
     [last, first, middle].forEach(seen => {
       assert.deepStrictEqual(seen.nearer, seen.lit, '亮到哪就放大到哪：' + JSON.stringify(seen));
@@ -333,7 +384,7 @@ async function readCardMarkup(page) {
     // through it writes nothing to the page, which is what keeps it smooth, and a redraw does not put the light out.
     // A reply still being written is left at its size until it is whole.
     const long = await page.evaluate(async () => {
-      const ct = document.getElementById('chat'), main = document.getElementById('main'), session = getActiveSession(getChar().id), row = () => ct.querySelector('[mesid="5"]');
+      const ct = document.getElementById('chat'), main = document.getElementById('sheld'), session = getActiveSession(getChar().id), row = () => ct.querySelector('[mesid="5"]');
       const kept = session.msgs[5].content, frame = () => new Promise(resolve => requestAnimationFrame(resolve));
       session.msgs[5].content = Array(24).fill('山路上的晚风。'.repeat(8)).join('\n\n');
       renderChat();
@@ -434,10 +485,10 @@ async function readCardMarkup(page) {
     await show(bright);
     await page.evaluate(() => { D.settings.messageStyle = 'bubble'; applyMessageStyle(); });
     assert.strictEqual((await state()).marked, 0, '离开沉浸模式后不留标记');
+    await readTones(page);
   } finally {
     await close();
   }
-  console.log('immersive text reads on bright, busy and dark pictures, in the page and in Risu frames');
 })().catch(error => {
   console.error(error.stack || error);
   process.exit(1);

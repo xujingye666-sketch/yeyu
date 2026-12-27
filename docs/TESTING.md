@@ -1,6 +1,6 @@
 # 验证与测试
 
-本页维护门禁、选测、探针和测试准入。改动属于哪一档、何时出包见[发布清单](RELEASE_CHECKLIST.md)。
+本页维护门禁、选测、探针和测试准入。
 
 ## 该跑什么
 
@@ -9,14 +9,17 @@
 | 开发中 | 直接运行相关测试：`node tools/tests/<测试>.js` |
 | 改动完成 | Fast 门禁（见下） |
 | 改动触及探针范围 | Fast 汇总里 `triggeredProbes` 列出的探针 |
-| 制作候选包 | Release 门禁 |
+| 出正式签名的安装包 | Release 门禁 |
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -Gate Fast -BaselineRef <比较基线>
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -Gate Release -SourceCommit <完整40位commit>
+pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/check_gate_result.ps1 -Gate Fast
 ```
 
-门禁只有这两档，只运行确定性测试。执行步骤以 [run_project_checks.ps1](../tools/qa/run_project_checks.ps1) 为准，测试与功能域以 [test_manifest.json](../tools/tests/test_manifest.json) 为准。
+门禁只有这两档，只运行确定性测试。每次运行无论通过或失败、输出是否接了管道，都会把包含提交号、工作树状态、结论、失败分类与待补探针的报告落盘到 `.tmp/qa/gate-result-<Gate>.json`（同时写入 `.tmp/qa/latest-gate-result.json`），并在结尾打印 `QUALITY_GATE_RESULT=...` 与 `QUALITY_GATE_PENDING_PROBES=...`。用 `tools/qa/check_gate_result.ps1` 或直接读取该文件核对「某个提交的某档门禁是否通过、还欠哪几项探针」，不依赖管道末尾命令的退出码。
+
+执行步骤以 [run_project_checks.ps1](../tools/qa/run_project_checks.ps1) 为准，测试与功能域以 [test_manifest.json](../tools/tests/test_manifest.json) 为准。
 
 ## 环境准备
 
@@ -29,16 +32,17 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -G
 
 ### Fast 选测
 
-默认比较基线是最新正式 annotated tag；tag 之后已交付过预览版时，用 `-BaselineRef <上一个预览版的提交>` 只反映本次改动；没有正式 tag 时必须显式给出（刚克隆的仓库用 `-BaselineRef HEAD`）。
+默认比较基线是最新正式 annotated tag；只想反映某次提交之后的改动时用 `-BaselineRef <提交>`；没有正式 tag 时必须显式给出（刚克隆的仓库用 `-BaselineRef HEAD`）。
 
 运行范围 = `gate: "fast"` 的基础集 + 改动所属功能域 + 该域 `related` 声明的跨域消费者：
 
 - 只计 `app/`、`tools/`（不含 `tools/probes/`）、`gradle/` 与根目录构建配置，含未跟踪文件；文档和探针改动不触发选测。
 - 触及 `sharedPaths`、门禁工具、通用夹具或未归类路径时运行全部测试。未归类路径列在 `fallbackChangedPaths`，反复出现同类新模块时补一次域匹配即可。
 - 新增或改动的测试文件共运行三次，任一次失败即判失败，偶发失败在登记前暴露。
-- 改动落在探针的登记范围时，`triggeredProbes` 列出探针及原因；验证结论须报告其结果，未运行写明原因。
+- 任意测试首次失败时，调度器自动补跑至三次以区分**稳定失败（`stable`，3/3 失败）**与**偶发失败（`flaky`，部分失败）**；偶发失败同样判门禁失败，绝不以重跑到绿算通过。遇到已有测试偶发失败时：先在起点提交上复跑确认是否原本就有；能修的单独提交修复，暂时修不了的写明测试名与实测失败率（如 `1/3`）。
+- 改动落在探针的登记范围时，`triggeredProbes` 列出探针及原因；门禁报告与结论里的 `pendingProbes` 明确写明尚欠哪几项探针，验证结论须报告每项结果，未运行写明原因。
 
-`-BaseOnly` 只核基础集。`-TestScript` 追加已登记的测试，不缩小原选集。只看选测范围、不执行：
+`-BaseOnly` 只核基础集，结果单独写入 `.tmp/qa/gate-result-Fast-BaseOnly.json`（不覆盖完整 Fast 报告，核对时需加 `-BaseOnly`）。`-TestScript` 追加已登记的测试，不缩小原选集。只看选测范围、不执行：
 
 ```powershell
 node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-worldbook.js,app/src/main/assets/css/chat.css --list
@@ -81,6 +85,7 @@ node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-
 | --- | --- |
 | [source.js](../tools/tests/source.js) | 唯一的浏览器启动入口，固定用 Playwright 自带的 Chromium headless shell、手机触控与移动视口；未捕获异常和未处理的 Promise 拒绝会使测试失败，用 `expectPageError` 声明预期异常 |
 | [app-ready.js](../tools/tests/helpers/app-ready.js) | 等待应用数据和草稿恢复完成 |
+| [app-session.js](../tools/tests/helpers/app-session.js) | 共用应用驱动：打开应用、导入真实卡、处理进入角色时的弹框（作者注记、开场白、Risu 引导）、发送消息并等回复保存完 |
 | [stream-page.js](../tools/tests/helpers/stream-page.js) | 整页场景与脚本化网络响应 |
 
 浏览器默认只到达本机回环地址或被拦截的请求，不使用任何系统账号；探针需要正常联网时在启动参数里声明 `allowExternalNetwork: true`，请求频率须像正常用户。
@@ -100,9 +105,14 @@ node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-
 **`run_android_emulator_smoke.ps1`** — 改动涉及 Worker、CSP、原生桥、文件系统或 Android 生命周期时的平台冒烟
 
 - 先关闭同名 AVD 再无窗口冷启动；`-AvdName` 指定隔离测试 AVD（API 35、390×844 override，需 Chrome 与 DocumentsUI）。
-- `-Apk <路径>` 使用已有 APK 原字节，否则构建 Debug；Debug 与原证书包不可混装。
+- `-Apk <路径>` 使用已有 APK 原字节，否则构建 Debug；Debug 与原证书包不可混装。WebView CDP 转发使用 `adb forward tcp:0` 动态分配空闲本机端口（输出在 JSON 的 `probePort`），不受 9222 占用影响。
 - `-NativeLifecycle` 补测真实 Activity/WebView 上的导航、文件选择与连续取消、返回、后台恢复、renderer 恢复与连续崩溃保护、重载后的 IME 与数据，原生路径改动时启用。它临时关闭 AVD 的缓存进程冻结以便 CDP 观察，结束时恢复；图片夹具走 adb reverse。
 - 日志在 `.tmp/android-emulator-smoke/`，报告区分进程退出、启动超时和探针异常。
+
+**`android_background_reply_probe.js`** — 应用在后台时回复能否写完、通知是否如实
+
+- `--apk <路径>`；`--only` 选场景：`stream`、`whole`（非流式）、`screen`（熄屏）各离开 `--away` 秒（默认 190），`back`、`retry`、`fail`、`quiet`（拒绝权限与关开关）、`reclaimed`（进程回收与页面崩溃）为短场景。会清空测试 AVD 里夜欲的数据，截图在 `.tmp/android-background-reply/`。
+- 运行期间打开系统的缓存进程冻结，结束时恢复；测不出手机厂商自己的省电策略。
 
 **`stream_display_backpressure_real_model.js`** — 真实卡与模型的流式压力
 
@@ -117,7 +127,7 @@ node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-
 
 **`perf_benchmark.js`** — 加载与渲染的前后对照
 
-- `run --assets <资源目录>` 在同一合成库（40 角色 / 150 会话 / 最长 500 条，外加 `--card` 给出的卡）上测冷启动、切角色、切会话、单条保存和重卡就绪；`compare <前.json> <后.json>` 输出中位数倍率。
+- `run --assets <资源目录>` 在同一合成库（含 `--card` 给出的卡、`--heavy-cards <N>` 指定的重卡数量及 150 会话）上测冷启动、切角色、切会话、单条保存、重卡就绪，以及「发送到写完」（请求前、收尾、最长卡顿与启动后首条发送，同时报告 JS 堆内存）；`compare <前.json> <后.json>` 输出中位数倍率。
 - `--seed-assets` 指定写入合成库的资源树，对照数据升级时用旧版写入，新树首次打开单列为一次性升级耗时。
 - 默认 4 倍 CPU 降速、每项 5 次；是桌面 Chromium 的 HTTP 场景对照，不等于 WebView 或真机耗时。
 
@@ -132,11 +142,11 @@ node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-
 | 导入、持久化 | 覆盖所改格式、素材或未知字段的原卡；完成预览、确认和重载。预设导出另按[预设数据模型](DATA_MODEL.md#214-聊天补全预设)核对凭据移除与未知字段保留 |
 | Prompt、预设、世界书、生成 | 组合相关原卡、预设与世界书，从发送入口核对实际请求、回复显示和重载；涉及模型遵循度或输出解析时用真实模型 |
 | 脚本、变量、事件、卡片前端 | 实际使用该能力的原卡，验证启动、交互及角色/会话切换；涉及生成事件时覆盖一次发送 |
-| 立绘与媒体 | 含相关素材的原卡，验证显示、切换和重载；视觉边界按真机验收执行 |
+| 立绘与媒体 | 含相关素材的原卡，验证显示、切换和重载；视觉按[视觉自查](VISUAL_ACCEPTANCE.md)执行 |
 
 入口是 `node tools/probes/card_package_browser_acceptance.js`：
 
-- `--package <目录>`（`-p`）验证整个卡包，相对布局见脚本的 `samples`；`--card`、`--worldbook`、`--preset` 可单独给出或覆盖卡包中的对应样本，结果只含实际跑过的部分。
+- `--card`、`--worldbook`、`--preset` 各给一个样本，可以只给其中几个，结果只含实际跑过的部分。
 - `--generation` 验证请求组装、固定本地响应的显示与重载，此时原卡、世界书与预设须齐全。
 - `--generation --ejs-probe` 在真实卡描述和模拟回复上附加最小 EJS，断言 Lodash 占位符在请求与显示求值中保持身份，不修改原卡；报告须与原卡自带 EJS 区分。
 - 样本必须由命令显式给出，缺少时给出用法并失败。

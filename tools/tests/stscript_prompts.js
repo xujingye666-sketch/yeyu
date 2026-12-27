@@ -229,7 +229,7 @@ let expectedStorageFailure = false;
     toast = function() { window.__dryRunToastCalls++; window.__dryRunToastArgs.push(Array.from(arguments)); return originalToast.apply(this, arguments); };
   });
   const drySweep = await page.evaluate(async () => {
-    const input = document.getElementById('user-input');
+    const input = document.getElementById('send_textarea');
     const effects = () => JSON.stringify({
       data: D, input: input && input.value,
       toastCalls: window.__dryRunToastCalls,
@@ -272,7 +272,7 @@ let expectedStorageFailure = false;
   assert.strictEqual(await page.evaluate(() => window.__dryRunToastCalls), 0, '所有干跑命令都不得调用toast');
 
   const focusedDryRun = await page.evaluate(async () => {
-    const session = getActiveSession(getChar().id), input = document.getElementById('user-input'), beforeMessages = session.msgs.length;
+    const session = getActiveSession(getChar().id), input = document.getElementById('send_textarea'), beforeMessages = session.msgs.length;
     D.settings.quickReply = {sets: [{name: '常用', qrList: [{id: 1, label: '打招呼', message: '你好'}]}], globalSetNames: ['常用'], enabled: true, characterLinks: {}};
     input.value = '';
     const notes = [], dry = async text => (await executeStscript(text, {abortController: stscriptDryRunController(notes), handleParserErrors: false, handleExecutionErrors: false})).pipe;

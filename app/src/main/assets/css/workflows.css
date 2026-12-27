@@ -425,6 +425,14 @@
   color: var(--t);
   font: 600 var(--type-label) / 1.4 var(--font);
 }
+.import-update-choice > h4 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.import-update-choice > h4 > .btn {
+  margin: calc(-1 * var(--space-4)) 0;
+}
 .import-mode-options {
   padding: 0 var(--space-5);
   border-radius: var(--radius);
@@ -1899,142 +1907,6 @@
   font-size: var(--type-help);
   line-height: 1.6;
 }
-/* Message-derived objective and announcement panels: a quiet inset inside the message, told apart
-   by a fill difference only. */
-.message-panel-card {
-  display: block;
-  max-width: 100%;
-  margin: 0.7em 0;
-  overflow: hidden;
-  border-radius: var(--radius-sm);
-  background: var(--bg-input);
-  color: var(--t);
-  text-shadow: none;
-}
-.message-panel-card > summary {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--space-3);
-  min-height: var(--control-h);
-  padding: var(--space-2) var(--space-4);
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
-}
-.message-panel-card > summary::-webkit-details-marker {
-  display: none;
-}
-.message-panel-card > summary::after {
-  content: '';
-  width: 6px;
-  height: 6px;
-  margin: 0 var(--space-1) 3px;
-  border: solid var(--t-dim);
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(45deg);
-  transition: transform var(--motion-fast) var(--motion-ease);
-}
-.message-panel-card[open] > summary {
-  border-bottom: 1px solid var(--ui-line);
-}
-.message-panel-card[open] > summary::after {
-  margin-bottom: -3px;
-  transform: rotate(-135deg);
-}
-.message-panel-head {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: var(--space-3);
-  overflow: hidden;
-}
-.message-panel-title {
-  flex: 0 0 auto;
-  color: var(--t-bright);
-  font: 600 var(--type-label) / 1.4 var(--font);
-}
-.message-panel-summary {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--t-dim);
-  font: 400 var(--type-help) / 1.4 var(--font);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.message-panel-body {
-  display: grid;
-  padding: 0 var(--space-4) var(--space-1);
-}
-.message-panel-row {
-  display: grid;
-  grid-template-columns: minmax(64px, 0.6fr) minmax(0, 1.4fr);
-  gap: var(--space-4);
-  padding: var(--space-3) 0;
-  font: 400 var(--type-help) / 1.55 var(--font);
-}
-.message-panel-row + .message-panel-row {
-  border-top: 1px solid var(--ui-line);
-}
-.message-panel-key {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--t-dim);
-  font-weight: 500;
-}
-.message-panel-value {
-  display: grid;
-  min-width: 0;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: var(--space-1) var(--space-2);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--t);
-}
-.story-objective-list {
-  display: grid;
-  min-width: 0;
-  grid-column: 1/-1;
-  gap: var(--space-1);
-  white-space: normal;
-}
-.story-objective-entry {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.story-objective-entry > span,
-.story-objective-entry > s {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.story-objective-entry > s {
-  color: var(--t-dim);
-  text-decoration-thickness: 1px;
-  text-decoration-color: var(--t-faint);
-}
-.story-objective-entry.is-empty {
-  color: var(--t-dim);
-}
-.story-objective-new-badge {
-  align-self: start;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-xs);
-  background: var(--green-bg);
-  color: var(--ok);
-  font: 500 var(--type-meta) / 1.6 var(--font);
-  white-space: nowrap;
-}
-.assistant-panel-raw {
-  padding: var(--space-3) 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--t-dim);
-  font: 400 var(--type-help) / 1.6 var(--mono);
-}
 /* Story direction: a long-term note, then the ordered stage goals as ruled rows in one group. */
 .story-direction-body .ui-section > .hint {
   margin: var(--space-2) 0 0;
@@ -3323,6 +3195,9 @@ a.nav-row {
   min-height: calc(var(--page-header-h) + var(--safe-top));
   padding: calc(var(--space-3) + var(--safe-top)) var(--space-6) var(--space-3);
 }
+.settings-sub > .modal-hd > .btn {
+  margin-left: auto;
+}
 .settings-sub > .modal-hd h3 {
   color: var(--t-bright);
   font: 600 var(--type-page-title) / 1.35 var(--font);
@@ -4118,6 +3993,7 @@ a.nav-row {
 .regex-script-copy strong,
 .preset-prompt-main strong,
 .qr-entry-copy strong,
+.recycle-bin-copy strong,
 .qr-set-copy strong,
 .prompt-profile-copy strong,
 .preset-task-copy strong {
@@ -4130,6 +4006,7 @@ a.nav-row {
 .regex-script-copy small,
 .preset-prompt-main small,
 .qr-entry-copy small,
+.recycle-bin-copy small,
 .qr-set-copy small,
 .prompt-profile-copy small,
 .preset-task-copy small {
@@ -4163,6 +4040,7 @@ a.nav-row {
 }
 /* Settings · quick reply manager */
 .qr-entry-row,
+.recycle-bin-row,
 .prompt-profile-row,
 .preset-task-row,
 .preset-unused-row {
@@ -4173,6 +4051,7 @@ a.nav-row {
   padding: var(--space-2) 0;
 }
 .qr-entry-copy,
+.recycle-bin-copy,
 .qr-set-copy,
 .prompt-profile-copy,
 .preset-task-copy,

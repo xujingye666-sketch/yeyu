@@ -106,7 +106,7 @@ const runtime={owner:'card-bundle',getMvuData:getVariables,replaceMvuData:replac
     assert.deepStrictEqual(hostEventPayload.later,['function'],'监听器抛错不得中断后续监听器，也不得丢失函数字段');
     assert.deepStrictEqual(hostEventPayload.variables,{stat_data:{favor:0},sync:true},'脚本发起的事件按引用传参，监听器的修正必须回到发起方（MVU 变量修正脚本依赖它）');
     const waitNotice=await page.evaluate(async()=>{const live=_cardScriptLibraryLive,child=live.frame.contentWindow,originalTimeout=child.setTimeout,previousMvu=window.Mvu;delete window.Mvu;child.setTimeout=function(callback,delay){return originalTimeout.call(child,callback,delay===5000?0:delay);};let resolved=false;const waiting=child.waitGlobalInitialized('Mvu').then(()=>{resolved=true;});await new Promise(resolve=>setTimeout(resolve,30));const visible=Array.from(document.querySelectorAll('#toasts .toast')).some(node=>/仍在等待 Mvu 初始化/.test(node.textContent||''));const pending=!resolved;window.Mvu=previousMvu;await waiting;child.setTimeout=originalTimeout;return{visible,pending,resolved};});
-    assert.deepStrictEqual(waitNotice,{visible:true,pending:true,resolved:true},'父窗口 Mvu 尚未出现时必须显示等待状态，且不能伪装就绪');
+    assert.deepStrictEqual(waitNotice,{visible:false,pending:true,resolved:true},'慢脚本应静默等到真实 Mvu，不能假装就绪或显示开发者提示');
     const mvuWindow=await page.evaluate(async()=>{
       const live=Array.from(_cardFrontendLive.values()).find(row=>row.kind!=='library'),child=live.frame.contentWindow,originalMessages=__remoteSession.msgs,makeMessage=index=>({role:'assistant',content:'当前-'+index,swipes:['非当前-'+index,'当前-'+index],swipeId:1,seq:index+1}),messages=Array.from({length:12},(_,index)=>makeMessage(index));
       messages[1].yeyuMvu={activeIndex:1,candidates:[{}, {state:{old:true}}]};

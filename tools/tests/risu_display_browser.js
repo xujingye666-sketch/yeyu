@@ -21,11 +21,12 @@ let server;
 
   const semantic = await page.evaluate(() => {
     const template = document.createElement('template');
-    template.innerHTML = risuRenderMixedMarkdown('「*旁白*」『**强调**』[~~状态~~] `「代码」[代码]` [「链接」](https://example.com)', 'assistant');
+    template.innerHTML = risuRenderMixedMarkdown('「*旁白*」『**强调**』[~~状态~~] 句中【标注】 `「代码」[代码]` [「链接」](https://example.com)', 'assistant');
     return {
       narration: template.content.querySelector('.tone-quote em')?.textContent,
       bold: template.content.querySelector('.tone-quote strong')?.textContent,
       annotation: template.content.querySelector('.tone-paren del')?.textContent,
+      inlineBracket: template.content.querySelectorAll('.tone-paren')[1]?.textContent,
       quoteCount: template.content.querySelectorAll('.tone-quote').length,
       parenCount: template.content.querySelectorAll('.tone-paren').length,
       code: template.content.querySelector('code')?.textContent,
@@ -33,10 +34,10 @@ let server;
       invalidCount: template.content.querySelectorAll('.tone-invalid-directive').length,
     };
   });
-  assert.deepStrictEqual(semantic, {narration: '旁白', bold: '强调', annotation: '状态', quoteCount: 2, parenCount: 1, code: '「代码」[代码]', link: '「链接」', invalidCount: 0}, 'Risu 显示须复用新增语义边界，保留嵌套 Markdown、代码与链接，方括号不成为指令');
+  assert.deepStrictEqual(semantic, {narration: '旁白', bold: '强调', annotation: '状态', inlineBracket: '【标注】', quoteCount: 2, parenCount: 2, code: '「代码」[代码]', link: '「链接」', invalidCount: 0}, 'Risu 显示须复用新增语义边界，保留嵌套 Markdown、代码与链接，方括号与角色句中【】均按括注显示');
 
   const protectedContainers = await page.evaluate(() => {
-    const pairs = [['「', '」', 'tone-quote', '**强调**'], ['『', '』', 'tone-quote', '*旁白*'], ['[', ']', 'tone-paren', '~~状态~~'], ['“', '”', 'tone-quote', '**强调**'], ['（', '）', 'tone-paren', '*旁白*'], ['【', '】', 'tone-invalid-directive', '**强调**']];
+    const pairs = [['「', '」', 'tone-quote', '**强调**'], ['『', '』', 'tone-quote', '*旁白*'], ['[', ']', 'tone-paren', '~~状态~~'], ['“', '”', 'tone-quote', '**强调**'], ['（', '）', 'tone-paren', '*旁白*'], ['【', '】', 'tone-paren', '**强调**']];
     return pairs.map(([open, close, tone, markup]) => {
       const template = document.createElement('template');
       template.innerHTML = risuRenderMixedMarkdown(open + markup + ' [链接](https://example.com)' + close, 'assistant');
@@ -56,7 +57,7 @@ let server;
     {tone: 'tone-paren', text: '[状态 链接]', link: expectedLink, nested: true},
     {tone: 'tone-quote', text: '“强调 链接”', link: expectedLink, nested: true},
     {tone: 'tone-paren', text: '（旁白 链接）', link: expectedLink, nested: true},
-    {tone: 'tone-invalid-directive', text: '【强调 链接】', link: expectedLink, nested: true},
+    {tone: 'tone-paren', text: '【强调 链接】', link: expectedLink, nested: true},
   ], 'Risu 新旧语义容器重建嵌套 Markdown 时必须保留链接子树与外层语义');
 
   const inlineSubtrees = await page.evaluate(() => {
@@ -83,7 +84,7 @@ let server;
   }, 'Risu 语义容器须保留链接、代码、图片和内联 HTML 子树，代码与链接标签不得再次解析为 Markdown');
 
   const existingContainers = await page.evaluate(() => {
-    return [['「', '」', 'tone-quote'], ['『', '』', 'tone-quote'], ['[', ']', 'tone-paren'], ['“', '”', 'tone-quote'], ['（', '）', 'tone-paren'], ['【', '】', 'tone-bracket'], ['【', '】', 'tone-invalid-directive']].map(([open, close, tone]) => {
+    return [['「', '」', 'tone-quote'], ['『', '』', 'tone-quote'], ['[', ']', 'tone-paren'], ['“', '”', 'tone-quote'], ['（', '）', 'tone-paren'], ['【', '】', 'tone-bracket'], ['【', '】', 'tone-paren']].map(([open, close, tone]) => {
       const template = document.createElement('template');
       template.innerHTML = risuRenderMixedMarkdown('<span class="' + tone + '" data-existing="kept">' + open + '**强调** <a href="https://example.com">链接</a> <code>[代码](https://code.example)</code>' + close + '</span>', 'assistant');
       const container = template.content.querySelector('[data-existing]');
@@ -96,7 +97,7 @@ let server;
       };
     });
   });
-  assert.deepStrictEqual(existingContainers, ['tone-quote', 'tone-quote', 'tone-paren', 'tone-quote', 'tone-paren', 'tone-bracket', 'tone-invalid-directive'].map(tone => ({tone, count: 1, bold: '强调', link: 'https://example.com', code: '[代码](https://code.example)'})), '已有 HTML 语义容器须保留自身边界、属性与受保护子树，不重复包裹同类语义容器');
+  assert.deepStrictEqual(existingContainers, ['tone-quote', 'tone-quote', 'tone-paren', 'tone-quote', 'tone-paren', 'tone-bracket', 'tone-paren'].map(tone => ({tone, count: 1, bold: '强调', link: 'https://example.com', code: '[代码](https://code.example)'})), '已有 HTML 语义容器须保留自身边界、属性与受保护子树，不重复包裹同类语义容器');
 
   const source = 'PANEL';
   const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5WQAAAAASUVORK5CYII=';

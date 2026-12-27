@@ -50,11 +50,13 @@ function scheduleChatSearchKeyword() {
   clearTimeout(_chatSearchTimer);
   _chatSearchTimer = setTimeout(applyChatSearchKeyword, CHAT_SEARCH_DEBOUNCE_MS);
 }
-function chatFloorText(view, message, env) {
+function chatFloorText(view, message, env, depth) {
   if (!chatSearchableMessage(message)) return String(message.content || '');
-  if (!isRisuCharacter(view.char)) return chatSearchReadableText(view.char, view.sess, message, env);
+  if (!isRisuCharacter(view.char)) return chatSearchReadableText(view.char, view.sess, message, env, { depth: depth });
   // A Risu body is evaluated off this thread; the list shows its source without markup instead of waiting.
-  return window.YeyuPure.readableMessageText(risuStripAssetMacros(String(message.content || '')));
+  var raw = risuStripAssetMacros(String(message.content || ''));
+  if (message.role === 'assistant') raw = splitAssistantResponseText(raw).content;
+  return window.YeyuPure.readableMessageText(stripHtmlComments(raw));
 }
 function chatFloorHtml(message, index, body) {
   return (
@@ -74,16 +76,18 @@ function chatFloorHtml(message, index, body) {
 // A long conversation has more floors than anyone scrolls through, so a floor reads its text once it is near.
 function watchChatFloors(view, list) {
   if (_chatNavigationFill) _chatNavigationFill.disconnect();
+  var depths = typeof regexScriptMessageDepths === 'function' ? regexScriptMessageDepths(view.msgs) : [];
   _chatNavigationFill = new IntersectionObserver(
     function (entries, observer) {
       var env = chatSearchEnvironment(view.char, view.sess);
       entries.forEach(function (entry) {
         if (!entry.isIntersecting) return;
         observer.unobserve(entry.target);
-        var message = view.msgs[Number(entry.target.dataset.floor)];
+        var floorIndex = Number(entry.target.dataset.floor),
+          message = view.msgs[floorIndex];
         if (message)
           entry.target.lastElementChild.textContent =
-            chatFloorText(view, message, env).replace(/\s+/g, ' ').trim().slice(0, 120) || '（空消息）';
+            chatFloorText(view, message, env, depths[floorIndex]).replace(/\s+/g, ' ').trim().slice(0, 120) || '（空消息）';
       });
     },
     { root: list, rootMargin: '240px 0px' }

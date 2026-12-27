@@ -892,7 +892,7 @@ function restoreTargetBubble(target) {
     char = generationTargetCharacter(target);
   if (row && message && char) {
     var depth = regexScriptMessageDepths(session.msgs)[target.messageIndex];
-    reconcileMessageRow(row, messageHtml(char, message, target.messageIndex, null, depth));
+    reconcileMessageRow(row, messageHtml(char, message, target.messageIndex, depth));
     syncCardFrontends(char);
     // The row keeps its Risu frames through the stream; they go back to the committed display here.
     Promise.resolve(syncRisuDisplays(char, session, session.msgs, 0)).catch(function (error) {
@@ -920,7 +920,12 @@ function reportGenerationSkippedTail(target) {
   // the intended behaviour of the reentrant path, not a round the user lost, so it stays silent.
   if (target && target.postCommitSelfSuperseded) return;
   if (!generationPostCommitNoticeOnce(target)) return;
-  toast('回复已保存，本轮卡片脚本、摘要和表情处理已跳过', 'info');
+  toast(
+    target && target.variablesPending
+      ? '回复已保存，变量稍后补算；本轮摘要和表情处理已跳过'
+      : '回复已保存，本轮卡片脚本、摘要和表情处理已跳过',
+    'info'
+  );
 }
 var _generationPostCommitTasks = new WeakMap(),
   _generationPostCommitRuns = new WeakMap(),
@@ -1170,7 +1175,7 @@ async function commitHiddenSwipeCandidate(target, full, meta) {
     messageSwipeAppendHidden(
       message,
       text,
-      streamDraftSourceMeta(meta.generationMeta, meta.streamDraftId),
+      streamDraftSourceMeta(cardReplyPendingMeta(char, meta.generationMeta, 'swipe'), meta.streamDraftId),
       joinReasoningText(meta.reasoning || '', splitAssistantDisplayText(text, generationMetaIncomplete(meta)).reasoning)
     );
     mutation.seal();
@@ -1198,6 +1203,10 @@ function recordProviderFinishReason(reply, finishReason) {
   if (Object.keys(next).length) reply.generationMeta = next;
   else delete reply.generationMeta;
   return intercepted;
+}
+function replyCutOffByProvider(reply) {
+  var meta = reply.generationMeta || {};
+  return !!(meta.outputLimitReached || meta.providerStopReason);
 }
 async function commitGeneratedResponse(target, full, meta) {
   meta = meta || {};
@@ -1409,6 +1418,13 @@ async function commitGeneratedResponse(target, full, meta) {
       reply.generationMeta = streamDraftSourceMeta(reply.generationMeta, meta.streamDraftId);
       mutation.seal();
     }
+    if (idx >= 0) {
+      mutation.capture(reply, ['generationMeta'], true);
+      var pendingMeta = cardReplyPendingMeta(char, reply.generationMeta, generationTypeForTarget(target));
+      if (pendingMeta) reply.generationMeta = pendingMeta;
+      target.variablesPending = !!cardReplyPending(reply);
+      mutation.seal();
+    }
     mutation.capture(sess, ['storyDirection']);
     if (idx >= 0 && directionBefore && typeof StoryDirection.recordReplyRound === 'function')
       StoryDirection.recordReplyRound(
@@ -1428,6 +1444,9 @@ async function commitGeneratedResponse(target, full, meta) {
         'worldbook',
       ]);
       committed = true;
+      // A reply the provider cut off, at its length limit or by a filter, is kept but is not a finished one.
+      if (!meta.allowCancelledCommit && !messageIsIncomplete(reply) && !replyCutOffByProvider(reply))
+        target.replyOutcome = 'saved';
       // From here on the target names the saved reply; later segments and tails find it by seq.
       target.messageSeq = Number(reply.seq) || 0;
       delete target.risuRollback;
@@ -1472,6 +1491,8 @@ async function commitGeneratedResponse(target, full, meta) {
           (row.message !== reply && row.content !== row.message.content)
         );
       });
+    // The reply itself goes on the page from here.
+    clearStreamPendingIndicator();
     var ct = chatViewportTargetVisible(target) ? $('chat') : null;
     // A display reload the reply's output asked for repaints the whole chat once the reply is saved.
     if (ct && (outputMessageOrderChanged || risuDisplayReload)) renderChat();
@@ -1507,7 +1528,6 @@ async function commitGeneratedResponse(target, full, meta) {
             reply,
             displayOptions,
             markdownOptions,
-            null,
             idx
           );
         // The same row the chat draws, so nothing but this one element changes when the reply is saved.
@@ -1564,7 +1584,7 @@ async function commitGeneratedResponse(target, full, meta) {
           await cardFrontendAwaitBroadcastEvent(
             CARD_FRONTEND_TAVERN_EVENT_VALUES.CHARACTER_MESSAGE_RENDERED,
             [renderedIndex, generationTypeForTarget(target)],
-            waitOptions
+            Object.assign({}, waitOptions, { session: sess })
           );
         } catch (error) {
           reportGenerationPostCommitError(target, error);

@@ -45,6 +45,9 @@ function Invoke-StaticChecks {
         @{ Label = "TypeScript strict types"; Command = "npm run typecheck" }
     )
     if ($Gate -ne "Fast") { $checks += @{ Label = "HTML checker self-test"; Command = "python tools/qa/check_assets.py --self-test" } }
+    # Release tooling stays out of the public tree, and so does this check of what goes public.
+    $leakCheck = "tools/release/check_public_leaks.ps1"
+    if (Test-Path -LiteralPath (Join-Path $root $leakCheck)) { $checks += @{ Label = "Nothing private goes public"; Command = "pwsh -NoProfile -File $leakCheck" } }
     $results = @($checks | ForEach-Object -ThrottleLimit 6 -Parallel {
         $timer = [System.Diagnostics.Stopwatch]::StartNew()
         Set-Location $using:root
@@ -62,8 +65,19 @@ function Invoke-StaticChecks {
     if ($failed.Count) { throw (($failed | ForEach-Object { "$($_.Label) failed with exit code $($_.ExitCode)" }) -join "; ") }
 }
 
+$qaReportDir = Join-Path $root ".tmp\qa"
+$gateReportTag = if ($Gate -eq "Fast" -and $BaseOnly) { "$Gate-BaseOnly" } else { $Gate }
+$testSummaryFile = Join-Path $qaReportDir "last-test-summary-$gateReportTag.json"
+$gateReportRelPath = ".tmp/qa/gate-result-$gateReportTag.json"
+$gateReportFile = Join-Path $qaReportDir "gate-result-$gateReportTag.json"
+$latestGateReportFile = Join-Path $qaReportDir "latest-gate-result.json"
+$testSummary = $null
+$startRepoState = Get-QualityGateRepoState -Root $root
+$repoMutatedDuringRun = $false
+if (Test-Path -LiteralPath $testSummaryFile) { Remove-Item -LiteralPath $testSummaryFile -Force }
+
 function Invoke-TestScheduler {
-    $arguments = @("tools\tests\run_all.js", "--gate", $Gate, "--jobs", $Jobs)
+    $arguments = @("tools\tests\run_all.js", "--gate", $Gate, "--jobs", $Jobs, "--summary-out", $testSummaryFile)
     foreach ($changed in $changedSelectors) { $arguments += @("--changed", $changed) }
     foreach ($test in @($TestScript | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) { $arguments += @("--test", $test) }
     & node @arguments
@@ -110,18 +124,59 @@ try {
 } finally {
     Pop-Location
     $totalTimer.Stop()
-    $qualityOutcome = Get-QualityGateOutcome -Gate $Gate -Failure $failure
+    if (Test-Path -LiteralPath $testSummaryFile) {
+        try { $testSummary = Get-Content -Raw -Encoding UTF8 -LiteralPath $testSummaryFile | ConvertFrom-Json } catch { $testSummary = $null }
+    } elseif ($Gate -eq "Fast" -and $changedSelectors.Count -gt 0) {
+        try {
+            $listArgs = @("tools\tests\run_all.js", "--gate", "Fast", "--list", "--summary-out", $testSummaryFile)
+            foreach ($changed in $changedSelectors) { $listArgs += @("--changed", $changed) }
+            & node @listArgs *> $null
+            if (Test-Path -LiteralPath $testSummaryFile) {
+                $testSummary = Get-Content -Raw -Encoding UTF8 -LiteralPath $testSummaryFile | ConvertFrom-Json
+            }
+        } catch { $testSummary = $null }
+    }
+    $triggeredProbes = if ($testSummary -and $testSummary.triggeredProbes) { @($testSummary.triggeredProbes) } else { @() }
+    $testCounts = if ($testSummary -and $testSummary.kind -eq "yeyu-test-summary" -and $null -ne $testSummary.selected) {
+        [pscustomobject][ordered]@{
+            selected = [int]$testSummary.selected
+            passed = [int]$testSummary.passed
+            failed = [int]$testSummary.failed
+            stableFailed = [int]$testSummary.stableFailed
+            flakyFailed = [int]$testSummary.flakyFailed
+        }
+    } else { $null }
+    $repoState = Get-QualityGateRepoState -Root $root
+    if (-not $startRepoState.gitStatusOk -or -not $repoState.gitStatusOk) {
+        if ([string]::IsNullOrWhiteSpace($failure)) {
+            $failure = "Unable to verify Git repository state during gate run"
+        }
+    } elseif ($startRepoState.headCommit -ne $repoState.headCommit -or $startRepoState.dirtyFingerprint -ne $repoState.dirtyFingerprint) {
+        $repoMutatedDuringRun = $true
+        if ([string]::IsNullOrWhiteSpace($failure)) {
+            $failure = "Git repository state changed during gate run (start=$($startRepoState.shortCommit)/dirty:$($startRepoState.dirtyCount), end=$($repoState.shortCommit)/dirty:$($repoState.dirtyCount))"
+        }
+    }
+    $qualityOutcome = Get-QualityGateOutcome -Gate $Gate -Failure $failure -TriggeredProbes $triggeredProbes -TestCounts $testCounts -RepoState $repoState -ReportPath $gateReportRelPath -RepoMutatedDuringRun $repoMutatedDuringRun
     $summaryObject = [ordered]@{}
     foreach ($property in $qualityOutcome.PSObject.Properties) { $summaryObject[$property.Name] = $property.Value }
+    $summaryObject.startHeadCommit = [string]$startRepoState.headCommit
+    $summaryObject.dirtySample = @($repoState.dirtySample)
     $summaryObject.selectorActive = $selectorActive
     $summaryObject.baseOnly = [bool]$BaseOnly
     $summaryObject.baselineRef = if ($Gate -eq "Fast") { $BaselineRef } else { "" }
     $summaryObject.autoChangedPaths = @($autoChangedPaths)
     $summaryObject.selectedChangedPaths = @($changedSelectors)
+    $summaryObject.flakyTests = if ($testSummary -and $testSummary.flakyTests) { @($testSummary.flakyTests) } else { @() }
+    $summaryObject.stableFailedTests = if ($testSummary -and $testSummary.stableFailedTests) { @($testSummary.stableFailedTests) } else { @() }
     $summaryObject.releaseIdentity = $releaseIdentity
     $summaryObject.steps = @($timings)
     $summaryObject.totalSeconds = [math]::Round($totalTimer.Elapsed.TotalSeconds, 2)
-    $summary = $summaryObject | ConvertTo-Json -Depth 5 -Compress
+    New-Item -ItemType Directory -Force -Path $qaReportDir | Out-Null
+    $summaryPretty = $summaryObject | ConvertTo-Json -Depth 6
+    Set-Content -LiteralPath $gateReportFile -Value $summaryPretty -Encoding UTF8
+    Set-Content -LiteralPath $latestGateReportFile -Value $summaryPretty -Encoding UTF8
+    $summary = $summaryObject | ConvertTo-Json -Depth 6 -Compress
     Write-Host "QUALITY_GATE_SUMMARY_JSON=$summary"
 }
 Write-QualityGateConclusion -Outcome $qualityOutcome

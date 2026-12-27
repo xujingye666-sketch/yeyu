@@ -701,6 +701,23 @@ function mvuSignGivenState(candidate, previousState, text) {
     return;
   candidate.sourceHash = MVU_GIVEN_PREFIX + mvuHash(text);
 }
+// The card of a conversation is replaced by another version: its variables stay as they are and go on from there. Worked
+// out anew they would start from the new card's initial values.
+function mvuKeepStates(session, journal) {
+  ((session && session.msgs) || []).forEach(function (message) {
+    var record = objectRecord(message && message.yeyuMvu);
+    if (!record || !Array.isArray(record.candidates)) return;
+    var texts = mvuCandidateTexts(message).texts;
+    journal.capture(message, ['yeyuMvu'], true);
+    message.yeyuMvu = Object.assign({}, record, {
+      candidates: record.candidates.map(function (candidate, index) {
+        return objectRecord(candidate) && objectRecord(candidate.state) && index < texts.length
+          ? Object.assign({}, candidate, { sourceHash: MVU_GIVEN_PREFIX + mvuHash(texts[index]) })
+          : candidate;
+      }),
+    });
+  });
+}
 function mvuRebuiltCandidate(stored, computed) {
   var candidate = objectRecord(stored) ? cloneJsonValue(stored) : {};
   return Object.assign(candidate, computed);
@@ -1146,12 +1163,4 @@ function replaceMvuVariableMacros(value, char, macroState) {
     .replace(/\{\{\s*get_message_variable\s*::([\s\S]*?)\}\}/gi, function (_, path) {
       return mvuMessageVariable(path, char, macroState);
     });
-}
-function stripMvuProtocolForDisplay(value, char) {
-  if (isRisuCharacter(char)) return String(value || '');
-  return String(value || '')
-    .replace(/<\s*UpdateVariable\b[^>]*>[\s\S]*?<\s*\/\s*UpdateVariable\s*>/gi, '')
-    .replace(/<\s*UpdateVariable\b[^>]*>[\s\S]*$/i, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
 }

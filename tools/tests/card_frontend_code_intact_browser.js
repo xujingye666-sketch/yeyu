@@ -85,7 +85,7 @@ const prose = '开头 {{user}}<!-- 作者注释 --><note>作者备注</note>\n[�
         ]);
       `);
       await page.waitForFunction(() => /中段/.test(document.querySelector('#chat [data-msg-seq="2"] .mes_text').textContent));
-      const expectedView = {body: '开头测试用户◆中段结尾', code: weatherPage, frame: expected};
+      const expectedView = {body: '开头{{user}}作者备注◆中段_.set("天气",1);结尾', code: weatherPage, frame: expected};
       assert.deepStrictEqual(await shown(name + '·流式'), expectedView, name + '：流式过程');
       assert.strictEqual(await page.evaluate(() => _generationState === 'idle'), false, name + '：流式检查必须发生在回复完成之前');
       await page.evaluate(async () => { await window.__running; });
@@ -93,9 +93,9 @@ const prose = '开头 {{user}}<!-- 作者注释 --><note>作者备注</note>\n[�
       const stored = await page.evaluate(async () => {
         await saveData('all'); await flushPendingSave();
         const message = getActiveSession('c1').msgs[1], hits = word => chatSearchResults(getChar(), getActiveSession('c1').msgs, word).length;
-        return {content: message.content, reasoning: message.reasoning || '', hits: [hits('结尾'), hits('作者注释'), hits('作者备注'), hits('const'), hits('_.set')]};
+        return {content: message.content, reasoning: message.reasoning || '', hits: [hits('结尾'), hits('作者注释'), hits('作者备注'), hits('const'), hits('set("天气"')]};
       });
-      assert.deepStrictEqual(stored, {content: prose, reasoning: '泄漏思考', hits: [1, 0, 0, 0, 0]}, name + '：原文不变，搜索只命中看得到的文字');
+      assert.deepStrictEqual(stored, {content: prose, reasoning: '泄漏思考', hits: [1, 0, 1, 0, 1]}, name + '：原文不变，搜索只命中看得到的文字');
       await page.reload({waitUntil: 'load'});
       await waitForAppReady(page);
       await page.evaluate(() => { switchAppPage('chat'); renderChat(); });
@@ -120,9 +120,28 @@ const prose = '开头 {{user}}<!-- 作者注释 --><note>作者备注</note>\n[�
         session.nextMessageSeq = 3;
         renderChat();
       };
-      put(weather('晴') + '<note>备注</note>\\n' + weather('雨') + '<UpdateVariable>_.set(1);</UpdateVariable>');
+      put(weather('晴') + '\\n中段<think>夹带思考</think>\\n' + weather('雨') + '<!-- 注释 -->');
       assert.deepStrictEqual(codes(), [weather('晴'), weather('雨')], '夹着隐藏内容的两段界面各自独立、逐字不变');
-      assert.ok(!/备注|_\\.set/.test(row().textContent), '隐藏内容照旧不显示');
+      assert.ok(!/注释|夹带思考/.test(row().querySelector('.mes_text').textContent), '隐藏内容照旧不显示');
+
+      // Adjacent <script> after </html> stays in the same frontend run so it can access DOM inside <html>,
+      // while a bare prose wrapper like <note> adjacent to a fragment frontend stays outside as searchable prose.
+      const htmlPlusScript = '<html><body><div id="box"></div></body></html><script>document.getElementById("box").textContent="ok";</' + 'script>';
+      put(htmlPlusScript);
+      assert.deepStrictEqual(codes(), [htmlPlusScript], '紧邻 </html> 的 <script> 仍归同一前端执行段');
+      const twoHtml = '<html><body><script>1</' + 'script></body></html><html><body><script>2</' + 'script></body></html>';
+      put(twoHtml);
+      assert.deepStrictEqual(codes(), ['<html><body><script>1</' + 'script></body></html>', '<html><body><script>2</' + 'script></body></html>'], '连续两个完整 <html> 文档保持各自独立执行段');
+      const htmlPlusProse = '<html><body><script>1</' + 'script></body></html><p>story</p>';
+      put(htmlPlusProse);
+      assert.deepStrictEqual(codes(), ['<html><body><script>1</' + 'script></body></html>'], '紧邻 </html> 的普通 <p> 不被吞入前端');
+      assert.ok(row().querySelector('.mes_text').textContent.includes('story'), '紧邻 </html> 的普通 <p> 留在正文中显示');
+      const notePlusFrag = '<note>纸条</note><div id="box"></div><script>window.__frag=1;</' + 'script>';
+      put(notePlusFrag);
+      assert.deepStrictEqual(codes(), ['<div id="box"></div><script>window.__frag=1;</' + 'script>'], '紧邻片段式前端的 <note> 不被吞入前端');
+      assert.ok(row().querySelector('.mes_text').textContent.includes('纸条'), '<note> 里的字留在正文中显示');
+      const noteHits = await chatSearchResults(getChar(), session.msgs, '纸条');
+      assert.strictEqual(noteHits.length, 1, '紧邻片段式前端的 <note> 可被搜索命中');
 
       const fence = String.fromCharCode(96).repeat(3);
       for (const [open, close] of [[fence + 'html\\n', '\\n' + fence], ['~~~html\\n', '\\n~~~'], ['', '']]) {
@@ -140,7 +159,7 @@ const prose = '开头 {{user}}<!-- 作者注释 --><note>作者备注</note>\n[�
       session.msgs = [session.msgs[0]];
       session.nextMessageSeq = 2;
       renderChat();
-      $('user-input').value = '天气怎么样';
+      $('send_textarea').value = '天气怎么样';
       window.fetch = async () => body([chunk('正文\\n' + __page), done]);
       setGenerationState('idle');
       await sendMessage();

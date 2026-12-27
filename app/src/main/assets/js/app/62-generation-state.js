@@ -12,9 +12,11 @@
  * @property {number} [epoch]
  * @property {boolean} [quickReplyPreventAuto]
  * @property {boolean} [presetAfterAiQueued]
+ * @property {boolean} [variablesPending] The saved reply still waits for card scripts to work out its variables.
  * @property {boolean} [postCommitWarningShown]
  * @property {Promise<unknown>} [postCommitTask]
  * @property {AbortController} [commitWaitController]
+ * @property {'saved' | 'none'} [replyOutcome] See settleReplyStatus (63-reply-notice.js).
  */
 /** @typedef {{ session: AppChatSession }} GenerationTargetOwner */
 /**
@@ -38,6 +40,7 @@ let /** @type {AbortController | null} */ abortController = null,
   /** @type {(() => boolean) | null} */ _activeStreamRepaint = null,
   /** @type {GenerationStreamTarget | null} */ _activeStreamTarget = null,
   _generationActiveSince = 0,
+  _generationWaitLabel = '',
   _generationStallSeconds = 0;
 // 流式回复这么久没收到新数据就在状态条提示可以停止；只提示不中断：可能是连接半开，也可能是模型还在思考。
 const GENERATION_STALL_NOTICE_MS = 60000;
@@ -237,7 +240,18 @@ function generationStatusText() {
   if (_generationState === 'idle') return '';
   if (_generationState === 'stopping') return '正在停止';
   if (_generationState === 'committing') return '正在保存回复';
-  return _generationStallSeconds ? '已 ' + _generationStallSeconds + ' 秒没收到数据，可点停止' : _generationStatusLabel;
+  return _generationStallSeconds
+    ? '已 ' + _generationStallSeconds + ' 秒没收到数据，可点停止'
+    : _generationWaitLabel || _generationStatusLabel;
+}
+// 开始生成前要先等别的事时，说明在等什么；聊天里的指示行看不出来，状态条照样显示。传空文字表示等完了。
+/** @param {string} label */
+function noteGenerationWait(label) {
+  if (label === _generationWaitLabel) return;
+  _generationWaitLabel = label;
+  var el = $('generation-status-text');
+  if (el) el.textContent = generationStatusText();
+  syncGenerationStatusBar();
 }
 // 流式读取记下的空闲时长；只在 streaming 状态下显示，状态一变就收起。
 /** @param {number} idleMs */
@@ -253,7 +267,7 @@ function noteGenerationStall(idleMs) {
 // 保存阶段只有登记在册的临时请求可以释放，所以按钮在有可释放项时保持可用，其余时候禁用，
 // 避免给出点了没有任何效果的停止入口。
 function renderComposerActionButton() {
-  var btn = /** @type {HTMLButtonElement | null} */ ($('composer-action-btn'));
+  var btn = /** @type {HTMLButtonElement | null} */ ($('send_but'));
   if (!btn) return;
   var active = _generationState !== 'idle' || transientRequestsReleasable(),
     stopping = _generationState === 'stopping',
@@ -293,7 +307,9 @@ function noteCardEventGenerationStarted() {
   cancelPresetRoundPreviewBuild();
 }
 function noteCardEventGenerationSettled() {
-  if (!cardEventGenerationActive()) resumePresetRoundPreview();
+  if (cardEventGenerationActive()) return;
+  resumePresetRoundPreview();
+  resumeCardScriptRestart();
 }
 // `options.helper` marks a request that never reaches card scripts (translation), so it holds nothing off.
 /**
@@ -328,10 +344,11 @@ function setGenerationState(state, options) {
   syncGenerationStatusBar();
   noteGenerationStateForStreamIndicator(_generationState);
   // A static element of index.html.
-  /** @type {HTMLTextAreaElement} */ ($('user-input')).disabled = active;
+  /** @type {HTMLTextAreaElement} */ ($('send_textarea')).disabled = active;
   syncBranchReturnUndoButtons();
   syncChatHeaderTyping();
   if (settledCardEvents) noteCardEventGenerationSettled();
+  syncReplyStatus();
 }
 // 输入区上方的状态条只在聊天里看不出正在生成时才出现：主对话回复已经有底部指示行或正在吐字的
 // 气泡，再挂一句「正在生成」是同一件事说两遍；翻译、摘要这类后台任务在聊天里没有落点，仍要它。
@@ -341,7 +358,7 @@ function syncGenerationStatusBar() {
   if (!bar) return;
   var active = _generationState !== 'idle' && _generationState !== 'stopping' && _generationState !== 'committing',
     shownInChat = chatShowsGenerationInline();
-  bar.classList.toggle('show', active && (!shownInChat || _generationStallSeconds > 0));
+  bar.classList.toggle('show', active && (!shownInChat || !!_generationWaitLabel || _generationStallSeconds > 0));
 }
 // Transient and structured requests (memory summary, auxiliary tasks) own their own controllers,
 // so the single global one cannot release them; keep them here so a stop can reach them.
@@ -411,12 +428,29 @@ function handleComposerAction() {
 }
 // `silent` is for a call that already identified itself as a script whose run is gone: it is refused
 // like any other, but nobody is at the screen waiting for it, so only the return value reports it.
+// From taking its new id until that is saved, an emptied conversation can still go back to the old one.
+// Whatever starts meanwhile would hold on to an id that may not last, so it waits for the user to ask again.
+// Other conversations go on, except that `anywhere` refuses for them too: one clearing or deletion at a time.
+/** @type {object | null} */
+var _chatClearing = null;
+/**
+ * @param {boolean} [silent]
+ * @param {boolean} [anywhere]
+ * @returns {boolean}
+ */
+function refuseWhileChatClears(silent, anywhere) {
+  var char = _chatClearing && getChar();
+  if (!char || (!anywhere && getActiveSession(char.id) !== _chatClearing)) return false;
+  if (!silent) toast('正在清空对话，请稍后再操作', 'info');
+  return true;
+}
 /**
  * @param {string} [action]
  * @param {boolean} [silent]
  * @returns {boolean}
  */
 function blockDuringGeneration(action, silent) {
+  if (refuseWhileChatClears(silent)) return true;
   if (_generationState === 'idle') return false;
   if (!silent) toast('正在生成内容，请先停止再' + (action || '操作'), 'info');
   return true;

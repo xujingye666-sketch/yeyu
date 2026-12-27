@@ -518,7 +518,7 @@ async function qrExecuteWithOptions(set, item, options) {
   if (!message) return '';
   var isAuto = options.isAutoExecute === true;
   var isRun = options.isRun === true;
-  var input = $('user-input');
+  var input = $('send_textarea');
   var typed = input ? String(input.value || '') : '';
   var combined;
   if (!isAuto && !isRun && set.injectInput && typed.length > 0)
@@ -689,7 +689,7 @@ async function qrHandleWorldInfo(entries) {
   }
 }
 async function executeStscriptFromChat(text) {
-  var input = $('user-input'),
+  var input = $('send_textarea'),
     source = String(text || '');
   if (!qrStRuntimeAvailable()) return typeof doSendMessage === 'function' ? await doSendMessage(source) : false;
   var abort = new StscriptAbortController();

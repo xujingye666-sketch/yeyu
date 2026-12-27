@@ -198,9 +198,8 @@
  * @property {(hue: number) => string} identityColor
  * @property {(id: unknown, occupiedHues: unknown) => number} identityHue
  * @property {(hex: unknown) => number | null} colorHue
- * @property {(value: unknown) => PureReasoningSplit} splitReasoningContent
+ * @property {(value: unknown, markers?: { prefix?: string, suffix?: string } | null) => PureReasoningSplit} splitReasoningContent
  * @property {(text: string, from: number, name: string, anyName?: boolean) => number} reasoningBlockEnd
- * @property {(text: string) => { start: number, end: number } | null} reasoningAnswerMarker
  * @property {(r: number, g: number, b: number) => PureOklch} rgbToOklch
  * @property {(L: number, C: number, H: number) => string} oklchToHex
  * @property {(foreground: string, background: string) => number} contrastRatio
@@ -401,7 +400,6 @@
         );
     return (
       value
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
         // Markdown image labels become <img alt>; they are not body text while the image renders.
         // Removing the whole token also keeps asset names and addresses out of message search. A
         // caption written beside the image (including figcaption text) remains in the normal flow.
@@ -1371,7 +1369,7 @@
   }
   /** @type {PureApi['analyzePerceptualPalette']} */
   function analyzePerceptualPalette(data, width) {
-    var algorithmVersion = 1500,
+    var algorithmVersion = 1501,
       metrics = analyzeImagePixels(data);
     if (!data || typeof data.length !== 'number') return paletteFallback(metrics, algorithmVersion);
     metrics.peak = brightestSpot(data, Number(width) || 0);
@@ -1489,88 +1487,45 @@
     }
     return stray;
   }
-  // Where a written-out final answer ("最终答案：") begins in thinking that never closes, or null.
-  /** @type {PureApi['reasoningAnswerMarker']} */
-  function reasoningAnswerMarker(text) {
-    var match =
-      /(?:^|\n)\s*(?:最终答案|最终结果|最终回复|最终输出|final\s*(?:answer|response)|answer|output|response)\s*[:：]\s*/i.exec(
-        text
-      );
-    return match ? { start: match.index, end: match.index + match[0].length } : null;
-  }
   /** @type {PureApi['splitReasoningContent']} */
-  function splitReasoningContent(value) {
+  function splitReasoningContent(value, markers) {
     var content = sanitizeText(value || ''),
+      prefix = markers && typeof markers === 'object' ? String(markers.prefix || '') : '<think>',
+      suffix = markers && typeof markers === 'object' ? String(markers.suffix || '') : '</think>';
+    if (!prefix || !suffix) return { content: content.replace(/\n{3,}/g, '\n\n').trim(), reasoning: '' };
+    /** @param {string} raw */
+    function escapePattern(raw) {
+      return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+    var openRe = new RegExp(escapePattern(prefix), 'gi'),
+      closeRe = new RegExp(escapePattern(suffix), 'gi'),
       /** @type {string[]} */ reasoning = [],
-      /** @type {string[]} */ held = [];
-    // MVU `<UpdateVariable>` may contain `<Analysis>`. That is protocol, not model thinking, so it
-    // stays in the message body for the variable engine and is stripped later by the display path.
-    /** @param {RegExp} pattern */
-    function hold(pattern) {
-      content = content.replace(pattern, function (block) {
-        held.push(block);
-        return '\uE012' + held.length + '\uE013';
-      });
-    }
-    // Only a block outside the thinking is a real update: a draft or a mention inside it is thinking.
-    var updateOrThinking =
-        /<\s*(UpdateVariable)\b[^>]*>[\s\S]*?<\s*\/\s*UpdateVariable\s*>|<\s*(think|thinking|analysis|reasoning|thought)\b[^>]*>/gi,
-      settled = '',
-      at = 0;
-    for (var found; (found = updateOrThinking.exec(content)); ) {
-      var end = found[1]
-        ? updateOrThinking.lastIndex
-        : reasoningBlockEnd(content, updateOrThinking.lastIndex, found[2], true);
-      if (end < 0) break;
-      settled += content.slice(at, found.index);
-      if (found[1]) {
-        held.push(found[0]);
-        settled += '\uE012' + held.length + '\uE013';
-      } else {
-        var thinking = content.slice(updateOrThinking.lastIndex, content.lastIndexOf('<', end - 1)).trim();
-        if (thinking) reasoning.push(thinking);
-      }
-      updateOrThinking.lastIndex = at = end;
-    }
-    content = settled + content.slice(at);
-    hold(/<\s*UpdateVariable\b[^>]*>[\s\S]*?<\s*\/\s*UpdateVariable\s*>/gi);
-    hold(/<\s*UpdateVariable\b[^>]*>[\s\S]*$/i);
-    /** @param {RegExp} pattern */
-    function take(pattern) {
-      content = content.replace(pattern, function (_, body) {
-        body = String(body || '').trim();
-        if (body) reasoning.push(body);
-        return '';
-      });
-    }
-    take(/<\|(?:thinking|analysis|reasoning|thought)\|>([\s\S]*?)<\|end_(?:thinking|analysis|reasoning|thought)\|>/gi);
-    take(
-      /\[(?:think|thinking|analysis|reasoning|thought)\]([\s\S]*?)\[\/(?:think|thinking|analysis|reasoning|thought)\]/gi
-    );
-    var open = /<\s*(?:think|thinking|analysis|reasoning|thought)\b[^>]*>/i.exec(content);
-    if (open) {
-      var before = content.slice(0, open.index),
-        rest = content.slice(open.index + open[0].length),
-        marker = reasoningAnswerMarker(rest);
-      if (marker) {
-        var thought = rest.slice(0, marker.start).trim();
+      /** @type {string[]} */ parts = [],
+      cursor = 0,
+      openMatch;
+    while ((openMatch = openRe.exec(content))) {
+      parts.push(content.slice(cursor, openMatch.index));
+      var from = openRe.lastIndex;
+      closeRe.lastIndex = from;
+      var closeMatch = closeRe.exec(content);
+      if (closeMatch) {
+        var thought = content.slice(from, closeMatch.index).trim();
         if (thought) reasoning.push(thought);
-        content = before + rest.slice(marker.end);
+        cursor = closeRe.lastIndex;
+        openRe.lastIndex = cursor;
       } else {
-        var pending = rest.trim();
+        var pending = content.slice(from).trim();
         if (pending) reasoning.push(pending);
-        content = before;
+        cursor = content.length;
+        break;
       }
     }
-    content = content
-      .replace(/<\s*\/\s*(?:think|thinking|analysis|reasoning|thought)\s*>/gi, '')
-      .replace(/\uE012(\d+)\uE013/g, function (_, index) {
-        return held[Number(index) - 1] || '';
-      })
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
+    if (cursor < content.length) parts.push(content.slice(cursor));
     return {
-      content: content,
+      content: parts
+        .join('')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim(),
       reasoning: reasoning
         .join('\n\n')
         .replace(/\n{3,}/g, '\n\n')
@@ -2867,7 +2822,6 @@
     colorHue: colorHue,
     splitReasoningContent: splitReasoningContent,
     reasoningBlockEnd: reasoningBlockEnd,
-    reasoningAnswerMarker: reasoningAnswerMarker,
     rgbToOklch: rgbToOklch,
     oklchToHex: oklchToHex,
     contrastRatio: contrastRatio,

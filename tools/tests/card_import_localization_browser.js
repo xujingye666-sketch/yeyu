@@ -11,6 +11,7 @@ const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 
 const {waitForAppReady} = require('./helpers/app-ready');
+const {stageImportCard} = require('./helpers/app-session');
 const assets = path.resolve(__dirname, '../../app/src/main/assets');
 
 function crc32(buffer) {
@@ -88,15 +89,10 @@ let fixture;
   assert.ok(manual.characters.some(row => row.name === '手动角色' && row.description === '由用户手动填写'), '编辑器新建的角色必须落库');
   assert.ok(manual.personas.some(row => row.name === '手动人格' && row.desc === '由用户手动填写'), '编辑器新建的人格必须落库');
 
-  const openImport = async () => {
-    await page.evaluate(() => { if ($('import-modal').classList.contains('open')) closeModal('import-modal'); resetImport(); openModal('import-modal'); });
-    await page.locator('#file-input').waitFor({state: 'attached'});
-  };
   const confirmImport = () => page.locator('#import-preview .import-confirm').click();
 
   // Closing the import sheet releases the preview's Blob URLs and forgets the pending cards.
-  await openImport();
-  await page.locator('#file-input').setInputFiles(fixture.png);
+  await stageImportCard(page, fixture.png, {timeout: 15000});
   await page.locator('#import-preview .import-mode-card').waitFor();
   await page.evaluate(() => {
     window.__revokedUrls = [];
@@ -150,8 +146,7 @@ let fixture;
   });
 
   // Two failed batches and one short batch are recovered inside the import; the card is saved once.
-  await openImport();
-  await page.locator('#file-input').setInputFiles(fixture.png);
+  await stageImportCard(page, fixture.png, {timeout: 15000});
   await page.locator('#import-preview .import-mode-card').waitFor();
   assert.strictEqual(await page.evaluate(() => pendingImportMode(pending[0])), 'ai', '英文名称与触发词必须建议 AI 汉化');
   await page.locator('input[name="import-mode-0"][value="ai"]').check();
@@ -186,8 +181,7 @@ let fixture;
 
   // A pure Chinese card imports directly with no model call and no localized name.
   await page.evaluate(() => { window.__import.requests = []; window.__import.mode = 'success'; });
-  await openImport();
-  await page.locator('#file-input').setInputFiles(fixture.chinese);
+  await stageImportCard(page, fixture.chinese, {timeout: 15000});
   await page.waitForFunction(() => pending.length === 1 && document.querySelectorAll('#import-preview .import-mode-card').length === 1);
   assert.strictEqual(await page.evaluate(() => pendingImportMode(pending[0])), 'direct', '纯中文卡必须建议直接导入');
   await page.locator('input[name="import-mode-0"][value="direct"]').check();
@@ -201,9 +195,7 @@ let fixture;
   const retryCount = () => page.evaluate(() => ({count: D.characters.filter(card => card.name === 'Retry Card').length, pending: pendingImportSnapshots(pending)}));
   const riskPrompt = page.locator('#app-prompt-modal');
   await page.evaluate(() => { window.__import.requests = []; window.appConfirm = window.__realConfirm; });
-  await openImport();
-  await page.locator('#file-input').setInputFiles(fixture.small);
-  await page.waitForFunction(() => pending.length === 1);
+  await stageImportCard(page, fixture.small, {timeout: 15000});
   await page.locator('input[name="import-mode-0"][value="direct"]').check();
   const riskBefore = await retryCount();
   await confirmImport();
@@ -223,9 +215,7 @@ let fixture;
 
   // Cancelling while a batch is in flight leaves no half-imported card and the pending card untouched.
   await page.evaluate(() => { window.__import.mode = 'hang'; window.__import.requests = []; });
-  await openImport();
-  await page.locator('#file-input').setInputFiles(fixture.small);
-  await page.waitForFunction(() => pending.length === 1);
+  await stageImportCard(page, fixture.small, {timeout: 15000});
   await page.locator('input[name="import-mode-0"][value="ai"]').check();
   const cancelBefore = await retryCount();
   await confirmImport();
@@ -236,9 +226,8 @@ let fixture;
 
   // A localization that never completes imports nothing; the next attempt starts from the full task list.
   await page.evaluate(() => { window.__import.mode = 'invalid'; window.__import.requests = []; });
-  await openImport();
-  await page.locator('#file-input').setInputFiles(fixture.small);
-  await page.waitForFunction(() => pending.length === 1);
+  await stageImportCard(page, fixture.small, {timeout: 15000});
+  await page.locator('input[name="update-mode-0"][value="new"]').check();
   await page.locator('input[name="import-mode-0"][value="ai"]').check();
   const failureBefore = await retryCount();
   await confirmImport();
@@ -260,11 +249,11 @@ let fixture;
     const target = D.characters.find(row => row.name === 'Replace target');
     // A book the user also bound to a second character keeps that binding across a replace-import.
     D.worldBook.categories.find(row => row.name === 'Replace target lore').boundCharIds.push('second-owner');
-    await commitPreparedCharacterCards([sourceCard()], {replaceId: target.id});
+    await commitPreparedCharacterCards([sourceCard()], {replaceIds: [target.id]});
     const ownBook = () => D.worldBook.categories.find(row => row.name === 'Replace target lore');
     ownBook().entries.push(normalizeWBEntry({id: '0', keys: ['own'], content: 'user added', enabled: true}));
     const replacement = sourceCard();
-    await commitPreparedCharacterCards([replacement], {replaceId: target.id});
+    await commitPreparedCharacterCards([replacement], {replaceIds: [target.id]});
     const books = D.worldBook.categories.filter(row => row.sourceType === 'character_card'
       && (row.ownerCharId === target.id || (row.boundCharIds || []).includes(target.id)));
     return {

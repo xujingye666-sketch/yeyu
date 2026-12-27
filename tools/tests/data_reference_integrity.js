@@ -288,8 +288,9 @@ async function openPage() {
     delete window.__cascadeDeleteLastCascadePromise;
     return result;
   });
-  assert.deepStrictEqual(lastCascadeResult.sessions.map(row => row.id), ['parent-only']);
-  assert.strictEqual(lastCascadeResult.activeSid, 'parent-only');
+  assert.deepStrictEqual(lastCascadeResult.sessions.map(row => row.name), ['唯一主线']);
+  assert.notStrictEqual(lastCascadeResult.sessions[0].id, 'parent-only', '清空后是一份新对话');
+  assert.strictEqual(lastCascadeResult.activeSid, lastCascadeResult.sessions[0].id);
   assert.deepStrictEqual(lastCascadeResult.sessions[0].msgs, []);
   assert.strictEqual(lastCascadeResult.sessions[0].nextMessageSeq, 2, '清空不得复用原消息的身份');
 

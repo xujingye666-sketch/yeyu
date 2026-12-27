@@ -34,7 +34,6 @@ const externalConstantEditors = new Map([
   ['DEFAULT_POST_HISTORY_PROMPT', ['prompt-presets', 'defaultRaw.prompts.jailbreak.content']],
   ['DEFAULT_CARD_OPEN_TAG', ['prompt-presets', 'defaultRaw.prompts.d9666911-9f85-4e95-bf7c-cf22f4b7b3ae.content']],
   ['DEFAULT_CARD_TRANSITION_PROMPT', ['prompt-presets', 'defaultRaw.prompts.41f64106-2525-4ad2-879e-6857dd9ef0ec.content']],
-  ['DEFAULT_CARD_CLOSE_TAG', ['prompt-presets', 'defaultRaw.prompts.5a922849-32df-4564-8a5d-f58b2470f1d9.content']],
   ['DEFAULT_TURN_PARAMS_PROMPT', ['prompt-presets', 'defaultRaw.prompts.646238cc-dabb-43e5-a238-7c59b6c5a29b.content']],
   ['DEFAULT_LANGUAGE_FORMAT_PROMPT', ['prompt-presets', 'defaultRaw.prompts.a934a37a-ae35-4423-8fbb-abcb682b1b49.content']],
   ['DEFAULT_CARD_EXECUTION_PROMPT', ['prompt-presets', 'defaultRaw.prompts.7b418fd2-852b-491c-9ea2-1dc7af43a383.content']],
@@ -78,7 +77,7 @@ const manifest = JSON.parse(read(MANIFEST_PATH));
 const defaultsSource = read(DEFAULTS_PATH);
 
 const { constants, assistant } = collectProtectedPrompts();
-assert.strictEqual(constants.size, 36, 'current protected Prompt identities must match the authorized default preset');
+assert.strictEqual(constants.size, 35, 'every default Prompt must stay registered');
 assert.strictEqual(assistant.size, 0, 'assistant prompt bodies must reference the protected constants instead of repeating them inline');
 for (const record of manifest.currentConstants) assertPromptEditorCoverage(record);
 for (const record of manifest.currentAssistantPrompts) assertPromptEditorCoverage(record);

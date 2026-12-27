@@ -692,7 +692,7 @@ function risuCurrentEmotion(session) {
   return (session && _risuEmotionStates.get(session)) || null;
 }
 async function risuSyncEmotionStage(char, session, isCurrent, imageAssets) {
-  var main = document.getElementById('main'),
+  var main = document.getElementById('sheld'),
     existing = document.getElementById('risu-emotion-stage'),
     options = risuCardDisplayOptions(char),
     // A card's separate view screen shows its emotion or its generated image; an inlaid one is part of the messages.
@@ -821,8 +821,6 @@ function risuFrameAppearance(target, role) {
     toneBracketBackground: tone('--tone-bracket-bg', 'rgba(139,92,246,.18)'),
     toneBracketBorder: tone('--tone-bracket-border', 'rgba(139,92,246,.35)'),
     toneNarration: tone('--tone-narration', '#d7b8ff'),
-    toneInvalid: tone('--tone-invalid', '#ff9aa8'),
-    toneInvalidBackground: tone('--tone-invalid-bg', 'rgba(255,120,140,.14)'),
     // Set on a picture in immersive mode only.
     toneLink: tone('--tone-link'),
   };
@@ -847,31 +845,25 @@ function risuFrameHostStyle(appearance, background) {
       appearance.toneBracketBorder +
       ';--tone-narration:' +
       appearance.toneNarration +
-      ';--tone-invalid:' +
-      appearance.toneInvalid +
-      ';--tone-invalid-bg:' +
-      appearance.toneInvalidBackground +
       '}' +
       (appearance.role === 'assistant'
         ? ':where(.tone-plain){color:var(--tone-narration)}'
         : ':where(.tone-plain){color:inherit}') +
       ':where(em,.tone-narration){color:var(--tone-narration)}' +
       ':where(strong,.tone-bold){color:var(--tone-bold)}' +
-      ':where(b,strong,.tone-bold,.tone-bracket,.tone-invalid-directive,h1,h2,h3,h4,h5,h6,th){font-weight:' +
+      ':where(b,strong,.tone-bold,.tone-bracket,h1,h2,h3,h4,h5,h6,th){font-weight:' +
       appearance.strongWeight +
       '}' +
       ':where(.tone-paren){color:var(--tone-paren)}' +
       ':where(.tone-quote){color:var(--tone-quote)}' +
-      ':where(.tone-bracket){color:var(--tone-bracket);background:var(--tone-bracket-bg);border:1px solid var(--tone-bracket-border);border-radius:5px;padding:0 3px}' +
-      ':where(.tone-invalid-directive){color:var(--tone-invalid);background:var(--tone-invalid-bg);border-bottom:1px dashed var(--tone-invalid)}' +
-      ':where(.tone-bracket,.tone-invalid-directive){box-decoration-break:clone;-webkit-box-decoration-break:clone}' +
-      ':where(.tone-quote,.tone-paren,.tone-bracket,.tone-invalid-directive) .tone-plain{color:inherit;font-style:inherit}' +
-      ':where(.tone-bracket,.tone-invalid-directive) *{color:inherit;text-shadow:inherit}' +
+      ':where(.tone-bracket){color:var(--tone-bracket);background:var(--tone-bracket-bg);border:1px solid var(--tone-bracket-border);border-radius:5px;padding:0 3px;box-decoration-break:clone;-webkit-box-decoration-break:clone}' +
+      ':where(.tone-quote,.tone-paren,.tone-bracket) .tone-plain{color:inherit;font-style:inherit}' +
+      ':where(.tone-bracket) *{color:inherit;text-shadow:inherit}' +
       (appearance.immersive
         ? ':where(em,.tone-narration' +
           (appearance.role === 'assistant' ? ',.tone-plain' : '') +
           '){font-style:italic}' +
-          ':where(.tone-quote,.tone-paren,.tone-bold,.tone-bracket,.tone-invalid-directive,code,pre){font-style:normal}' +
+          ':where(.tone-quote,.tone-paren,.tone-bold,.tone-bracket,code,pre){font-style:normal}' +
           ':where(pre,code,kbd,samp,tt,[data-yeyu-mono]){font-weight:400}'
         : '') +
       (appearance.toneLink ? ':where(a){color:' + appearance.toneLink + '}' : '');
@@ -1099,9 +1091,11 @@ function risuFrameMarkdownEnvironment() {
   // Besides its own text and role, a prepared body depends only on how md()
   // treats reasoning blocks.
   var markers = reasoningDisplayMarkers();
-  return [D && D.settings && D.settings.showThinking ? '1' : '0', markers.prefix || '', markers.suffix || ''].join(
-    '\u0000'
-  );
+  return [
+    D && D.settings && D.settings.showThinking ? '1' : '0',
+    (markers && markers.prefix) || '',
+    (markers && markers.suffix) || '',
+  ].join('\u0000');
 }
 // Card HTML with Markdown between its tags: text and inline elements are rendered as Markdown while block
 // elements, comments and foreign content pass through unchanged.
@@ -1116,7 +1110,7 @@ var risuRenderMixedMarkdown = (function () {
     ),
     // Laid out in the line, so the space around them is text.
     controlTags = new Set('BUTTON INPUT LABEL SELECT TEXTAREA OUTPUT METER PROGRESS DATALIST'.split(' ')),
-    semanticContainerSelector = '.tone-quote,.tone-paren,.tone-bracket,.tone-invalid-directive';
+    semanticContainerSelector = '.tone-quote,.tone-paren,.tone-bracket';
   function semanticContainerSource(node) {
     var slots = [],
       prefix = '\uE500RISUSEMANTIC';
@@ -1147,6 +1141,7 @@ var risuRenderMixedMarkdown = (function () {
             ['（', '）'],
             ['(', ')'],
             ['[', ']'],
+            ['【', '】'],
           ]
         : [['【', '】']];
     return pairs.find(function (pair) {
@@ -1884,7 +1879,7 @@ function risuShowDisplayFallback(host, error) {
 }
 function risuSyncBackgroundGeometry() {
   var chat = document.getElementById('chat'),
-    main = document.getElementById('main');
+    main = document.getElementById('sheld');
   if (!chat || !main) return;
   if (!_risuDisplayResizeObserver && typeof ResizeObserver === 'function') {
     _risuDisplayResizeObserver = new ResizeObserver(risuSyncBackgroundGeometry);
@@ -1977,7 +1972,7 @@ async function risuApplyBackground(char, session, current, imageAssets) {
       this._risuReady = true;
       risuBindFrameImages(this);
     });
-    document.getElementById('main').insertBefore(_risuBackgroundFrame, document.getElementById('chat'));
+    document.getElementById('sheld').insertBefore(_risuBackgroundFrame, document.getElementById('chat'));
   }
   var frameSource = risuPrepareFrameHtml(resolved.text, 'assistant'),
     assetSignature = resolved.context.assets

@@ -432,7 +432,7 @@ let server;
     check(boundedUsers.every(message => !Object.prototype.hasOwnProperty.call(message, 'worldBookSnapshot')), '构建不得在消息上持久化角色字段快照');
 
     const runtimeSession = {id: 'runtime-reset', msgs: [{role: 'user', content: 'needle'}], worldBookRuntime: {sticky: {matched: true}}};
-    resetClearedSession(runtimeSession);
+    adoptClearedSession(runtimeSession, clearedSessionDraft(runtimeSession, 'fresh'), createMutationJournal());
     check(runtimeSession.worldBookRuntime === undefined, '清空对话后残留世界书运行态');
 
     return {

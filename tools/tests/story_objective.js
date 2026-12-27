@@ -27,7 +27,7 @@ let server;
   await waitForAppReady(page, {timeout: 15000});
   await page.waitForTimeout(450);
 
-  const setup = await page.evaluate(async ({replyA, replyB, objectiveB}) => {
+  const setup = await page.evaluate(async ({replyA, replyB}) => {
     D = defaults();
     D.settings.systemTpl = '';
     D.settings.enhancePrompt = '';
@@ -67,7 +67,7 @@ let server;
     let orderedBuilt;
     try { orderedBuilt = buildMessages(char, orderSession.msgs, orderSession, {commit: false}); }
     finally { window.styleAuditHintForSession = previousStyleAuditHint; }
-    const merged = StoryDirection.mergeContinuation(replyA, replyB, char);
+    const merged = mergeContinuationContent(replyA, replyB);
     const messageIndex = (rows, prefix) => rows.messages.findIndex(row => String(row.content || '').startsWith(prefix));
     const postHistory = char.post_history_instructions;
     const orderedIndices = [
@@ -81,14 +81,20 @@ let server;
       before,
       after: JSON.stringify(ledger.msgs),
       orderedIndices,
-      merged: {objective: storyObjectiveMatches(merged).length, finalTail: merged.trim().endsWith(objectiveB.trim()), sourcePreserved: merged.includes('第一轮剧情。') && merged.includes('第二轮剧情。')},
+      cardCount: document.querySelectorAll('#chat .story-objective-card, #chat .message-panel-card').length,
+      plainObjectiveVisible: Array.from(document.querySelectorAll('#chat .mes_text')).some(node => node.textContent.includes('【剧情目标】') && node.textContent.includes('查清港口信号来源')),
+      menuButtonText: (document.querySelector('.story-objective-btn')?.textContent || '').trim(),
+      merged: {hasBoth: merged.includes('【剧情目标】') && merged.includes('查清港口信号来源') && merged.includes('解开旧钟楼机关'), sourcePreserved: merged.includes('第一轮剧情。') && merged.includes('第二轮剧情。')},
       hasDirectionWithoutData: built.messages.some(row => String(row.content || '').startsWith('[剧情方向]\n')),
     };
-  }, {replyA, replyB, objectiveB});
+  }, {replyA, replyB});
 
   assert.strictEqual(setup.after, setup.before, '渲染与锚构建不得改写消息原文');
   assert(setup.orderedIndices.every(index => index >= 0) && setup.orderedIndices.every((index, position, rows) => position === 0 || rows[position - 1] < index), '末端顺序必须为剧情方向→文风审计→发送后指令：' + JSON.stringify(setup.orderedIndices));
-  assert.deepStrictEqual(setup.merged, {objective: 1, finalTail: true, sourcePreserved: true}, '续写显示副本合并正文，并只展示最新一组目标块');
+  assert.strictEqual(setup.cardCount, 0, '旧消息中的【剧情目标】不得再收成目标卡片');
+  assert.strictEqual(setup.plainObjectiveVisible, true, '旧消息中的【剧情目标】须按普通文字照常显示');
+  assert.strictEqual(setup.menuButtonText, '剧情方向', '聊天菜单按钮文字必须为“剧情方向”');
+  assert.deepStrictEqual(setup.merged, {hasBoth: true, sourcePreserved: true}, '续写合并按普通文本拼接，不剥离【剧情目标】段落');
   assert.strictEqual(setup.hasDirectionWithoutData, false, '没有设置剧情方向时不得注入方向消息');
 
   const manual = await page.evaluate(async ({objectiveB}) => {
@@ -109,24 +115,21 @@ let server;
     await doAPICall({target});
     setGenerationState('idle');
     const final = session.msgs[1].content;
-    const extracted = StoryDirection.extractBlocks(final, char);
     const assistantRows = requests[0].messages.filter(row => row.role === 'assistant' && row.content.includes('第一轮剧情。'));
     return {
       modes: requests.map(row => row.mode),
       assistantRows,
-      body: extracted.body,
-      objectiveCount: storyObjectiveMatches(final).length,
       finalTail: final.trim().endsWith(objectiveB.trim()),
-      sourcePreserved: final.includes('第一轮剧情。') && final.includes('手动续写新增正文')
+      sourcePreserved: final.includes('第一轮剧情。') && final.includes('查清港口信号来源') && final.includes('手动续写新增正文'),
+      cardCount: document.querySelectorAll('#chat .story-objective-card, #chat .message-panel-card').length,
     };
   }, {objectiveB});
 
   assert.deepStrictEqual(manual.modes, ['continue']);
-  assert(manual.assistantRows.length === 1 && manual.assistantRows.every(row => !row.content.includes('【剧情目标】')), '手动续写请求必须剥离目标块');
-  assert(!manual.body.includes('【剧情目标】'), '手动续写完成后的正文中部不得残留目标块');
-  assert.deepStrictEqual({objective: manual.objectiveCount, tail: manual.finalTail, source: manual.sourcePreserved}, {objective: 2, tail: true, source: true}, '手动续写原文保留两次收到的目标块，显示副本剥离它们');
+  assert(manual.assistantRows.length === 1 && manual.assistantRows.every(row => row.content.includes('【剧情目标】')), '手动续写发给模型的历史按普通文字保留【剧情目标】段落');
+  assert.deepStrictEqual({tail: manual.finalTail, source: manual.sourcePreserved, cards: manual.cardCount}, {tail: true, source: true, cards: 0}, '手动续写按普通正文拼接且不产生目标卡片');
 
-  const automatic = await page.evaluate(async ({replyA, objectiveA, objectiveB}) => {
+  const automatic = await page.evaluate(async ({replyA, objectiveA}) => {
     const char = getChar();
     const box = D.chats[char.id];
     const session = box.sessions.find(row => row.id === 'objective-auto');
@@ -191,14 +194,12 @@ let server;
     ]);
     const exhaustedMessage = StoryDirection.messageForBuild(session, exhaustedRows);
     const independent = box.sessions.find(row => row.id === 'objective-empty');
-    const missingBlockMerged = StoryDirection.mergeContinuation(replyA, '补充一段干净正文。\n\n' + objectiveB, char);
     return {
       requestModes: requests.map(request => request.mode),
       directions,
       regenerationDirection,
       toasts,
       finalContent: finalMessage.content,
-      finalObjectiveCount: storyObjectiveMatches(finalMessage.content).length,
       finalTail: finalMessage.content.trim().endsWith(objectiveA.trim()),
       fullProgress: {consumed: fullProgress.consumed, current: fullProgress.current},
       liveDirection: copyJsonData(session.storyDirection),
@@ -208,17 +209,13 @@ let server;
       exhaustedMessage: exhaustedMessage && exhaustedMessage.content,
       independentDirection: StoryDirection.messageForBuild(independent, independent.msgs),
       blankDirection: StoryDirection.messageForBuild({storyDirection: {longTerm: '', queue: [], activatedAfterUserSeq: 0}}, []),
-      missingBlockObjectiveCount: storyObjectiveMatches(missingBlockMerged).length,
-      missingBlockUsesNewObjective: (storyObjectiveMatches(missingBlockMerged)[0].parsed.goals || [])[0] === '解开旧钟楼机关',
-      missingBlockKeepsBodies: missingBlockMerged.includes('第一轮剧情。') && missingBlockMerged.includes('补充一段干净正文。')
     };
-  }, {replyA, objectiveA, objectiveB});
+  }, {replyA, objectiveA});
 
   assert.deepStrictEqual(automatic.requestModes, ['new'], '字数要求不能自动触发额外生成');
   assert.strictEqual(automatic.directions.length, 1);
   assert.strictEqual(automatic.regenerationDirection, automatic.directions[0], '重新生成必须使用被替换回复之前的相同方向');
-  assert.strictEqual(automatic.finalObjectiveCount, 1, '普通新生成只保留一次收到的目标块');
-  assert.strictEqual(automatic.finalTail, true, '本次生成目标块位于原文末尾');
+  assert.strictEqual(automatic.finalTail, true, '本次生成正文末尾原样保留');
   assert.strictEqual(automatic.finalContent, replyA, '普通生成应原样保存模型正文');
   assert.deepStrictEqual(automatic.fullProgress, {consumed: 1, current: {id: 'stage-2', index: 1, text: '查明钟楼信号与失踪案的联系', budget: 2, remaining: 2}}, '一次普通生成只消耗一轮回复次数');
   assert.deepStrictEqual(automatic.liveDirection.roundOwners, [{userSeq: 1, targetId: 'stage-1'}], '已消耗回合必须归于生成时的目标');
@@ -229,11 +226,6 @@ let server;
   assert(automatic.exhaustedMessage.includes('长期方向') && !automatic.exhaustedMessage.includes('当前阶段目标'), '队列用完后必须只保留长期方向');
   assert.strictEqual(automatic.independentDirection, null, '不同会话不得共享剧情方向');
   assert.strictEqual(automatic.blankDirection, null, '长期方向与目标队列都为空时不得发送剧情方向消息');
-  assert.deepStrictEqual(
-    {objective: automatic.missingBlockObjectiveCount, newObjective: automatic.missingBlockUsesNewObjective, bodies: automatic.missingBlockKeepsBodies},
-    {objective: 1, newObjective: true, bodies: true},
-    '续写必须采用新目标块并保留两段正文'
-  );
 
   await page.evaluate(() => {
     closeModal('story-objective-modal');

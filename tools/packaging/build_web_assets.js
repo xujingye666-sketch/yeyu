@@ -174,7 +174,7 @@ function checkProtectedPrompts(source, minified) {
     const left = original[kind];
     const right = built[kind];
     if (left.size !== right.size || [...left].some(([key, value]) => right.get(key) !== value))
-      errors.push(`压缩改变了受保护默认 Prompt（${kind}）`);
+      errors.push(`压缩改变了默认提示词（${kind}）`);
   }
   return errors;
 }

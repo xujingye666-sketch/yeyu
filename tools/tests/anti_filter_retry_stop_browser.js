@@ -72,7 +72,7 @@ runStreamPage(async scenario => {
     const ok = await pending;
     assert.strictEqual(ok, false);
     assert.strictEqual(_generationState, 'idle', '停止挂起的 Gemini 原生流后必须回到 idle');
-    assert.strictEqual(document.getElementById('composer-action-btn').disabled, false, '停止后发送按钮必须恢复可点');
+    assert.strictEqual(document.getElementById('send_but').disabled, false, '停止后发送按钮必须恢复可点');
     assert.ok(Date.now() - startedStop < 2000, '停止不得被挂起的流长期卡住');
   `);
 
@@ -154,7 +154,7 @@ runStreamPage(async scenario => {
       assert.strictEqual(await pending, false);
       assert.strictEqual(stopCalls, 1, '停止后不得再发请求');
       assert.strictEqual(_generationState, 'idle', '等待首包时停止必须回到 idle');
-      assert.strictEqual(document.getElementById('composer-action-btn').disabled, false, '停止后发送按钮必须恢复可点');
+      assert.strictEqual(document.getElementById('send_but').disabled, false, '停止后发送按钮必须恢复可点');
     } finally {
       window.setTimeout = realSetTimeout;
       window.clearTimeout = realClearTimeout;

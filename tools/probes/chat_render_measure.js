@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const {execFileSync} = require('child_process');
 const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('../tests/source');
+const {importCardFile} = require('../tests/helpers/app-session');
 const {visualDevice, installNativeSafeArea} = require('../qa/visual_device');
 const root = path.resolve(__dirname, '../..');
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -429,8 +430,8 @@ function fillSyntheticHistory(char, session, total, userText) {
 async function createTempSession(options) {
   const wanted = String(options.characterName || '').trim();
   const matches = D.characters.filter(row => canonicalCharacterName(row) === wanted);
-  // The name is matched exactly, punctuation included: a card called 《千叶童话》 does not answer to
-  // 千叶童话. Listing what is actually on the device is what makes the mismatch fixable.
+  // The name is matched exactly, punctuation included: a card called 《示例》 does not answer to
+  // 示例. Listing what is actually on the device is what makes the mismatch fixable.
   if (matches.length !== 1)
     throw new Error('角色名匹配数为 ' + matches.length + '，未做任何写入；设备上的角色名：' +
       (D.characters.map(row => canonicalCharacterName(row)).join('、') || '（无）'));
@@ -638,30 +639,14 @@ async function connect(url) {
 // The disposable desktop character goes through the real import entry, so ST cards get the same
 // assets, scripts and world book a user's import would produce; readPNG alone would not.
 async function importDesktopCard(page, cardPath) {
-  await page.evaluate(() => {
-    const fresh = defaults();
-    Object.keys(D).forEach(key => delete D[key]);
-    Object.assign(D, fresh);
-    openModal('import-modal');
-    resetImport();
-  });
-  await page.locator('#file-input').setInputFiles(cardPath);
-  await page.waitForFunction(() => !_importProgressActive && pending.length === 1);
-  return page.evaluate(async () => {
-    const expected = canonicalCharacterName(pending[0]);
-    const originalConfirm = appConfirm;
-    appConfirm = async () => true;
-    try {
-      setPendingImportMode(0, 'direct');
-      setPendingComponentMode(0, 'full');
-      await confirmImport();
-    } finally { appConfirm = originalConfirm; }
-    const char = D.characters.slice().reverse().find(row => canonicalCharacterName(row) === expected);
+  const added = await importCardFile(page, cardPath, { resetData: true, componentMode: 'full', timeout: 600000 });
+  return page.evaluate((id) => {
+    const char = D.characters.find(row => row.id === id);
     if (!char) throw new Error('角色卡导入后未找到');
     document.querySelectorAll('.modal-overlay.open').forEach(node => node.classList.remove('open'));
     return {characterId:char.id, characterName:canonicalCharacterName(char), risuCard:isRisuCharacter(char),
       greetingLength:(getGreetings(char).find(Boolean) || '').length};
-  });
+  }, added.id);
 }
 
 async function buildDesktopSession(page, messages, userText) {

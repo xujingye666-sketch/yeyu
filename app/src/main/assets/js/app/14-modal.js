@@ -184,7 +184,7 @@ function autoGrowContentHeight(node, style) {
   return _autoGrowMeasure.scrollHeight;
 }
 function resizeAutoGrowTextarea(node) {
-  if (!node || node.tagName !== 'TEXTAREA' || node.id === 'user-input' || node.dataset.autogrow === 'off') return;
+  if (!node || node.tagName !== 'TEXTAREA' || node.id === 'send_textarea' || node.dataset.autogrow === 'off') return;
   node.classList.add('is-autogrow');
   if (!node.dataset.autogrow && Number(node.getAttribute('rows')) >= 5) node.dataset.autogrow = 'long';
   if (!node.getClientRects().length) return;
@@ -625,7 +625,7 @@ function appPromptValue() {
   if (appPromptChoice) return $('app-prompt-choice').querySelector('input:checked')?.value || '';
   return $(appPromptMultiline ? 'app-prompt-textarea' : 'app-prompt-input').value;
 }
-// Choices are a short list of rows; nothing is checked when the default is not one of them.
+// Choices are a short list of rows, each a text or {value, label}; nothing is checked when the default is not one of them.
 function renderAppPromptChoices(choices, defaultValue) {
   var list = $('app-prompt-choice');
   list.replaceChildren();
@@ -636,9 +636,9 @@ function renderAppPromptChoices(choices, defaultValue) {
     row.className = 'prompt-choice';
     input.type = 'radio';
     input.name = 'app-prompt-choice';
-    input.value = String(choice);
+    input.value = String(objectRecord(choice) ? choice.value : choice);
     input.checked = input.value === String(defaultValue);
-    text.textContent = String(choice);
+    text.textContent = String(objectRecord(choice) ? choice.label : choice);
     row.append(input, text);
     list.appendChild(row);
   });

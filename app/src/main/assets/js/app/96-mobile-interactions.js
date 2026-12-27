@@ -145,7 +145,7 @@ function setupDZ(zId, fId, handler) {
 var _composerPairComposing = false,
   _composerPendingPair = null;
 function applyComposerPair(open, close) {
-  var input = $('user-input');
+  var input = $('send_textarea');
   if (!input || input.disabled) return;
   open = String(open || '');
   close = String(close || '');
@@ -175,7 +175,7 @@ function applyComposerPair(open, close) {
   });
 }
 function insertComposerPair(open, close) {
-  var input = $('user-input');
+  var input = $('send_textarea');
   if (!input) return;
   if (_composerPairComposing) {
     _composerPendingPair = { open: String(open || ''), close: String(close || '') };
@@ -192,10 +192,10 @@ function insertComposerPair(open, close) {
   applyComposerPair(open, close);
 }
 document.addEventListener('compositionstart', function (event) {
-  if (event.target && event.target.id === 'user-input') _composerPairComposing = true;
+  if (event.target && event.target.id === 'send_textarea') _composerPairComposing = true;
 });
 document.addEventListener('compositionend', function (event) {
-  if (!event.target || event.target.id !== 'user-input') return;
+  if (!event.target || event.target.id !== 'send_textarea') return;
   _composerPairComposing = false;
   if (_composerPendingPair) {
     var pending = _composerPendingPair;
@@ -206,7 +206,7 @@ document.addEventListener('compositionend', function (event) {
   }
 });
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'user-input') {
+  if (e.target.id === 'send_textarea') {
     resizeComposerInput(e.target);
   }
 });

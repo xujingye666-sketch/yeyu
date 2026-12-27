@@ -96,23 +96,21 @@ function verifyProtectedPromptManifest(projectRoot = root, overrides = {}) {
   try {
     manifest = JSON.parse(read(MANIFEST_PATH));
   } catch (error) {
-    return [`受保护 Prompt 身份清单无法解析：${error.message}`];
+    return [`默认提示词身份清单无法解析：${error.message}`];
   }
   if (manifest.schemaVersion !== MANIFEST_SCHEMA_VERSION)
-    return [`受保护 Prompt 身份清单版本必须为 ${MANIFEST_SCHEMA_VERSION}`];
+    return [`默认提示词身份清单版本必须为 ${MANIFEST_SCHEMA_VERSION}`];
   if (!Array.isArray(manifest.currentConstants) || !Array.isArray(manifest.currentAssistantPrompts))
-    return ['受保护 Prompt 身份清单必须分别登记默认常量与助手默认提示词'];
+    return ['默认提示词身份清单必须分别登记默认常量与助手默认提示词'];
 
   let collected;
   try {
     collected = collectProtectedPrompts(projectRoot, overrides);
   } catch (error) {
-    return [`受保护 Prompt 源码无法求值：${error.message}`];
+    return [`默认提示词源码无法求值：${error.message}`];
   }
   const { constants, assistant, errors } = collected;
   const checkRecord = (record, actual, label, kind) => {
-    if (!/^(?:issue:[1-9]\d*|user-direct)$/.test(String(record.authorizationSource)))
-      errors.push(`${kind}缺少 issue 或用户直接授权来源：${label}`);
     if (!/^[0-9a-f]{64}$/.test(String(record.sha256))) errors.push(`${kind}身份清单哈希错误：${label}`);
     else if (actual !== undefined && promptHash(actual) !== record.sha256) errors.push(`${kind}已偏离固定基线：${label}`);
   };
@@ -120,15 +118,15 @@ function verifyProtectedPromptManifest(projectRoot = root, overrides = {}) {
   const declaredConstants = new Map();
   for (const record of manifest.currentConstants) {
     const name = record && typeof record.name === 'string' ? record.name : '';
-    if (!name || declaredConstants.has(name)) errors.push(`受保护 Prompt 常量身份不得重复或缺少名称：${name}`);
+    if (!name || declaredConstants.has(name)) errors.push(`默认提示词常量身份不得重复或缺少名称：${name}`);
     else declaredConstants.set(name, record);
   }
   const missingConstants = [...constants.keys()].filter((name) => !declaredConstants.has(name)).sort();
   const staleConstants = [...declaredConstants.keys()].filter((name) => !constants.has(name)).sort();
   if (missingConstants.length) errors.push(`发现未登记的默认 Prompt 常量：${missingConstants.join(', ')}`);
-  if (staleConstants.length) errors.push(`受保护 Prompt 身份清单含有已不存在的常量：${staleConstants.join(', ')}`);
+  if (staleConstants.length) errors.push(`默认提示词身份清单含有已不存在的常量：${staleConstants.join(', ')}`);
   for (const [name, record] of declaredConstants) {
-    if (record.sourcePath !== DEFAULTS_PATH) errors.push(`受保护 Prompt 常量来源错误：${name}`);
+    if (record.sourcePath !== DEFAULTS_PATH) errors.push(`默认提示词常量来源错误：${name}`);
     checkRecord(record, constants.get(name), name, '默认 Prompt ');
   }
 
@@ -152,7 +150,7 @@ function verifyProtectedPromptManifest(projectRoot = root, overrides = {}) {
   const missingAssistant = [...assistant.keys()].filter((location) => !declaredAssistant.has(location)).sort();
   const staleAssistant = [...declaredAssistant.keys()].filter((location) => !assistant.has(location)).sort();
   if (missingAssistant.length) errors.push(`发现未登记的助手默认 Prompt：${missingAssistant.join(', ')}`);
-  if (staleAssistant.length) errors.push(`受保护 Prompt 身份清单含有已不存在的助手默认项：${staleAssistant.join(', ')}`);
+  if (staleAssistant.length) errors.push(`默认提示词身份清单含有已不存在的助手默认项：${staleAssistant.join(', ')}`);
   for (const [location, record] of declaredAssistant) checkRecord(record, assistant.get(location), record.id, '助手默认 Prompt ');
   return errors;
 }

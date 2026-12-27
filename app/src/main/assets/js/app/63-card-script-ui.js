@@ -97,6 +97,8 @@ function renderCardScriptStatus(char, force) {
         (scriptsOn ? '' : ' disabled') +
         '>打开脚本库面板</button>'
     );
+  if (library.retry)
+    actions.push('<button type="button" class="btn sm" onclick="retryCardScriptDownloads()">重新下载脚本</button>');
   if (library.kind === 'stopped')
     actions.push(
       '<button type="button" class="btn sm" onclick="resumeCurrentCardScriptLibrary()">重新开启脚本库</button>'
@@ -113,7 +115,9 @@ function renderCardScriptStatus(char, force) {
   host.innerHTML =
     '<h3 class="ui-group-title">脚本运行</h3>' +
     '<div class="ui-group">' +
-    cardSettingsStateHtml('状态', 'card-script-state', summary.kind, summary.label) +
+    (summary.kind === 'normal' && library.downloading
+      ? ''
+      : cardSettingsStateHtml('状态', 'card-script-state', summary.kind, summary.label)) +
     (library.kind !== 'none' ? cardSettingsStateHtml('脚本库', 'card-script-state', library.kind, library.label) : '') +
     cardSettingsSwitchHtml('card-script-enabled', '启用这张卡片的脚本', scriptsOn, 'toggleCardScripts(this.checked)') +
     cardSettingsSwitchHtml(
@@ -270,6 +274,15 @@ async function toggleCardScripts(enabled) {
   renderMvuRuntimeStatus(char);
   if (typeof renderChat === 'function') renderChat();
 }
+// Called by the native question on back. The page starts over: a script may have disabled the app's controls or
+// changed the page's own functions, which stopping it does not undo.
+window.leaveCardScreen = async function () {
+  var char = getChar();
+  await toggleCardScripts(false);
+  if (char && !cardScriptsEnabled(char)) location.reload();
+  // The page's own notices lie under the card's screen; the system draws this one.
+  else alert('没能保存，脚本还开着。请按返回键再试一次。');
+};
 async function toggleCardRegexes(enabled) {
   var char = getChar();
   if (!char || (typeof isRisuCharacter === 'function' && isRisuCharacter(char))) return;
