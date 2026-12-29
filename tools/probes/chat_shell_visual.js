@@ -27,7 +27,7 @@ async function capture(page, name) {
     const selectors = [
       '.ch-name',
       '#chat-session-switch',
-      '#chat-tools-toggle',
+      '#extensionsMenuButton',
       '#chat-tools-panel .chat-menu-item',
       '#session-current',
       '.msg-bubble',
@@ -36,7 +36,7 @@ async function capture(page, name) {
       '#send_textarea',
       '#send_but',
       '.reply-actions button',
-      '#composer-menu-toggle',
+      '#options_button',
       '#bottom-nav button',
       '#mobile-menu',
       '.sidebar-tabs button',
@@ -72,7 +72,7 @@ async function capture(page, name) {
       };
     });
     const header = document.getElementById('chat-header').getBoundingClientRect();
-    const composer = document.getElementById('chat-input-wrap').getBoundingClientRect();
+    const composer = document.getElementById('form_sheld').getBoundingClientRect();
     const nav = document.getElementById('bottom-nav').getBoundingClientRect();
     const root = getComputedStyle(document.documentElement),
       px = (name) => parseFloat(root.getPropertyValue(name)) || 0;
@@ -259,7 +259,7 @@ async function capture(page, name) {
     'opening conversations must not summon the search keyboard'
   );
   await page.evaluate(() => closeSessionManager());
-  await page.locator('#composer-menu-toggle').click();
+  await page.locator('#options_button').click();
   await capture(page, '11-context-details');
   await page.evaluate(() => {
     closeComposerMenu();
@@ -283,7 +283,7 @@ async function capture(page, name) {
   await capture(page, '14-input-focus');
   await page.locator('#send_textarea').fill('');
   await page.locator('#send_textarea').blur();
-  await page.locator('#chat-tools-toggle').click();
+  await page.locator('#extensionsMenuButton').click();
   await capture(page, '15-chat-tools');
   await page.evaluate(() => {
     closeChatTools();

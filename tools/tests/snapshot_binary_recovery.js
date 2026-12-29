@@ -3,6 +3,8 @@
 const assert = require('assert');
 const path = require('path');
 const {listenOnBrowserSafePort, loadPlaywright, createAssetServer} = require('./source');
+const {Library} = require('./tavern_server');
+const {clearLibrary} = require('./helpers/library');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -10,8 +12,10 @@ const root = path.resolve(__dirname, '../..');
 const assets = path.join(root, 'app/src/main/assets');
 let browser;
 let server;
+const library = new Library();
 
 async function openCleanPage() {
+  clearLibrary(library);
   const context = await browser.newContext({viewport: {width: 390, height: 844}});
   const page = await context.newPage();
   const {pageErrors} = capturePageDiagnostics(page, {captureConsole: false});
@@ -24,7 +28,7 @@ async function openCleanPage() {
 }
 
 (async () => {
-  server = createAssetServer(assets);
+  server = createAssetServer(assets, {library});
   await listenOnBrowserSafePort(server);
   browser = await loadPlaywright().chromium.launch();
 
@@ -85,7 +89,7 @@ async function openCleanPage() {
       };
 
       window.YeyuRepository.save = realSave;
-      _storageHealth.lastSaveMode = 'IndexedDB 正常保存';
+      _storageHealth.lastSaveMode = '已保存';
       renderStorageHealthStatus();
       const bannerVisibleWhilePending = !document.getElementById('storage-health-banner').hidden;
       await retryPendingPrimarySave();
@@ -130,7 +134,7 @@ async function openCleanPage() {
     });
     assert.deepStrictEqual(proof, {
       degradedMode: '本地恢复快照',
-      finalMode: 'IndexedDB 正常保存',
+      finalMode: '已保存',
       encoding: 'yeyu-binary-sidecar-v1',
       encodedImagePlaceholder: null,
       encodedAudioPlaceholder: null,
@@ -201,7 +205,7 @@ async function openCleanPage() {
       avatarShown: true,
       bannerHidden: true,
       fallbackCleared: true,
-    }, '从恢复快照读到的数据必须在启动后自动写回 IndexedDB，并在成功后收起提示');
+    }, '从恢复快照读到的数据必须在启动后自动写回馆藏，并在成功后收起提示');
     assert.deepStrictEqual(pageErrors, []);
     await context.close();
   }
@@ -322,13 +326,9 @@ async function openCleanPage() {
     const {context, page} = await openCleanPage();
     await page.evaluate(async () => {
       await flushPendingSave();
-      await new Promise((resolve, reject) => {
-        const request = indexedDB.deleteDatabase('TavernAI');
-        request.onsuccess = resolve;
-        request.onerror = () => reject(request.error);
-      });
       localStorage.setItem(FALLBACK_KEY, '{broken');
     });
+    clearLibrary(library);
     await page.reload();
     const restart = page.getByRole('button', {name: '重新开始', exact: true});
     await restart.click();

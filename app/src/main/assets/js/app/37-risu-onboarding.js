@@ -1,6 +1,6 @@
 // What a Risu card asks before its story begins: a short form, or a page of the card's own. The answers become chat
 // variables of the current conversation. Follows upstream's onboarding.ts, OnboardingModal.svelte and
-// OnboardingFloatingButton.svelte; docs/RISU_REFERENCE.md lists what differs on purpose.
+// OnboardingFloatingButton.svelte; docs/RISU_REFERENCE.md lists what differs from upstream.
 var RISU_ONBOARDING_MODAL = 'risu-onboarding-modal',
   RISU_ONBOARDING_PAGE_STYLE =
     'html{height:100%;overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:none}' +

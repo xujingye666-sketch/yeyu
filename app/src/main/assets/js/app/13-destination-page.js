@@ -174,7 +174,7 @@ function watchPage(page, sync) {
 }
 // Dialogs whose fields fold to rows as well; opening one fills them in (14).
 function setupFieldRowDialogs() {
-  ['create-modal', 'wheel-manager-modal', 'expressions-modal', 'speech-settings-modal'].forEach(function (id) {
+  ['create-modal', 'wheel-manager-modal', 'expressions-modal', 'speech-settings-modal', 'wb-category-settings-modal'].forEach(function (id) {
     watchPage($(id), function () {
       syncFieldRows($(id));
     });

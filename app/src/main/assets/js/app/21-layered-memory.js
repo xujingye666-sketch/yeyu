@@ -33,10 +33,24 @@ var _memoryV5TokenBlockNotices = Object.create(null);
 var _memoryV5Indexes = new WeakMap();
 var _memoryV5Retrievals = new WeakMap();
 var _memoryV5NormalizedStores = new WeakMap();
-var MEMORY_VOLATILE_STATE_PATTERN =
-  /(?:资金|余额|金钱|现金|存款|金币|货币|背包|库存|(?:当前|现有|现在|目前|此刻).{0,12}(?:拥有|持有|携带|队伍|阵容|等级|经验|地点|位置|伤势|生命|体力|在场)|(?:队伍|阵容|编队).{0,8}(?:成员|构成|列表|包括|目前|当前)|等级|经验值|生命值|体力值|当前位置|所在地|当前在场|current\s+(?:money|balance|inventory|party|team|level|location|health)|\binventory\b|\bbalance\b)/i;
-var MEMORY_VOLATILE_COUNT_PATTERN =
-  /(?:拥有|持有|携带|剩余|共有|总共|现在有|目前有|当前有|有)\s*[零一二三四五六七八九十百千万两\d]+\s*(?:只|个|枚|件|瓶|张|份|把|颗|块|本)?\s*[\u3400-\u9fffA-Za-z][\u3400-\u9fffA-Za-z0-9_-]{0,15}|[\u3400-\u9fffA-Za-z][\u3400-\u9fffA-Za-z0-9_-]{0,9}(?:数量|数目|总数)?\s*[:：]\s*[零一二三四五六七八九十百千万两\d]+(?:\s*(?:只|个|枚|件|瓶|张|份|把|颗|块|本))?(?:\s|$)/i;
+// A clause that says 现在, 目前 or 还剩 together with a number of money or things. Nothing wider is held back here: the
+// summary prompt already leaves passing states out, and the user looks over what it adds.
+var MEMORY_VOLATILE_STATE_PATTERN = (function () {
+  var small = '[零一二两三四五六七八九十百千万亿半]',
+    number = '(?:\\d[\\d,.]*[十百千万亿]*|' + small + '+)\\s*[多余来]?\\s*',
+    amount = '(?:\\d|' + small + '*[十百千万亿])',
+    money = '(?:[金银铜]币|铜钱|[银金]子|黄金|白银|灵石|现金|[美日欧]元|美金|人民币|元(?![素旦气宵])|块(?:钱|(?![\\u3400-\\u9fff]))|钱)',
+    thing =
+      '(?:[瓶枚袋盒箱包]|支(?![\\u3400-\\u9fff]*(?:队|军|歌|曲|舞|乐))|件(?!.*(?:事|秘密))|把(?![\\u3400-\\u9fff]*(?:年纪|力气|嗓子))|[本册](?!正经|能|性)|颗(?![\\u3400-\\u9fff]*心)|张(?!脸|嘴))(?![\\u3400-\\u9fff]*(?:事情|秘密))',
+    held = '(?:有|剩下?|带着?|拿着?|[存留]着|是|共|：|:|约|只|整整)\\s*',
+    parts = [
+      number + '(?:[枚个张]|两(?=[银黄白金]))?\\s*' + money,
+      '(?:余额|存款|积蓄|资金|现金|[金银铜]币|灵石|钱)\\s*(?:还|只|仅|剩下?|共|有|是|为|约|：|:|\\s)*' + amount,
+      held + number + thing,
+      '(?:背包|行囊|口袋|库存|仓库).*' + number + '(?:[个只]|' + thing + ')(?!.*(?:事|秘密))',
+    ];
+  return new RegExp('^(?=.*(?:现在|目前|还剩)).*(?:' + parts.join('|') + ')');
+})();
 
 function makeEmptyMemoryStore() {
   return {
@@ -234,25 +248,12 @@ function memoryV5EditedSummary(summary, input, sessionId, noun, verb) {
   return next;
 }
 function memoryV5VolatileLongTerm(row) {
-  var content = memoryV5Text((row && row.content) || (row && row.text), 2400);
-  // Relationship counts and financial nouns in explicit past events are not current snapshots.
-  content = content.replace(
-    /有\s*[零一二三四五六七八九十百千万两\d]+\s*[个位名]?(?:亲生|同父异母|同母异父|[亲继养])?(?:[哥弟姐妹兄]{2}|[儿孙侄]子|[儿孙侄]女|孩子|子女|外孙|外甥|[堂表][哥弟姐妹兄]|朋友)/g,
-    ''
-  );
-  content = content
-    .split(/[，,。；;！!？?\n]/)
-    .map(function (clause) {
-      if (
-        !/(?:曾|过去|当年|此前)/.test(clause) ||
-        /现在|现有|目前|当前|此刻|仍|余额|背包|库存|剩/.test(clause) ||
-        MEMORY_VOLATILE_COUNT_PATTERN.test(clause)
-      )
-        return clause;
-      return clause.replace(/资金|金钱|现金|存款|金币|货币/g, '');
-    })
-    .join('，');
-  return MEMORY_VOLATILE_STATE_PATTERN.test(content) || MEMORY_VOLATILE_COUNT_PATTERN.test(content);
+  return memoryV5Text((row && row.content) || (row && row.text), 2400)
+    .replace(/(现在|目前)[，,]\s*/g, '$1')
+    .split(/[，,。；;！!？?\n](?!\d)/)
+    .some(function (clause) {
+      return MEMORY_VOLATILE_STATE_PATTERN.test(clause);
+    });
 }
 function memoryV5SemanticKey(row) {
   return [
@@ -284,20 +285,17 @@ function memoryV5NormalizeLongTerm(row, sessionId, range) {
       sourceHash: memoryV5SafeId(row.sourceHash) || (range && range.hash) || '',
     };
   }
-  // An entry's origin and final status. A summarised entry that only records a passing state (money,
-  // inventory, where someone stands) goes stale on arrival unless the user wrote or keeps it.
+  // An entry's origin and final status. A summarised entry that only records money or things held at the moment
+  // goes stale on arrival, unless the user wrote or keeps it; one retired so that no longer counts as such is back.
   function memoryV5EntryLifecycle(row, status, type, content, sourceHash) {
     var origin = String(row.origin || '');
     if (!['summary', 'manual', 'legacy'].includes(origin)) origin = sourceHash ? 'summary' : 'legacy';
-    var staleReason = String(row.staleReason || '');
-    if (
-      status === 'active' &&
-      origin !== 'manual' &&
-      row.userMaintained !== true &&
-      memoryV5VolatileLongTerm({ type: type, content: content })
-    ) {
-      status = 'stale';
-      staleReason = 'volatile_snapshot';
+    var staleReason = String(row.staleReason || ''),
+      retired = status === 'stale' && staleReason === 'volatile_snapshot';
+    if ((status === 'active' || retired) && origin !== 'manual' && row.userMaintained !== true) {
+      var volatile = memoryV5VolatileLongTerm({ type: type, content: content });
+      status = volatile ? 'stale' : 'active';
+      if (volatile || retired) staleReason = volatile ? 'volatile_snapshot' : '';
     }
     return { status: status, origin: origin, staleReason: staleReason };
   }
@@ -2045,7 +2043,7 @@ async function manualMemorySummary() {
   }
   _memoryJobController = new AbortController();
   showMemoryJob('正在总结较早对话', '正在整理较早对话；取消后会保留当前内容。');
-  // 开工前不再另设确认：整理结果由预览弹窗确认，丢弃即等于没有整理过。
+  // 开工前没有确认这一步：整理结果在预览弹窗里确认，丢弃预览就等于没有整理过。
   var result = null;
   try {
     result = await summarizeMessagesToMemory(char, plan.source, true, 0, sess.id, {
@@ -2400,7 +2398,8 @@ function memoryV5EmptyHtml(title, text) {
 }
 function renderMemorySession(char, sess) {
   paintPortraitCover($('mm-cover'), char);
-  $('mm-session-name').textContent = char ? canonicalCharacterName(char) : '还没有打开的对话';
+  $('mm-cover').parentElement.hidden = !char;
+  $('mm-session-name').textContent = char ? canonicalCharacterName(char) : '';
   $('mm-session-meta').textContent = char && sess ? sess.name || '当前对话' : '';
   $('mm-reach').hidden = !char || !sess;
   if (char && sess) renderMemoryReach(sess);

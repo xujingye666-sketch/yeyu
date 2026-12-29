@@ -1038,6 +1038,8 @@ async function commitStreamDraftAsIncomplete(draftId, options) {
     await commitGeneratedResponse(target, text, {
       generationMeta: streamDraftIncompleteMeta(draft, options.interruption),
       streamDraftId: draft.draftId,
+      streamed: true,
+      streamClosed: options.streamClosed,
       streamTokensDelivered: options.streamTokensDelivered,
       deferMemorySummary: true,
       allowCancelledCommit: options.allowCancelled === true,
@@ -1066,6 +1068,7 @@ async function autoSaveInterruptedStreamDraft(target, error, reply, streamTokens
       ownerTarget: target,
       reply: reply,
       streamTokensDelivered: streamTokensDelivered,
+      streamClosed: !!(error && error.streamClosed),
     };
   if (interruption) commitOptions.interruption = interruption;
   var result = await commitStreamDraftAsIncomplete(draft.draftId, commitOptions);

@@ -191,7 +191,7 @@ function personaRowHtml(p, active) {
 <button class="btn text sm" onclick="event.stopPropagation();bindPersonaScope(${jsArg(p.id)})">使用范围</button>
 <button class="btn text sm" onclick="event.stopPropagation();editPersona(${jsArg(p.id)})" title="编辑">编辑</button>
 <button class="btn text sm danger" onclick="event.stopPropagation();deletePersona(${jsArg(p.id)})">删除</button></div></details>
-<div class="char-avatar p-avatar">${src ? '<img src="' + escAttr(src) + '" alt="">' : ''}</div>
+<div class="char-avatar p-avatar">${src ? '<img src="' + escAttr(src) + '" alt="">' : uiIcon('user')}</div>
 <div class="char-info persona-item-info"><div class="char-title"><span class="cname">${esc(p.name)}</span></div><div class="cmeta"><span class="persona-scope-label">${esc(personaScopeText(p))}</span>${desc ? ' · ' + esc(desc) : ''}</div></div></div>`;
 }
 async function selectPersona(id) {

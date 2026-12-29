@@ -74,15 +74,7 @@ async function message(page) {
   }, CHAR_ID);
 }
 async function mediaKeys(page) {
-  return page.evaluate(() => new Promise((resolve, reject) => {
-    const open = indexedDB.open('TavernAI');
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result, read = db.transaction('media', 'readonly').objectStore('media').getAllKeys();
-      read.onsuccess = () => { db.close(); resolve(read.result.map(String)); };
-      read.onerror = () => reject(read.error);
-    };
-  }));
+  return page.evaluate(async () => (await window.YeyuTavern.library.read([{store: 'media', keys: true}]))[0]);
 }
 async function reload(page) {
   await page.reload({waitUntil: 'load'});

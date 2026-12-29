@@ -81,7 +81,17 @@ function mvuScriptSets(char) {
     declared = rows.filter(function (row) {
       return mvuScriptTraits(row.content).schema;
     });
-  return { bundle: bundle, declared: declared, owner: bundle.length ? 'bundle' : declared.length ? 'local' : '' };
+  return {
+    bundle: bundle,
+    declared: declared,
+    owner: bundle.length || mvuBroughtByScript(char) ? 'bundle' : declared.length ? 'local' : '',
+  };
+}
+// A bundle need not show in the card's text, which may be packed: the script that put Mvu on the page has it.
+function mvuBroughtByScript(char) {
+  var live = _cardScriptLibraryLive,
+    frame = live && char && live.charId === char.id && live.frame && live.frame.contentWindow;
+  return !!(frame && frame.__yeyuPublished && window.Mvu && frame.__yeyuPublished('Mvu'));
 }
 function mvuBundleScripts(char) {
   return mvuScriptSets(char).bundle;
@@ -686,7 +696,22 @@ function mvuCandidateTexts(message) {
   if (active < 0 || active >= swipes.length) active = 0;
   if (swipes[active] !== String((message && message.content) || ''))
     swipes[active] = String((message && message.content) || '');
-  return { texts: swipes, active: active };
+  return {
+    texts: swipes.map(function (text, index) {
+      var metas = message && Array.isArray(message.swipeGenerationMeta) ? message.swipeGenerationMeta : [];
+      return mvuToldText(text, index === active ? message && message.generationMeta : metas[index]);
+    }),
+    active: active,
+  };
+}
+// What a new candidate or a continuation brought before it broke off changes no variables. `untold` in its generation
+// metadata says how much of the text came before, and of which text that holds.
+function mvuUntoldMark(text, from) {
+  return from + ':' + mvuHash(text);
+}
+function mvuToldText(text, meta) {
+  var mark = /^(\d+):(.+)$/.exec((meta && meta.untold) || '');
+  return mark && mark[2] === mvuHash(text) ? text.slice(0, Number(mark[1])) : text;
 }
 // `sourceHash` says where a candidate's state comes from. A replay signs the schema, previous state and text it
 // computed from. A state a card gave before any replay reached the candidate is signed as given for that text.

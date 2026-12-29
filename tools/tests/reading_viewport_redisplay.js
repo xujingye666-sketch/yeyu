@@ -1,15 +1,14 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
 const http = require('http');
 const path = require('path');
-const {loadPlaywright, listenOnBrowserSafePort} = require('./source');
+const {createAssetServer, loadPlaywright, listenOnBrowserSafePort} = require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
 const {capturePageDiagnostics} = require('./helpers/page-diagnostics');
 const {createViewportReadingHelpers} = require('./helpers/viewport');
 
-const assets = require('./source').testAssetsRoot();
+const appServer = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
 const MARKER = '【阅读位置】';
 const FILL = '夜色里走廊的灯还亮着，风从窗缝里挤进来。';
 const LONG_REDISPLAY = MARKER + FILL.repeat(60) + '\n[PANEL:1]\n' + FILL.repeat(50);
@@ -33,18 +32,7 @@ function serve(req, res) {
     setTimeout(push, 60);
     return;
   }
-  if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
-  const relative = decodeURIComponent(url.pathname).replace(/^\/+/, '') || 'index.html';
-  const file = path.join(assets, relative);
-  if (!file.startsWith(assets) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
-    res.writeHead(404); res.end(); return;
-  }
-  const ext = path.extname(file);
-  const type = ext === '.html' ? 'text/html; charset=utf-8'
-    : ext === '.js' ? 'application/javascript; charset=utf-8'
-      : ext === '.css' ? 'text/css; charset=utf-8' : 'application/octet-stream';
-  res.writeHead(200, {'content-type': type, 'cache-control': 'no-store'});
-  res.end(fs.readFileSync(file));
+  appServer.emit('request', req, res);
 }
 
 (async () => {
@@ -121,7 +109,7 @@ function serve(req, res) {
     assert.strictEqual(placed.mode, 'reading');
     assert.strictEqual(placed.follow, false);
     await queueSse(CONTINUE_TEXT);
-    await page.locator('#reply-continue').click();
+    await page.locator('#option_continue').click();
     await page.waitForFunction(() => _generationState !== 'idle'
       && document.querySelector('[mesid="6"] .stream-active-bubble')?.textContent.includes('续写'));
     assert.strictEqual(await page.evaluate(() => window.__readingMarkerVisible()), true,

@@ -5,6 +5,9 @@
 /** Present only while the repository scripts load; repository.js removes it. */
 declare var YeyuRepositoryModules: RepoModules | undefined;
 declare var YeyuRepository: RepoApi;
+/** Written into the page by the tavern service, read and removed by core/tavern.js. */
+declare var __tavern: TavernAccess | undefined;
+declare var YeyuTavern: TavernApi;
 declare var YeyuVectorRetrieval: VectorApi;
 declare var YeyuCharx: CharxApi;
 

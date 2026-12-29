@@ -196,7 +196,7 @@ let server;
     assert.strictEqual(row.returned, true, `${row.mode}: real generation entry must finish successfully with a TavernHelper lifecycle listener`);
     assert.strictEqual(row.modelCalls, 1, `${row.mode}: transport must run exactly once`);
     assert.strictEqual(row.outputRuns, '1', `${row.mode}: helper lifecycle must finish once`);
-    assert.deepStrictEqual(row.persistedMessages, row.messages, `${row.mode}: browser IndexedDB must contain the committed chat`);
+    assert.deepStrictEqual(row.persistedMessages, row.messages, `${row.mode}: the library must contain the committed chat`);
     assert.strictEqual(row.persistedState.helper_runs, '1', `${row.mode}: output variables must persist`);
   }
   assert.ok(baseline.rows[0].messages.some(row => row.role === 'assistant' && row.content === 'model new 1'), 'new: reply must commit');

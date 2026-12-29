@@ -24,15 +24,7 @@ let browser, server;
   const storedState = () => page.evaluate(async () => {
     const char = D.characters[0];
     return {name: char.name, mediaKey: (char._media || {}).avatar_image || '', avatar: await loadStoredMediaDataUrl(char, 'avatar_image'),
-      blobKeys: await new Promise((resolve, reject) => {
-        const request = indexedDB.open(YeyuRepository.DB_NAME || 'TavernAI');
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-          const keys = request.result.transaction('media', 'readonly').objectStore('media').getAllKeys();
-          keys.onsuccess = () => { request.result.close(); resolve(keys.result); };
-          keys.onerror = () => reject(keys.error);
-        };
-      })};
+      blobKeys: (await window.YeyuTavern.library.read([{store: 'media', keys: true}]))[0]};
   });
 
   await open();

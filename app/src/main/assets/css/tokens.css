@@ -38,8 +38,8 @@
   --font:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
   --font-serif:"Yeyu Serif","Noto Serif CJK SC","Source Han Serif SC","Songti SC","SimSun",serif;
   --mono:"JetBrains Mono","Cascadia Code","Roboto Mono","Consolas",monospace;
-  /* A surface's title outranks everything it contains, and a surface opened from a control never outranks
-     the bar it came from: popovers title themselves at label size, the chat identity sits one step above that. */
+  /* A surface's title sits above everything it contains, and a surface opened from a control sits below the
+     bar it came from: popovers title themselves at label size, the chat identity sits one step above that. */
   --type-feature:21px;--type-page-title:17px;--type-identity:16px;--type-section:15px;--type-item:14px;--type-body:14px;--type-control:13px;--type-label:13px;--type-help:12px;--type-meta:11px;
   --line-body:1.6;--line-compact:1.4;
   --type-chat:15px;--line-chat:1.78;
@@ -74,10 +74,11 @@
 :root,
 .palette-scope,
 :root[data-background="image"] body.message-style-immersive :is(#sidebar,.sidebar-backdrop,.chat-popover,.msg-more-menu),
-:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) :is(.app-select-list,.toast,.modal-overlay:not(.app-page)) {
+:root[data-background="image"] body.message-style-immersive :is(.msg-system,.history-compress-divider,.history-earlier-hint,.chat-day-divider,.storage-health-banner,.stream-draft-recovery-slot,.quick-reply-bar),
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) :is(.app-select-list,.toast,.toast-more,.modal-overlay:not(.app-page)) {
   color-scheme:dark;
 
-  /* Semantic colour never follows the character. */
+  /* Semantic colours stay the same for every character, so a warning reads the same on any card. */
   --red:#f5807a;--red-bg:rgba(245,128,122,.13);--green:#64c897;--green-bg:rgba(100,200,151,.12);--blue:#7fb0e8;--blue-bg:rgba(127,176,232,.12);
   --danger:var(--red);--warning:#ebc75e;--warning-bg:rgba(235,199,94,.12);--ok:var(--green);--surface-danger:#ffa39c;
 
@@ -143,6 +144,12 @@
   --overlay-image:linear-gradient(oklch(from var(--accent) .14 calc(c * .12) h / .12),oklch(from var(--accent) .14 calc(c * .12) h / .3));
   /* Reasoning card tint and hairline on bubbles and the plain base (components.css .think-block). */
   --think-fill:var(--surface-soft);--think-line:var(--ui-line-bright);
+
+  /* SillyTavern's theme variables, which what card scripts put on the page is coloured with. */
+  --SmartThemeBodyColor:var(--t);--SmartThemeEmColor:var(--t-dim);--SmartThemeQuoteColor:var(--accent-ink);--SmartThemeUnderlineColor:var(--accent-ink-2);
+  --SmartThemeBlurTintColor:var(--bg-panel);--SmartThemeChatTintColor:var(--bg-base);--SmartThemeUserMesBlurTintColor:var(--bg-hover);--SmartThemeBotMesBlurTintColor:var(--surface-soft);
+  --SmartThemeBorderColor:var(--ui-line-bright);--SmartThemeShadowColor:var(--shadow-color);--SmartThemeBlurStrength:10px;
+  --mainFontSize:var(--type-body);--mainFontFamily:var(--font);--monoFontFamily:var(--mono);
 }
 
 :root[data-theme="light"] {

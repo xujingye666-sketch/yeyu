@@ -74,16 +74,18 @@ function messageObservabilityHtml(message) {
           var detail = latest[key],
             status = String(detail.status || ''),
             label = statusLabels[status] || '本轮未带入',
-            reason = detail.reason ? '（' + String(detail.reason) + '）' : '',
+            reason = String(detail.reason || '').trim(),
             name = String(detail.name || detail.id || '未命名条目');
           return (
             '<div class="turn-insight-row' +
             (usedStatuses[status] ? ' used' : '') +
-            '"><span class="turn-insight-name">' +
+            '"><div class="turn-insight-head"><span class="turn-insight-name">' +
             esc(name) +
             '</span><span class="turn-insight-value">' +
-            esc(label + reason) +
-            '</span></div>'
+            esc(label) +
+            '</span></div>' +
+            (reason ? '<p class="turn-insight-reason">' + esc(reason) + '</p>' : '') +
+            '</div>'
           );
         })
         .join(''),
@@ -119,19 +121,19 @@ function messageObservabilityHtml(message) {
         .map(function (item) {
           var score = Math.max(0, Math.min(100, Math.round((Number(item && item.score) || 0) * 100))),
             type = typeLabels[String((item && item.type) || '')] || '辅助记忆',
-            content = String((item && item.content) || '');
+            content = String((item && item.content) || '').trim();
           return (
             '<div class="turn-insight-row' +
             (item && item.selected === true ? ' used' : '') +
-            '"><div class="turn-insight-name"><strong>' +
+            '"><div class="turn-insight-head"><span class="turn-insight-name">' +
             esc(type) +
-            '</strong><span>' +
-            esc(content) +
-            '</span></div><span class="turn-insight-value">' +
+            '</span><span class="turn-insight-value">' +
             (item && item.selected === true ? '已带入' : '未带入') +
             ' · ' +
             score +
-            ' 分</span></div>'
+            ' 分</span></div>' +
+            (content ? '<p class="turn-insight-reason">' + esc(content) + '</p>' : '') +
+            '</div>'
           );
         })
         .join('');
@@ -205,7 +207,7 @@ function messageBranchAction(char, i) {
         '">' +
         uiIcon('branch') +
         ' 已整理，不能创建支线</button>'
-    : '<button class="btn sm" onclick="createBranchAtMessage(' +
+    : '<button class="btn sm mes_button mes_create_branch" onclick="createBranchAtMessage(' +
         i +
         ');closeMessageMore()" title="从这条消息创建独立支线">' +
         uiIcon('branch') +
@@ -306,7 +308,7 @@ function openingSwipeActionsHtml(char, m, i) {
     );
   if (candidates.length < 2) return '';
   return (
-    '<span class="opening-swipe-controls" aria-label="开场白候选"><button class="btn sm opening-swipe-prev" onclick="switchOpeningGreeting(' +
+    '<span class="opening-swipe-controls" aria-label="开场白候选"><button class="btn sm swipe_left" onclick="switchOpeningGreeting(' +
     i +
     ',-1)"' +
     (active <= 0 ? ' disabled' : '') +
@@ -314,7 +316,7 @@ function openingSwipeActionsHtml(char, m, i) {
     uiIcon('chevron-left') +
     '</button>' +
     swipeCountHtml(active, candidates.length) +
-    '<button class="btn sm opening-swipe-next" onclick="switchOpeningGreeting(' +
+    '<button class="btn sm swipe_right" onclick="switchOpeningGreeting(' +
     i +
     ',1)"' +
     (active >= candidates.length - 1 ? ' disabled' : '') +
@@ -323,12 +325,15 @@ function openingSwipeActionsHtml(char, m, i) {
     '</button></span>'
   );
 }
-// Which of the candidates is shown: a tick for each while they fit, numbers beyond that.
+// Which of the candidates is shown: a tick for each while they fit, numbers beyond that. Card scripts read the
+// numbers and press the arrows beside them; a single candidate is counted for them only.
 function swipeCountHtml(active, count) {
   return (
-    '<span class="opening-swipe-count' +
+    '<span class="swipes-counter opening-swipe-count' +
     (count > 12 ? '' : ' is-ticks') +
-    '" style="--count:' +
+    '"' +
+    (count > 1 ? '' : ' hidden') +
+    ' style="--count:' +
     count +
     ';--at:' +
     active +
@@ -354,15 +359,15 @@ function ordinarySwipeActionsHtml(char, m, i) {
   var canNext = active < candidates.length - 1 || isLast,
     nextLabel = active < candidates.length - 1 ? '下一个候选' : '生成新候选';
   return (
-    '<span class="opening-swipe-controls message-swipe-controls" aria-label="回复候选"><button class="btn sm opening-swipe-prev" onclick="switchMessageSwipe(' +
+    '<span class="opening-swipe-controls message-swipe-controls" aria-label="回复候选"><button class="btn sm swipe_left" onclick="switchMessageSwipe(' +
     i +
     ',-1)"' +
     (active <= 0 ? ' disabled' : '') +
     ' aria-label="上一个候选">' +
     uiIcon('chevron-left') +
     '</button>' +
-    (candidates.length > 1 ? swipeCountHtml(active, candidates.length) : '') +
-    '<button class="btn sm opening-swipe-next" onclick="switchMessageSwipe(' +
+    swipeCountHtml(active, candidates.length) +
+    '<button class="btn sm swipe_right" onclick="switchMessageSwipe(' +
     i +
     ',1)"' +
     (canNext ? '' : ' disabled') +
@@ -377,6 +382,8 @@ function ordinarySwipeActionsHtml(char, m, i) {
 }
 // 系统图片消息（/imagine）只有删除、复制与生图：正文是图片说明，不翻译、不编辑，也没有候选。
 function messageActionsHtml(char, m, i) {
+  // Card scripts press these by the names SillyTavern gives them. Translating and deleting stand in both the bar and
+  // the menu, whichever the width shows; the names go to the menu's, where SillyTavern has them.
   var imageMessage = isGeneratedImageMessage(m),
     swipe = imageMessage ? '' : openingSwipeActionsHtml(char, m, i) || ordinarySwipeActionsHtml(char, m, i),
     translate = imageMessage
@@ -388,7 +395,7 @@ function messageActionsHtml(char, m, i) {
         ' 翻译</button>',
     edit = imageMessage
       ? ''
-      : '<button class="btn sm" onclick="editMessage(' + i + ')" title="编辑消息">' + uiIcon('edit') + ' 编辑</button>',
+      : '<button class="btn sm mes_button mes_edit" onclick="editMessage(' + i + ')" title="编辑消息">' + uiIcon('edit') + ' 编辑</button>',
     del =
       '<button class="btn sm danger' +
       (imageMessage ? '' : ' msg-action-secondary') +
@@ -398,7 +405,7 @@ function messageActionsHtml(char, m, i) {
       uiIcon('trash') +
       ' 删除</button>',
     more = [
-      '<button class="btn sm" onclick="copyMessage(' +
+      '<button class="btn sm mes_button mes_copy" onclick="copyMessage(' +
         i +
         ');closeMessageMore()" title="复制消息">' +
         uiIcon('copy') +
@@ -431,7 +438,7 @@ function messageActionsHtml(char, m, i) {
     (imageMessage
       ? ''
       : // Written in the state speech leaves it in, so its refresh does not make every row look changed.
-        '<button class="btn sm" data-speech-active="false" data-speech-index="' +
+        '<button class="btn sm mes_button mes_narrate" data-speech-active="false" data-speech-index="' +
         i +
         '" onclick="speakMessage(' +
         i +
@@ -440,17 +447,28 @@ function messageActionsHtml(char, m, i) {
         ' 朗读</button>') +
     edit +
     del +
-    '<div class="msg-more"><button class="btn sm msg-more-toggle" aria-expanded="false" onclick="toggleMessageMore(' +
+    '<div class="msg-more"><button class="btn sm msg-more-toggle mes_button extraMesButtonsHint" aria-expanded="false" onclick="toggleMessageMore(' +
     i +
     ',event)" title="更多消息操作">' +
     uiIcon('more') +
     ' 更多</button><div class="msg-more-menu extraMesButtons">' +
-    (imageMessage ? '' : translate + del) +
+    (imageMessage
+      ? ''
+      : translate.replace('btn sm', 'btn sm mes_button mes_translate') +
+        del.replace('btn sm', 'btn sm mes_button mes_edit_delete')) +
     more.join('') +
+    messageHideButtonHtml(m, i) +
     '</div></div></div>'
   );
 }
 
+// Leaving a message out of the prompt has no button of its own here, only the /hide command: the names scripts press
+// for it answer all the same, the one that applies at a time.
+function messageHideButtonHtml(m, i) {
+  return m.hidden === true
+    ? '<button class="mes_button mes_unhide" onclick="setMessageHidden(' + i + ',false)" hidden></button>'
+    : '<button class="mes_button mes_hide" onclick="setMessageHidden(' + i + ',true)" hidden></button>';
+}
 // Streaming commits in place, so refresh the predecessor’s latest-message image actions explicitly.
 function refreshManualImageEntrypoints(char, session) {
   refreshComposerImageButton();
@@ -500,6 +518,12 @@ function messageRowOpenHtml(char, message, index, className) {
     html = '<div class="mes ' + className + '"';
   for (var name in attributes) html += ' ' + name + '="' + escAttr(attributes[name]) + '"';
   return html + '>';
+}
+// Scripts find the portrait at .mesAvatarWrapper .avatar img; .avatar takes no part in the layout.
+function messageAvatarHtml(portrait) {
+  return (
+    '<div class="msg-avatar mesAvatarWrapper">' + (portrait ? '<div class="avatar">' + portrait + '</div>' : '') + '</div>'
+  );
 }
 // A row without a toolbar of its own: `body` around its .mes_text, and the empty place scripts put message buttons.
 function messagePlainRowHtml(char, message, index, className, body) {
@@ -629,9 +653,7 @@ function messageHtml(char, m, i, depth, templateRenderContext) {
     var userMedia = messageMediaHtml(m);
     return (
       messageRowOpenHtml(char, m, i, 'msg user') +
-      '<div class="msg-avatar">' +
-      userAvatar +
-      '</div>' +
+      messageAvatarHtml(userAvatar) +
       immersiveMessageHeadHtml(char, 'user', userAvatar, m) +
       '<div class="msg-body mes_block"><div class="msg-bubble ' +
       messageMetaLayoutClass(m.time, '', userMedia) +
@@ -674,9 +696,7 @@ function assistantRowHtml(char, m, i, reasoning, assistantBody) {
     mediaHtml = assistantMessageMediaHtml(char, m, i);
   return (
     messageRowOpenHtml(char, m, i, 'msg char') +
-    '<div class="msg-avatar">' +
-    av +
-    '</div>' +
+    messageAvatarHtml(av) +
     immersiveMessageHeadHtml(char, 'assistant', av, m) +
     '<div class="msg-body mes_block"><div class="msg-bubble ' +
     messageMetaLayoutClass(m.time, generationHtml, mediaHtml) +
@@ -706,9 +726,7 @@ function generatedImageMessageHtml(char, m, i, timeStr) {
     av = avatarSrc ? '<img src="' + escAttr(avatarSrc) + '" alt="">' : '';
   return (
     messageRowOpenHtml(char, m, i, 'msg char msg-generated-image') +
-    '<div class="msg-avatar">' +
-    av +
-    '</div>' +
+    messageAvatarHtml(av) +
     immersiveMessageHeadHtml(char, 'assistant', av, m) +
     '<div class="msg-body mes_block"><div class="msg-bubble ' +
     messageMetaLayoutClass(m.time, '') +
@@ -832,6 +850,7 @@ function appendMessageDom(char, msg, idx) {
       console.warn('Risu 增量演出挂载失败', error);
     });
 }
+// `owner.saved` is told of the message once it is stored and before it is shown.
 async function saveMsg(role, content, extra, owner) {
   const char = owner ? owner.char : getChar();
   if (!char) return null;
@@ -851,8 +870,13 @@ async function saveMsg(role, content, extra, owner) {
     if (failedIndex >= 0) sess.msgs.splice(failedIndex, 1);
     throw error;
   }
-  if (getChar() === char && getActiveSession(char.id) === sess) appendMessageDom(char, msg, sess.msgs.length - 1);
-  scheduleTokensBar(char);
+  try {
+    if (owner && owner.saved) await owner.saved(msg);
+  } finally {
+    var index = sess.msgs.indexOf(msg);
+    if (index >= 0 && getChar() === char && getActiveSession(char.id) === sess) appendMessageDom(char, msg, index);
+    scheduleTokensBar(char);
+  }
   return msg;
 }
 
@@ -1066,6 +1090,7 @@ function chatRowTouched(host, record, own) {
   var node = record.target,
     element = node.nodeType === 1 ? node : node.parentElement,
     frontend = element && element.closest('.yeyu-card-frontend');
+  if (!own) cardHostNotePanelChange(element, record);
   if (frontend && host.contains(frontend)) {
     if (frontend !== node) return;
     if (
@@ -1476,6 +1501,8 @@ function renderChatContent() {
   if (ct) {
     bindChatViewportHost(ct);
   }
+  // A conversation opened anew shows all it has, once that is saved.
+  if (_unshownReply && _unshownReply.show && !chatViewportTargetVisible(_unshownReply.target)) releaseUnshownReply();
   renderStreamDraftRecovery(char, sess);
   if (!char) {
     clearRisuDisplays();
@@ -1519,6 +1546,14 @@ function renderChatContent() {
         ' 条 · 继续上滑加载</div>'
     );
   for (var i = start; i < msgs.length; i++) {
+    if (replyUnshown(msgs[i])) {
+      var waitingRow = ct.querySelector(':scope > [data-msg-seq="' + Number(msgs[i].seq) + '"]');
+      if (waitingRow) {
+        waitingRow.setAttribute('mesid', i);
+        rows.push(waitingRow);
+      }
+      continue;
+    }
     if (i === compressed && compressed > start)
       rows.push(
         '<div class="history-compress-divider" id="history-compress-divider"><span>以上对话已整理为摘要，发送时用摘要代替</span></div>'
@@ -1751,7 +1786,8 @@ function chatSearchResults(char, msgs, keyword, options) {
       if (typeof regexScriptMessageEligible === 'function' && !regexScriptMessageEligible(candidate)) continue;
       var rawBody = messageDisplayParts(char, candidate).content,
         state = regexScriptCachedDisplayText(rawBody, candidate.role, char, candidate, depths[idx]);
-      if (!state.ready) pendingRegex.push({ role: candidate.role, phase: 'display', text: rawBody, depth: depths[idx] });
+      if (!state.ready)
+        pendingRegex.push({ role: candidate.role, phase: 'display', text: rawBody, depth: depths[idx] });
     }
     if (pendingRegex.length) {
       return (async function () {

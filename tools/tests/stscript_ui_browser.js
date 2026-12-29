@@ -90,6 +90,80 @@ let browser,server;
   await page.evaluate(()=>runScript('/sg'));
   await page.locator('.character-gallery .script-gallery-item img').waitFor();
   await page.screenshot({path:path.join(evidence,'gallery.png')});
+  // Selecting a background, following character background, or toggling lock must update markers in place without
+  // reloading images, replacing item nodes, dropping focus, or jumping scrollTop back to 0.
+  const galleryInPlace = await page.evaluate(async () => {
+    const char = getChar(), sess = getActiveSession(char.id), realItems = window.characterGalleryItems;
+    const originalAssets = char.media_assets.slice(), originalLock = sess.lockedBackground, originalTheme = D.settings.activeBackgroundTheme;
+    const until = async fn => {
+      for (let i = 0; i < 100; i++) {
+        if (fn()) return true;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      return false;
+    };
+    char.media_assets.push(
+      Object.assign({}, originalAssets[0], {id: 'gallery-image-2', name: 'dawn.png'}),
+      Object.assign({}, originalAssets[0], {id: 'gallery-image-3', name: 'noon.png'}),
+      Object.assign({}, originalAssets[0], {id: 'gallery-image-4', name: 'dusk.png'})
+    );
+    delete sess.lockedBackground;
+    const body = document.querySelector('.modal-overlay.open .modal-body');
+    closeModal(body.closest('.modal-overlay').id);
+    openCurrentCharacterGallery();
+    await until(() => document.querySelectorAll('.modal-overlay.open .script-gallery-item').length === 4);
+    const dialogBody = document.querySelector('.modal-overlay.open .modal-body');
+    dialogBody.style.maxHeight = '180px';
+    dialogBody.scrollTop = 80;
+    const scrolled = dialogBody.scrollTop;
+    let reloads = 0;
+    window.characterGalleryItems = async function () { reloads++; return realItems.apply(this, arguments); };
+    try {
+      const items = Array.from(dialogBody.querySelectorAll('.script-gallery-item'));
+      const target = items[3];
+      target.focus({preventScroll: true});
+      target.click();
+      await until(() => target.classList.contains('is-active'));
+      const afterSelect = {
+        sameNode: dialogBody.querySelectorAll('.script-gallery-item')[3] === target,
+        stillFocused: document.activeElement === target,
+        scrollKept: scrolled > 0 && dialogBody.scrollTop === scrolled,
+        activeMarked: target.classList.contains('is-active') && target.getAttribute('aria-current') === 'true' && !!target.querySelector('.script-gallery-badge'),
+      };
+      const actions = Array.from(dialogBody.querySelectorAll('.script-gallery-actions button'));
+      actions[2].click();
+      await until(() => actions[2].textContent === '解除背景锁定');
+      const afterLock = {
+        sameNode: dialogBody.querySelectorAll('.script-gallery-item')[3] === target,
+        lockedLabel: actions[2].textContent === '解除背景锁定',
+        scrollKept: dialogBody.scrollTop === scrolled,
+      };
+      actions[2].click();
+      await until(() => actions[2].textContent === '锁定当前背景');
+      actions[1].click();
+      await until(() => !target.classList.contains('is-active'));
+      const afterFollow = {
+        sameNode: dialogBody.querySelectorAll('.script-gallery-item')[3] === target,
+        cleared: !target.classList.contains('is-active') && !target.querySelector('.script-gallery-badge'),
+        scrollKept: dialogBody.scrollTop === scrolled,
+      };
+      return {reloads, afterSelect, afterLock, afterFollow};
+    } finally {
+      window.characterGalleryItems = realItems;
+      char.media_assets = originalAssets;
+      char.selectedBackground = {charId: char.id, assetId: originalAssets[0].id};
+      sess.lockedBackground = originalLock;
+      D.settings.activeBackgroundTheme = originalTheme;
+      await saveData(['meta', 'characters', 'sessions'], {urgent: true});
+      await applyCharBackground(char);
+    }
+  });
+  assert.deepStrictEqual(galleryInPlace, {
+    reloads: 0,
+    afterSelect: {sameNode: true, stillFocused: true, scrollKept: true, activeMarked: true},
+    afterFollow: {sameNode: true, cleared: true, scrollKept: true},
+    afterLock: {sameNode: true, lockedLabel: true, scrollKept: true},
+  }, 'gallery selection, follow and lock must update markers in place without rebuilding the grid');
   await page.getByRole('button',{name:'完成',exact:true}).last().click();
   await page.evaluate(()=>{window.entityPopupResult=runScript('/char-get field=name return=popup');});
   const entityPopup=page.getByRole('dialog',{name:'脚本结果'});

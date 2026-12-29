@@ -1,16 +1,24 @@
 // ===== Quick Reply bar and settings manager =====
+function qrHasActiveRun() {
+  return !!(typeof qrStoppableRun === 'function' ? qrStoppableRun() : _qrAbort);
+}
 function renderStscriptRunStatus() {
   var bar = $('stscript-run-status'),
-    label = $('stscript-run-label');
+    label = $('stscript-run-label'),
+    running = qrHasActiveRun();
   if (!bar) return;
-  if (_qrRun) {
+  if (running) {
     bar.hidden = false;
-    if (label) label.textContent = '正在运行 ' + (_qrRun.set ? _qrRun.set + ' / ' : '') + (_qrRun.label || '脚本');
+    if (label)
+      label.textContent =
+        '正在运行 ' + (_qrRun ? (_qrRun.set ? _qrRun.set + ' / ' : '') + (_qrRun.label || '脚本') : '脚本');
   } else bar.hidden = true;
+  var runRow = $('qr-run-row');
+  if (runRow) runRow.hidden = !running;
   var btn = $('send_but');
   if (btn && typeof _generationState !== 'undefined' && _generationState === 'idle') {
     btn.classList.remove('has-label');
-    if (_qrRun) {
+    if (running) {
       btn.classList.add('stop-mode', 'danger');
       btn.classList.remove('primary');
       btn.innerHTML = typeof uiIcon === 'function' ? uiIcon('stop') : '停止';
@@ -51,7 +59,7 @@ function qrChipHtml(row) {
   );
 }
 function renderQuickReplyBar() {
-  var bar = $('quick-reply-bar');
+  var bar = $('qr--bar');
   if (!bar) return;
   var buttons = typeof qrVisibleButtons === 'function' ? qrVisibleButtons() : [];
   if (!buttons.length) {
@@ -203,95 +211,107 @@ function qrSetGroupsHtml(sets, selected, collapsed) {
     })
     .join('');
 }
+function qrEntryRowHtml(set, item) {
+  var args = jsArg(set.name) + ',' + jsArg(String(item.id)),
+    meta = item.automationId
+      ? '自动化 ID ' + esc(item.automationId)
+      : item.icon && !item.showLabel
+        ? '只显示图标'
+        : '手动';
+  return (
+    '<div class="qr-entry-row' +
+    (item.isHidden ? ' is-hidden' : '') +
+    '" data-qr-entry="' +
+    escAttr(String(item.id)) +
+    '"><div class="qr-entry-copy"><strong>' +
+    esc(item.label || '(无名称)') +
+    '</strong><small>' +
+    meta +
+    (item.isHidden ? ' · 横栏隐藏' : '') +
+    '</small></div><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="qrManagerRun(' +
+    args +
+    ')">试运行</button><button type="button" class="btn text sm accent" data-qr-action="edit" onclick="qrManagerEdit(' +
+    args +
+    ')">编辑</button><button type="button" class="btn text sm danger" onclick="qrManagerDeleteEntry(' +
+    args +
+    ')">删除</button></div></div>'
+  );
+}
+function qrSwitchRowHtml(id, on, text, handler, disabled) {
+  return (
+    '<div class="fg switch-field"><label class="switch-row" for="' +
+    id +
+    '"><span class="switch-copy"><strong>' +
+    text +
+    '</strong></span><input type="checkbox" id="' +
+    id +
+    '" ' +
+    (on ? 'checked' : '') +
+    (disabled ? ' disabled' : '') +
+    (handler ? ' onchange="' + handler + '"' : '') +
+    '><span class="switch-control" aria-hidden="true"></span></label></div>'
+  );
+}
+function qrCheckRowHtml(id, on, text) {
+  return (
+    '<label class="check-row" for="' +
+    id +
+    '">' +
+    qrCheck(id, on) +
+    '<span class="check-row-copy"><strong>' +
+    text +
+    '</strong></span></label>'
+  );
+}
 function renderQuickReplyManager() {
   var root = $('qr-manager');
   if (!root) return;
   var state = qrState(),
     selected = root.getAttribute('data-set') || (state.sets[0] && state.sets[0].name) || '';
-  var editing = root.getAttribute('data-edit') || '';
   if (selected && !qrFindSet(selected)) selected = (state.sets[0] && state.sets[0].name) || '';
   root.setAttribute('data-set', selected);
-  var set = qrFindSet(selected);
-  var bindGlobal = state.globalSetNames.indexOf(selected) >= 0,
+  var set = qrFindSet(selected),
+    bindGlobal = state.globalSetNames.indexOf(selected) >= 0,
     bindChat = (qrChatConfig().setNames || []).indexOf(selected) >= 0,
     bindChar = qrCharLinks().indexOf(selected) >= 0,
-    char = stscriptChar(),
-    canBindChar = !!char;
+    canBindChar = !!stscriptChar(),
+    colorOpen = !!root.querySelector('details[open] #qr-set-color');
   var entryRows = set
     ? set.qrList
         .map(function (item) {
-          var args = jsArg(set.name) + ',' + jsArg(String(item.id));
-          return (
-            '<div class="qr-entry-row' +
-            (item.isHidden ? ' is-hidden' : '') +
-            (String(item.id) === editing ? ' is-editing' : '') +
-            '" data-qr-entry="' +
-            escAttr(String(item.id)) +
-            '"><div class="qr-entry-copy"><strong>' +
-            esc(item.label || '(无名称)') +
-            '</strong><small>' +
-            (item.automationId
-              ? '自动化 ID ' + esc(item.automationId)
-              : item.icon && !item.showLabel
-                ? '只显示图标'
-                : '手动') +
-            (item.isHidden ? ' · 横栏隐藏' : '') +
-            '</small></div><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="qrManagerRun(' +
-            args +
-            ')">试运行</button><button type="button" class="btn text sm accent" onclick="qrManagerEdit(' +
-            args +
-            ')">编辑</button><button type="button" class="btn text sm danger" onclick="qrManagerDeleteEntry(' +
-            args +
-            ')">删除</button></div></div>'
-          );
+          return qrEntryRowHtml(set, item);
         })
         .join('') ||
       '<div class="ui-empty"><strong>这个集合还没有条目</strong><p>点「新建条目」添加一个按钮或脚本。</p></div>'
     : '';
-  var check = function (id, on, text, handler, disabled) {
-    return (
-      '<div class="fg switch-field"><label class="switch-row" for="' +
-      id +
-      '"><span class="switch-copy"><strong>' +
-      text +
-      '</strong></span><input type="checkbox" id="' +
-      id +
-      '" ' +
-      (on ? 'checked' : '') +
-      (disabled ? ' disabled' : '') +
-      ' onchange="' +
-      handler +
-      '"><span class="switch-control" aria-hidden="true"></span></label></div>'
-    );
-  };
-  var draft = qrEditorDraft(selected, editing),
-    colorOpen = !!root.querySelector('details[open] #qr-set-color');
   root.innerHTML =
     '<section class="ui-section"><h3 class="ui-group-title">运行</h3>' +
     '<div class="ui-group field-group"><div class="fg switch-field"><label class="switch-row" for="qr-enabled"><span class="switch-copy"><strong>启用自动事件</strong><small>关闭后仍可手动点按，或在输入框用 / 命令运行。</small></span><input type="checkbox" id="qr-enabled" ' +
     (state.enabled !== false ? 'checked' : '') +
     ' onchange="qrManagerToggleEnabled(this.checked)"><span class="switch-control" aria-hidden="true"></span></label></div>' +
-    '<div class="fg action-row"><span>正在运行的脚本</span><button type="button" class="btn sm danger" aria-label="停止脚本" onclick="stopStscriptRun()">停止</button></div></div></section>' +
+    '<div id="qr-run-row" class="fg action-row"' +
+    (qrHasActiveRun() ? '' : ' hidden') +
+    '><span>正在运行的脚本</span><button type="button" class="btn sm danger" aria-label="停止脚本" onclick="stopStscriptRun()">停止</button></div></div></section>' +
     '<section class="ui-section"><div class="ui-group-hd"><h3 class="ui-group-title">集合</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="qrManagerImport()">导入</button><button type="button" class="btn text sm accent" onclick="qrManagerCreate()">新建</button></div></div>' +
     (state.sets.length
-      ? '<div class="qr-set-groups">' +
+      ? '<p class="hint ui-group-hint">导入后只进库，勾选生效范围后才会自动运行。</p><div class="qr-set-groups">' +
         qrSetGroupsHtml(state.sets, selected, qrCollapsedSetGroups(root)) +
-        '</div><p class="hint">导入后只进库，勾选生效范围后才会自动运行。</p></section>'
+        '</div></section>'
       : '<div class="ui-group"><div class="ui-empty"><strong>还没有快捷栏集合</strong><p>导入 SillyTavern 快速回复集合（JSON），或新建一个。</p></div></div></section>') +
     (set
       ? '<section class="ui-section"><div class="ui-group-hd"><h3 class="ui-group-title qr-current-set">' +
         esc(set.name) +
         '</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="qrManagerRename()">重命名</button><button type="button" class="btn text sm danger" onclick="qrManagerDeleteSet()">删除</button></div></div>' +
         '<fieldset class="fg"><legend>生效范围</legend><div class="ui-group field-group">' +
-        check('qr-bind-global', bindGlobal, '全局', "qrManagerBind('global',this.checked)") +
-        check('qr-bind-chat', bindChat, '当前对话', "qrManagerBind('chat',this.checked)") +
-        check('qr-bind-char', bindChar, '当前角色', "qrManagerBind('character',this.checked)", !canBindChar) +
+        qrSwitchRowHtml('qr-bind-global', bindGlobal, '全局', "qrManagerBind('global',this.checked)") +
+        qrSwitchRowHtml('qr-bind-chat', bindChat, '当前对话', "qrManagerBind('chat',this.checked)") +
+        qrSwitchRowHtml('qr-bind-char', bindChar, '当前角色', "qrManagerBind('character',this.checked)", !canBindChar) +
         '</div></fieldset>' +
         '<fieldset class="fg"><legend>点按按钮时</legend><div class="ui-group field-group">' +
-        check('qr-set-nosend', set.disableSend, '只写入输入框，不发送', 'qrManagerSaveSet()') +
-        check('qr-set-inject', set.injectInput, '带上输入框里已有的内容', 'qrManagerSaveSet()') +
-        check('qr-set-before', set.placeBeforeInput, '脚本放在已有内容前面', 'qrManagerSaveSet()') +
-        check('qr-set-border', set.onlyBorderColor, '按钮颜色只用于边框', 'qrManagerSaveSet()') +
+        qrSwitchRowHtml('qr-set-nosend', set.disableSend, '只写入输入框，不发送', 'qrManagerSaveSet()') +
+        qrSwitchRowHtml('qr-set-inject', set.injectInput, '带上输入框里已有的内容', 'qrManagerSaveSet()') +
+        qrSwitchRowHtml('qr-set-before', set.placeBeforeInput, '脚本放在已有内容前面', 'qrManagerSaveSet()') +
+        qrSwitchRowHtml('qr-set-border', set.onlyBorderColor, '按钮颜色只用于边框', 'qrManagerSaveSet()') +
         fieldRowHtml(
           '按钮颜色',
           'qr-set-color',
@@ -306,38 +326,12 @@ function renderQuickReplyManager() {
         ' 个</small></h3><button type="button" class="btn sm" onclick="qrManagerAddEntry()">新建条目</button></div>' +
         '<div class="ui-group qr-entry-list">' +
         entryRows +
-        '</div>' +
-        '<div id="qr-entry-editor" class="qr-entry-editor"' +
-        (editing ? '' : ' hidden') +
-        '></div></section>'
+        '</div></section>'
       : '');
-  if (set && editing) {
-    qrManagerEdit(set.name, editing);
-    draft.forEach(function (field) {
-      var input = $(field.id);
-      if (input) input[field.property] = field.value;
-    });
-  }
-}
-// What the open entry editor holds that is not saved. Any change to a set redraws the manager around it.
-function qrEditorDraft(setName, id) {
-  var editor = $('qr-entry-editor');
-  if (!editor || editor.dataset.set !== setName || editor.dataset.entry !== id) return [];
-  return Array.from(editor.querySelectorAll('input, textarea'))
-    .filter(function (input) {
-      return input.type === 'checkbox' ? input.checked !== input.defaultChecked : input.value !== input.defaultValue;
-    })
-    .map(function (input) {
-      var property = input.type === 'checkbox' ? 'checked' : 'value';
-      return { id: input.id, property: property, value: input[property] };
-    });
 }
 function qrManagerSelect(name) {
   var root = $('qr-manager');
-  if (root) {
-    root.setAttribute('data-set', name);
-    root.removeAttribute('data-edit');
-  }
+  if (root) root.setAttribute('data-set', name);
   renderQuickReplyManager();
 }
 async function qrManagerToggleEnabled(on) {
@@ -408,8 +402,6 @@ async function qrManagerDeleteSet() {
     return;
   try {
     await qrDeleteSet(name);
-    var root = $('qr-manager');
-    if (root) root.removeAttribute('data-edit');
     renderQuickReplyManager();
     toast('集合已删除', 'ok');
   } catch (error) {
@@ -501,31 +493,54 @@ async function qrManagerDeleteEntry(setName, id) {
         return row !== item;
       });
     });
-    var root = $('qr-manager');
-    if (root) root.removeAttribute('data-edit');
     toast('条目已删除', 'ok');
   } catch (error) {
     toast('删除条目失败：' + error.message, 'err');
   }
 }
+var _qrEntrySaving = false,
+  _qrEntryTarget = null;
+function focusQuickReplyEntryEdit(setName, id) {
+  var root = $('qr-manager');
+  if (!root || root.getAttribute('data-set') !== setName) return;
+  var row = Array.from(root.querySelectorAll('.qr-entry-row')).find(function (node) {
+    return node.dataset.qrEntry === String(id);
+  });
+  var button = row && row.querySelector('[data-qr-action="edit"]');
+  if (button && button.getClientRects().length) button.focus({ preventScroll: true });
+}
+function setQrEntrySaveState(saving) {
+  _qrEntrySaving = !!saving;
+  var modal = $('qr-entry-modal');
+  if (!modal) return;
+  modal.querySelector('.modal-body').inert = _qrEntrySaving;
+  modal.querySelectorAll('.modal-close, .modal-ft button').forEach(function (button) {
+    button.disabled = _qrEntrySaving;
+  });
+}
+registerModalClose('qr-entry-modal', {
+  canClose: function () {
+    return !_qrEntrySaving;
+  },
+  afterHide: function () {
+    var target = _qrEntryTarget;
+    _qrEntryTarget = null;
+    // qrCommit redraws the list, detaching the button showModalSurface saved for focus return.
+    if (target && (!document.activeElement || document.activeElement === document.body))
+      focusQuickReplyEntryEdit(target.setName, target.id);
+  },
+});
 function qrManagerEdit(setName, id) {
+  if (modalSaveInFlight('qr-entry-modal')) return;
   var set = qrFindSet(setName),
     item = qrEntryById(set, id),
-    editor = $('qr-entry-editor'),
-    root = $('qr-manager');
-  if (!item || !editor) return;
-  if (root) root.setAttribute('data-edit', String(item.id));
-  editor.hidden = false;
-  editor.dataset.set = setName;
-  editor.dataset.entry = String(item.id);
-  if (root)
-    root.querySelectorAll('.qr-entry-row').forEach(function (row) {
-      row.classList.toggle('is-editing', row.dataset.qrEntry === String(item.id));
-    });
-  editor.innerHTML =
-    '<h4 class="ui-group-title">编辑条目：' +
-    esc(item.label || '(无名称)') +
-    '</h4>' +
+    body = $('qr-entry-modal-body'),
+    save = $('qr-entry-save-btn');
+  if (!item || !body) return;
+  _qrEntryTarget = { setName: setName, id: String(item.id) };
+  setQrEntrySaveState(false);
+  $('qr-entry-modal-title').textContent = '编辑条目 · ' + (item.label || '未命名');
+  body.innerHTML =
     '<div class="fg"><label for="qr-edit-label">名称</label><input id="qr-edit-label" value="' +
     escAttr(item.label) +
     '"></div>' +
@@ -538,61 +553,76 @@ function qrManagerEdit(setName, id) {
     '<div class="fg"><label for="qr-edit-automation">自动化 ID</label><input id="qr-edit-automation" spellcheck="false" value="' +
     escAttr(item.automationId) +
     '"><div class="hint">与世界书条目的自动化 ID 相同时，该条目真正注入后会运行这条脚本。</div></div>' +
-    '<fieldset class="fg"><legend>显示</legend><div class="check-grid">' +
-    '<label for="qr-edit-icon-only">' +
-    qrCheck('qr-edit-icon-only', !!item.icon && item.showLabel !== true) +
-    ' 只显示图标</label><label for="qr-edit-hidden">' +
-    qrCheck('qr-edit-hidden', item.isHidden) +
-    ' 从横栏隐藏</label></div></fieldset>' +
-    '<fieldset class="fg"><legend>自动运行时机</legend><div class="check-grid">' +
-    '<label for="qr-edit-auto-user">' +
-    qrCheck('qr-edit-auto-user', item.executeOnUser) +
-    ' 用户消息后</label><label for="qr-edit-auto-ai">' +
-    qrCheck('qr-edit-auto-ai', item.executeOnAi) +
-    ' AI 消息后</label><label for="qr-edit-auto-before">' +
-    qrCheck('qr-edit-auto-before', item.executeBeforeGeneration) +
-    ' 生成前</label><label for="qr-edit-auto-chat">' +
-    qrCheck('qr-edit-auto-chat', item.executeOnChatChange) +
-    ' 切换对话</label><label for="qr-edit-auto-new">' +
-    qrCheck('qr-edit-auto-new', item.executeOnNewChat) +
-    ' 新建对话</label><label for="qr-edit-auto-start">' +
-    qrCheck('qr-edit-auto-start', item.executeOnStartup) +
-    ' 启动时</label><label for="qr-edit-prevent">' +
-    qrCheck('qr-edit-prevent', item.preventAutoExecute) +
-    ' 阻止嵌套自动执行</label></div></fieldset>' +
-    '<div class="button-row"><button type="button" class="btn" onclick="qrManagerSaveEdit(' +
-    jsArg(setName) +
-    ',' +
-    jsArg(String(item.id)) +
-    ')">保存条目</button></div>';
-}
-async function qrManagerSaveEdit(setName, id) {
-  var set = qrFindSet(setName),
-    item = qrEntryById(set, id),
-    root = $('qr-manager');
-  if (!item) return;
-  try {
-    await qrCommit(['meta'], function () {
-      item.label = String($('qr-edit-label').value || '').trim() || item.label;
-      $('qr-edit-label').value = item.label;
-      item.message = $('qr-edit-message').value;
-      item.title = String($('qr-edit-title').value || '');
-      var iconOnly = $('qr-edit-icon-only').checked;
-      if (iconOnly && !item.icon) item.icon = 'generic';
-      item.automationId = String($('qr-edit-automation').value || '').trim();
-      item.showLabel = !iconOnly;
-      item.isHidden = $('qr-edit-hidden').checked;
-      item.executeOnUser = $('qr-edit-auto-user').checked;
-      item.executeOnAi = $('qr-edit-auto-ai').checked;
-      item.executeBeforeGeneration = $('qr-edit-auto-before').checked;
-      item.executeOnChatChange = $('qr-edit-auto-chat').checked;
-      item.executeOnNewChat = $('qr-edit-auto-new').checked;
-      item.executeOnStartup = $('qr-edit-auto-start').checked;
-      item.preventAutoExecute = $('qr-edit-prevent').checked;
-      if (root) root.setAttribute('data-edit', String(item.id));
-    });
-    toast('条目已保存', 'ok');
-  } catch (error) {
-    toast('条目保存失败：' + error.message, 'err');
+    '<fieldset class="fg"><legend>显示</legend><div class="ui-group field-group">' +
+    qrSwitchRowHtml('qr-edit-icon-only', !!item.icon && item.showLabel !== true, '只显示图标') +
+    qrSwitchRowHtml('qr-edit-hidden', item.isHidden, '从横栏隐藏') +
+    '</div></fieldset>' +
+    '<fieldset class="fg"><legend>自动运行时机</legend><div class="ui-group">' +
+    qrCheckRowHtml('qr-edit-auto-user', item.executeOnUser, '用户消息后') +
+    qrCheckRowHtml('qr-edit-auto-ai', item.executeOnAi, 'AI 消息后') +
+    qrCheckRowHtml('qr-edit-auto-before', item.executeBeforeGeneration, '生成前') +
+    qrCheckRowHtml('qr-edit-auto-chat', item.executeOnChatChange, '切换对话') +
+    qrCheckRowHtml('qr-edit-auto-new', item.executeOnNewChat, '新建对话') +
+    qrCheckRowHtml('qr-edit-auto-start', item.executeOnStartup, '启动时') +
+    qrCheckRowHtml('qr-edit-prevent', item.preventAutoExecute, '阻止嵌套自动执行') +
+    '</div></fieldset>';
+  if (save) {
+    save.onclick = function () {
+      qrManagerSaveEdit(setName, String(item.id));
+    };
   }
+  openModal('qr-entry-modal');
+}
+function qrReadEntryForm() {
+  return {
+    label: String($('qr-edit-label').value || '').trim(),
+    message: $('qr-edit-message').value,
+    title: String($('qr-edit-title').value || ''),
+    iconOnly: $('qr-edit-icon-only').checked,
+    automationId: String($('qr-edit-automation').value || '').trim(),
+    isHidden: $('qr-edit-hidden').checked,
+    executeOnUser: $('qr-edit-auto-user').checked,
+    executeOnAi: $('qr-edit-auto-ai').checked,
+    executeBeforeGeneration: $('qr-edit-auto-before').checked,
+    executeOnChatChange: $('qr-edit-auto-chat').checked,
+    executeOnNewChat: $('qr-edit-auto-new').checked,
+    executeOnStartup: $('qr-edit-auto-start').checked,
+    preventAutoExecute: $('qr-edit-prevent').checked,
+  };
+}
+function qrManagerSaveEdit(setName, id) {
+  return runModalSave('qr-entry-modal', async function () {
+    var set = qrFindSet(setName),
+      item = qrEntryById(set, id);
+    if (!item) return false;
+    // Capture form inputs before queueing the commit so later DOM changes cannot leak into this save.
+    var draft = qrReadEntryForm();
+    setQrEntrySaveState(true);
+    try {
+      await qrCommit(['meta'], function () {
+        item.label = draft.label || item.label;
+        item.message = draft.message;
+        item.title = draft.title;
+        if (draft.iconOnly && !item.icon) item.icon = 'generic';
+        item.automationId = draft.automationId;
+        item.showLabel = !draft.iconOnly;
+        item.isHidden = draft.isHidden;
+        item.executeOnUser = draft.executeOnUser;
+        item.executeOnAi = draft.executeOnAi;
+        item.executeBeforeGeneration = draft.executeBeforeGeneration;
+        item.executeOnChatChange = draft.executeOnChatChange;
+        item.executeOnNewChat = draft.executeOnNewChat;
+        item.executeOnStartup = draft.executeOnStartup;
+        item.preventAutoExecute = draft.preventAutoExecute;
+      });
+    } catch (error) {
+      toast('条目保存失败：' + error.message, 'err');
+      return false;
+    } finally {
+      setQrEntrySaveState(false);
+    }
+    closeModal('qr-entry-modal');
+    toast('条目已保存', 'ok');
+    return true;
+  });
 }

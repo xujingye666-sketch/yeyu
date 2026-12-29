@@ -2,7 +2,7 @@
 
 // Card import from the real file picker with AI localization. The model is a page-level stub of the
 // completion call, so batches can fail, come back short or hang on demand; storage is the real
-// IndexedDB repository. A card is written once, after every batch is complete, or not at all.
+// repository. A card is written once, after every batch is complete, or not at all.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

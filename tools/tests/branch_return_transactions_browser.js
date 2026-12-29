@@ -152,7 +152,7 @@ let browser, server;
   });
   assert.ok(Object.values(restoredContext).every(Boolean),JSON.stringify(restoredContext));
   const branchBoundaries=await page.evaluate(async()=>{
-    const results=[],put=IDBObjectStore.prototype.put,set=Storage.prototype.setItem;
+    const results=[],library=window.YeyuTavern.library,commit=library.commit,set=Storage.prototype.setItem;
     for(const checkpoint of [false,true]){
       D=defaults();const char={id:'branch-boundary',name:'Boundary',extensions:{}},parent=createBlankSession('Parent','parent');
       parent.msgs=[{seq:1,role:'user',content:'FORK QUESTION'},{seq:2,role:'assistant',content:'FUTURE ANSWER'},
@@ -163,10 +163,10 @@ let browser, server;
       const box={activeSid:parent.id,sessions:[parent]};D.characters=[char];D.currentCharId=char.id;D.chats={[char.id]:box};
       await saveData(['meta','characters','sessions'],{urgent:true});
       let writes=0;
-      IDBObjectStore.prototype.put=function(){if(this.name==='sessions'){writes++;throw new DOMException('fixture full','QuotaExceededError');}return put.apply(this,arguments);};
+      library.commit=async changes=>{if(changes.some(row=>row.op==='put'&&row.store==='sessions')){writes++;throw new DOMException('fixture full','QuotaExceededError');}return commit(changes);};
       Storage.prototype.setItem=function(key){if(key===FALLBACK_KEY)throw new DOMException('fixture full','QuotaExceededError');return set.apply(this,arguments);};
       try{await createBranchAtMessage(0,{checkpoint,switchTo:false});}
-      finally{IDBObjectStore.prototype.put=put;Storage.prototype.setItem=set;}
+      finally{library.commit=commit;Storage.prototype.setItem=set;}
       const disk=(await YeyuRepository.readAll()).data.chats[char.id];
       const kept=writes>0&&box.sessions.length===1&&box.sessions[0]===parent&&!parent.msgs[0].checkpointSessionId&&disk.sessions.length===1;
       await createBranchAtMessage(0,{checkpoint,switchTo:false});

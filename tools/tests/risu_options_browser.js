@@ -189,11 +189,11 @@ let server, browser;
         '\n\ndata: [DONE]\n\n',
     });
   });
-  await page.locator('#chat-tools-toggle').click();
+  await page.locator('#extensionsMenuButton').click();
   await page.locator('#risu-options-btn').click();
   const group = page.locator('#risu-options-body details');
   await group.locator('summary').click();
-  await page.locator('[data-risu-toggle="flag"]').check();
+  await page.locator('label', { has: page.locator('[data-risu-toggle="flag"]') }).click();
   await page.waitForFunction(() => getActiveSession(getChar().id).risu?.globalVariables?.toggle_flag === '1');
   await page.locator('[data-risu-toggle="text"]').fill('旅人');
   await page.locator('[data-risu-toggle="text"]').blur();
@@ -428,7 +428,7 @@ let server, browser;
       () => (document.querySelector('#chat .msg[mesid="0"] .mes_text') || {}).innerText
     );
     const body = (await page.locator('#chat .msg[mesid="0"] .msg-body').innerText()).trim();
-    await page.locator('#chat-tools-toggle').click();
+    await page.locator('#extensionsMenuButton').click();
     await page.locator('#risu-options-btn').click();
     const panel = await page.evaluate(() => {
       const session = getActiveSession(getChar().id);

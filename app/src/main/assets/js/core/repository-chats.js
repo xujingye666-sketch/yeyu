@@ -123,18 +123,17 @@
  * @typedef {Object} RepoChatsModule
  * @property {() => RepoChatIndex} emptyIndex
  * @property {(value: unknown) => value is RepoChatIndex} validIndex
- * @property {(tx: IDBTransaction) => Promise<RepoChatIndex | undefined>} readIndex
- * @property {(tx: IDBTransaction, index: RepoChatIndex, charId: string, options?: RepoBoxReadOptions) => Promise<RepoBoxRead | null>} readBox
- * @property {(tx: IDBTransaction, index: RepoChatIndex) => Promise<RepoChats>} readAllBoxes
+ * @property {(tx: RepoTx) => Promise<RepoChatIndex | undefined>} readIndex
+ * @property {(tx: RepoTx, index: RepoChatIndex, charId: string, options?: RepoBoxReadOptions) => Promise<RepoBoxRead | null>} readBox
+ * @property {(tx: RepoTx, index: RepoChatIndex) => Promise<RepoChats>} readAllBoxes
  * @property {(charId: string, result: RepoBoxRead | null) => void} markRead
  * @property {(index: RepoChatIndex | null, charId: string) => void} release
  * @property {(index: RepoChatIndex | null, charId: string) => 'held' | 'partial' | 'stored'} boxStatus
  * @property {(chats: RepoChats, index: RepoChatIndex, liveCharIds?: Set<string>) => RepoSavePlan} planSave
- * @property {(tx: IDBTransaction, plan: RepoSavePlan, detached: (RepoChatBox | undefined)[]) => Promise<boolean>} applySave
+ * @property {(tx: RepoTx, plan: RepoSavePlan, detached: (RepoChatBox | undefined)[]) => Promise<boolean>} applySave
  * @property {(plan: RepoSavePlan) => void} commitSave
  * @property {() => RepoHeldSnapshot | 'complete'} heldState
  * @property {(held: RepoHeldSnapshot | 'complete', index: RepoChatIndex | null, chats: RepoChats | null | undefined) => void} adoptHeldState
- * @property {(tx: IDBTransaction) => void} migrateFromWholeRecord
  */
 (function (g) {
   'use strict';
@@ -153,7 +152,6 @@
   if (!db || !media || !state) throw new Error('repository-chats.js 须在 repository-db.js 与 repository-media.js 之后加载');
   var INDEX_KEY = 'index',
     INDEX_VERSION = 1,
-    request = db.request,
     hashValue = db.hashValue,
     createValueSnapshot = db.createValueSnapshot,
     matchesValueSnapshot = db.matchesValueSnapshot;
@@ -238,29 +236,6 @@
   function copyIndex(index) {
     return { version: INDEX_VERSION, boxes: Object.assign({}, index.boxes) };
   }
-  // Index entry and records of one box as it would be stored.
-  /**
-   * @param {string} charId
-   * @param {RepoChatBox} box
-   * @returns {{entry: RepoChatIndexEntry, records: [string[], unknown][]}}
-   */
-  function storedBox(charId, box) {
-    if (!splittable(box))
-      return {
-        entry: { whole: true, media: wholeBoxMedia(box) },
-        records: [[boxKey(charId), box]],
-      };
-    /** @type {RepoSplitIndexEntry} */
-    var entry = { fields: boxFields(box), sessions: [], media: {} },
-      /** @type {[string[], unknown][]} */
-      records = [];
-    box.sessions.forEach(function (session) {
-      entry.sessions.push(session.id);
-      entry.media[session.id] = media.sessionMediaRefs(session);
-      records.push([sessionKey(charId, session.id), session]);
-    });
-    return { entry: entry, records: records };
-  }
   /**
    * @param {RepoSplitIndexEntry} entry
    * @param {RepoSession[]} sessions
@@ -270,76 +245,8 @@
     return Object.assign({}, entry.fields, { sessions: sessions });
   }
 
-  // Structural equality of stored values: binary data by bytes, Maps and Sets by entries. Blobs compare
-  // by size and type only, since their bytes cannot be read inside the upgrade transaction.
-  // Past the tag check `b` is read with the type `a` was narrowed to.
   /**
-   * @param {unknown} a
-   * @param {unknown} b
-   * @returns {boolean}
-   */
-  function sameStoredValue(a, b) {
-    if (a === b) return true;
-    var tag = Object.prototype.toString.call(a);
-    if (tag !== Object.prototype.toString.call(b)) return false;
-    if (typeof Blob !== 'undefined' && a instanceof Blob)
-      return a.size === /** @type {Blob} */ (b).size && a.type === /** @type {Blob} */ (b).type;
-    if (a instanceof ArrayBuffer)
-      return sameStoredValue(new Uint8Array(a), new Uint8Array(/** @type {ArrayBuffer} */ (b)));
-    if (a instanceof Map)
-      return (
-        a.size === /** @type {Map<unknown, unknown>} */ (b).size &&
-        Array.from(a).every(function (pair) {
-          if (/** @type {Map<unknown, unknown>} */ (b).has(pair[0]))
-            return sameStoredValue(pair[1], /** @type {Map<unknown, unknown>} */ (b).get(pair[0]));
-          return Array.from(/** @type {Map<unknown, unknown>} */ (b)).some(function (other) {
-            return sameStoredValue(pair[0], other[0]) && sameStoredValue(pair[1], other[1]);
-          });
-        })
-      );
-    if (a instanceof Set)
-      return (
-        a.size === /** @type {Set<unknown>} */ (b).size &&
-        Array.from(a).every(function (value) {
-          return (
-            /** @type {Set<unknown>} */ (b).has(value) ||
-            Array.from(/** @type {Set<unknown>} */ (b)).some(function (other) {
-              return sameStoredValue(value, other);
-            })
-          );
-        })
-      );
-    if (a instanceof RegExp)
-      return a.source === /** @type {RegExp} */ (b).source && a.flags === /** @type {RegExp} */ (b).flags;
-    if (ArrayBuffer.isView(a)) {
-      if (!ArrayBuffer.isView(b) || a.constructor !== b.constructor || a.byteLength !== b.byteLength) return false;
-      var left = new Uint8Array(a.buffer, a.byteOffset, a.byteLength),
-        right = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
-      for (var i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
-      return true;
-    }
-    if (a instanceof Date) return b instanceof Date && a.getTime() === b.getTime();
-    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return Number.isNaN(a) && Number.isNaN(b);
-    if (Array.isArray(a) !== Array.isArray(b)) return false;
-    var keysA = Object.keys(a),
-      keysB = Object.keys(b);
-    if (keysA.length !== keysB.length) return false;
-    for (var k = 0; k < keysA.length; k++) {
-      var key = keysA[k];
-      if (
-        !Object.prototype.hasOwnProperty.call(b, key) ||
-        !sameStoredValue(
-          /** @type {Record<string, unknown>} */ (a)[key],
-          /** @type {Record<string, unknown>} */ (b)[key]
-        )
-      )
-        return false;
-    }
-    return true;
-  }
-
-  /**
-   * @param {IDBObjectStore} store
+   * @param {RepoStore} store
    * @param {string} charId
    * @param {string[]} sessionIds
    * @returns {Promise<RepoSession[]>}
@@ -347,7 +254,7 @@
   function readSessionRecords(store, charId, sessionIds) {
     return Promise.all(
       sessionIds.map(function (sid) {
-        return request(store.get(sessionKey(charId, sid)));
+        return store.get(sessionKey(charId, sid));
       })
     ).then(function (sessions) {
       if (sessions.includes(undefined)) throw new Error('本地对话记录缺失，请保留应用数据并重新尝试读取');
@@ -365,7 +272,7 @@
     var boxes = await Promise.all(
       ids.map(function (charId) {
         var entry = index.boxes[charId];
-        if (entry && entry.whole) return request(store.get(boxKey(charId)));
+        if (entry && entry.whole) return store.get(boxKey(charId));
         var sessionIds = entry && Array.isArray(entry.sessions) ? entry.sessions : [];
         return readSessionRecords(store, charId, sessionIds).then(function (sessions) {
           // Not whole, so split.
@@ -379,54 +286,9 @@
     return chats;
   }
 
-  // Schema 4 -> 5, inside the version-change transaction: split `sessions/all`, read the result back and
-  // abort unless it composes to exactly the original conversations, then retire the whole record.
-  /** @type {RepoChatsModule['migrateFromWholeRecord']} */
-  function migrateFromWholeRecord(tx) {
-    var sessions = tx.objectStore('sessions'),
-      meta = tx.objectStore('app_meta');
-    /** @param {unknown} error */
-    function abort(error) {
-      console.error('对话数据升级失败，保留原数据', error);
-      try {
-        tx.abort();
-      } catch {
-        // Best-effort teardown: the target may already be closed.
-      }
-    }
-    Promise.all([request(sessions.get('all')), request(meta.get('state'))])
-      .then(async function (values) {
-        /** @type {unknown} */
-        var all = values[0],
-          /** @type {RepoMeta | undefined} */
-          stateRecord = values[1];
-        if (all === undefined) return;
-        if (!plainObject(all)) throw new Error('旧版对话数据不是对象');
-        var index = emptyIndex();
-        Object.keys(all).forEach(function (charId) {
-          // A plain object: checked above.
-          var stored = storedBox(charId, /** @type {OpenRecord} */ (all)[charId]);
-          index.boxes[charId] = stored.entry;
-          stored.records.forEach(function (record) {
-            sessions.put(record[1], record[0]);
-          });
-        });
-        sessions.put(index, INDEX_KEY);
-        var readBack = await readIndex(tx),
-          // Written just above in this transaction.
-          composed = await readAllBoxes(tx, /** @type {RepoChatIndex} */ (readBack));
-        if (!sameStoredValue(composed, all) || !sameStoredValue(readBack, index))
-          throw new Error('升级后的对话与原数据不一致');
-        sessions.delete('all');
-        if (stateRecord && stateRecord.schemaVersion === 4)
-          meta.put(Object.assign({}, stateRecord, { schemaVersion: db.SCHEMA }), 'state');
-      })
-      .catch(abort);
-  }
-
   /** @type {RepoChatsModule['readIndex']} */
   function readIndex(tx) {
-    return request(tx.objectStore('sessions').get(INDEX_KEY));
+    return tx.objectStore('sessions').get(INDEX_KEY);
   }
 
   // The session a stored box opens on: its active id when that is stored, otherwise its first session.
@@ -451,7 +313,7 @@
     if (!entry) return null;
     if (entry.whole) {
       if (held === 'whole') return { complete: true, box: null, order: null, sessions: [] };
-      var box = await request(store.get(boxKey(charId)));
+      var box = await store.get(boxKey(charId));
       if (box === undefined) throw new Error('本地对话记录缺失，请保留应用数据并重新尝试读取');
       if (plainObject(box) && Array.isArray(box.sessions))
         box.sessions.forEach(function (session) {
@@ -831,6 +693,5 @@
     commitSave: commitSave,
     heldState: heldState,
     adoptHeldState: adoptHeldState,
-    migrateFromWholeRecord: migrateFromWholeRecord,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

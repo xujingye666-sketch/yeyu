@@ -146,7 +146,7 @@ runStreamPage(async scenario => {
     await _activeStreamDraft._writePromise;
     setGenerationState('idle');
     const settle = () => wait(30);
-    // The native callback follows real IndexedDB writes; wait for it rather than for a fixed time.
+    // The native callback follows real library writes; wait for it rather than for a fixed time.
     const reported = async () => { for (const deadline = Date.now() + 5000; !ready.length && Date.now() < deadline;) await wait(10); };
     // 落盘边界由测试握住：草稿写入与主数据写入各自等待放行。
     const held = {};
@@ -206,23 +206,23 @@ runStreamPage(async scenario => {
     checkpointStreamDraft(target, session, '后台前的正文', {state: 'streaming'});
     await _activeStreamDraft._writePromise;
     setGenerationState('idle');
-    const original = IDBObjectStore.prototype.put;
+    const library = YeyuTavern.library, commit = library.commit;
     let rejectedWrites = 0;
-    IDBObjectStore.prototype.put = function (value, key) {
-      if (this.name === 'app_meta' && String(key).startsWith('stream_draft_v1:')) {
+    library.commit = async changes => {
+      if (changes.some(row => row.op === 'put' && row.store === 'app_meta' && row.key.startsWith('stream_draft_v1:'))) {
         rejectedWrites++;
         throw new DOMException('磁盘已满', 'QuotaExceededError');
       }
-      return original.apply(this, arguments);
+      return commit(changes);
     };
     try {
       assert.strictEqual(await flushStreamDrafts('native_stop'), false, '草稿落盘失败时 flush 必须报告失败');
       prepareNativeWebViewStop(21);
       await paused; // The scenario timeout bounds a missing native callback. Keep storage failing until it arrives.
     } finally {
-      IDBObjectStore.prototype.put = original;
+      library.commit = commit;
     }
-    assert.ok(rejectedWrites > 0, '必须实际到达 IndexedDB 草稿写入边界');
+    assert.ok(rejectedWrites > 0, '必须实际到达馆藏的草稿写入');
     assert.deepStrictEqual(ready, [{epoch: '21', safe: false}], '草稿落盘失败不得通知原生可以暂停');
     assert.strictEqual(_streamDraftStopFailure, '本地存储空间不足，请清理设备空间后重试', '落盘失败原因必须留到回前台时提示');
   `);

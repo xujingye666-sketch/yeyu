@@ -422,6 +422,10 @@ function paintExpressionImage(stage, image, source, row, char) {
   image.src = source;
   image.dataset.asset = row.assetId;
   image.dataset.owner = String(char.id);
+  if (image.alt !== row.label || changing)
+    hostChangeEmit('EXPRESSION_UPDATED', [
+      { name: char.name, spriteFolderName: char.name, expression: row.label, imageSrc: source },
+    ]);
   image.alt = row.label;
   $('expression-label').textContent = row.label;
   if (pending) {

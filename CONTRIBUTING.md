@@ -48,7 +48,7 @@ Windows 下最后一步为 `.\gradlew.bat :app:assembleDebug`。完整的测试�
 
 ## 改动边界
 
-- 保持应用从 `file:///android_asset/index.html` 加载、包名为 `com.yeyu.app`，并保证覆盖安装后原有数据可用，详见[架构说明 §9 产品边界](docs/ARCHITECTURE.md#9-产品边界)。
+- 保持页面地址为 `http://127.0.0.1:8000/`（见[酒馆服务](docs/TAVERN_SERVICE.md)）、包名为 `com.yeyu.app`，并保证覆盖安装后原有数据可用，详见[架构说明 §9 产品边界](docs/ARCHITECTURE.md#9-产品边界)。
 - 不要把 API Key、签名密钥、真实用户的角色卡或个人本地路径提交到仓库。
 - 提交信息尽量清晰简短；提交 PR 时请按模板说明改动范围和验证方式。
 

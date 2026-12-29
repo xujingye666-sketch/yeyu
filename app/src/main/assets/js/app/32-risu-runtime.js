@@ -180,11 +180,7 @@ function risuDependencyReport(char) {
     '卡内 VITS 不播放，可用夜欲语音朗读；其他内容照常运行。',
     'VITS 模型保留，不在本机运行'
   );
-  var counts = { ready: 0, disabled: 0, preserved: 0, missing: 0 };
-  items.forEach(function (item) {
-    counts[item.group]++;
-  });
-  return { version: 2, ecosystem: 'risu', items: items, counts: counts, mode: 'full' };
+  return { version: 2, ecosystem: 'risu', items: items, mode: 'full' };
 }
 // `options.transactionState` is the macro state of a running Risu transaction. The new state then reads and writes
 // that transaction's variables in place, so its writes are committed or dropped with the transaction and never

@@ -39,7 +39,7 @@ function syntheticTree(name, scripts, styles = { 'css/a.css': 'a{color:red}' }, 
   return root;
 }
 
-const OWN_STYLES = ['tokens', 'base', 'components', 'responsive', 'native', 'workflows', 'ui', 'chat', 'risu'].map((name) => `css/${name}.css`);
+const OWN_STYLES = ['tokens', 'base', 'components', 'responsive', 'native', 'workflows', 'ui', 'extensions', 'chat', 'risu'].map((name) => `css/${name}.css`);
 const VENDOR_STYLES = 'css/vendor/fontawesome-6.7.2/css/all.min.css';
 
 try {
@@ -74,7 +74,8 @@ try {
   assert.ok(positions.every((position) => position >= 0), `merged sheet lost a rule: ${markers[positions.indexOf(-1)]}`);
   assert.deepEqual([...positions].sort((a, b) => a - b), positions, 'merged sheet keeps the source order');
   // Scripts read token text and look rules up by selectorText, so values and rules stay as written.
-  assert.ok(styles.includes('--motion-fast:120ms;'), 'custom property text stays verbatim');
+  const motionFast = fs.readFileSync(path.join(SOURCE_ASSETS, 'css/tokens.css'), 'utf8').match(/--motion-fast:\s*([^;]+);/);
+  assert.ok(motionFast && styles.includes(`--motion-fast:${motionFast[1].trim()};`), 'custom property text stays verbatim');
   assert.match(styles, /(^|\})\.yeyu-card-media-missing\{/, 'media fallback rule keeps its own selector');
   const sourceBytes = OWN_STYLES.reduce((sum, file) => sum + fs.statSync(path.join(SOURCE_ASSETS, file)).size, 0);
   assert.ok(Buffer.byteLength(styles) < sourceBytes, 'merged sheet is minified');

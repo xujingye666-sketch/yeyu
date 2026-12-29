@@ -1,0 +1,82 @@
+<div class="inline-drawer">
+  <div class="inline-drawer-toggle inline-drawer-header"><b>海图扩展</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+  <div class="inline-drawer-content">
+    <label class="checkbox_label" for="chart-on"><input id="chart-on" type="checkbox" checked><span>每次回复后更新海图</span></label>
+    <label class="checkbox_label" for="chart-quiet"><input id="chart-quiet" type="checkbox"><span>更新时不通知</span></label>
+    <h4>更新方式</h4>
+    <label for="chart-source">来源</label>
+    <select id="chart-source" class="text_pole"><option>当前模型</option><option>单独的模型</option></select>
+    <label for="chart-depth">回看楼层 <small>(6)</small></label>
+    <input id="chart-depth" type="range" min="0" max="20" value="6">
+    <label for="chart-name">图例名称</label>
+    <input id="chart-name" class="text_pole" type="text" placeholder="灯塔、礁石、沉船">
+    <label for="chart-prompt">提示词</label>
+    <textarea id="chart-prompt" class="text_pole textarea_compact" rows="3">按航行顺序写下新出现的地点。</textarea>
+    <div class="flex-container"><div class="menu_button">立即更新</div><div class="menu_button">还原提示词</div><div class="menu_button redWarningBG">清空海图</div></div>
+    <small>海图随对话保存。</small>
+  </div>
+</div>
+<div class="inline-drawer">
+  <div class="inline-drawer-toggle inline-drawer-header"><b>天气变量</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div>
+  <div class="inline-drawer-content">
+    <div class="mvu-section">
+      <div class="mvu-section__title"><strong>版本</strong></div>
+      <div class="mvu-section__content"><span>2026-04-12 (wx01)</span></div>
+    </div>
+    <details class="mvu-details" open>
+      <summary class="mvu-details__summary">当前场景覆盖</summary>
+      <div class="mvu-details__content">
+        <dl class="mvu-character-override__metadata"><dt>当前区域</dt><dd>北岸灯塔</dd></dl>
+        <div class="mvu-character-override__group">
+          <div class="mvu-character-override__group-title">气候规则</div>
+          <div class="mvu-field">
+            <label class="mvu-field__label" for="wx-override-mode">季节演进</label>
+            <select id="wx-override-mode" class="text_pole"><option>跟随全局</option><option>固定冬季</option></select>
+          </div>
+          <div class="mvu-field">
+            <label class="mvu-field__label" for="wx-override-filter">排除标签正则</label>
+            <input id="wx-override-filter" class="text_pole" type="text" placeholder="室内|梦境">
+          </div>
+        </div>
+      </div>
+    </details>
+    <div class="mvu-section">
+      <div class="mvu-section__title"><strong>提醒与演进</strong></div>
+      <div class="mvu-section__content">
+        <label class="checkbox_label" for="wx-notify-shift"><input id="wx-notify-shift" type="checkbox" checked><span>天气切换时提醒</span></label>
+        <label class="checkbox_label" for="wx-notify-storm"><input id="wx-notify-storm" type="checkbox"><span>极端天气预警</span></label>
+        <div class="mvu-field">
+          <label class="mvu-field__label" for="wx-intensity">变化幅度</label>
+          <div class="mvu-range-number">
+            <input id="wx-intensity" type="range" min="1" max="10" value="4">
+            <input type="number" min="1" max="10" value="4" aria-label="变化幅度数值">
+          </div>
+        </div>
+        <div class="mvu-field">
+          <label class="mvu-field__label" for="wx-step-turns">演进间隔</label>
+          <input id="wx-step-turns" type="number" min="1" max="50" value="6">
+        </div>
+        <details class="mvu-details">
+          <summary class="mvu-details__summary">风向与气压细节</summary>
+          <div class="mvu-details__content">
+            <div class="mvu-note">按对话推进自动调整湿度和能见度。</div>
+            <div class="mvu-field">
+              <label class="mvu-field__label" for="wx-wind-tag">风向标签</label>
+              <input id="wx-wind-tag" class="text_pole" type="text" value="<wind>">
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+    <div class="mvu-section">
+      <div class="mvu-section__title"><strong>维护</strong></div>
+      <div class="mvu-section__content">
+        <div class="mvu-button-wrap">
+          <div class="menu_button">重新推算天气</div>
+          <div class="menu_button">同步到当前楼层</div>
+          <div class="menu_button redWarningBG">重置天气记录</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

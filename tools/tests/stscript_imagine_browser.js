@@ -57,15 +57,7 @@ async function msgs(page) {
   })), CHAR_ID);
 }
 async function mediaKeys(page) {
-  return page.evaluate(() => new Promise((resolve, reject) => {
-    const open = indexedDB.open('TavernAI');
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result, read = db.transaction('media', 'readonly').objectStore('media').getAllKeys();
-      read.onsuccess = () => { db.close(); resolve(read.result.map(String)); };
-      read.onerror = () => reject(read.error);
-    };
-  }));
+  return page.evaluate(async () => (await window.YeyuTavern.library.read([{store: 'media', keys: true}]))[0]);
 }
 async function lastToast(page) {
   return page.evaluate(() => {
@@ -382,7 +374,7 @@ function lastImage() {
   assert.strictEqual(rows[1].content, WRITTEN, '助手回复被重新生成');
   assert.deepStrictEqual(rows[2].images.map(row => row.mediaKey), imageMessageKeys, '图片消息保留');
   assert(!JSON.stringify(state.chatBodies[0]).includes(REPLY), '重新生成不把旧回复放进历史');
-  const nextSwipe = page.locator('[data-msg-seq="2"] .message-swipe-controls .opening-swipe-next');
+  const nextSwipe = page.locator('[data-msg-seq="2"] .message-swipe-controls .swipe_right');
   assert.strictEqual(await nextSwipe.getAttribute('title'), '生成新候选');
   assert.strictEqual(await nextSwipe.isDisabled(), false, '末尾回复仍可右滑生成新候选');
   assert.strictEqual(await page.locator(`[data-msg-seq="${imageRow.seq}"] .message-swipe-controls`).count(), 0, '图片消息没有候选');

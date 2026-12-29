@@ -203,11 +203,9 @@ function dataBankChoiceHtml(key, label, options) {
 function dataBankManagerHtml() {
   return (
     '<select data-control="segment" data-bank-source aria-label="附件归属"><option value="global">全局</option><option value="character">当前角色</option><option value="chat">当前对话</option></select>' +
-    '<div class="data-bank-tools"><button type="button" class="btn" data-bank-upload>导入文件</button><button type="button" class="btn" data-bank-add>新建文本</button></div>' +
+    '<div class="data-bank-tools"><button type="button" class="btn primary" data-bank-upload>导入文件</button><button type="button" class="btn" data-bank-add>新建文本</button></div>' +
     '<input data-bank-files type="file" multiple hidden accept=".txt,.md,.markdown,.json,.csv,.xml,.html,.htm,.pdf,.epub">' +
-    '<div class="session-manager-search" data-bank-filter-box>' +
-    uiIcon('search') +
-    '<input data-bank-filter type="text" aria-label="搜索附件名称" placeholder="搜索附件名称"></div>' +
+    '<input data-bank-filter type="text" aria-label="搜索附件名称" placeholder="搜索附件名称">' +
     '<div data-bank-list></div><p class="hint" data-bank-status role="status"></p>' +
     '<section class="ui-section"><h3 class="ui-group-title">检索</h3><div class="ui-group field-group">' +
     speechSwitchField('data-bank-enabled', '生成时检索附件', false, '用设置里的嵌入接口，只发送命中的片段。') +
@@ -241,7 +239,7 @@ function dataBankManagerHtml() {
       '{{text}} 替换为命中片段；相似度阈值使用世界书的向量检索设置。'
     ) +
     speechSwitchField('data-bank-shouldScan', '片段参与世界书扫描', false) +
-    '</div><div class="data-bank-tools"><button type="button" class="btn" data-bank-save>保存检索设置</button></div></section>'
+    '</div><div class="data-bank-tools" data-bank-unsaved><button type="button" class="btn primary" data-bank-save>保存检索设置</button></div></section>'
   );
 }
 // One library at a time: its fields are found by id.
@@ -259,7 +257,13 @@ function openDataBank(context, abortController) {
   var source = root.querySelector('[data-bank-source]'),
     list = root.querySelector('[data-bank-list]'),
     status = root.querySelector('[data-bank-status]'),
-    result = root.querySelector('[data-bank-result]');
+    result = root.querySelector('[data-bank-result]'),
+    unsaved = root.querySelector('[data-bank-unsaved]');
+  ['input', 'change'].forEach(function (type) {
+    root.addEventListener(type, function (event) {
+      if (event.target.closest('[data-bank-setting], [data-bank-enabled]')) unsaved.hidden = false;
+    });
+  });
   source.value = context.session ? 'chat' : context.char ? 'character' : 'global';
   Array.from(source.options).forEach(function (option) {
     option.disabled = option.value === 'chat' ? !context.session : option.value === 'character' ? !context.char : false;
@@ -277,6 +281,7 @@ function openDataBank(context, abortController) {
       if (input.type === 'checkbox') input.checked = values[input.dataset.bankSetting];
       else input.value = values[input.dataset.bankSetting];
     });
+    unsaved.hidden = true;
   }
   async function work(action) {
     if (running || closed) return;
@@ -311,11 +316,13 @@ function openDataBank(context, abortController) {
       rows = all.filter(function (row) {
         return row.file.name.toLowerCase().includes(filter);
       });
-    root.querySelector('[data-bank-filter-box]').hidden = !all.length;
+    root.querySelector('[data-bank-filter]').hidden = !all.length;
     list.className = rows.length ? 'ui-group' : '';
     list.innerHTML = rows.length
       ? ''
-      : '<p class="ui-empty">' + (all.length ? '没有名称包含这个词的附件' : '这里还没有附件') + '</p>';
+      : all.length
+        ? '<div class="ui-empty"><strong>没有匹配的附件</strong><p>换一个关键词试试。</p></div>'
+        : '<div class="ui-empty"><strong>这里还没有附件</strong><p>导入文件或新建文本后，可在生成时按含义检索。</p></div>';
     rows.forEach(function (row) {
       var box = document.createElement('div');
       box.className = 'data-bank-row';
@@ -329,7 +336,7 @@ function openDataBank(context, abortController) {
       function button(label, action) {
         var btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'btn text sm' + (label === '删除' ? ' danger' : '');
+        btn.className = 'btn text sm' + (label === '删除' ? ' danger' : label === '编辑' ? ' accent' : '');
         btn.textContent = label;
         btn.onclick = function () {
           work(action);
@@ -421,7 +428,7 @@ function openDataBank(context, abortController) {
   root.addEventListener('change', refresh);
   // The controls find their fields by id, so they are drawn once the dialog holds them.
   requestAnimationFrame(refresh);
-  _dataBankDialog = scriptDialog('附件资料库', root, [{ label: '关闭', value: true }], {
+  _dataBankDialog = scriptDialog('附件资料库', root, [{ label: '关闭', value: false }], {
     wide: true,
     large: true,
     abortController: abortController,

@@ -19,7 +19,7 @@ let server;
   browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page, {
-    ignoreConsoleError: message => message.text().startsWith('IndexedDB 写入失败，使用恢复快照 QuotaExceededError:'),
+    ignoreConsoleError: message => message.text().startsWith('保存失败，使用恢复快照 QuotaExceededError:'),
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html`, {waitUntil: 'load'});
   await waitForAppReady(page, {timeout: 15000});
@@ -48,10 +48,10 @@ let server;
     await saveData(['meta', 'characters', 'sessions'], {urgent: true});
     window.__storedMemoryBefore = JSON.stringify((await YeyuRepository.readAll()).data.chats[char.id].sessions[0].memoryStore);
     window.__saveFailure = null;
-    const realPut = IDBObjectStore.prototype.put, realSetItem = Storage.prototype.setItem;
-    IDBObjectStore.prototype.put = function(...args) {
-      if (window.__saveFailure && this.name === 'sessions') throw new DOMException(window.__saveFailure, 'QuotaExceededError');
-      return realPut.apply(this, args);
+    const {library} = window.YeyuTavern, {commit} = library, realSetItem = Storage.prototype.setItem;
+    library.commit = async changes => {
+      if (window.__saveFailure && changes.some(row => row.op === 'put' && row.store === 'sessions')) throw new DOMException(window.__saveFailure, 'QuotaExceededError');
+      return commit(changes);
     };
     Storage.prototype.setItem = function(key, value) {
       if (window.__saveFailure && key === FALLBACK_KEY) throw new DOMException(window.__saveFailure, 'QuotaExceededError');
@@ -130,6 +130,36 @@ let server;
   await toastShown('辅助记忆已添加');
   current = await state();
   assert.deepStrictEqual(current.entries.map(item => [item.content, item.origin]), [['米拉在月门前立下约定', 'summary'], ['米拉记住了洛安的名字', 'manual']]);
+
+  // Only what plainly says how much money or how many things someone has right now is held back; entries retired by
+  // the wider rule of older versions are back in use, while what the user has decided stays.
+  const judged = await page.evaluate(async () => {
+    const session = getActiveSession('mm-char'), seqs = {sourceStartSeq: 1, sourceEndSeq: 2, importance: 4, confidence: .9};
+    const kept = ['她心里有一个不能说的秘密', '两人约定：她有一件事永远不问', '他有一个女儿叫小雨', '阿岚有一次在雨夜救过她', '她的等级观念很重', '他目前有两个孩子', '她目前有一颗善良的心', '他现在有一支支持他的队伍', '他现在有一把力气'];
+    const held = ['目前背包里有三瓶药水', '余额还剩 200 金币', '现在，他有三把钥匙'];
+    const stored = (content, extra) => Object.assign({id: 'old-' + memoryV5FNV(content), type: 'key_event', content, origin: 'summary',
+      sourceHash: 'h', sourceSessionId: session.id, status: 'stale', active: false, staleReason: 'volatile_snapshot'}, seqs, extra);
+    const before = session.memoryStore;
+    session.memoryStore = Object.assign(makeEmptyMemoryStore(), {longTermEntries: kept.concat(held).map(text => stored(text)).concat([
+      stored('她有一枚旧戒指', {userMaintained: true}),
+      stored('她有一只白猫', {status: 'archived', staleReason: '', userMaintained: true}),
+      stored('她有一间画室', {staleReason: 'source_changed'}),
+    ])});
+    await saveData('sessions', {urgent: true});
+    D.chats['mm-char'] = (await YeyuRepository.readAll()).data.chats['mm-char'];
+    const reopened = getActiveSession('mm-char');
+    const status = Object.fromEntries(ensureSessionMemoryStore(reopened).longTermEntries.map(row => [row.content, row.status]));
+    const sent = memoryContextForSession(reopened, kept.join(' '), 0, getChar());
+    const fresh = kept.concat(held).filter(content => memoryV5DurableCandidate(Object.assign({content}, seqs)));
+    reopened.memoryStore = before;
+    await saveData('sessions', {urgent: true});
+    return {kept, held, status, sent, fresh};
+  });
+  assert.deepStrictEqual(judged.fresh, judged.kept, '新整理的条目只拦下写明现在有多少钱或物品的');
+  judged.kept.forEach(text => assert.strictEqual(judged.status[text], 'active', '误停用的恢复：' + text));
+  assert.ok(judged.sent.includes('他有一个女儿叫小雨'), '恢复的条目重新带入回复');
+  judged.held.forEach(text => assert.strictEqual(judged.status[text], 'stale', '仍停用：' + text));
+  assert.deepStrictEqual(['她有一枚旧戒指', '她有一只白猫', '她有一间画室'].map(text => judged.status[text]), ['stale', 'archived', 'stale'], '用户的选择与来源变化不受影响');
 
   // Repeated manual facts remain separately addressable through edit/delete, including a failed edit.
   await rememberToasts();

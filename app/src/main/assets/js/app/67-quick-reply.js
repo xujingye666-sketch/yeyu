@@ -295,9 +295,13 @@ function qrAwaitIdle() {
     function () {}
   );
 }
-function stopStscriptRun() {
+function qrStoppableRun() {
   var run = _qrAbort;
   while (run && run.parent) run = run.parent;
+  return run || null;
+}
+function stopStscriptRun() {
+  var run = qrStoppableRun();
   if (run) run.abort('已由你停止', false);
 }
 // A controller of a part of a run: stopping the run stops the part, while an /abort inside the part ends only
@@ -354,6 +358,7 @@ function qrReleaseTop(run) {
   if (_qrAbort === run.abort) _qrAbort = null;
   if (_qrTop === run) _qrTop = null;
   if (typeof stscriptSetOwner === 'function') stscriptSetOwner(null);
+  if (typeof renderStscriptRunStatus === 'function') renderStscriptRunStatus();
   qrNotifyIdle();
 }
 // A script started by hand while a run is on shares its owner and stop button, so the run is over only when
@@ -388,12 +393,16 @@ function qrRunTop(task, abort, owner) {
       : typeof stscriptCurrentOwner === 'function'
         ? stscriptCurrentOwner()
         : { charId: '', sessionId: '' };
-  if (!_qrAbort) _qrAbort = abort;
+  if (!_qrAbort) {
+    _qrAbort = abort;
+    if (typeof renderStscriptRunStatus === 'function') renderStscriptRunStatus();
+  }
   var activeRun = { abort: abort, owner: owner, state: 'running', nested: new Set(), shared: false, released: null };
   var run = _qrChain.then(async function () {
     _qrAbort = abort;
     _qrTop = activeRun;
     if (typeof stscriptSetOwner === 'function') stscriptSetOwner(owner);
+    if (typeof renderStscriptRunStatus === 'function') renderStscriptRunStatus();
     try {
       var value = await task(abort, owner);
       activeRun.state =
@@ -729,8 +738,62 @@ async function executeStscriptFromChat(text) {
     owner
   );
 }
-async function executeStscriptFromCardFrontend(text, owner, eventRun, eventSignal, eventCancel) {
+function stscriptStoppedResult(abort) {
+  return {
+    interrupt: true,
+    pipe: '',
+    isAborted: true,
+    isQuietlyAborted: !!abort.signal.isQuiet,
+    abortReason: String(abort.signal.reason || ''),
+    isError: false,
+    errorMessage: '',
+  };
+}
+function stscriptFailedResult(error) {
+  var message = stscriptFormatError(error);
+  if (typeof toast === 'function') toast(message, 'err');
+  return {
+    interrupt: true,
+    pipe: '',
+    isAborted: false,
+    isQuietlyAborted: false,
+    abortReason: '',
+    isError: true,
+    errorMessage: message,
+  };
+}
+// A caller's own controller stops the run too, be it the browser's or an object with `abort` as SillyTavern's. Returns
+// what lets go of it.
+function stscriptFollowAbort(abort, caller) {
+  if (!caller) return function () {};
+  var stop = function () {
+    abort.abort('脚本已停止', true);
+  };
+  if (caller.signal && caller.signal.aborted) stop();
+  else if (caller.signal && typeof caller.signal.addEventListener === 'function') {
+    caller.signal.addEventListener('abort', stop, { once: true });
+    return function () {
+      caller.signal.removeEventListener('abort', stop);
+    };
+  } else if (typeof caller.abort === 'function') {
+    var own = caller.abort;
+    caller.abort = function (reason, quiet) {
+      abort.abort(reason || '脚本已停止', quiet !== false);
+      return own.apply(caller, arguments);
+    };
+    return function () {
+      caller.abort = own;
+    };
+  }
+  return function () {};
+}
+// `event`: the listener the command comes from, if any. `how`, given for SillyTavern's own executor, holds its options
+// and has the whole result answered; without it the pipe is.
+async function executeStscriptFromCardFrontend(text, owner, event, how) {
   var source = String(text == null ? '' : text),
+    eventRun = event && event.stscriptRun,
+    eventSignal = event && event.signal,
+    eventCancel = event && event.eventCancel,
     abort = new StscriptAbortController(),
     runOwner =
       owner && owner.charId
@@ -746,23 +809,35 @@ async function executeStscriptFromCardFrontend(text, owner, eventRun, eventSigna
       : null;
   if (!qrStRuntimeAvailable(ownerChar || qrActiveCharacter()))
     throw new Error('Risu 卡片不运行 TavernHelper / STScript 指令');
-  if (!source.trim()) return '';
+  if (!source.trim()) return how ? null : '';
   if (typeof _generationState !== 'undefined' && _generationState !== 'idle')
     throw new Error('当前正在生成，卡片前端指令未执行');
   async function execute(abort, runOwner, nested) {
+    var unfollow = stscriptFollowAbort(abort, how && how.abortController);
     try {
       if (typeof stscriptBeginRun === 'function') stscriptBeginRun({ nested: nested, owner: runOwner });
       var result = await stscriptRunAndFlush(function () {
         return executeStscript(source, {
           abortController: abort,
-          handleParserErrors: false,
+          handleParserErrors: !!how && how.handleParserErrors !== false,
           handleExecutionErrors: false,
-          source: 'card-frontend',
+          scope: how && how.scope,
+          parserFlags: how && how.parserFlags,
+          onProgress: how && how.onProgress,
+          source: (how && how.source) || 'card-frontend',
         });
       });
+      if (how) {
+        stscriptReportAbort(result, abort);
+        return Object.assign({ interrupt: true, errorMessage: '' }, result);
+      }
       if (result.isAborted && !stscriptEndedAtRisu(result)) throw new Error(result.abortReason || '脚本已停止');
       return (result && result.pipe) || '';
     } catch (error) {
+      // Stopped in the middle of a command, the line answers as one stopped between two.
+      if (how && abort.signal.aborted) return stscriptStoppedResult(abort);
+      if (how && how.handleExecutionErrors === true) return stscriptFailedResult(error);
+      if (how) throw error;
       throw new Error(
         "运行 Slash 命令 '" +
           source +
@@ -772,6 +847,7 @@ async function executeStscriptFromCardFrontend(text, owner, eventRun, eventSigna
             : String((error && error.message) || error))
       );
     } finally {
+      unfollow();
       if (typeof stscriptEndRun === 'function') stscriptEndRun();
     }
   }

@@ -381,6 +381,8 @@ var UNSAVED_EDITORS = {
       },
     },
     'edit-msg-modal': { form: 'edit-msg-modal' },
+    'qr-entry-modal': { form: 'qr-entry-modal-body' },
+    'wb-category-settings-modal': { form: 'wb-category-settings-body' },
   },
   _unsavedEditorSnapshots = {};
 function unsavedEditorState(id) {
@@ -437,6 +439,7 @@ function modalSaveInFlight(id) {
 }
 // The close icon and cancel button of a guarded editor.
 function requestCloseModal(id) {
+  if (modalSaveInFlight(id)) return;
   discardEditorAfterConfirm(id, function () {
     closeModal(id);
   });
@@ -478,6 +481,7 @@ document.querySelectorAll('.modal-overlay').forEach((o) => {
 // Escape dismisses the topmost layer; true when the key was consumed. Escape pressed inside a
 // same-origin iframe reaches the host through the frame bridge in 99-bootstrap.js.
 function dismissTopLayerOnEscape() {
+  if (closeCardMessageLayer()) return true;
   if (typeof closeAppSelect === 'function' && closeAppSelect()) return true;
   if (document.querySelector('.msg-more.open')) {
     closeMessageMore();

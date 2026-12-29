@@ -41,7 +41,7 @@
 /**
  * A media read queued for the startup snapshot: `values[i]` is the stored value of `refs[i]`.
  * @typedef {Object} RepoSnapshotMedia
- * @property {{target: RepoMediaHolder, field: string, key: IDBValidKey}[]} refs
+ * @property {{target: RepoMediaHolder, field: string, key: string}[]} refs
  * @property {unknown[]} values
  */
 /**
@@ -50,7 +50,7 @@
  * @property {RepoChatIndex} index
  * @property {RepoChats | RepoBoxRead | null} chatResult  Every box with allChats, else the open box's read.
  * @property {string} currentId
- * @property {IDBValidKey[]} mediaKeys
+ * @property {string[]} mediaKeys
  * @property {RepoBinItem[]} recycled
  * @property {RepoLibrary} data
  * @property {number} updatedAt
@@ -66,9 +66,7 @@
  */
 /**
  * @typedef {Object} RepoApi
- * @property {string} DB_NAME
  * @property {number} SCHEMA
- * @property {RepoDbModule['open']} open
  * @property {(options?: {normalizeSession?: (session: RepoStoredSession) => void}) => Promise<{data: RepoLibrary, source: 'schema5', updatedAt: number} | null>} load
  * @property {() => Promise<{data: RepoLibrary, updatedAt: number} | null>} readAll
  * @property {(charId: unknown, options?: RepoChatBoxReadOptions) => Promise<boolean>} loadChatBox
@@ -81,11 +79,11 @@
  * @property {(held: RepoHeldSnapshot | 'complete', data: Partial<RepoLibrary> | null | undefined) => void} adoptHeldChatState
  * @property {(data: Partial<RepoLibrary>, options?: RepoSaveOptions) => Promise<RepoSaveResult>} save
  * @property {(draft: unknown) => Promise<RepoStreamDraft>} saveStreamDraft
- * @property {(readable?: (draft: RepoStreamDraft) => boolean) => Promise<{drafts: RepoStreamDraft[], unreadable: IDBValidKey[]}>} loadStreamDrafts
+ * @property {(readable?: (draft: RepoStreamDraft) => boolean) => Promise<{drafts: RepoStreamDraft[], unreadable: string[]}>} loadStreamDrafts
  * @property {(draftId: unknown) => Promise<boolean>} deleteStreamDraft
- * @property {(keys: IDBValidKey[] | null | undefined) => Promise<boolean>} deleteStreamDraftRecords
- * @property {(key: IDBValidKey | null | undefined) => Promise<Blob | null>} loadMediaBlob
- * @property {(key: IDBValidKey | null | undefined) => Promise<string>} loadMediaValue
+ * @property {(keys: string[] | null | undefined) => Promise<boolean>} deleteStreamDraftRecords
+ * @property {(key: string | null | undefined) => Promise<Blob | null>} loadMediaBlob
+ * @property {(key: string | null | undefined) => Promise<string>} loadMediaValue
  * @property {(data: Partial<RepoLibrary>) => Promise<RepoInspectReport>} inspect
  * @property {() => Promise<RepoBinItem[]>} loadRecycleBin  Latest first.
  * @property {(id: string) => Promise<RepoBinContent | null>} loadRecycled
@@ -113,13 +111,8 @@
     state = modules && modules.state;
   if (!db || !media || !chats || !bin || !state) throw new Error('repository 模块加载顺序无效');
   var SCHEMA = db.SCHEMA,
-    STORES = db.STORES,
-    open = db.open,
     transaction = db.transaction,
-    connection = db.connection,
-    request = db.request,
-    asError = db.asError,
-    transactionDone = db.transactionDone;
+    asError = db.asError;
   var split = db.split,
     compose = db.compose,
     hashValue = db.hashValue,
@@ -143,19 +136,17 @@
     delete copy.reasoning;
     return copy;
   }
-  // Runs one piece of work on the shared connection; `failure` turns any error into a user-facing one.
+  // Runs one piece of work on the library; `failure` turns any error into a user-facing one.
   /**
    * @template T
    * @param {string | string[]} stores
-   * @param {IDBTransactionMode} mode
-   * @param {(tx: IDBTransaction) => Promise<T>} work
+   * @param {(tx: RepoTx) => Promise<T>} work
    * @param {string} [failure]
    * @returns {Promise<T>}
    */
-  async function withStores(stores, mode, work, failure) {
+  async function withStores(stores, work, failure) {
     try {
-      var tx = await transaction(stores, mode);
-      return await work(tx);
+      return await work(transaction(stores));
     } catch (error) {
       throw failure ? asError(error, failure) : error;
     }
@@ -179,12 +170,10 @@
   /** @type {RepoApi['saveStreamDraft']} */
   async function saveStreamDraft(draft) {
     var copy = withoutRetiredDraftFields(draft);
-    return withStores(
-      'app_meta',
-      'readwrite',
+    return withStores('app_meta',
       async function (tx) {
         tx.objectStore('app_meta').put(copy, streamDraftStorageKey(copy.draftId));
-        await transactionDone(tx);
+        await tx.commit();
         return copy;
       },
       '流式草稿保存失败'
@@ -194,31 +183,23 @@
   // and is reported by its storage key, so the app can warn and delete it only when the user asks.
   /** @type {RepoApi['loadStreamDrafts']} */
   async function loadStreamDrafts(readable) {
-    return withStores(
-      'app_meta',
-      'readonly',
+    return withStores('app_meta',
       async function (tx) {
         // 只读：启动可能正处于数据库读取失败的只读期；退役字段留到下一次保存或删除草稿时去掉。
-        var store = tx.objectStore('app_meta'),
-          pair = await Promise.all([request(store.getAllKeys()), request(store.getAll())]),
-          keys = pair[0] || [],
-          values = pair[1] || [],
-          /** @type {RepoStreamDraft[]} */
+        var /** @type {RepoStreamDraft[]} */
           drafts = [],
-          /** @type {IDBValidKey[]} */
+          /** @type {string[]} */
           unreadable = [];
-        for (var i = 0; i < keys.length; i++) {
-          if (String(keys[i]).indexOf(STREAM_DRAFT_PREFIX) !== 0) continue;
+        (await tx.objectStore('app_meta').getAll(STREAM_DRAFT_PREFIX)).forEach(function (row) {
           var draft = null;
           try {
-            draft = withoutRetiredDraftFields(values[i]);
+            draft = withoutRetiredDraftFields(row[1]);
           } catch {
             // Unreadable draft: reported as unreadable below.
           }
           if (draft && (!readable || readable(draft))) drafts.push(draft);
-          else unreadable.push(keys[i]);
-        }
-        await transactionDone(tx);
+          else unreadable.push(row[0]);
+        });
         return { drafts: drafts, unreadable: unreadable };
       },
       '流式草稿读取失败'
@@ -235,15 +216,13 @@
       return String(key).indexOf(STREAM_DRAFT_PREFIX) === 0;
     });
     if (!own.length) return Promise.resolve(false);
-    return withStores(
-      'app_meta',
-      'readwrite',
+    return withStores('app_meta',
       async function (tx) {
         var store = tx.objectStore('app_meta');
         own.forEach(function (key) {
           store.delete(key);
         });
-        await transactionDone(tx);
+        await tx.commit();
         return true;
       },
       '流式草稿删除失败'
@@ -261,7 +240,7 @@
       throw new Error('本地' + invalid.join('、') + '数据不完整或已损坏，请保留应用数据并重新尝试读取');
   }
   /**
-   * @param {IDBTransaction} tx
+   * @param {RepoTx} tx
    * @param {RepoCharacter[]} characters
    * @param {RepoPersona[]} personas
    * @param {string | null} currentCharId
@@ -273,7 +252,7 @@
     (characters || []).forEach(function (x) {
       if (x && x._media)
         Object.keys(x._media).forEach(function (f) {
-          if (f === 'avatar_image' || (f === 'background_image' && x.id === currentCharId))
+          if (x.id === currentCharId && (f === 'avatar_image' || f === 'background_image'))
             refs.push({ target: x, field: f, key: x._media[f] });
         });
     });
@@ -285,7 +264,7 @@
     });
     return Promise.all(
       refs.map(function (ref) {
-        return request(tx.objectStore('media').get(ref.key));
+        return tx.objectStore('media').get(ref.key);
       })
     ).then(function (values) {
       return { refs: refs, values: values };
@@ -319,32 +298,31 @@
    * @returns {Promise<RepoStructuredRead | null>}
    */
   async function readStructured(options) {
-    var tx = await transaction(
-        ['app_meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheel_schemes', 'media', bin.STORE],
-        'readonly'
-      ),
-      done = transactionDone(tx);
-    done.catch(function () {});
-    var missing = STORES.filter(function (s) {
-      return !tx.db.objectStoreNames.contains(s);
-    });
-    if (missing.length) throw new Error('本地数据存储不完整，请保留应用数据并重新尝试读取');
+    var tx = transaction([
+      'app_meta',
+      'characters',
+      'personas',
+      'worldbook',
+      'sessions',
+      'wheel_schemes',
+      'media',
+      bin.STORE,
+    ]);
     var all = await Promise.all([
-        request(tx.objectStore('app_meta').get('state')),
-        request(tx.objectStore('characters').get('all')),
-        request(tx.objectStore('personas').get('all')),
-        request(tx.objectStore('worldbook').get('state')),
+        tx.objectStore('app_meta').get('state'),
+        tx.objectStore('characters').get('all'),
+        tx.objectStore('personas').get('all'),
+        tx.objectStore('worldbook').get('state'),
         chats.readIndex(tx),
-        request(tx.objectStore('wheel_schemes').get('all')),
-        request(tx.objectStore('media').getAllKeys()),
-        request(tx.objectStore('sessions').count()),
+        tx.objectStore('wheel_schemes').get('all'),
+        tx.objectStore('media').getAllKeys(),
+        tx.objectStore('sessions').count(),
         bin.readItems(tx),
       ]),
       /** @type {RepoMeta | undefined} */
       meta = all[0],
       values = all.slice(1, 6);
     if (!meta) {
-      await done;
       if (
         values.some(function (value) {
           return value !== undefined;
@@ -358,10 +336,8 @@
       return null;
     }
     if (values[4] === undefined) values[4] = [];
-    if (meta.schemaVersion !== SCHEMA || metaCommitIncomplete(meta)) {
-      await done;
+    if (meta.schemaVersion !== SCHEMA || metaCommitIncomplete(meta))
       throw new Error('本地数据上次保存未完整完成，请保留应用数据并重新尝试读取');
-    }
     assertStructuredParts(values);
     /** @type {RepoChatIndex} */
     var index = values[3],
@@ -374,7 +350,6 @@
           : Promise.resolve(null);
     var snapshot = await snapshotRead,
       chatResult = await chatsRead;
-    await done;
     applySnapshotMedia(snapshot);
     // allChats reads every box; otherwise chatResult is the open box's read.
     /** @type {RepoChats} */
@@ -429,7 +404,7 @@
           recycled: structured.recycled,
         });
         // Capture baselines directly from the loaded data so strings stay shared with memory (no second
-        // IDB deserialization) and the very first reply after startup skips unchanged partitions.
+        // read) and the very first reply after startup skips unchanged partitions.
         var loadedParts = split(structured.data);
         state.sectionSnapshots = {
           meta: createValueSnapshot(loadedParts.meta),
@@ -444,7 +419,7 @@
       } catch (error) {
         resetRepositoryState();
         knownIndex = null;
-        throw asError(error, 'IndexedDB 读取失败');
+        throw asError(error, '本地数据读取失败');
       }
     });
   }
@@ -464,16 +439,10 @@
     options = options || {};
     var id = String(charId == null ? '' : charId);
     return exclusive(async function () {
-      var tx = await transaction('sessions', 'readonly'),
-        done = transactionDone(tx);
-      done.catch(function () {});
-      var index = await chats.readIndex(tx);
-      if (!chats.validIndex(index)) {
-        await done;
-        throw new Error('本地对话索引缺失，请保留应用数据并重新尝试读取');
-      }
+      var tx = transaction('sessions'),
+        index = await chats.readIndex(tx);
+      if (!chats.validIndex(index)) throw new Error('本地对话索引缺失，请保留应用数据并重新尝试读取');
       var result = await chats.readBox(tx, index, id, { normalize: options.normalizeSession });
-      await done;
       knownIndex = index;
       state.indexPersisted = true;
       if (!result || (!result.whole && !result.sessions.length && result.complete && state.chatLoad.has(id)))
@@ -525,8 +494,8 @@
   /** @returns {Promise<RepoChatIndex>} */
   async function storedIndex() {
     if (!knownIndex) {
-      var tx = await transaction('sessions', 'readonly'),
-        pair = await Promise.all([chats.readIndex(tx), request(tx.objectStore('sessions').count())]),
+      var tx = transaction('sessions'),
+        pair = await Promise.all([chats.readIndex(tx), tx.objectStore('sessions').count()]),
         index = pair[0];
       if (index !== undefined && !chats.validIndex(index)) throw new Error('本地对话索引已损坏，未写入任何数据');
       // Without an index, stored conversation records would be invisible to this save and to media cleanup.
@@ -579,8 +548,8 @@
     });
   }
   /**
-   * Writes dirty non-session stores into `tx` and returns the snapshots to commit on transactionDone.
-   * @param {IDBTransaction} tx
+   * Writes dirty non-session stores into `tx` and returns the snapshots to keep once it is committed.
+   * @param {RepoTx} tx
    * @param {RepoSection[]} dirty
    * @param {RepoParts} parts
    * @param {RepoDetached} detached
@@ -620,15 +589,6 @@
       }
     );
   }
-  // Null when the browser has closed the connection meanwhile.
-  /** @param {IDBDatabase} idb @param {string[]} stores */
-  function openForSave(idb, stores) {
-    try {
-      return idb.transaction(stores, 'readwrite');
-    } catch {
-      return null;
-    }
-  }
   // Deletes the media a save has left without a reference.
   /** @param {RepoMeta} meta @param {RepoSection[]} dirty @param {boolean} chatMediaChanged */
   async function cleanupAfterSave(meta, dirty, chatMediaChanged) {
@@ -648,11 +608,8 @@
   function save(data, options) {
     var given = options || {};
     return exclusive(async function () {
-      /** @type {IDBTransaction | null} */
-      var tx = null;
       try {
-        var idb = await connection(),
-          index = await indexForSave();
+        var index = await indexForSave();
         // A change that lands between two of the steps below would be stored without what belongs to it.
         options = given.take ? Object.assign(given, given.take()) : given;
         var p = split(data),
@@ -703,12 +660,11 @@
           );
         if (mediaKeys.length) stores.push('media');
         if (recycle) stores.push(bin.STORE);
-        tx = openForSave(idb, stores) || (await transaction(stores, 'readwrite'));
-        var pendingSnapshots = writeDirtySections(tx, dirty, p, detached),
+        var tx = transaction(stores),
+          pendingSnapshots = writeDirtySections(tx, dirty, p, detached),
           metaStore = tx.objectStore('app_meta');
         mediaKeys.forEach(function (k) {
-          // Opened above.
-          /** @type {IDBTransaction} */ (tx).objectStore('media').put(mediaRecords[k], k);
+          tx.objectStore('media').put(mediaRecords[k], k);
         });
         if (recycle) bin.apply(tx, recycle);
         clearStreamDraftIds.forEach(function (id) {
@@ -718,7 +674,7 @@
           plan && dirty.includes('sessions')
             ? await chats.applySave(tx, plan, plannedValues(plan, detached.sessions))
             : false;
-        await transactionDone(tx);
+        await tx.commit();
         state.repositoryInitialized = true;
         var hashes = Object.assign({}, recycle && recycle.hashes, detached.hashes);
         Object.keys(hashes).forEach(function (k) {
@@ -746,25 +702,16 @@
           maintenancePending: state.mediaCleanupPending,
         };
       } catch (error) {
-        if (tx) {
-          try {
-            tx.abort();
-          } catch {
-            // Best-effort teardown: the target may already be closed.
-          }
-        }
         state.sectionSnapshots = {};
         state.sessionSnapshots.clear();
         state.boxSnapshots.clear();
-        throw asError(error, 'IndexedDB 保存失败');
+        throw asError(error, '本地数据保存失败');
       }
     });
   }
   /** @type {RepoApi['loadRecycleBin']} */
   function loadRecycleBin() {
-    return withStores(
-      bin.STORE,
-      'readonly',
+    return withStores(bin.STORE,
       async function (tx) {
         return (await bin.readItems(tx)).sort(function (a, b) {
           return b.deletedAt - a.deletedAt;
@@ -775,9 +722,7 @@
   }
   /** @type {RepoApi['loadRecycled']} */
   function loadRecycled(id) {
-    return withStores(
-      bin.STORE,
-      'readonly',
+    return withStores(bin.STORE,
       async function (tx) {
         return (await bin.readContent(tx, String(id))) || null;
       },
@@ -789,12 +734,10 @@
     var plan = bin.plan({ remove: ids });
     if (!plan) return Promise.resolve(0);
     return exclusive(function () {
-      return withStores(
-        bin.STORE,
-        'readwrite',
+      return withStores(bin.STORE,
         async function (tx) {
           bin.apply(tx, /** @type {RepoBinPlan} */ (plan));
-          await transactionDone(tx);
+          await tx.commit();
           var cleanup = await cleanupMediaBestEffort();
           if (cleanup.cleanupError) state.mediaCleanupPending = true;
           return cleanup.removed;
@@ -806,8 +749,8 @@
   /** @type {RepoApi['loadMediaBlob']} */
   function loadMediaBlob(key) {
     if (!key) return Promise.resolve(null);
-    return withStores('media', 'readonly', async function (tx) {
-      var blob = await request(tx.objectStore('media').get(key));
+    return withStores('media', async function (tx) {
+      var blob = await tx.objectStore('media').get(key);
       if (!(blob instanceof Blob)) return null;
       var storedHash = state.persistedMediaHashes.get(String(key));
       if (storedHash) media.markPersistedBlob(blob, key, storedHash);
@@ -821,27 +764,24 @@
   }
   /** @type {RepoApi['inspect']} */
   function inspect(data) {
-    return withStores(['media', 'sessions', bin.STORE], 'readonly', async function (tx) {
-      var done = transactionDone(tx);
-      done.catch(function () {});
+    return withStores(['media', 'sessions', bin.STORE], async function (tx) {
       var pair = await Promise.all([
-          request(tx.objectStore('media').getAllKeys()),
+          tx.objectStore('media').getAllKeys(),
           chats.readIndex(tx),
           bin.readItems(tx),
         ]),
         keys = pair[0];
-      await done;
       var parts = Object.assign(split(data), {
           chatIndex: chats.validIndex(pair[1]) ? pair[1] : null,
           recycled: pair[2],
         }),
         refs = referencedMedia(parts),
-        keySet = new Set(keys.map(String)),
+        keySet = new Set(keys),
         missing = Array.from(refs).filter(function (k) {
           return !keySet.has(String(k));
         }),
         orphan = keys.filter(function (k) {
-          return !refs.has(k) && !refs.has(String(k));
+          return !refs.has(k);
         });
       return {
         schema: SCHEMA,
@@ -874,16 +814,13 @@
       )
     );
     if (!keys.length) return Promise.resolve([]);
-    return withStores('vector_cache', 'readonly', async function (tx) {
-      var done = transactionDone(tx),
-        store = tx.objectStore('vector_cache');
-      done.catch(function () {});
-      var rows = await Promise.all(
-        keys.map(function (key) {
-          return request(store.get(key));
-        })
-      );
-      await done;
+    return withStores('vector_cache', async function (tx) {
+      var store = tx.objectStore('vector_cache'),
+        rows = await Promise.all(
+          keys.map(function (key) {
+            return store.get(key);
+          })
+        );
       // filter(Boolean) drops the rows normalizing rejected.
       return /** @type {RepoVectorRecord[]} */ (rows.map(normalizeVectorCacheRecord).filter(Boolean));
     });
@@ -895,12 +832,12 @@
       (Array.isArray(records) ? records : []).map(normalizeVectorCacheRecord).filter(Boolean)
     );
     if (!records.length) return Promise.resolve(0);
-    return withStores('vector_cache', 'readwrite', async function (tx) {
+    return withStores('vector_cache', async function (tx) {
       var store = tx.objectStore('vector_cache');
       records.forEach(function (row) {
         store.put(row, row.key);
       });
-      await transactionDone(tx);
+      await tx.commit();
       return records.length;
     });
   }
@@ -908,29 +845,26 @@
   function deleteVectorCachePrefixes(prefixes) {
     prefixes = (Array.isArray(prefixes) ? prefixes : []).map(String).filter(Boolean);
     if (!prefixes.length) return Promise.resolve(0);
-    return withStores('vector_cache', 'readwrite', async function (tx) {
-      var done = transactionDone(tx),
-        store = tx.objectStore('vector_cache'),
-        keys = await request(store.getAllKeys()),
+    return withStores('vector_cache', async function (tx) {
+      var store = tx.objectStore('vector_cache'),
+        keys = await store.getAllKeys(),
         removed = 0;
       keys.forEach(function (key) {
         if (
           prefixes.some(function (prefix) {
-            return String(key).startsWith(prefix);
+            return key.startsWith(prefix);
           })
         ) {
           store.delete(key);
           removed++;
         }
       });
-      await done;
+      await tx.commit();
       return removed;
     });
   }
   g.YeyuRepository = {
-    DB_NAME: db.DB_NAME,
     SCHEMA: SCHEMA,
-    open: open,
     load: load,
     readAll: readAll,
     loadChatBox: loadChatBox,

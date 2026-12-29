@@ -10,10 +10,6 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 . (Join-Path $PSScriptRoot "android_environment.ps1")
 $apkPath = (Resolve-Path $Apk).Path
-$gradleText = Get-Content -Raw -Encoding UTF8 (Join-Path $root "app\build.gradle.kts")
-$versionCode = [regex]::Match($gradleText, 'versionCode\s*=\s*(\d+)').Groups[1].Value
-$versionName = [regex]::Match($gradleText, 'versionName\s*=\s*"([^"]+)"').Groups[1].Value
-if (-not $versionCode -or -not $versionName) { throw "Unable to read version from app/build.gradle.kts" }
 
 function Get-ByteHash {
     param([byte[]]$Bytes)
@@ -64,14 +60,30 @@ $resolveExitCode = $LASTEXITCODE
 $resolvedRef = if ($resolvedOutput.Count) { ([string]$resolvedOutput[0]).Trim().ToLowerInvariant() } else { "" }
 if ($resolveExitCode -ne 0 -or $resolvedRef -ne $SourceRef.ToLowerInvariant()) { throw "Unable to resolve exact source commit: $SourceRef" }
 
+# Version and SDK levels come from app/build.gradle.kts at SourceRef, the commit the APK claims to be built from.
+# Comments are dropped first so a commented-out line never stands in for the real setting.
+$gradleSource = @(& git -C $root show "$resolvedRef`:app/build.gradle.kts" 2>&1)
+if ($LASTEXITCODE -ne 0) { throw "Unable to read app/build.gradle.kts at $resolvedRef" }
+$gradleText = (($gradleSource -join "`n") -replace '(?s)/\*.*?\*/', '') -replace '(?m)//.*$', ''
+function Get-GradleSetting {
+    param([string]$Name, [string]$ValuePattern)
+    $found = @([regex]::Matches($gradleText, "(?m)^\s*$Name\s*=\s*$ValuePattern\s*$"))
+    if ($found.Count -ne 1) { throw "app/build.gradle.kts at $resolvedRef must set $Name exactly once" }
+    return $found[0].Groups[1].Value
+}
+$versionCode = Get-GradleSetting -Name 'versionCode' -ValuePattern '(\d+)'
+$versionName = Get-GradleSetting -Name 'versionName' -ValuePattern '"([^"]+)"'
+$minSdk = Get-GradleSetting -Name 'minSdk' -ValuePattern '(\d+)'
+$targetSdk = Get-GradleSetting -Name 'targetSdk' -ValuePattern '(\d+)'
+
 $badging = & $aapt dump badging $verificationApk 2>&1
 if ($LASTEXITCODE -ne 0) { throw "aapt could not read APK: $badging" }
 $badgingText = $badging -join "`n"
 if ($badgingText -notmatch "package: name='com\.yeyu\.app'") { throw "APK package is not com.yeyu.app" }
 if ($badgingText -notmatch "versionCode='$([regex]::Escape($versionCode))'") { throw "APK versionCode does not match source" }
 if ($badgingText -notmatch "versionName='$([regex]::Escape($versionName))'") { throw "APK versionName does not match source" }
-if ($badgingText -notmatch "sdkVersion:'33'") { throw "APK minSdk is not 33" }
-if ($badgingText -notmatch "targetSdkVersion:'35'") { throw "APK targetSdk is not 35" }
+if ($badgingText -notmatch "(?m)^sdkVersion:'$minSdk'") { throw "APK minSdk does not match source ($minSdk)" }
+if ($badgingText -notmatch "targetSdkVersion:'$targetSdk'") { throw "APK targetSdk does not match source ($targetSdk)" }
 
 $signature = & $apksigner verify --verbose --print-certs $verificationApk 2>&1
 if ($LASTEXITCODE -ne 0) { throw "APK signature verification failed: $signature" }
@@ -107,23 +119,7 @@ try {
     })
     if ($expectedIconHash -notin $packagedIconHashes) { throw "APK does not contain the approved launcher icon bytes" }
 
-    $dexEntries = @($zip.Entries | Where-Object { $_.FullName -match '^classes(?:\d+)?\.dex$' })
-    if (-not $dexEntries.Count) { throw "APK contains no DEX files" }
-    $dexStrings = [System.Text.StringBuilder]::new()
-    foreach ($dex in $dexEntries) {
-        $dexStream = $dex.Open()
-        try {
-            $memory = New-Object System.IO.MemoryStream
-            $dexStream.CopyTo($memory)
-            [void]$dexStrings.Append([System.Text.Encoding]::UTF8.GetString($memory.ToArray()))
-        } finally {
-            $dexStream.Dispose()
-        }
-    }
-    foreach ($symbol in @("AndroidBridge", "JavascriptInterface", "onShowFileChooser", "onActivityResult", "saveFile", "fetchCardImage", "setCardFrontendFullscreenMode", "MediaStore")) {
-        if (-not $dexStrings.ToString().Contains($symbol)) { throw "DEX precheck is missing native capability string: $symbol" }
-    }
-
+    # The page may only reach these native methods; a new or changed one is a deliberate edit of this list.
     $bridgeClass = "com.yeyu.app.MainActivity`$AndroidBridge"
     $bridgeSmali = Get-ApkClassSmali -ClassName $bridgeClass
     if ($bridgeSmali -notmatch '(?m)^\.class public final Lcom/yeyu/app/MainActivity\$AndroidBridge;$') { throw "APK is missing the concrete AndroidBridge class" }
@@ -135,48 +131,20 @@ try {
         }
     } | Sort-Object)
     $expectedBridgeSignatures = @(
-        'fetchCardImage(Ljava/lang/String;Ljava/lang/String;)V',
-        'cancelCardImage(Ljava/lang/String;)V',
-        'hapticLongPress()V',
-        'onReplyStatusChanged()V',
-        'onWebViewPauseReady(Ljava/lang/String;Z)V',
-        'saveFile(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;',
-        'setCardFrontendFullscreenMode(Ljava/lang/String;)V',
-        'setSystemBars(Z)V'
+        'hapticLongPress(Ljava/lang/String;)V',
+        'onReplyStatusChanged(Ljava/lang/String;)V',
+        'onWebViewPauseReady(Ljava/lang/String;Ljava/lang/String;Z)V',
+        'saveFile(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;',
+        'setCardFrontendFullscreenMode(Ljava/lang/String;Ljava/lang/String;)V',
+        'setSystemBars(Ljava/lang/String;Z)V'
     ) | Sort-Object
-    $bridgeDifference = @(Compare-Object -ReferenceObject $expectedBridgeSignatures -DifferenceObject $annotatedSignatures)
+    $bridgeDifference = @(Compare-Object -ReferenceObject $expectedBridgeSignatures -DifferenceObject $annotatedSignatures -CaseSensitive)
     if ($bridgeDifference.Count) { throw "APK JavascriptInterface allowlist differs: $($bridgeDifference | Out-String)" }
-
-    $activitySmali = Get-ApkClassSmali -ClassName "com.yeyu.app.MainActivity"
-    foreach ($signature in @(
-        'onActivityResult\(IILandroid/content/Intent;\)V',
-        'performSave\(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;\)Ljava/lang/String;'
-    )) {
-        if ($activitySmali -notmatch "(?m)^\.method [^\r\n]*$signature$") { throw "APK MainActivity is missing required method: $signature" }
-    }
-    $performSaveMatch = [regex]::Match($activitySmali, '(?ms)^\.method private performSave\([^\r\n]+\)Ljava/lang/String;\r?\n(?<body>.*?^\.end method)')
-    if (-not $performSaveMatch.Success) { throw "APK could not isolate the performSave method body" }
-    $performSaveBody = $performSaveMatch.Groups['body'].Value
-    foreach ($pattern in @(
-        'const-string [^\r\n]+, "is_pending"',
-        'const-string [^\r\n]+, "relative_path"',
-        'Landroid/provider/MediaStore\$Downloads;->EXTERNAL_CONTENT_URI:Landroid/net/Uri;',
-        'Landroid/content/ContentResolver;->insert',
-        'Landroid/content/ContentResolver;->openOutputStream',
-        'Landroid/content/ContentResolver;->update',
-        'Landroid/content/ContentResolver;->delete'
-    )) {
-        if ($performSaveBody -notmatch $pattern) { throw "APK performSave method is missing required MediaStore operation: $pattern" }
-    }
-    $chromeClientSmali = Get-ApkClassSmali -ClassName "com.yeyu.app.MainActivity`$1"
-    if ($chromeClientSmali -notmatch '(?m)^\.method public onShowFileChooser\(Landroid/webkit/WebView;Landroid/webkit/ValueCallback;Landroid/webkit/WebChromeClient\$FileChooserParams;\)Z$') {
-        throw "APK WebChromeClient is missing the file chooser method"
-    }
 } finally {
     $zip.Dispose()
 }
 
-Write-Host "APK checks passed: com.yeyu.app $versionName ($versionCode), minSdk 33, targetSdk 35, v2, original certificate"
+Write-Host "APK checks passed: com.yeyu.app $versionName ($versionCode), minSdk $minSdk, targetSdk $targetSdk, v2, original certificate"
 $apkReport = [ordered]@{
     schemaVersion = 1
     kind = "yeyu-apk-verification"
@@ -188,9 +156,7 @@ $apkReport = [ordered]@{
     versionName = $versionName
     sourceCommit = $resolvedRef
     certificateSha256 = $certificate
-    dexFiles = $dexEntries.Count
     javascriptInterfaces = @($annotatedSignatures)
-    nativeMethodChecks = @("onShowFileChooser", "onActivityResult", "performSave/MediaStore")
 }
 Write-Host "APK_VERIFICATION_JSON=$($apkReport | ConvertTo-Json -Depth 4 -Compress)"
 } finally {

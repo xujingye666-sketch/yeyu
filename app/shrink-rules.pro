@@ -1,0 +1,4 @@
+-dontobfuscate
+-dontoptimize
+-keepattributes *
+-keep class com.yeyu.app.** { *; }

@@ -31,8 +31,8 @@ android {
         applicationId = "com.yeyu.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 381
-        versionName = "1.2.5"
+        versionCode = 386
+        versionName = "1.2.6"
     }
 
     signingConfigs {
@@ -51,7 +51,9 @@ android {
             if (hasOriginalSigning) {
                 signingConfig = signingConfigs.getByName("original")
             }
-            isMinifyEnabled = false
+            // Takes out what the network library brings along unused; the app's own classes stay as written.
+            isMinifyEnabled = true
+            proguardFiles("shrink-rules.pro")
         }
     }
 
@@ -123,3 +125,5 @@ tasks.configureEach {
         }
     }
 }
+
+dependencies { implementation("com.squareup.okhttp3:okhttp:4.12.0") }

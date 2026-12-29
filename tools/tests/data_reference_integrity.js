@@ -3,6 +3,8 @@
 const assert = require('assert');
 const path = require('path');
 const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
+const {Library} = require('./tavern_server');
+const {storedRows, clearLibrary} = require('./helpers/library');
 const {capturePageDiagnostics} = require("./helpers/page-diagnostics");
 
 const {waitForAppReady} = require('./helpers/app-ready');
@@ -10,6 +12,7 @@ const root = path.resolve(__dirname, '../..');
 const assets = path.join(root, 'app/src/main/assets');
 let browser;
 let server;
+const library = new Library();
 
 function makeData() {
   return {
@@ -29,6 +32,7 @@ function makeData() {
 }
 
 async function openPage() {
+  clearLibrary(library);
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
   const {pageErrors} = capturePageDiagnostics(page, {captureConsole: false});
@@ -38,75 +42,32 @@ async function openPage() {
 }
 
 (async () => {
-  server = createAssetServer(assets);
+  server = createAssetServer(assets, {library});
   await listenOnBrowserSafePort(server);
   browser = await loadPlaywright().chromium.launch();
 
   const repositoryCase = await openPage();
+  await repositoryCase.page.evaluate(() => { localStorage.removeItem(FALLBACK_KEY); });
+  clearLibrary(library);
   const repositoryResult = await repositoryCase.page.evaluate(async data => {
     const repo = window.YeyuRepository;
-    const deleteDb = () => new Promise((resolve, reject) => {
-      const request = indexedDB.deleteDatabase('TavernAI');
-      request.onsuccess = resolve;
-      request.onerror = () => reject(request.error || new Error('delete failed'));
-      request.onblocked = () => reject(new Error('database blocked'));
-    });
-    const complete = tx => new Promise((resolve, reject) => {
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error || new Error('transaction failed'));
-      tx.onabort = () => reject(tx.error || new Error('transaction aborted'));
-    });
-    const deleteMetaState = async () => {
-      const db = await repo.open();
-      const tx = db.transaction('app_meta', 'readwrite');
-      tx.objectStore('app_meta').delete('state');
-      await complete(tx);
-      db.close();
-    };
-    const readParts = async () => {
-      const db = await repo.open();
-      const tx = db.transaction(['characters', 'sessions'], 'readonly');
-      const result = await Promise.all([
-        new Promise((resolve, reject) => {
-          const request = tx.objectStore('characters').get('all');
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () => reject(request.error);
-        }),
-        new Promise((resolve, reject) => {
-          const request = tx.objectStore('sessions').get('index');
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () => reject(request.error);
-        }),
-      ]);
-      await complete(tx);
-      db.close();
-      return result;
-    };
-    localStorage.removeItem(FALLBACK_KEY);
-    await deleteDb();
     const fresh = await repo.load();
     await repo.save(data, { sections: ['meta', 'characters', 'personas', 'worldbook', 'sessions'] });
     const normal = await repo.load();
-    await deleteMetaState();
-    const before = await readParts();
-    let missingError = '';
-    try { await loadDataAsync(); } catch (error) { missingError = String(error && error.message || error); }
-    const after = await readParts();
-    return {
-      freshIsNull: fresh === null,
-      normalCharacters: normal.data.characters.length,
-      missingError,
-      unchanged: JSON.stringify(before) === JSON.stringify(after),
-      characterCount: after[0].length,
-      sessionCount: after[1].boxes['char-integrity'].sessions.length,
-    };
+    return { freshIsNull: fresh === null, normalCharacters: normal.data.characters.length };
   }, makeData());
+  library.store('app_meta').delete('state');
+  const withoutMeta = storedRows(library);
+  const missingError = await repositoryCase.page.evaluate(async () => {
+    try { await loadDataAsync(); } catch (error) { return String(error && error.message || error); }
+    return '';
+  });
   assert.strictEqual(repositoryResult.freshIsNull, true, '全新空库必须仍可按首次启动处理');
   assert.strictEqual(repositoryResult.normalCharacters, 1, '正常结构化仓库必须照常读取');
-  assert.match(repositoryResult.missingError, /为避免覆盖原数据已停止写入/);
-  assert.strictEqual(repositoryResult.unchanged, true, '缺少 app_meta 时启动读取不得写入任何主数据 Store');
-  assert.strictEqual(repositoryResult.characterCount, 1);
-  assert.strictEqual(repositoryResult.sessionCount, 1);
+  assert.match(missingError, /为避免覆盖原数据已停止写入/);
+  assert.deepStrictEqual(storedRows(library), withoutMeta, '缺少 app_meta 时启动读取不得写入任何主数据 Store');
+  assert.strictEqual(new Map(withoutMeta.characters).get('all').length, 1);
+  assert.strictEqual(new Map(withoutMeta.sessions).get('index').boxes['char-integrity'].sessions.length, 1);
   assert.deepStrictEqual(repositoryCase.pageErrors, []);
   await repositoryCase.context.close();
 

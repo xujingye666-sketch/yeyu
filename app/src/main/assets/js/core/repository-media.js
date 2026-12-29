@@ -107,7 +107,7 @@
  * @property {(parts: RepoParts, dirty: RepoSection[] | undefined, sessionWrites: RepoDetachWrite[]) => RepoDetached} detachMedia
  * @property {(data: Partial<RepoLibrary>) => RepoLibrary} recoveryCopy
  * @property {(updates: RepoMediaUpdate[]) => void} applyMediaUpdates
- * @property {(keys: IDBValidKey[], parts: RepoMediaOwners) => void} collectPersistedMediaHashes
+ * @property {(keys: string[], parts: RepoMediaOwners) => void} collectPersistedMediaHashes
  * @property {(detached: RepoMediaOwners) => Set<unknown>} referencedMedia
  * @property {(blob: unknown, key: unknown, hash: unknown) => void} markPersistedBlob
  * @property {(section: RepoSection) => RepoSnapshotAdapter | undefined} sectionSnapshotAdapter
@@ -121,9 +121,7 @@
     db = modules && modules.db,
     state = modules && modules.state;
   if (!db || !state) throw new Error('repository-db.js 必须先加载');
-  var request = db.request,
-    transactionDone = db.transactionDone,
-    hashValue = db.hashValue;
+  var hashValue = db.hashValue;
   /** @param {unknown} v */
   function isDataImage(v) {
     return typeof v === 'string' && /^data:image\//i.test(v);
@@ -732,25 +730,20 @@
   }
   /** @returns {Promise<number>} */
   async function cleanupMedia() {
-    // Read owners and delete bytes in the same transaction: an unsaved in-memory
-    // change (including a different partition's pending edit) cannot retire a Blob.
-    var tx = await db.transaction(
-        ['app_meta', 'characters', 'personas', 'sessions', 'recycle_bin', 'media'],
-        'readwrite'
-      ),
-      done = transactionDone(tx),
+    // Goes by the owners as stored: an unsaved in-memory change (including a different partition's pending
+    // edit) cannot retire a Blob. Saves and cleanups run one at a time, so nothing is stored in between.
+    var tx = db.transaction(['app_meta', 'characters', 'personas', 'sessions', 'recycle_bin', 'media']),
       store = tx.objectStore('media');
-    done.catch(function () {});
     var values = await Promise.all([
-        request(tx.objectStore('app_meta').get('state')),
-        request(tx.objectStore('characters').get('all')),
-        request(tx.objectStore('personas').get('all')),
+        tx.objectStore('app_meta').get('state'),
+        tx.objectStore('characters').get('all'),
+        tx.objectStore('personas').get('all'),
         modules.chats.readIndex(tx),
-        request(store.getAllKeys()),
+        store.getAllKeys(),
         modules.bin.readItems(tx),
       ]),
       keys = values[4],
-      /** @type {IDBValidKey[]} */
+      /** @type {string[]} */
       removedKeys = [];
     if (
       !values[0] ||
@@ -759,10 +752,8 @@
       !values[3] ||
       typeof values[3] !== 'object' ||
       Array.isArray(values[3])
-    ) {
-      await done;
+    )
       throw new Error('媒体引用数据不完整，暂未清理');
-    }
     var refs = referencedMedia({
       meta: values[0],
       characters: values[1],
@@ -771,14 +762,14 @@
       recycled: values[5],
     });
     keys.forEach(function (k) {
-      if (!refs.has(String(k))) {
+      if (!refs.has(k)) {
         store.delete(k);
         removedKeys.push(k);
       }
     });
-    await done;
+    await tx.commit();
     removedKeys.forEach(function (k) {
-      state.persistedMediaHashes.delete(String(k));
+      state.persistedMediaHashes.delete(k);
     });
     return removedKeys.length;
   }
@@ -796,7 +787,7 @@
   /**
    * Persistence-view snapshot adapter matching what detachMedia stores for characters and personas:
    * runtime display caches (_mediaBlobs, _mediaDisplay, asset objectUrl* and already-stored blobs)
-   * are ignored, and already-stored portrait data URLs compare equal to the '' stored in IndexedDB.
+   * are ignored, and already-stored portrait data URLs compare equal to the '' the library stores.
    * @type {RepoMediaModule['sectionSnapshotAdapter']}
    */
   function sectionSnapshotAdapter(section) {

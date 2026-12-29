@@ -294,10 +294,10 @@ const scenarios = {
     assert.deepEqual(await library(page), before);
     await stage(page, {json: card('二版'), colour: '#33c'});
     await page.evaluate(() => {
-      const put = IDBObjectStore.prototype.put;
-      IDBObjectStore.prototype.put = function (value, key) {
-        if (window.full && this.name === 'worldbook') throw new DOMException('full', 'QuotaExceededError');
-        return put.call(this, value, key);
+      const {library} = window.YeyuTavern, {commit} = library;
+      library.commit = async changes => {
+        if (window.full && changes.some(row => row.op === 'put' && row.store === 'worldbook')) throw new DOMException('full', 'QuotaExceededError');
+        return commit(changes);
       };
       window.full = true;
     });

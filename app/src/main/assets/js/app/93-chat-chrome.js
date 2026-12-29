@@ -106,7 +106,7 @@ function composerMenuSeen() {
   }
 }
 function markComposerMenuSeen() {
-  var toggle = $('composer-menu-toggle');
+  var toggle = $('options_button');
   if (toggle) toggle.classList.remove('is-hint');
   try {
     localStorage.setItem(COMPOSER_MENU_SEEN_KEY, '1');
@@ -116,12 +116,12 @@ function markComposerMenuSeen() {
 }
 function syncComposerSelf() {
   $('composer-self-avatar').innerHTML = getUserAvatarHtml() || uiIcon('user');
-  var toggle = $('composer-menu-toggle');
+  var toggle = $('options_button');
   if (toggle) toggle.classList.toggle('is-hint', !composerMenuSeen());
 }
 function closeComposerMenu() {
-  var menu = $('composer-menu'),
-    toggle = $('composer-menu-toggle');
+  var menu = $('options'),
+    toggle = $('options_button');
   if (menu.hidden) return;
   var restoreFocus = menu.contains(document.activeElement);
   transitionUiVisibility(menu, false, function () {
@@ -131,7 +131,7 @@ function closeComposerMenu() {
   if (restoreFocus) toggle.focus({ preventScroll: true });
 }
 function toggleComposerMenu() {
-  var menu = $('composer-menu');
+  var menu = $('options');
   if (!menu.hidden) return closeComposerMenu();
   markComposerMenuSeen();
   refreshSpeechUi();
@@ -141,7 +141,7 @@ function toggleComposerMenu() {
   transitionUiVisibility(menu, true, function () {
     menu.hidden = false;
   });
-  $('composer-menu-toggle').setAttribute('aria-expanded', 'true');
+  $('options_button').setAttribute('aria-expanded', 'true');
   setChatChromeAway(false);
   menu.focus({ preventScroll: true });
 }
@@ -158,7 +158,7 @@ function setupChatChrome() {
   });
   ct.addEventListener('scroll', followChatChrome, { passive: true });
   // Writing needs the composer in its place at once, not at the next scroll.
-  $('chat-input-wrap').addEventListener('focusin', function () {
+  $('form_sheld').addEventListener('focusin', function () {
     setChatChromeAway(false);
   });
   setupReadingLight(ct);
@@ -172,11 +172,11 @@ function syncReplyActions() {
     tail = msgs[replyTailIndex(msgs)],
     role = tail ? tail.role : '',
     picture = latestManualImageMessageIndex(sess) >= 0;
-  $('reply-regenerate').hidden = role !== 'assistant' && role !== 'user';
-  $('reply-regenerate').querySelector('span').textContent = role === 'user' ? '生成回复' : '重新生成';
-  $('reply-continue').hidden = role !== 'assistant';
+  $('option_regenerate').hidden = role !== 'assistant' && role !== 'user';
+  $('option_regenerate').querySelector('span').textContent = role === 'user' ? '生成回复' : '重新生成';
+  $('option_continue').hidden = role !== 'assistant';
   $('composer-image-btn').hidden = !picture;
-  $('reply-actions').hidden = !picture && $('reply-regenerate').hidden;
+  $('reply-actions').hidden = !picture && $('option_regenerate').hidden;
 }
 
 // ===== Reading light =====

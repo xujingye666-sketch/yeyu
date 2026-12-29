@@ -315,6 +315,8 @@ var onBoundChatViewportIntent = function (event) {
     adoptChatViewportReading('user-intent', captureChatReadingAnchor(true));
     return;
   }
+  // What is done in an interface of a message that fills the screen moves nothing here.
+  if (event.target && event.target.closest && event.target.closest('[data-yeyu-panel="fullscreen"]')) return;
   var now = performance.now(),
     scrolls = isChatViewportScrollIntent(event),
     pull = chatGesturePull(event),
@@ -1116,13 +1118,19 @@ function queueGenerationPostCommit(target, char, sess, reply, options, afterEven
             // the last chunk before the reply is reported and cannot repaint it as still streaming.
             if (options && options.streamTokensDelivered) await options.streamTokensDelivered;
             if (indexNow() < 0) return;
+            if (options && options.streamed) announceGenerationEnded(target, sess);
+            if (options && options.untold) return;
             await promptTemplateRecordReceive(char, sess, reply, waitOptions);
             if (indexNow() < 0) return;
             // Like saveReply in ST, every generation type reports the reply with MESSAGE_RECEIVED and
             // nothing else here; a new swipe was already announced before the request started.
             eventTarget.index = indexNow();
-            await cardFrontendMessageReceived(eventTarget, waitOptions);
+            // A library that came to rest during the save may have told its scripts of the reply and seen them through.
+            if (!target.variablesPending || cardReplyPending(reply))
+              await cardFrontendMessageReceived(eventTarget, waitOptions);
             if (current()) target.messageIndex = sess.msgs.indexOf(reply);
+            // The scripts may have rewritten it.
+            if (options && options.show && indexNow() >= 0) await options.prepareShow(controller.signal);
           },
           controller,
           undefined,
@@ -1131,6 +1139,7 @@ function queueGenerationPostCommit(target, char, sess, reply, options, afterEven
       } catch (error) {
         reportGenerationPostCommitError(target, error);
       }
+      if (options && options.show) options.show();
       // A script may delete the reply while the events run. There is no committed message left,
       // so the tail and the after-AI fallback are both retired instead of working on a stale
       // messageIndex.
@@ -1153,7 +1162,12 @@ function queueGenerationPostCommit(target, char, sess, reply, options, afterEven
         target
       );
     },
-    { owner: eventTarget, abortAtQueue: !!(options && options.signal && options.signal.aborted) }
+    {
+      owner: eventTarget,
+      abortAtQueue: !!(options && options.signal && options.signal.aborted),
+      // However it ends, stopped or never begun, the reply is shown.
+      settled: options && options.show,
+    }
   );
 }
 // appendSwipe：正文存成目标回复的一个未显示候选。显示内容和活动候选不变，所以不回滚记忆、不失效缓存，
@@ -1208,6 +1222,73 @@ function replyCutOffByProvider(reply) {
   var meta = reply.generationMeta || {};
   return !!(meta.outputLimitReached || meta.providerStopReason);
 }
+// The saved reply goes on the page where its chat is open, in its own row or, to `redraw`, with the whole chat.
+function paintSavedReply(target, char, sess, reply, redraw) {
+  var ct = chatViewportTargetVisible(target) ? $('chat') : null,
+    idx = sess.msgs.indexOf(reply);
+  if (!ct) return;
+  if (redraw) {
+    renderChat();
+    return;
+  }
+  if (idx < 0) return;
+  // By its number that stays: messages before it may have gone while scripts dealt with it.
+  var follow = _chatViewportOwner.mode === 'follow',
+    readingAnchor = follow ? null : captureChatReadingAnchor(true),
+    el =
+      target.mode === 'new'
+        ? document.getElementById('stream-msg') ||
+          ct.querySelector('[data-msg-seq="' + (Number(reply.seq) || '') + '"]') ||
+          ct.querySelector('[mesid="' + idx + '"]')
+        : ct.querySelector('[data-msg-seq="' + (Number(reply.seq) || '') + '"]') ||
+          ct.querySelector('[mesid="' + idx + '"]');
+  retainChatViewportRender();
+  if (!follow) rememberChatViewportAnchor(readingAnchor);
+  ct.classList.add('chat-anchor-lock');
+  if (el) paintSavedReplyRow(el, char, sess, reply, idx);
+  else if (target.mode === 'new') appendMessageDom(char, reply, idx);
+  if (follow) followChatBottomThroughMedia(el || ct, ct);
+  else applyChatReadingAnchor(readingAnchor);
+  requestAnimationFrame(function () {
+    requestAnimationFrame(function () {
+      ct.classList.remove('chat-anchor-lock');
+    });
+  });
+}
+function paintSavedReplyRow(el, char, sess, reply, idx) {
+  clearStreamCursors(el);
+  var replyParts = assistantMessageParts(reply),
+    displayOptions = { preserveImages: true, depth: regexScriptMessageDepths(sess.msgs)[idx] };
+  // On Risu cards this opens the reply's display entry with these options before the render reuses it.
+  regexScriptDisplayText(replyParts.content, 'assistant', char, reply, displayOptions);
+  var markdownOptions = {
+      role: 'assistant',
+      preserveImages: true,
+      mediaAssets: (char && char.media_assets) || [],
+      mediaOwnerId: char && char.id,
+      frontendOwner: cardFrontendOwner(char, idx),
+      frontendIncomplete: messageIsIncomplete(reply),
+    },
+    displayBody = assistantMessageDisplayHtml(replyParts.content, char, reply, displayOptions, markdownOptions, idx);
+  // The same row the chat draws, so nothing but this one element changes when the reply is saved.
+  reconcileMessageRow(el, assistantRowHtml(char, reply, idx, replyParts.reasoning, displayBody));
+  syncLastMessageRow($('chat'));
+  updateChatAnchors();
+  syncTavernAudioSession();
+  syncCardAssetObjectUrlLifecycle(char);
+  syncCardFrontends(char);
+  // The streamed Risu frame takes the committed display in place before the full display sync,
+  // which then finds it current instead of remounting it.
+  Promise.resolve(syncRisuStreamDisplays(char, sess, el.querySelector('.mes_text'), sess.msgs))
+    .then(function (synced) {
+      if (!synced) return syncRisuDisplays(char, sess, sess.msgs, 0);
+    })
+    .catch(function (error) {
+      console.warn('Risu 原位提交演出挂载失败', error);
+    });
+  // Earlier messages may display the variables this reply's output wrote.
+  if (isRisuCharacter(char)) risuRepaintDisplays();
+}
 async function commitGeneratedResponse(target, full, meta) {
   meta = meta || {};
   var expressionEpoch = _expressionEpoch;
@@ -1217,6 +1298,17 @@ async function commitGeneratedResponse(target, full, meta) {
   const char = generationTargetCharacter(target),
     sess = generationSessionForTarget(target);
   if (!char || !sess) throw new Error('生成目标已不存在');
+  // As in SillyTavern, scripts are not told of a new candidate or a continuation that broke off: the variables stay as
+  // they were until it is finished or generated anew. A stop, or a stream closed without its end mark, breaks nothing off.
+  var untold =
+      generationMetaIncomplete(meta) &&
+      meta.generationMeta.interruptionReason !== 'user_cancelled' &&
+      !meta.streamClosed &&
+      ['swipe', 'continue'].includes(target.mode),
+    toldBefore = 0,
+    // As in SillyTavern a reply that came whole is shown once the scripts have received it, so that none of what they
+    // change flashes by; one that was streamed is on the page already.
+    streamed = !!meta.streamed;
   var releaseGenerationCommit = beginGenerationSessionCommit(target, sess),
     mutation = null,
     committed = false;
@@ -1245,6 +1337,7 @@ async function commitGeneratedResponse(target, full, meta) {
     mutation = beginMessageMutation(char, sess, targetMessage);
     if (target.mode === 'continue') {
       messageRevertTranslation(targetMessage);
+      toldBefore = mvuToldText(String(targetMessage.content || ''), messageActiveGenerationMeta(targetMessage)).length;
       // 续写的思考接在当前候选自己的思考后面；旧数据先落成分格，不接到别的候选的思考上。
       messageSwipeAdoptReasoning(targetMessage);
       var old = targetMessage.content,
@@ -1273,6 +1366,7 @@ async function commitGeneratedResponse(target, full, meta) {
         delete targetMessage.generationMeta.interruptionDetail;
         delete targetMessage.generationMeta.sourceDraftId;
         delete targetMessage.generationMeta.visibleChars;
+        delete targetMessage.generationMeta.untold;
         if (!Object.keys(targetMessage.generationMeta).length) delete targetMessage.generationMeta;
       }
       reply = targetMessage;
@@ -1304,6 +1398,7 @@ async function commitGeneratedResponse(target, full, meta) {
       targetMessage.time = Date.now();
       targetMessage.regenerated = true;
       messageForgetContinueBase(targetMessage);
+      if (messageSwipeHeld(sess, targetMessage)) _pendingSwipe.written = true;
       reply = targetMessage;
     } else {
       reply = {
@@ -1320,6 +1415,7 @@ async function commitGeneratedResponse(target, full, meta) {
       target.messageIndex = idx;
       noteStreamReplySaved(reply);
     }
+    if (!streamed && !isRisuCharacter(char)) holdReplyFromPage(target, sess, reply);
     markMessageMacroEffects(char, reply, target.mode === 'continue' ? String(old || '').length : 0);
     // 思考用时与读者当时的折叠选择随消息保存，提交和重载都不会让思考块跳回另一个样子。
     if (!reply.reasoning) {
@@ -1333,6 +1429,10 @@ async function commitGeneratedResponse(target, full, meta) {
       if (typeof meta.reasoningCollapsed === 'boolean') reply.reasoningCollapsed = meta.reasoningCollapsed;
     }
     if (meta.generationMeta) reply.generationMeta = meta.generationMeta;
+    if (untold && mvuCanRun(char))
+      reply.generationMeta = Object.assign({}, reply.generationMeta, {
+        untold: mvuUntoldMark(reply.content, toldBefore),
+      });
     var providerStopReason = '';
     if (Object.prototype.hasOwnProperty.call(meta, 'finishReason'))
       providerStopReason = recordProviderFinishReason(reply, meta.finishReason);
@@ -1356,7 +1456,29 @@ async function commitGeneratedResponse(target, full, meta) {
     idx = sess.msgs.indexOf(reply);
     target.messageIndex = idx;
     var commitController = target.commitWaitController,
-      replyDepth = regexScriptMessageDepths(sess.msgs)[idx];
+      replyDepth = regexScriptMessageDepths(sess.msgs)[idx],
+      prepareReplyRegexes = async function (signal) {
+        if (!regexScriptMessageEligible(reply)) return;
+        var index = sess.msgs.indexOf(reply);
+        try {
+          await prepareRegexScriptTexts(
+            char,
+            [
+              {
+                role: 'assistant',
+                phase: 'display',
+                depth: regexScriptMessageDepths(sess.msgs)[index],
+                index: index,
+                message: reply,
+                text: assistantMessageParts(reply).content,
+              },
+            ],
+            { signal: signal }
+          );
+        } catch (error) {
+          if (!error || error.name !== 'AbortError') target.commitDisplayError = error;
+        }
+      };
     try {
       await generationBoundedWork(
         async function () {
@@ -1371,26 +1493,7 @@ async function commitGeneratedResponse(target, full, meta) {
 
           refreshCardScriptLibraryContext(char, sess);
           var replyText = assistantMessageParts(reply).content;
-          if (idx >= 0 && regexScriptMessageEligible(reply)) {
-            try {
-              await prepareRegexScriptTexts(
-                char,
-                [
-                  {
-                    role: 'assistant',
-                    phase: 'display',
-                    depth: replyDepth,
-                    index: idx,
-                    message: reply,
-                    text: replyText,
-                  },
-                ],
-                { signal: commitController.signal }
-              );
-            } catch (error) {
-              if (!error || error.name !== 'AbortError') target.commitDisplayError = error;
-            }
-          }
+          if (idx >= 0) await prepareReplyRegexes(commitController.signal);
           if (commitController.signal.aborted) return;
           // The committed Risu reply starts from the display its stream ended on, not its raw text.
           if (idx >= 0 && isRisuCharacter(char)) {
@@ -1418,7 +1521,7 @@ async function commitGeneratedResponse(target, full, meta) {
       reply.generationMeta = streamDraftSourceMeta(reply.generationMeta, meta.streamDraftId);
       mutation.seal();
     }
-    if (idx >= 0) {
+    if (idx >= 0 && !untold) {
       mutation.capture(reply, ['generationMeta'], true);
       var pendingMeta = cardReplyPendingMeta(char, reply.generationMeta, generationTypeForTarget(target));
       if (pendingMeta) reply.generationMeta = pendingMeta;
@@ -1444,6 +1547,7 @@ async function commitGeneratedResponse(target, full, meta) {
         'worldbook',
       ]);
       committed = true;
+      closePendingSwipe(reply);
       // A reply the provider cut off, at its length limit or by a filter, is kept but is not a finished one.
       if (!meta.allowCancelledCommit && !messageIsIncomplete(reply) && !replyCutOffByProvider(reply))
         target.replyOutcome = 'saved';
@@ -1479,7 +1583,6 @@ async function commitGeneratedResponse(target, full, meta) {
     staleTask.catch(function (error) {
       console.warn('流式草稿失效标记失败', error);
     });
-    // Publish the saved reply before invoking external script listeners.
     idx = sess.msgs.indexOf(reply);
     target.messageIndex = idx;
     var outputMessageOrderChanged =
@@ -1491,77 +1594,42 @@ async function commitGeneratedResponse(target, full, meta) {
           (row.message !== reply && row.content !== row.message.content)
         );
       });
-    // The reply itself goes on the page from here.
-    clearStreamPendingIndicator();
-    var ct = chatViewportTargetVisible(target) ? $('chat') : null;
-    // A display reload the reply's output asked for repaints the whole chat once the reply is saved.
-    if (ct && (outputMessageOrderChanged || risuDisplayReload)) renderChat();
-    else if (idx >= 0 && ct) {
-      var follow = _chatViewportOwner.mode === 'follow',
-        readingAnchor = follow ? null : captureChatReadingAnchor(true),
-        el =
-          target.mode === 'new'
-            ? document.getElementById('stream-msg') ||
-              ct.querySelector('[data-msg-seq="' + (Number(reply.seq) || '') + '"]') ||
-              ct.querySelector('[mesid="' + idx + '"]')
-            : ct.querySelector('[mesid="' + idx + '"]');
-      retainChatViewportRender();
-      if (!follow) rememberChatViewportAnchor(readingAnchor);
-      ct.classList.add('chat-anchor-lock');
-      if (el) {
-        clearStreamCursors(el);
-        var replyParts = assistantMessageParts(reply),
-          displayOptions = { preserveImages: true, depth: replyDepth };
-        // On Risu cards this opens the reply's display entry with these options before the render reuses it.
-        regexScriptDisplayText(replyParts.content, 'assistant', char, reply, displayOptions);
-        var markdownOptions = {
-            role: 'assistant',
-            preserveImages: true,
-            mediaAssets: (char && char.media_assets) || [],
-            mediaOwnerId: char && char.id,
-            frontendOwner: cardFrontendOwner(char, idx),
-            frontendIncomplete: messageIsIncomplete(reply),
-          },
-          displayBody = assistantMessageDisplayHtml(
-            replyParts.content,
-            char,
-            reply,
-            displayOptions,
-            markdownOptions,
-            idx
-          );
-        // The same row the chat draws, so nothing but this one element changes when the reply is saved.
-        reconcileMessageRow(el, assistantRowHtml(char, reply, idx, replyParts.reasoning, displayBody));
-        syncLastMessageRow(ct);
-        updateChatAnchors();
-        syncTavernAudioSession();
-        syncCardAssetObjectUrlLifecycle(char);
-        syncCardFrontends(char);
-        // The streamed Risu frame takes the committed display in place before the full display sync,
-        // which then finds it current instead of remounting it.
-        Promise.resolve(syncRisuStreamDisplays(char, sess, el.querySelector('.mes_text'), sess.msgs))
-          .then(function (synced) {
-            if (!synced) return syncRisuDisplays(char, sess, sess.msgs, 0);
-          })
-          .catch(function (error) {
-            console.warn('Risu 原位提交演出挂载失败', error);
-          });
-        // Earlier messages may display the variables this reply's output wrote.
-        if (isRisuCharacter(char)) risuRepaintDisplays();
-      } else if (target.mode === 'new') appendMessageDom(char, reply, idx);
-      if (follow) followChatBottomThroughMedia(el || ct, ct);
-      else applyChatReadingAnchor(readingAnchor);
-      requestAnimationFrame(function () {
-        requestAnimationFrame(function () {
-          ct.classList.remove('chat-anchor-lock');
+    function showReply(redraw) {
+      paintSavedReply(target, char, sess, reply, redraw);
+      refreshManualImageEntrypoints(char, sess);
+      if (!meta.allowCancelledCommit && !messageIsIncomplete(reply))
+        speechGenerated(target, char, sess, reply).catch(function () {
+          toast('无法准备朗读文本', 'err');
         });
-      });
     }
-    refreshManualImageEntrypoints(char, sess);
-    if (!meta.allowCancelledCommit && !messageIsIncomplete(reply))
-      speechGenerated(target, char, sess, reply).catch(function () {
-        toast('无法准备朗读文本', 'err');
+    var showReceived = null;
+    if (idx >= 0 && replyUnshown(reply) && chatViewportTargetVisible(target)) {
+      var shown = false;
+      target.replyShown = new Promise(function (resolve) {
+        showReceived = function () {
+          if (shown) return;
+          shown = true;
+          if (replyUnshown(reply)) releaseUnshownReply();
+          // What scripts added behind it is on the page already; what they deleted is gone from it. A page opened during
+          // the save has no row of its message.
+          if (sess.msgs.includes(reply))
+            showReply(
+              sess.msgs.at(-1) !== reply ||
+                (target.mode !== 'new' && !document.querySelector('#chat > [data-msg-seq="' + Number(reply.seq) + '"]'))
+            );
+          if (_generationState === 'idle' && getChatViewportState().mode === 'follow')
+            adoptChatViewportReading('generation-end', captureChatReadingAnchor(true));
+          resolve();
+        };
       });
+      _unshownReply.show = showReceived;
+      if (outputMessageOrderChanged) renderChat();
+    } else {
+      if (replyUnshown(reply)) releaseUnshownReply();
+      clearStreamPendingIndicator();
+      // A display reload the reply's output asked for repaints the whole chat once the reply is saved.
+      showReply(outputMessageOrderChanged || risuDisplayReload);
+    }
     publishUsage(meta.usage || null, target);
     scheduleTokensBar(char);
     async function afterReceived(waitOptions) {
@@ -1614,9 +1682,16 @@ async function commitGeneratedResponse(target, full, meta) {
         char,
         sess,
         reply,
-        { signal: target.commitWaitController.signal, streamTokensDelivered: meta.streamTokensDelivered },
+        {
+          signal: target.commitWaitController.signal,
+          streamTokensDelivered: meta.streamTokensDelivered,
+          streamed: streamed,
+          untold: untold,
+          prepareShow: prepareReplyRegexes,
+          show: showReceived,
+        },
         async function (waitOptions) {
-          await afterReceived(waitOptions);
+          if (!untold) await afterReceived(waitOptions);
           if (!generationTargetStillLive(target, sess, waitOptions.signal)) {
             reportGenerationSkippedTail(target);
             return;
@@ -1638,6 +1713,7 @@ async function commitGeneratedResponse(target, full, meta) {
     }
     delete target.risuDisplayReloadPending;
     if (!committed && mutation) mutation.rollback();
+    if (_unshownReply && _unshownReply.target === target) releaseUnshownReply();
     throw error;
   } finally {
     releaseGenerationCommit();

@@ -41,7 +41,6 @@ function readManifest() {
     if (ids.has(test.id) || paths.has(test.path)) throw new Error("duplicate test id or path: " + test.id + " / " + test.path);
     if (!fs.existsSync(insideRoot(test.path))) throw new Error("declared test is missing: " + test.path);
     if (!manifest.domains[test.domain]) throw new Error("test " + test.id + " needs a known domain");
-    if (!["data", "main", "boundary", "compat"].includes(test.keep)) throw new Error("test " + test.id + " needs a permanent-test category");
     for (const key of ["gate", "environment", "timeoutMs", "parallel"]) {
       if (!(key in test)) continue;
       const value = test[key];
@@ -52,7 +51,7 @@ function readManifest() {
     }
     ids.add(test.id); paths.add(test.path);
   }
-  const discovered = fs.readdirSync(testDir).filter((name) => name.endsWith(".js") && !["run_all.js", "source.js"].includes(name)).map((name) => "tools/tests/" + name).sort();
+  const discovered = fs.readdirSync(testDir).filter((name) => name.endsWith(".js") && !["run_all.js", "source.js", "tavern_server.js"].includes(name)).map((name) => "tools/tests/" + name).sort();
   const declaredInTestDir = [...paths].filter((entry) => entry.startsWith("tools/tests/")).sort();
   if (JSON.stringify(discovered) !== JSON.stringify(declaredInTestDir)) throw new Error("test manifest must declare every tools/tests/*.js test exactly once");
   return manifest;

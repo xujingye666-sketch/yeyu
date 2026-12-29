@@ -1300,7 +1300,6 @@ var risuRenderMixedMarkdown = (function () {
 // may elements write variables and end the onboarding.
 function risuPrepareFrameHtml(source, role, onboarding) {
   var split = risuSplitFrameStyles(source),
-    // prettier-ignore
     marks = onboarding
       ? 'risu-(?:trigger|btn|id|ctrl|form|change-var-(?:name|value|mode)|onboarding-action)'
       : 'risu-(?:trigger|btn|id|ctrl|form)';

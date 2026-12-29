@@ -105,15 +105,15 @@ let server;
     };
     window.__hostContractFailWrites = async function(store, draftOnly = false) {
       const persistedBefore = draftOnly ? null : JSON.stringify((await YeyuRepository.readAll()).data);
-      const original = IDBObjectStore.prototype.put;
+      const {library} = window.YeyuTavern, {commit} = library;
       const originalSetItem = Storage.prototype.setItem;
       let failures = 0;
-      IDBObjectStore.prototype.put = function(value, key) {
-        if (this.name === store && (!draftOnly || String(key).startsWith('stream_draft_v1:'))) {
+      library.commit = async changes => {
+        if (changes.some(row => row.op === 'put' && row.store === store && (!draftOnly || row.key.startsWith('stream_draft_v1:')))) {
           failures++;
           throw new DOMException('host contract storage failure', 'QuotaExceededError');
         }
-        return original.apply(this, arguments);
+        return commit(changes);
       };
       // A primary-store failure alone is recoverable: fail the real recovery snapshot boundary too.
       Storage.prototype.setItem = function(key) {
@@ -121,7 +121,7 @@ let server;
         return originalSetItem.apply(this, arguments);
       };
       return async function() {
-        IDBObjectStore.prototype.put = original;
+        library.commit = commit;
         Storage.prototype.setItem = originalSetItem;
         if (!failures) throw new Error('storage failure probe did not reach ' + store);
         if (!draftOnly && JSON.stringify((await YeyuRepository.readAll()).data) !== persistedBefore)
@@ -754,7 +754,7 @@ let server;
     check(sessionsSaveCommitted, 'draft invalidation probe must cross a successful sessions save');
     check(committedSession.msgs[0].content === 'committed-after-save', 'draft invalidation failure after save must not roll back committed message memory');
     const persistedSession = (await YeyuRepository.readAll()).data.chats[__hostContractHostChar.id].sessions.find(row => row.id === committedSession.id);
-    check(persistedSession.msgs[0].content === 'committed-after-save', 'draft invalidation failure must retain the committed message in IndexedDB');
+    check(persistedSession.msgs[0].content === 'committed-after-save', 'draft invalidation failure must retain the committed message in the library');
     check(draft.state === 'stale' && draft.protectionError, 'real draft invalidation must retain its failed save for recovery');
     window.__hostContractHostSession = committedSession;
 

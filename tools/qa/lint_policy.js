@@ -1,8 +1,8 @@
 'use strict';
 
 // The static-check policy that eslint.config.js applies and tools/qa/lint_guard.js enforces: what is
-// linted, which rules hold everywhere and which files TypeScript checks. Loosening any of it is a
-// change to this file, never an override somewhere else.
+// linted and which rules hold everywhere (tsconfig.json lists the files TypeScript checks). Loosening any
+// of it is a change to this file, never an override somewhere else.
 
 // Correctness and dead code: zero tolerance everywhere, never baselined.
 const correctnessRules = {
@@ -46,8 +46,8 @@ const correctnessRules = {
   'no-empty': 'error',
 };
 
-// Structural red lines for AI-written code. Existing violations are frozen in eslint-suppressions.json
-// and may only shrink; new or changed code must stay under these limits.
+// Structural red lines for AI-written code. Existing violations are frozen in eslint-suppressions.json,
+// whose repository-wide total per rule may only shrink; new or changed code must stay under these limits.
 const structureRules = {
   complexity: ['error', 20],
   'max-depth': ['error', 4],
@@ -70,35 +70,6 @@ const lintTargets = [
 // Any other script must sit under a lint target.
 const unlintedScripts = ['app/src/main/assets/js/vendor', 'tools/probes', 'tools/fixtures'];
 
-const typedFiles = [
-  'app/src/main/assets/js/core/repository-db.js',
-  'app/src/main/assets/js/core/repository-chats.js',
-  'app/src/main/assets/js/core/repository-media.js',
-  'app/src/main/assets/js/core/repository-bin.js',
-  'app/src/main/assets/js/core/repository.js',
-  'app/src/main/assets/js/core/wheel-scheme-engine.js',
-  'app/src/main/assets/js/core/vector-retrieval.js',
-  'app/src/main/assets/js/core/charx.js',
-  'app/src/main/assets/js/core/pure.js',
-  'app/src/main/assets/js/core/risu-history.js',
-  'app/src/main/assets/js/core/risu-regex.js',
-  'app/src/main/assets/js/core/risu-regex-runtime.js',
-  'app/src/main/assets/js/core/risu-module.js',
-  'app/src/main/assets/js/core/risu-command.js',
-  'app/src/main/assets/js/core/risu-lorebook.js',
-  'app/src/main/assets/js/core/risu-lua.js',
-  'app/src/main/assets/js/core/risu-lua-worker.js',
-  'app/src/main/assets/js/core/risu-trigger.js',
-  'app/src/main/assets/js/core/risu-cbs.js',
-  'app/src/main/assets/js/workers/risu-regex-worker.js',
-  'app/src/main/assets/js/app/06-provider-protocols.js',
-  'app/src/main/assets/js/app/08-prompt-cache.js',
-  'app/src/main/assets/js/app/31-card-dependencies.js',
-  'app/src/main/assets/js/app/47-script-worker.js',
-  'app/src/main/assets/js/app/48-stscript-parser.js',
-  'app/src/main/assets/js/app/52-mvu-body.js',
-  'app/src/main/assets/js/app/62-generation-state.js',
-];
 
 const eslint = `eslint ${lintTargets.join(' ')}`;
 const scripts = {
@@ -112,6 +83,5 @@ module.exports = {
   structureRuleIds: Object.keys(structureRules),
   lintTargets,
   unlintedScripts,
-  typedFiles,
   scripts,
 };

@@ -721,7 +721,7 @@ runStreamPage(async scenario => {
         }
         const texts = ['whole', 'refusal'].includes(kind) ? ['part1'] :
           kind === 'first-whole' ? ['part1part2'] : ['part1', 'part1part2'];
-        assert.deepStrictEqual(trace, texts.flatMap(text => ['start:' + text, 'end:' + text]).concat('message'), kind);
+        assert.deepStrictEqual(trace, texts.flatMap(text => ['start:' + text, 'end:' + text]).concat(kind === 'failed' ? [] : 'message'), kind);
         assert.strictEqual((await storedDrafts()).length, 0, kind);
       } finally { cardFrontendClearOwnerRegistrations(owner); }
     }

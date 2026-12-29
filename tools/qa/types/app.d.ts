@@ -124,6 +124,8 @@ declare var _qrAbort: StscriptAbortController | null;
 declare var _qrRun: { set: string; label: string } | null;
 declare var _qrPreventAuto: boolean[];
 declare function stopStscriptRun(): void;
+// 69-quick-reply-ui.js
+declare function qrHasActiveRun(): boolean;
 // 68-generation-commit.js
 declare function adoptChatViewportFollow(reason?: string): number;
 declare function adoptChatViewportReading(reason: string, anchor?: AppChatReadingAnchor | null): number;
@@ -141,6 +143,9 @@ declare function applyThinkingForRoute(
 declare var completionFromJsonResponse: (json: unknown) => { content: string };
 declare function noteGenerationStateForStreamIndicator(state: GenerationState): void;
 declare function removeStreamRow(): void;
+declare function sessionMessagesShown(session: AppChatSession): AppChatSession['msgs'];
+declare var _unshownReply: { target: GenerationTarget } | null;
+declare function showUnshownReply(session: AppChatSession): void;
 declare function chatShowsGenerationInline(): boolean;
 // 73-card-frontend.js
 declare var CARD_FRONTEND_TAVERN_EVENT_VALUES: {
@@ -148,6 +153,12 @@ declare var CARD_FRONTEND_TAVERN_EVENT_VALUES: {
   readonly [event: string]: string;
 };
 declare function cardFrontendBroadcastEvent(name: string, args: unknown[]): number;
+declare function cardFrontendRoundPreparing(target: GenerationTarget): boolean;
+declare function cardFrontendAwaitBroadcastEvent(
+  name: string,
+  args: unknown[],
+  options?: { session?: AppChatSession | null; signal?: AbortSignal }
+): Promise<unknown[]>;
 declare function cardFrontendRoundForgetReply(target: GenerationTarget): void;
 declare function cardScriptSendInterceptHostStop(): boolean;
 declare function resumeCardScriptRestart(): void;

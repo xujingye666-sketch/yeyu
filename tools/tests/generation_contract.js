@@ -16,7 +16,7 @@ runStreamPage(async scenario => {
     assert.deepStrictEqual(CARD_FRONTEND_IFRAME_EVENT_VALUES, oracle.iframeEvents);
     assert.deepStrictEqual(CARD_FRONTEND_TAVERN_EVENT_VALUES, oracle.tavernEvents);
     assert.strictEqual(Object.keys(oracle.iframeEvents).length, 7);
-    assert.strictEqual(Object.keys(oracle.tavernEvents).length, 80);
+    assert.strictEqual(Object.keys(oracle.tavernEvents).length, 96);
     const fullConfig = Object.fromEntries(oracle.configFields.generate.map(key => [key, undefined]));
     Object.assign(fullConfig, {
       preset_name: 'in_use', generation_id: 'full', user_input: '输入', image: [], should_stream: false,

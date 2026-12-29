@@ -434,7 +434,6 @@
         Promise.resolve()
           .then(function () {
             // Prettier would move the first cast out of its parentheses, so that it cast the whole group.
-            // prettier-ignore
             if (
               runtime.pending.get(message.runId) !== run ||
               (/** @type {RisuLuaPendingRun} */ (run).signal && /** @type {RisuLuaPendingRun} */ (run).signal.aborted)

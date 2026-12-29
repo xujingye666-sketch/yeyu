@@ -54,7 +54,7 @@ const calls = `async (id) => {
       Object.assign(D.settings, {useMemory: false, embeddingEnabled: false, styleAuditEnabled: false});
       char.scriptsEnabled = true;
       char.regexScripts = [{id: 'w', scriptName: '天气', findRegex: '\\\\[天气\\\\]', replaceString: __card, placement: [2], markdownOnly: true, disabled: false}];
-      char.extensions = {yeyu: {componentImportMode: 'full'}, tavern_helper: {scripts: [{id: 'n', name: '序号', type: 'script', enabled: true, content: 'window.started = true;'}]}};
+      char.extensions = {yeyu: {componentImportMode: 'full'}, tavern_helper: {scripts: [{id: 'n', name: '序号', type: 'script', enabled: true, content: 'window.parent.Mvu = {getMvuData: getVariables, replaceMvuData: replaceVariables}; window.started = true;'}]}};
       session.greetingChosen = true;
       session.msgs = [
         {role: 'user', seq: 1, content: '用户第一句', time: 1},

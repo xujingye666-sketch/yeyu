@@ -14,6 +14,7 @@
     "tools/qa/types/globals.d.ts",
     "tools/qa/types/core.d.ts",
     "tools/qa/types/app.d.ts",
+    "app/src/main/assets/js/core/tavern.js",
     "app/src/main/assets/js/core/repository-db.js",
     "app/src/main/assets/js/core/repository-chats.js",
     "app/src/main/assets/js/core/repository-media.js",

@@ -120,6 +120,7 @@ async function runStyle(style) {
         waiting(mode, '等整段返回');
         reply.whole('整段新回复。');
         await run;
+        await until(() => look().text.includes('整段新回复'), '脚本收到后显示出来');
         const frames = stop();
         assert.ok(frames.every(seen => seen.dots === 1 || seen.text.includes('整段新回复')), '保存期间也不空、不闪回旧回复 ' + JSON.stringify(frames.at(-1)));
         assert.ok(look().text.includes('整段新回复') && !look().dots, '回复显示出来');

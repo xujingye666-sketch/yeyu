@@ -40,8 +40,7 @@
   /** @typedef {(...args: unknown[]) => unknown} RisuLuaWorkerLuaFunction */
 
   // This function is serialized into a Blob Worker by risu-lua.js. Keeping the
-  // implementation in a standalone asset makes the worker boundary auditable
-  // while still working from Android's file:///android_asset origin.
+  // implementation in a standalone asset makes the worker boundary auditable.
   function risuLuaWorkerMain() {
     'use strict';
 

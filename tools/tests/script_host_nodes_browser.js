@@ -48,7 +48,7 @@ window.add = () => {
   box.className = 'left';
   box.append(doc.querySelector('#chat-anchor-panel'));
   body.append(box);
-  const slot = doc.querySelector('#quick-reply-bar').parentNode, taken = Array.from(slot.childNodes);
+  const slot = doc.querySelector('#qr--bar').parentNode, taken = Array.from(slot.childNodes);
   slot.replaceChildren();
   slot.append(...taken);
   const status = doc.querySelector('#typing');
@@ -96,7 +96,7 @@ window.addEventListener('pagehide', () => {
     return {
       left: document.querySelectorAll('.left, [data-yeyu-frontend-owner]').length, words: document.body.innerText.includes('脚本文字'),
       spacing: getComputedStyle(text).letterSpacing, words2: [getComputedStyle(text).wordSpacing, getComputedStyle(text).textIndent],
-      app: ['chat-anchor-panel', 'quick-reply-bar', 'send_textarea', 'generation-status-text'].map(id => document.getElementById(id) && document.getElementById(id).parentElement.id), title: document.querySelector('#empty-home-title').innerHTML, head: Array.from(document.head.children, node => node.tagName + (node.id || node.getAttribute('src') || node.getAttribute('href') || '')),
+      app: ['chat-anchor-panel', 'qr--bar', 'send_textarea', 'generation-status-text'].map(id => document.getElementById(id) && document.getElementById(id).parentElement.id), title: document.querySelector('#empty-home-title').innerHTML, head: Array.from(document.head.children, node => node.tagName + (node.id || node.getAttribute('src') || node.getAttribute('href') || '')),
       bar: document.querySelector('#typing').outerHTML, composer: document.querySelector('#send_but').parentElement.className,
     };
   });

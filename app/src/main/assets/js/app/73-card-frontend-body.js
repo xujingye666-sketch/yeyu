@@ -62,6 +62,7 @@ function cardFrontendFrameBody(token) {
     sillyTavernVariables = new WeakMap(),
     // The row of the reply still being written, last in the chat array; never written back.
     sillyTavernPending = null,
+    sillyTavernReplaced = null,
     sillyTavernSnapshot = null,
     sillyTavernChatId = String(config.sillyTavernChatId || ''),
     extensionSettings =
@@ -675,7 +676,8 @@ function cardFrontendFrameBody(token) {
       hostFullscreenScrollStyle = document.createElement('style');
       hostFullscreenScrollStyle.textContent =
         'html[data-yeyu-host-width-scroll]{overflow-x:auto!important;overflow-y:auto!important;-webkit-overflow-scrolling:touch}html[data-yeyu-host-fullscreen]{overscroll-behavior-y:contain!important}html:not([data-yeyu-host-fullscreen]),html:not([data-yeyu-host-fullscreen])>body{overscroll-behavior-y:auto!important}html[data-yeyu-host-width-scroll] body{overflow-x:visible!important}html[data-yeyu-host-width-scroll]::after{content:"";position:absolute;top:0;left:0;width:var(--yeyu-host-content-width,100%);height:1px;pointer-events:none}html[data-yeyu-host-viewport-scroll]{overflow:auto!important}html[data-yeyu-host-viewport-scroll] body{overflow:visible!important}[data-yeyu-host-scroll-fixed]{position:absolute!important}html:not([data-yeyu-host-fullscreen]) [data-yeyu-host-horizontal-scroll]{overflow-x:auto!important;overscroll-behavior-x:contain!important;-webkit-overflow-scrolling:touch}html[data-yeyu-host-fullscreen]{--vhfix:var(--TH-viewport-unit)!important}';
-      (document.head || root).appendChild(hostFullscreenScrollStyle);
+      // Outside the head, as cardFrontendOwnStyle explains.
+      root.appendChild(hostFullscreenScrollStyle);
     }
     root.setAttribute('data-yeyu-host-width-scroll', '');
     if (active) clearHostHorizontalScrollOwners();
@@ -1137,6 +1139,41 @@ function cardFrontendFrameBody(token) {
     for (var i = 0; i < scriptUrls.length; i++) if (text.indexOf(scriptUrls[i].url) >= 0) return scriptUrls[i].row;
     return null;
   }
+  // The browser notes 250 loads by default, fewer than a bundle's own modules may take.
+  performance.setResourceTimingBufferSize(4000);
+  // Which script's code ran from when on, one entry each time that changes.
+  var scriptTurns = [];
+  function noteScriptTurn(row) {
+    if (!row || (scriptTurns.length && scriptTurns[scriptTurns.length - 1].row === row)) return;
+    scriptTurns.push({ row: row, at: performance.now() });
+    if (scriptTurns.length > 256) scriptTurns.shift();
+  }
+  // A module whose address no script spells out, as when the import itself is made up at run time. Only a script that
+  // can make code up comes into question, and of several the one whose turn it was when the browser was asked for the
+  // module. The browser may note that a moment after the module already runs: until then nothing is settled.
+  var MADE_UP_CODE = /\b(?:eval|Function|constructor|createElement|atob|fromCharCode)\b|\bimport\s*\((?!\s*(['"])[^'"]*\1\s*\))/;
+  function importedScriptOwner(stack) {
+    var url = (stack.match(/https?:\/\/[^\s()]+?(?=:\d+:\d+)/g) || []).find(function (address) {
+        return address.indexOf(hostWindow.location.origin + '/') !== 0;
+      }),
+      started = libraryRows.filter(function (row) {
+        return row.run;
+      }),
+      able = started.filter(function (row) {
+        return MADE_UP_CODE.test(row.content);
+      });
+    if (!url || !started.length) return null;
+    if (!able.length) able = started;
+    var asked = performance.getEntriesByName(url, 'resource')[0],
+      turn =
+        asked &&
+        scriptTurns.findLast(function (entry) {
+          return entry.at <= asked.startTime && able.includes(entry.row);
+        }),
+      owner = able.length === 1 ? able[0] : turn && turn.row;
+    if (owner) registerScriptUrl(owner, url);
+    return owner || able[able.length - 1];
+  }
   // A default V8 stack stops at ten frames, which a framework's own dispatch can fill before the
   // card's own frame appears. The limit is raised for this one capture and restored immediately.
   function currentStack() {
@@ -1160,7 +1197,8 @@ function cardFrontendFrameBody(token) {
   function currentScriptOwner() {
     if (!scriptUrls.length) return activeScript;
     if (activeScript && activeScript === soleScriptOwner) return activeScript;
-    return scriptUrlOwner(currentStack()) || activeScript;
+    var stack = currentStack();
+    return scriptUrlOwner(stack) || importedScriptOwner(stack) || activeScript;
   }
   function currentEventSource() {
     if (!activeEventSources.size) return '';
@@ -1198,6 +1236,7 @@ function cardFrontendFrameBody(token) {
       var previous = activeScript,
         running = noteRunning(token);
       activeScript = owner || previous;
+      noteScriptTurn(activeScript);
       if (!inheritEvent) timerChain = null;
       try {
         if (eventSource)
@@ -1725,12 +1764,21 @@ function cardFrontendFrameBody(token) {
         if (context === undefined)
           context = hostAccessCurrent() ? parentDocument : parentDocument.createDocumentFragment();
         var result = parentJQuery(selector, context);
+        if (typeof selector === 'string' && /^\s*</.test(selector))
+          originalParent.cardHostNoteMade(token, result.get());
         Object.setPrototypeOf(result, customJQuery.fn);
         return result;
       };
       Object.setPrototypeOf(customJQuery, parentJQuery);
       customJQuery.fn = customJQuery.prototype = Object.create(parentJQuery.fn);
       customJQuery.fn.constructor = customJQuery;
+      // jQuery looks a target named by a selector up in the document it was loaded with: a panel's
+      // `.appendTo('head')` would stay in the script's own frame.
+      ['appendTo', 'prependTo', 'insertBefore', 'insertAfter', 'replaceAll'].forEach(function (name) {
+        customJQuery.fn[name] = function (target) {
+          return parentJQuery.fn[name].call(this, typeof target === 'string' ? customJQuery(target) : target);
+        };
+      });
     }
     function restoreParent() {
       writes.forEach(function (state, prop) {
@@ -1764,6 +1812,8 @@ function cardFrontendFrameBody(token) {
       installJQuery(parentJQuery);
       window.__yeyuCleanupDependenciesReady = function () {
         installJQuery(window.jQuery || window.$);
+        // As in TavernHelper, a script's own $ works on the chat page; a message frontend's stays in its frame.
+        if (sillyTavernEnabled && customJQuery) window.$ = window.jQuery = customJQuery;
       };
       cleanupParentWrites = restoreParent;
       window.__yeyuPublished = function (name) {
@@ -2991,6 +3041,18 @@ function cardFrontendFrameBody(token) {
   window.iframe_events = iframe_events;
   window.toastr = toastr;
   window.Mvu = Mvu;
+  // Without variables of its own a card has no Mvu until a script brings one, and its scripts may well look for it.
+  if (sillyTavernEnabled)
+    Object.defineProperty(window, 'Mvu', {
+      configurable: true,
+      enumerable: true,
+      get: function () {
+        return hostWindow.mvuRuntimeOwner(hostWindow.getChar()) ? Mvu : undefined;
+      },
+      set: function (value) {
+        Object.defineProperty(window, 'Mvu', { configurable: true, enumerable: true, writable: true, value: value });
+      },
+    });
   window.TavernHelper = TavernHelper;
   if (sillyTavernEnabled) {
     window.extension_settings = extensionSettings;
@@ -3141,9 +3203,6 @@ function cardFrontendFrameBody(token) {
   window.getCurrentLocale = function () {
     return String(navigator.language || 'zh-CN');
   };
-  ['registerMvuSchema'].forEach(function (name) {
-    if (typeof window[name] !== 'function') window[name] = explicitUnsupported(name);
-  });
   // Every script starts in this one frame, while TavernHelper gives each its own: a script held at a top level
   // await must not keep the others, which may provide what it waits for, from starting. A row yields its turn
   // when its module has settled, when it waits for a global, or once its body has run and stays pending for this
@@ -3214,17 +3273,18 @@ function cardFrontendFrameBody(token) {
     row.detached = !match[1];
     return 'import ' + (match[2] === '`' ? JSON.stringify(match[3]) : match[2] + match[3] + match[2]) + ';';
   }
-  function libraryRowMarker(doc, id) {
-    var marker = doc.createElement('div');
-    marker.hidden = true;
+  // Scripts look on the chat page which of them are running; the entry goes with this frame.
+  function libraryRowMarker(id) {
+    var marker = hostWindow.document.createElement('div');
     marker.setAttribute('data-script-id', id);
-    doc.getElementById('tavern_helper').appendChild(marker);
+    marker.setAttribute('data-yeyu-frontend-owner', 'yeyu-' + token);
+    hostWindow.document.getElementById('tavern_helper').appendChild(marker);
   }
   function prepareLibraryRow(row, index) {
     row = clone(row || {});
     row.id = String(row.id || 'script-' + index);
     row.name = String(row.name || row.id);
-    libraryRowMarker(document, row.id);
+    libraryRowMarker(row.id);
     // A standalone import() is also just a dependency. Link it before entering the body, so its
     // rejection belongs to this loader. Never replay a body that may have performed other work.
     var content = libraryRowImport(String(row.content || ''), row),
@@ -3253,6 +3313,7 @@ function cardFrontendFrameBody(token) {
       finished: null,
     };
     row.run = run;
+    noteScriptTurn(row);
     libraryRowRun = run;
     activeScript = row;
     // Local rows released while still offline must outlive the disposable download document.
@@ -3359,10 +3420,7 @@ function cardFrontendFrameBody(token) {
     icons.rel = 'stylesheet';
     icons.href = hostWindow.CARD_FRONTEND_FONT_AWESOME_URL;
     doc.head.append(style, icons);
-    doc.body.innerHTML = '<div id="tavern_helper" hidden></div><div id="extensionsMenu"></div>';
-    config.scripts.forEach(function (row, index) {
-      libraryRowMarker(doc, row.id || 'script-' + index);
-    });
+    doc.body.innerHTML = '<div id="extensionsMenu"></div>';
     new target.ResizeObserver(function () {
       frame.style.height = doc.body.offsetHeight + 'px';
     }).observe(doc.body);
@@ -3464,10 +3522,17 @@ function cardFrontendFrameBody(token) {
     var row = hostWindow.cardFrontendDirectChatRows(token, window, true)[0],
       at = sillyTavernPending ? sillyTavernChat.lastIndexOf(sillyTavernPending) : -1;
     if (row && at >= 0) Object.assign(sillyTavernPending, clone(row));
-    else if (row) sillyTavernChat.push((sillyTavernPending = clone(row)));
-    else {
-      if (at >= 0) sillyTavernChat.splice(at, 1);
-      sillyTavernPending = null;
+    else if (row) {
+      // A new candidate takes the place of its message; a new reply comes after them all.
+      at = sillyTavernChat.findIndex(function (saved) {
+        return saved.__yeyu_seq === row.__yeyu_seq;
+      });
+      sillyTavernPending = clone(row);
+      sillyTavernReplaced = at >= 0 ? sillyTavernChat[at] : null;
+      sillyTavernChat.splice(at >= 0 ? at : sillyTavernChat.length, at >= 0 ? 1 : 0, sillyTavernPending);
+    } else {
+      if (at >= 0) sillyTavernChat.splice.apply(sillyTavernChat, [at, 1].concat(sillyTavernReplaced || []));
+      sillyTavernPending = sillyTavernReplaced = null;
     }
     return sillyTavernChat;
   }
@@ -3515,6 +3580,14 @@ function cardFrontendFrameBody(token) {
     });
     return changed;
   }
+  // The message a script holds on to stays that message when the host sends it anew.
+  function renewSillyTavernRow(row, next) {
+    Object.keys(row).forEach(function (key) {
+      if (!Object.prototype.hasOwnProperty.call(next, key)) delete row[key];
+    });
+    sillyTavernVariables.set(row, sillyTavernVariables.get(next));
+    return Object.assign(row, next);
+  }
   function receiveSillyTavernChat(payload) {
     var rows = noteSillyTavernVariables(clone(Array.isArray(payload.sillyTavernChat) ? payload.sillyTavernChat : [])),
       sameChat = String(payload.sillyTavernChatId || sillyTavernChatId) === sillyTavernChatId,
@@ -3526,15 +3599,20 @@ function cardFrontendFrameBody(token) {
       unsaved = rows.filter(function (row) {
         return previous.has(row.__yeyu_seq) && carrySillyTavernVariables(previous.get(row.__yeyu_seq), row);
       }).length;
+    rows = rows.map(function (row) {
+      return previous.has(row.__yeyu_seq) ? renewSillyTavernRow(previous.get(row.__yeyu_seq), row) : row;
+    });
     sillyTavernChat.splice.apply(sillyTavernChat, [0, sillyTavernChat.length].concat(rows));
-    sillyTavernPending = null;
+    sillyTavernPending = sillyTavernReplaced = null;
     sillyTavernChatId = String(payload.sillyTavernChatId || sillyTavernChatId);
     if (unsaved && rows.length > previous.size) SillyTavern.saveChat().catch(reportError);
   }
   function storedSillyTavernRows() {
-    return sillyTavernChat.filter(function (row) {
-      return row !== sillyTavernPending;
-    });
+    return sillyTavernChat
+      .map(function (row) {
+        return row === sillyTavernPending ? sillyTavernReplaced : row;
+      })
+      .filter(Boolean);
   }
   function storedSillyTavernChat() {
     return clone(storedSillyTavernRows());
@@ -3546,6 +3624,10 @@ function cardFrontendFrameBody(token) {
       off: sillyTavernEventOff,
       removeListener: sillyTavernEventOff,
       emit: sillyTavernEventEmit,
+      once: eventOnce,
+      makeFirst: eventMakeFirst,
+      makeLast: eventMakeLast,
+      emitAndWait: eventEmitAndWait,
     },
     saveChat: function () {
       return request('saveChat', { chat: storedSillyTavernChat() });
@@ -3814,6 +3896,14 @@ function cardFrontendFrameBody(token) {
       },
     };
   };
+  hostWindow.cardHostExtendContext(SillyTavern, {
+    token: token,
+    window: window,
+    helper: TavernHelper,
+    execute: function (text, how) {
+      return request('executeSlash', { command: text, how: how, eventSource: currentEventSource() });
+    },
+  });
   window.SillyTavern = SillyTavern;
   // Takes over cleanup, publishes the runtime to the host and starts the frame: layout watching, then
   // the script library's rows or, for a message frame, the ready report.
@@ -3823,12 +3913,6 @@ function cardFrontendFrameBody(token) {
     if (sillyTavernEnabled && publishParentRuntime) publishParentRuntime('TavernHelper', TavernHelper);
     if (sillyTavernEnabled) {
       SillyTavern.Chat = { document: document };
-    }
-    if (sillyTavernEnabled && !document.getElementById('tavern_helper')) {
-      var registry = document.createElement('div');
-      registry.id = 'tavern_helper';
-      registry.hidden = true;
-      (document.body || document.documentElement).appendChild(registry);
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchLayout);
     else watchLayout();
@@ -3857,7 +3941,6 @@ function cardFrontendFrameBody(token) {
       };
     } else {
       installScriptOwnerBinding(window);
-      post('ready', { messageId: config.messageId });
     }
   }
   startFrame();

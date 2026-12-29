@@ -2056,7 +2056,10 @@ function openRegexScriptEditor(scope, ownerId, id) {
 function updateRegexScriptEditorSafety() {
   var status = $('regex-script-safety');
   if (!status) return;
-  var safety = regexScriptSafety($('regex-script-find').value);
+  var find = $('regex-script-find').value,
+    safety = regexScriptSafety(find);
+  // An empty field is one not filled in yet; saving says so.
+  status.hidden = !find;
   status.className = 'regex-script-editor-safety ' + (safety.valid ? 'ok' : 'notice');
   status.textContent = safety.valid ? '这条规则可以执行' : '不会执行：' + safety.reason;
 }

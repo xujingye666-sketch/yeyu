@@ -493,7 +493,6 @@ function refreshCardAudioProgress(type, prefix) {
     range.max = Number.isFinite(duration) && duration > 0 ? String(duration) : '0';
     range.value = Number.isFinite(duration) && duration > 0 ? String(Math.min(time, duration)) : '0';
     range.disabled = !(Number.isFinite(duration) && duration > 0);
-    range.style.setProperty('--played', range.disabled ? '0%' : (range.value / range.max) * 100 + '%');
   }
   if (current) current.textContent = cardBgmTime(time);
   if (durationNode)

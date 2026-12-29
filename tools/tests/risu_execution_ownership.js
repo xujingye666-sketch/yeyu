@@ -17,22 +17,22 @@ let server;
   const page = await browser.newPage({ viewport: { width: 450, height: 974 } });
   await page.addInitScript(() => {
     window.__risuFailStorageWrites = onAttempt => {
-      const originalPut = IDBObjectStore.prototype.put, originalSetItem = Storage.prototype.setItem;
+      const {library} = window.YeyuTavern, {commit} = library, originalSetItem = Storage.prototype.setItem;
       let failures = 0;
-      IDBObjectStore.prototype.put = function() {
-        if (this.name === 'sessions') {
+      library.commit = async changes => {
+        if (changes.some(row => row.op === 'put' && row.store === 'sessions')) {
           failures++;
           if (onAttempt) onAttempt();
           throw new DOMException('synthetic repository failure', 'QuotaExceededError');
         }
-        return originalPut.apply(this, arguments);
+        return commit(changes);
       };
       Storage.prototype.setItem = function(key) {
         if (key === FALLBACK_KEY) throw new DOMException('synthetic recovery snapshot failure', 'QuotaExceededError');
         return originalSetItem.apply(this, arguments);
       };
       return () => {
-        IDBObjectStore.prototype.put = originalPut;
+        library.commit = commit;
         Storage.prototype.setItem = originalSetItem;
         if (!failures) throw new Error('Risu failure scenario did not reach real sessions storage');
       };

@@ -72,11 +72,52 @@ function speechSwitchField(id, label, checked, hint, onChange) {
     '><span class="switch-control" aria-hidden="true"></span></label></div>'
   );
 }
+function speechSliderField(id, label, value, options) {
+  var step = options.sliderStep || options.step || 1,
+    inputStep = options.step || step,
+    ends = options.ends
+      ? '<div class="slider-ends" aria-hidden="true"><span>' +
+        esc(options.ends[0]) +
+        '</span><span>' +
+        esc(options.ends[1]) +
+        '</span></div>'
+      : '';
+  return (
+    '<div class="fg slider-field"><div class="slider-hd"><span>' +
+    esc(label) +
+    '</span><input class="slider-number" aria-label="' +
+    escAttr(label) +
+    '" type="number" id="' +
+    id +
+    '" min="' +
+    options.min +
+    '" max="' +
+    options.max +
+    '" step="' +
+    inputStep +
+    '" value="' +
+    escAttr(String(value)) +
+    '"></div><div class="slider" data-slider-for="' +
+    id +
+    '" data-step="' +
+    step +
+    '"' +
+    (options.sliderMin != null ? ' data-min="' + options.sliderMin + '"' : '') +
+    (options.rest != null ? ' data-rest="' + options.rest + '"' : '') +
+    (options.center ? ' data-center' : '') +
+    '></div>' +
+    ends +
+    '</div>'
+  );
+}
 function speechEditorField(editor, voice, key, label, options) {
   options = options || {};
   var id = (editor.charId ? 'speech-field-' : 'speech-global-field-') + key,
     value = voice[key] == null ? '' : voice[key],
     input;
+  if (options.type === 'slider') return speechSliderField(id, label, value, options);
+  if (options.type === 'checkbox') return speechSwitchField(id, label, value, options.hint);
+  if (key === 'language' && String(value).trim().toLowerCase() === 'auto') value = '';
   if (options.choices) {
     input =
       '<select id="' +
@@ -96,8 +137,6 @@ function speechEditorField(editor, voice, key, label, options) {
         })
         .join('') +
       '</select>';
-  } else if (options.type === 'checkbox') {
-    return speechSwitchField(id, label, value, options.hint);
   } else if (options.type === 'textarea') {
     input =
       '<textarea id="' +
@@ -116,6 +155,8 @@ function speechEditorField(editor, voice, key, label, options) {
       '" value="' +
       escAttr(String(value)) +
       '"' +
+      (options.placeholder ? ' placeholder="' + escAttr(options.placeholder) + '"' : '') +
+      (options.emptyLabel ? ' data-empty="' + escAttr(options.emptyLabel) + '"' : '') +
       (options.min != null
         ? ' min="' + options.min + '" max="' + options.max + '" step="' + (options.step || 1) + '"'
         : '') +
@@ -141,7 +182,14 @@ function captureSpeechEditor(editor) {
   // The speed everyone hears by default sits on the page's content category, outside the section.
   if (!editor.charId) inputs.push($('speech-global-field-speed'));
   inputs.forEach(function (input) {
-    voice[input.id.split('field-')[1]] =
+    var key = input.id.split('field-')[1];
+    if (key === 'language') {
+      // Blank or "自动" in the UI maps back to the provider's "auto" language boost.
+      var lang = String(input.value || '').trim();
+      voice.language = !lang || lang === '自动' ? 'auto' : lang;
+      return;
+    }
+    voice[key] =
       input.type === 'checkbox' ? input.checked : input.type === 'number' ? Number(input.value) : input.value;
   });
   editor.config[protocol] = voice;
@@ -166,8 +214,25 @@ function speechAdvancedFields(protocol, field) {
       hint: '填写语气、情绪或口音要求；需模型支持，tts-1 系列不支持。',
     });
   } else {
-    advanced += field('vol', '音量（大于 0）', { type: 'number', min: 0, max: 10, step: 0.01 });
-    advanced += field('pitch', '音调', { type: 'number', min: -12, max: 12 });
+    advanced += field('vol', '音量', {
+      type: 'slider',
+      min: 0.01,
+      sliderMin: 0.05,
+      max: 10,
+      step: 0.01,
+      sliderStep: 0.05,
+      rest: 1,
+      ends: ['轻', '响'],
+    });
+    advanced += field('pitch', '音调', {
+      type: 'slider',
+      min: -12,
+      max: 12,
+      step: 1,
+      center: true,
+      rest: 0,
+      ends: ['低', '高'],
+    });
     advanced += field('emotion', '情绪', {
       choices: [
         ['', '自动'],
@@ -184,7 +249,9 @@ function speechAdvancedFields(protocol, field) {
       hint: '自动根据文本判断；流畅与低语等可用项取决于模型。',
     });
     advanced += field('language', '语言增强', {
-      hint: 'auto 自动；Chinese 普通话；Chinese,Yue 粤语；也可填写服务支持的其他语言。',
+      placeholder: '自动',
+      emptyLabel: '自动',
+      hint: '留空自动识别；例如 Chinese（普通话）、Chinese,Yue（粤语）。',
     });
     advanced += field('normalization', '数字与文本读法', {
       choices: [
@@ -195,9 +262,33 @@ function speechAdvancedFields(protocol, field) {
       hint: '高质量可能增加等待时间，需模型支持。',
     });
     advanced += field('latex', '朗读 LaTeX 公式（中文）', { type: 'checkbox' });
-    advanced += field('modifyPitch', '声音深沉 / 明亮', { type: 'number', min: -100, max: 100 });
-    advanced += field('intensity', '声音强劲 / 柔和', { type: 'number', min: -100, max: 100 });
-    advanced += field('timbre', '声音浑厚 / 清脆', { type: 'number', min: -100, max: 100 });
+    advanced += field('modifyPitch', '声音明暗', {
+      type: 'slider',
+      min: -100,
+      max: 100,
+      step: 1,
+      center: true,
+      rest: 0,
+      ends: ['深沉', '明亮'],
+    });
+    advanced += field('intensity', '声音强弱', {
+      type: 'slider',
+      min: -100,
+      max: 100,
+      step: 1,
+      center: true,
+      rest: 0,
+      ends: ['强劲', '柔和'],
+    });
+    advanced += field('timbre', '声音质感', {
+      type: 'slider',
+      min: -100,
+      max: 100,
+      step: 1,
+      center: true,
+      rest: 0,
+      ends: ['浑厚', '清脆'],
+    });
     advanced += field('effect', '声音效果', {
       choices: [
         ['', '无'],
@@ -236,7 +327,12 @@ function renderSpeechEditor(editor) {
       step: 0.01,
     },
     advanced = '';
-  if (editor.charId) advanced = field('speed', '语速', Object.assign({ type: 'number' }, speed));
+  if (editor.charId)
+    advanced = field(
+      'speed',
+      '语速',
+      Object.assign({ type: 'slider', sliderStep: 0.05, rest: 1, ends: ['慢', '快'] }, speed)
+    );
   else {
     $('speech-global-field-speed').min = String(speed.min);
     $('speech-global-field-speed').max = String(speed.max);
@@ -307,8 +403,18 @@ async function saveSpeechSettings() {
   }
 }
 async function previewSpeechVoice() {
+  if (_speechRun && _speechRun.preview) {
+    stopSpeech();
+    return;
+  }
   captureSpeechEditor();
   var editor = activeSpeechEditor(),
     config = editor.charId && !editor.override ? speechSettings().voice || { protocol: 'minimax' } : editor.config;
-  await speechPlay('你好，很高兴与你见面。', getChar(), null, config);
+  var playing = speechPlay('你好，很高兴与你见面。', getChar(), null, config);
+  // speechPlay creates _speechRun before its first await; tag it so the preview button flips to Stop immediately.
+  if (_speechRun) {
+    _speechRun.preview = true;
+    refreshSpeechUi();
+  }
+  await playing;
 }

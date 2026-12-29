@@ -247,9 +247,9 @@ let server;
     await YeyuRepository.save(persistedData, {sections:['meta','characters','personas','worldbook','sessions','wheels']});
     const loadedState = await YeyuRepository.readAll();
     const reloadedAssetPng = loadedState.data.characters.find(character => character.id === parsedAssetPng.id);
-    assert(reloadedAssetPng && reloadedAssetPng.media_assets.filter(asset => asset.kind === 'ccv3_asset' && asset.mediaKey).length === 2, 'IndexedDB 往返后必须保留两种关键词格式的内嵌资产引用');
+    assert(reloadedAssetPng && reloadedAssetPng.media_assets.filter(asset => asset.kind === 'ccv3_asset' && asset.mediaKey).length === 2, '存取往返后必须保留两种关键词格式的内嵌资产引用');
     const persistedAsset = reloadedAssetPng.media_assets.find(asset => asset.kind === 'ccv3_asset' && asset.sourceUrl === 'https://example.com/embedded.webp');
-    assert(persistedAsset && !persistedAsset.data_url && !(persistedAsset.bytes instanceof Uint8Array) && !(persistedAsset.blob instanceof Blob), 'IndexedDB 往返后的资产应只保留媒体引用，不应全量水合');
+    assert(persistedAsset && !persistedAsset.data_url && !(persistedAsset.bytes instanceof Uint8Array) && !(persistedAsset.blob instanceof Blob), '存取往返后的资产应只保留媒体引用，不应全量水合');
     const ordinaryMessage = '普通消息持久化回读：\n\n' + reloadedAssetPng.first_mes;
     const beforeHydrationMarkup = document.createElement('div');
     beforeHydrationMarkup.innerHTML = md(ordinaryMessage, {preserveImages:true, mediaAssets:reloadedAssetPng.media_assets, role:'assistant'});
@@ -259,11 +259,11 @@ let server;
     YeyuRepository.loadMediaBlob = async function(key){mediaReadCount += 1;return await originalLoadMediaBlob.call(YeyuRepository,key);};
     try{await hydrateReferencedCardAssets(reloadedAssetPng,[ordinaryMessage]);}
     finally{YeyuRepository.loadMediaBlob=originalLoadMediaBlob;}
-    assert(mediaReadCount === 1, '普通消息资产按需水合必须读取 IndexedDB');
+    assert(mediaReadCount === 1, '普通消息资产按需水合必须读取馆藏');
     assert(persistedAsset.blob instanceof Blob && !persistedAsset.data_url, '聊天资产水合必须保留 Blob，不得转成 base64 data URL');
     const reloadedMarkup = document.createElement('div');
     reloadedMarkup.innerHTML = md(ordinaryMessage, {preserveImages:true, mediaAssets:reloadedAssetPng.media_assets, role:'assistant'});
-    assert(reloadedMarkup.querySelector('img') && /^blob:/.test(reloadedMarkup.querySelector('img').src) && !reloadedMarkup.querySelector('.card-inline-image-missing'), 'IndexedDB 往返后的普通消息必须通过 blob URL 渲染真实图片');
+    assert(reloadedMarkup.querySelector('img') && /^blob:/.test(reloadedMarkup.querySelector('img').src) && !reloadedMarkup.querySelector('.card-inline-image-missing'), '存取往返后的普通消息必须通过 blob URL 渲染真实图片');
     const privateData = {customScripts:[{type:'editdisplay',in:'Alice',out:'changed'}], triggerscript:[{type:'start',effect:[{type:'triggerlua',code:'error("must not run")'}]}], unknown:{keep:[1,2,3]}};
     const privateDocument = JSON.parse(JSON.stringify(fullFixture));
     privateDocument.data.extensions.risuai = privateData;

@@ -45,7 +45,7 @@ function renderCardDependencyStatus(char, report) {
     report ||
     (typeof analyzeCardDependencies === 'function'
       ? analyzeCardDependencies(target)
-      : { items: [], counts: { ready: 0, preserved: 0, missing: 0 }, mode: 'legacy' });
+      : { items: [], mode: 'legacy' });
   var risu = report.ecosystem === 'risu' || (typeof isRisuCharacter === 'function' && isRisuCharacter(target));
   if (risu) {
     host.hidden = false;
@@ -55,15 +55,12 @@ function renderCardDependencyStatus(char, report) {
       cardDependencyReportHtml(report, { context: 'settings' });
     return;
   }
-  var mode = report.mode === 'basic' ? '仅基础内容' : report.mode === 'full' ? '完整保留' : '现有卡片',
-    enabled = typeof cardScriptsEnabled === 'function' && cardScriptsEnabled(target);
   host.hidden = false;
   host.innerHTML =
-    '<h3 class="ui-group-title">作品依赖</h3><p class="card-dependency-mode">导入方式：' +
-    esc(mode) +
-    ' · 支持的卡片脚本当前' +
-    (enabled ? '开启' : '关闭') +
-    '</p>' +
+    '<h3 class="ui-group-title">作品依赖</h3>' +
+    (report.mode === 'basic'
+      ? '<p class="card-dependency-mode">导入时选了「仅基础内容」，随卡脚本和正则默认关闭。</p>'
+      : '') +
     cardDependencyReportHtml(report, { context: 'settings' });
 }
 // The card settings dialog is the only place this section is read. Every script start and finish
@@ -91,11 +88,9 @@ function renderCardScriptStatus(char, force) {
     scriptsOn = cardScriptsEnabled(target),
     actions = [],
     stops = [];
-  if (stack.libraries && stack.libraries.active.length)
+  if (scriptsOn && stack.libraries && stack.libraries.active.length)
     actions.push(
-      '<button type="button" class="btn sm" onclick="openCurrentCardScriptLibrary()"' +
-        (scriptsOn ? '' : ' disabled') +
-        '>打开脚本库面板</button>'
+      '<button type="button" class="btn sm" onclick="openCurrentCardScriptLibrary()">打开脚本库面板</button>'
     );
   if (library.retry)
     actions.push('<button type="button" class="btn sm" onclick="retryCardScriptDownloads()">重新下载脚本</button>');
@@ -217,12 +212,14 @@ function renderMvuRuntimeStatus(char, session) {
     esc(stateText || '{}') +
     '</pre></details></div>' +
     (status.error ? '<p class="card-script-error">' + esc(status.error) + '</p>' : '') +
-    (local
+    (local && cardScriptsEnabled(target)
       ? '<div class="mvu-runtime-actions card-settings-actions"><button type="button" class="btn sm" onclick="rebuildCurrentMvuSession()"' +
-        (running || !cardScriptsEnabled(target) ? ' disabled' : '') +
-        '>重新构建</button><button type="button" class="btn sm danger" onclick="stopCurrentMvuRuntime()"' +
-        (['disabled', 'idle', 'stopped'].includes(status.kind) ? ' disabled' : '') +
-        '>停止 MVU</button></div>'
+        (running ? ' disabled' : '') +
+        '>重新构建</button>' +
+        (['disabled', 'idle', 'stopped'].includes(status.kind)
+          ? ''
+          : '<button type="button" class="btn sm danger" onclick="stopCurrentMvuRuntime()">停止 MVU</button>') +
+        '</div>'
       : '');
 }
 function stopCurrentMvuRuntime() {

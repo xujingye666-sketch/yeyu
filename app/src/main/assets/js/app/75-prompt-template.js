@@ -3642,7 +3642,8 @@ async function promptTemplatePrepareContextFor(char, session, env, messageId, or
 // A place counted from the end counts the reply being written, as every other message number a script passes; the
 // variables up to that reply are those up to the last saved message.
 function promptTemplateScriptMessageId(session, messageId) {
-  return Number(messageId) < 0 ? sessionMessagesShown(session).length + Number(messageId) : messageId;
+  var id = Number(messageId) < 0 ? sessionMessagesShown(session).length + Number(messageId) : messageId;
+  return id != null && id < session.msgs.length && messageShownPending(session, id) ? id - 1 : id;
 }
 var EjsTemplate = {
   evalTemplate: async function (content, data, options) {

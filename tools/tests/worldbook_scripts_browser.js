@@ -64,7 +64,7 @@ const BOOK = {
   assert.deepStrictEqual(await page.evaluate(() => [!!syncCardScriptLibrary(), worldBooksAwaitingScriptAnswer(getChar()).length, !!window.__bookScript]), [false, 0, false], '拒绝后不运行也不再问');
 
   // It can be switched on in the book's settings.
-  await page.evaluate(() => { editWBCategorySettings(D.worldBook.categories[0].id); $('wb-category-scripts').value = 'true'; resolveAppPrompt(true); });
+  await page.evaluate(() => { editWBCategorySettings(D.worldBook.categories[0].id); $('wb-category-scripts').value = 'true'; $('wb-category-settings-save').click(); });
   const running = () => page.waitForFunction(() => window.__bookScript && _cardScriptLibraryLive && _cardScriptLibraryLive.state === 'ready');
   await running();
   const settings = () => page.evaluate(() => [D.worldBook.scan_depth, D.worldBook.recursive]);

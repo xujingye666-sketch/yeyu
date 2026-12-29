@@ -26,8 +26,8 @@
  * @property {CardDependencyEvidence[]} evidence
  */
 /**
- * counts holds the rows per group. The Risu report (risuDependencyReport) is told apart by ecosystem.
- * @typedef {{version: 2, items: CardDependencyItem[], counts: Record<CardDependencyGroup, number>} & (
+ * The Risu report (risuDependencyReport) is told apart by ecosystem.
+ * @typedef {{version: 2, items: CardDependencyItem[]} & (
  *   {ecosystem?: undefined, mode: 'basic' | 'full' | 'legacy'}
  *   | {ecosystem: 'risu', mode: 'full'}
  * )} CardDependencyReport
@@ -520,7 +520,7 @@
         '扩展键或脚本容器',
         byKey ? '检测到随卡结构键' : '检测到脚本容器内的调用特征',
         '',
-        '夜欲尚无' + missing,
+        missing,
         1
       );
     }
@@ -662,7 +662,7 @@
           'mvu-zod',
           /\bmvu\b|\bzod\b/i,
           /(?:registerMvuSchema\s*\(|<\s*\/?\s*UpdateVariable\b|\bMvu\.\w+\s*\(|\bmvu[_-]zod\b)/i,
-          ' MVU / Zod 运行时'
+          '卡里用到了 MVU 变量，但没找到能识别的 MVU 脚本，可能是加密了，或者卡片没有自带。'
         );
     }
     var libraryOn = typeof root.cardFrontendReady === 'function' && root.cardFrontendReady(card) === true,
@@ -881,7 +881,7 @@
       'second-model',
       /second[_.\- ]?(?:api|model)|\bsubmodel\b|\botherax\b|\baxllm\b/i,
       /(?:\bsecond[_.]?(?:Api|API|Model)\b|\bsubmodel\b|\botherax\b|\baxllm\b)/,
-      '第二模型路由'
+      '夜欲尚无第二模型路由'
     );
     Object.keys(rawExt).forEach(function (key) {
       var lower = String(key).toLowerCase();
@@ -1159,18 +1159,10 @@
         GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group)
       );
     });
-    var storedMode = String(object(object(card.extensions).yeyu).componentImportMode || ''),
-      /** @type {Partial<Record<CardDependencyGroup, number>>} */ counts = {};
-    GROUP_ORDER.forEach(function (group) {
-      counts[group] = rows.filter(function (row) {
-        return row.group === group;
-      }).length;
-    });
+    var storedMode = String(object(object(card.extensions).yeyu).componentImportMode || '');
     return {
       version: 2,
       items: copy(rows),
-      // GROUP_ORDER lists every group, so each has a count.
-      counts: /** @type {Record<CardDependencyGroup, number>} */ (counts),
       mode: storedMode === 'basic' || storedMode === 'full' ? storedMode : 'legacy',
     };
   }

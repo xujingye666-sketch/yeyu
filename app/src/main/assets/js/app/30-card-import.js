@@ -2089,16 +2089,15 @@ function removePendingImport(index) {
 // summary can never hide an unsupported item behind a runnable one.
 // [state, disclosure label, summary label]
 var CARD_DEPENDENCY_GROUPS = [
-  ['ready', '可直接运行', '可直接运行'],
-  ['disabled', '支持但当前关闭', '当前关闭'],
-  ['preserved', '已保留但不执行', '保留不执行'],
-  ['missing', '当前缺失', '缺失'],
+  ['ready', '可直接运行'],
+  ['disabled', '支持但当前关闭'],
+  ['preserved', '已保留但不执行'],
+  ['missing', '当前缺失'],
 ];
 function cardDependencyReportHtml(report, options) {
-  report = report || { items: [], counts: {} };
+  report = report || { items: [] };
   options = options || {};
   var items = Array.isArray(report.items) ? report.items : [],
-    counts = report.counts || {},
     context = options.context || 'settings';
   if (!items.length)
     return (
@@ -2111,33 +2110,20 @@ function cardDependencyReportHtml(report, options) {
   return (
     '<section class="card-dependency-report" data-dependency-context="' +
     escAttr(context) +
-    '"><p class="card-dependency-summary">' +
-    CARD_DEPENDENCY_GROUPS.map(function (group) {
-      var count = Number(counts[group[0]]) || 0;
-      return (
-        '<span data-dependency-state="' +
-        group[0] +
-        '"' +
-        (count ? '' : ' data-empty') +
-        '>' +
-        group[2] +
-        ' <b>' +
-        count +
-        '</b></span>'
-      );
-    }).join('') +
-    '</p><div class="card-dependency-groups">' +
+    '"><div class="ui-group field-group">' +
     CARD_DEPENDENCY_GROUPS.map(function (group) {
       var rows = items.filter(function (item) {
         return item.group === group[0];
       });
       if (!rows.length) return '';
       return (
-        '<details class="card-dependency-details" data-dependency-state="' +
-        group[0] +
-        '"><summary>' +
+        '<details class="fg field-row card-dependency-details"><summary><span class="field-row-name">' +
         esc(group[1]) +
-        '</summary><div class="card-dependency-list">' +
+        '</span><span class="field-row-value" data-dependency-state="' +
+        group[0] +
+        '">' +
+        rows.length +
+        ' 项</span></summary><div class="card-dependency-list">' +
         rows
           .map(function (item) {
             var proof = (item.evidence || [])
@@ -2282,28 +2268,28 @@ function importPreviewHeadHtml(avatarHtml, title, metaHtml, actionHtml) {
     '</header>'
   );
 }
-// `counts` are the subject's own leading [label, value] pairs; the entry and keyword counts follow.
+// `counts` are the subject's own leading [label, value] pairs; the entry and trigger word counts follow.
 function importAuditSectionHtml(audit, counts, extraHtml) {
-  var risk = importTriggerRisk(audit);
-  return (
-    '<section class="import-card-section"><h4>内容检查</h4><p class="import-audit' +
-    (risk ? ' warn' : '') +
-    '">' +
-    esc(importLanguageLabel(audit.language)) +
-    counts
+  var risk = importTriggerRisk(audit),
+    foreign = counts
       .concat([
         ['条目名', audit.entryNames],
-        ['缺少中文别名的主关键词', audit.primaryMissing],
-        ['次关键词', audit.secondaryMissing],
-        ['已有中文别名', audit.aliasesReady],
+        ['触发词', risk],
       ])
-      .map(function (row) {
-        return ' · ' + row[0] + ' ' + row[1];
+      .filter(function (row) {
+        return row[1] > 0;
       })
-      .join('') +
-    '</p><p class="import-suggestion">建议' +
-    (recommendedCardImportMode(audit) === 'ai' ? ' AI 汉化后导入' : '直接导入（内容已是中文）') +
-    (risk ? '<span class="import-risk">；直接导入时 ' + risk + ' 个外语触发词可能无法被中文对话触发</span>' : '') +
+      .map(function (row) {
+        return row[1] + ' 个' + row[0];
+      })
+      .join('、');
+  return (
+    '<section class="import-card-section"><h4>内容检查</h4><p class="import-audit">' +
+    esc(importLanguageLabel(audit.language)) +
+    (foreign ? '，' + foreign + '还没有中文' : '') +
+    '</p><p class="import-suggestion">' +
+    (recommendedCardImportMode(audit) === 'ai' ? '建议 AI 汉化后导入' : '可以直接导入') +
+    (risk ? '<span class="import-risk">；直接导入时，中文对话可能触发不了这些外语触发词</span>' : '') +
     '</p>' +
     (extraHtml || '') +
     '</section>'
@@ -2357,8 +2343,8 @@ function renderImportPreview() {
     const av = previewSrc
       ? `<img class="import-card-avatar" src="${escAttr(previewSrc)}" alt="" aria-hidden="true">`
       : `<span class="import-card-avatar" aria-hidden="true"></span>`;
-    const imageHint = hasRemote ? '头像待确认下载' : c.avatar_image ? '头像已读取' : '未检测到本地头像';
-    const noteHint = c.creator_notes ? '有作者注记，首次对话前向你展示' : '无作者注记';
+    const imageHint = hasRemote ? '头像待确认下载' : c.avatar_image ? '' : '没有头像';
+    const noteHint = c.creator_notes ? '有作者注记，首次对话前向你展示' : '';
     const inlineCount = Array.isArray(c.media_assets)
       ? c.media_assets.filter(function (asset) {
           return asset && asset.kind === 'opening';
@@ -2385,8 +2371,8 @@ function renderImportPreview() {
       auditItems = cardImportAuditItems(c),
       unsupportedItems = auditItems.unsupported,
       regexHint = risu ? '' : importRegexScriptsHtml(regexScriptImportSummary(c)),
-      meta = [c._src, imageHint, inlineCount + ' 条开场白图片', noteHint]
-        .concat(participantCount > 1 ? ['检测到 ' + participantCount + ' 名成员'] : [])
+      meta = [c._src, imageHint, inlineCount && inlineCount + ' 条开场白图片', noteHint]
+        .concat(participantCount > 1 ? [participantCount + ' 名成员'] : [])
         .filter(Boolean)
         .map(esc)
         .join(' · ');
@@ -2398,8 +2384,8 @@ function renderImportPreview() {
       ${importAuditSectionHtml(
         audit,
         [
-          ['可补充中文的名称', audit.names],
-          ['世界书分类', audit.categories],
+          ['名称', audit.names],
+          ['世界书分类名', audit.categories],
         ],
         regexHint + importRuntimeNotesHtml(auditItems.notes) + importUnsupportedItemsHtml(unsupportedItems)
       )}
@@ -3129,8 +3115,6 @@ async function preparePendingCharacterCards(originals, modes, componentModes) {
   return {
     cards: parallel[0],
     localization: localizationReport,
-    aiCards: aiCards.length,
-    directCards: prepared.length - aiCards.length,
   };
 }
 // The books a replace-import may pair with: the character's own card books. A shared ownerless book has
@@ -3412,7 +3396,7 @@ async function commitPreparedCharacterCards(prepared, options) {
   return true;
 }
 // The message that closes a finished import: what was saved and what the cards' books left out.
-function characterImportSummary(result, componentModes) {
+function characterImportSummary(result) {
   var prepared = result.cards,
     bookReport = prepared.reduce(
       function (total, c) {
@@ -3428,9 +3412,6 @@ function characterImportSummary(result, componentModes) {
     regexCount = prepared.reduce(function (total, c) {
       return total + (Array.isArray(c.regexScripts) ? c.regexScripts.length : 0);
     }, 0),
-    fullCount = componentModes.filter(function (mode) {
-      return mode === 'full';
-    }).length,
     bookDetails = [];
   if (bookReport.blank)
     bookDetails.push('有 ' + bookReport.blank + ' 条空白记录未保存：这些记录里没有名称、关键词、正文和备注。');
@@ -3440,29 +3421,24 @@ function characterImportSummary(result, componentModes) {
     );
   if (bookReport.unsupportedItems.length)
     bookDetails.push('识别但不应用：' + importUnsupportedItemsText(bookReport.unsupportedItems, 8));
-  var names = result.updated
-    .map(function (card) {
-      return '「' + canonicalCharacterName(card) + '」';
-    })
-    .join('');
+  function names(cards) {
+    return cards
+      .map(function (card) {
+        return '「' + canonicalCharacterName(card) + '」';
+      })
+      .join('');
+  }
+  var updated = names(result.updated),
+    added = prepared.length - result.updated.length,
+    parts = [
+      bookReport.imported && bookReport.imported + ' 条世界书',
+      regexCount && regexCount + ' 条正则脚本',
+    ].filter(Boolean);
   return (
-    (names ? '已更新' + names + '，聊天都还在。' : '') +
-    '已导入 ' +
-    prepared.length +
-    ' 张卡（AI 汉化 ' +
-    result.aiCards +
-    ' 个，直接导入 ' +
-    result.directCards +
-    ' 个；完整保留 ' +
-    fullCount +
-    ' 个，仅基础 ' +
-    (componentModes.length - fullCount) +
-    ' 个），并保存 ' +
-    bookReport.imported +
-    ' 条随卡世界书内容' +
-    (regexCount ? '、' + regexCount + ' 条角色专属正则脚本' : '') +
-    '。' +
-    (bookDetails.length ? ' ' + bookDetails.join(' ') : '')
+    (updated ? '已更新' + updated + '，聊天都还在。' : '') +
+    (added ? '已导入' + (added === 1 && !updated ? names(prepared) : ' ' + added + ' 张卡') + '。' : '') +
+    (parts.length ? '随卡有 ' + parts.join('、') + '。' : '') +
+    bookDetails.join('')
   );
 }
 // Prepares and saves the confirmed cards; null when nothing was saved, with the reason already shown.
@@ -3552,7 +3528,7 @@ async function confirmImport() {
       clearMvuCharacterRuntime(updated.id);
       await refreshCharacterData(updated, { keepGreeting: true });
     }
-    toast(characterImportSummary(result, componentModes), 'ok');
+    toast(characterImportSummary(result), 'ok');
   } catch (error) {
     console.error('Imported cards were saved but the page could not refresh', error);
     toast('已保存 ' + result.cards.length + ' 个角色，但列表没有刷新成功，重新打开应用后即可看到', 'info');
@@ -3626,8 +3602,7 @@ async function validateCardImageBlob(blob) {
   });
   return imageBlob;
 }
-var _nativeCardImageRequests = {},
-  _cardImageDownloads = new Map(),
+var _cardImageDownloads = new Map(),
   _cardImageQueue = { active: 0, pending: [] };
 function cardImageCancelled(batch) {
   return !!(batch && batch.signal && batch.signal.aborted);
@@ -3677,55 +3652,6 @@ function createCardImageDownloadBatch(signal) {
 function createCardImportImageBatch() {
   return createCardImageDownloadBatch(_importLocalizationController && _importLocalizationController.signal);
 }
-window.__yeyuCardImageResult = function (id, ok, data, error) {
-  var pending = _nativeCardImageRequests[id];
-  if (!pending) return;
-  delete _nativeCardImageRequests[id];
-  if (pending.signal && pending.onAbort) pending.signal.removeEventListener('abort', pending.onAbort);
-  if (cardImageCancelled(pending.batch)) {
-    pending.reject(cardImageCancelError());
-    return;
-  }
-  if (ok && safeImage(data, false)) pending.resolve(data);
-  else pending.reject(new Error(error || '图片下载失败'));
-};
-function fetchCardImageNative(url, batch) {
-  return new Promise(function (resolve, reject) {
-    if (!window.AndroidBridge || typeof AndroidBridge.fetchCardImage !== 'function') {
-      reject(new Error('当前环境不支持跨域图片下载'));
-      return;
-    }
-    if (cardImageCancelled(batch)) {
-      reject(cardImageCancelError());
-      return;
-    }
-    var id = 'img_' + uid(),
-      signal = batch && batch.signal,
-      onAbort = function () {
-        var pending = _nativeCardImageRequests[id];
-        if (!pending) return;
-        delete _nativeCardImageRequests[id];
-        if (signal) signal.removeEventListener('abort', onAbort);
-        AndroidBridge.cancelCardImage(id);
-        reject(cardImageCancelError());
-      };
-    _nativeCardImageRequests[id] = {
-      resolve: resolve,
-      reject: reject,
-      batch: batch,
-      signal: signal,
-      onAbort: onAbort,
-    };
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    try {
-      AndroidBridge.fetchCardImage(url, id);
-    } catch (error) {
-      delete _nativeCardImageRequests[id];
-      if (signal) signal.removeEventListener('abort', onAbort);
-      reject(error);
-    }
-  });
-}
 async function downloadCardImageNow(source, batch) {
   var controller = new AbortController(),
     parentSignal = batch && batch.signal,
@@ -3751,8 +3677,6 @@ async function downloadCardImageNow(source, batch) {
   } catch (error) {
     if (error && error.cancelled) throw error;
     if (cardImageCancelled(batch)) throw cardImageCancelError();
-    if (window.AndroidBridge && typeof AndroidBridge.fetchCardImage === 'function')
-      return await fetchCardImageNative(source, batch);
     throw error;
   } finally {
     if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);

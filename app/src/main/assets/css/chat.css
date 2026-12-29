@@ -289,7 +289,8 @@ body[data-page]:not([data-page='chat']) #app:not(.ui-leaving) {
   gap: 2px;
   padding: var(--space-1) 0;
 }
-.chat-menu-item {
+.chat-menu-item,
+#extensionsMenu .list-group-item {
   display: flex;
   align-items: center;
   gap: var(--space-5);
@@ -576,14 +577,6 @@ body[data-page]:not([data-page='chat']) #app:not(.ui-leaving) {
   gap: var(--space-2);
   margin-top: var(--space-1);
 }
-.card-audio-controls .app-select-trigger {
-  min-height: var(--button-small-h);
-  padding: 0 var(--space-3);
-  font-size: var(--type-help);
-}
-.card-audio-controls .btn.sm {
-  font-size: var(--type-help);
-}
 .card-bgm-pause {
   min-width: 48px;
 }
@@ -686,6 +679,9 @@ body:not(.message-style-immersive) #chat > .msg.user + .msg.user .msg-bubble {
   border-radius: 50%;
   background: var(--surface-soft);
 }
+.msg-avatar > .avatar {
+  display: contents;
+}
 .msg-avatar img {
   width: 100%;
   height: 100%;
@@ -726,6 +722,10 @@ body:not(.message-style-immersive) #chat > .msg.user + .msg.user .msg-bubble {
 }
 .msg-bubble:has(.yeyu-card-frontend) {
   width: auto;
+}
+/* What a script mounts in a message may take its width from the text around it, which must not take its own from that. */
+.msg-bubble:has(.mes_text [data-yeyu-frontend-owner]) {
+  width: 100%;
 }
 body.generation-active .msg-bubble {
   transition: none;
@@ -1055,7 +1055,7 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   flex-wrap: wrap;
 }
 /* Message buttons are the scripts' own; they only need a target the finger can hit. */
-.mes_buttons .mes_button {
+.mes_buttons .mes_button:not(.btn, [hidden]) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1063,7 +1063,7 @@ body:not(.message-style-immersive) .msg-bubble.meta-time-only .mes_text ~ [data-
   min-height: var(--chat-action-h);
   cursor: pointer;
 }
-.extraMesButtons .mes_button {
+.extraMesButtons .mes_button:not(.btn, [hidden]) {
   justify-content: flex-start;
   gap: var(--space-4);
   min-height: var(--control-h);
@@ -1499,10 +1499,11 @@ body:not(.message-style-immersive) #chat > .stream-waiting .msg-bubble > .msg-bu
   gap: var(--space-2);
   padding: var(--space-4) var(--space-5);
   border-radius: var(--radius);
-  background: var(--surface-soft);
+  background: var(--chat-shell-fill-solid);
+  box-shadow: var(--shadow-soft);
 }
 .stream-draft-recovery.stale {
-  background: var(--warning-bg);
+  background: linear-gradient(var(--warning-bg), var(--warning-bg)), var(--surface-shell-solid);
 }
 .stream-draft-recovery-copy {
   display: grid;
@@ -1549,15 +1550,13 @@ body:not(.message-style-immersive) #chat > .stream-waiting .msg-bubble > .msg-bu
   padding: 0 var(--space-5);
   border: 0;
   border-radius: var(--radius-pill);
-  background: var(--bg-input);
+  background: var(--chat-shell-fill-solid);
+  box-shadow: var(--shadow-soft);
   color: var(--t);
   font: 400 var(--type-label) / 1 var(--font);
   white-space: nowrap;
   cursor: pointer;
   transition: scale var(--press-transition);
-}
-.quick-reply-chip:active {
-  background: var(--bg-hover);
 }
 .quick-reply-chip.is-icon-only {
   width: var(--button-small-h);
@@ -1663,6 +1662,31 @@ body:not(.message-style-immersive) #chat > .stream-waiting .msg-bubble > .msg-bu
   cursor: default;
 }
 /* The ring around the send button is how much of the context window this turn fills. */
+/* The places scripts put their own buttons in; what stands there takes part in the row as before. */
+#leftSendForm,
+#rightSendForm,
+#movingDivs {
+  display: contents;
+}
+#mes_stop {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+:is(#leftSendForm, #rightSendForm) > [data-yeyu-frontend-owner] {
+  flex: none;
+  align-self: center;
+  cursor: pointer;
+}
+:is(#leftSendForm, #rightSendForm) > .fa-solid[data-yeyu-frontend-owner] {
+  display: grid;
+  place-items: center;
+  width: var(--control-h);
+  height: var(--control-h);
+}
 .composer-send {
   position: relative;
   display: flex;
@@ -2120,7 +2144,7 @@ body.no-character #chat,
 body.no-character #chat-new-content,
 body.no-character #chat-anchor-panel,
 body.no-character #typing,
-body.no-character #chat-input-wrap,
+body.no-character #form_sheld,
 body.no-character #tokens-bar,
 body.no-character #card-bgm-panel {
   display: none !important;
@@ -2285,16 +2309,18 @@ body.no-character #empty-home {
   }
   .storage-health-banner {
     position: fixed;
-    top: calc(var(--mobile-header-h) + var(--safe-top));
-    left: 0;
-    right: 0;
+    top: calc(var(--mobile-header-h) + var(--safe-top) + var(--space-2));
+    left: var(--space-3);
+    right: var(--space-3);
     grid-template-columns: auto minmax(0, 1fr);
-    padding: var(--space-4) var(--space-6);
+    padding: var(--space-5) var(--space-6);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-soft);
     z-index: 44;
   }
   .storage-health-banner .btn {
     grid-column: 2;
-    justify-self: start;
+    justify-self: end;
   }
   /* The list fills the page; what the capsules cover is padding, and scrolling to a message keeps clear of it. */
   #chat {
@@ -2624,7 +2650,8 @@ body.no-character #empty-home {
 /* What opens over the picture is smoked glass: the dark roles (tokens.css) on a pane as clear as the picture allows,
    denser the brighter it is. */
 :root[data-background="image"] body.message-style-immersive :is(#sidebar, .sidebar-backdrop, .chat-popover),
-:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) :is(.app-select-list, .toast, .modal-overlay:not(.app-page)) {
+:root[data-background="image"] body.message-style-immersive :is(.msg-system, .history-compress-divider, .history-earlier-hint, .chat-day-divider, .storage-health-banner, .stream-draft-recovery-slot, .quick-reply-bar),
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) :is(.app-select-list, .toast, .toast-more, .modal-overlay:not(.app-page)) {
   --surface-shell: oklch(from var(--accent) 0.17 calc(c * 0.1) h / calc(0.5 + var(--light-shade, 0.3) * 0.7));
   --bg-overlay: rgb(0 0 0 / 0.36);
 }
@@ -2642,13 +2669,13 @@ body.no-character #empty-home {
   border-radius: inherit;
 }
 :root[data-background="image"] body.message-style-immersive #sidebar::before,
-:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) :is(.app-select-list, .toast) {
+:root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) :is(.app-select-list, .toast, .toast-more) {
   background: var(--chat-shell-fill);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
 :root[data-background="image"] body.message-style-immersive.generation-active #sidebar::before,
-:root[data-background="image"] body.message-style-immersive.generation-active:not([data-page]:not([data-page="chat"])) :is(.app-select-list, .toast) {
+:root[data-background="image"] body.message-style-immersive.generation-active:not([data-page]:not([data-page="chat"])) :is(.app-select-list, .toast, .toast-more) {
   background: var(--chat-shell-fill-solid);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -2663,7 +2690,7 @@ body.no-character #empty-home {
 :root[data-background="image"] body.message-style-immersive .chat-input-inner textarea::placeholder {
   color: var(--shell-ink-dim);
 }
-:root[data-background="image"] body.message-style-immersive :is(#mobile-menu, .chat-capsule, .chat-input-inner > :is(textarea, .composer-pair, .composer-self)),
+:root[data-background="image"] body.message-style-immersive :is(#mobile-menu, .chat-capsule, .chat-input-inner :is(textarea, .composer-pair, .composer-self)),
 :root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) #bottom-nav .bn-inner {
   filter: var(--shell-shadow);
 }
@@ -2712,7 +2739,7 @@ body.no-character #empty-home {
 :root[data-background="image"] body.message-style-immersive:not([data-page]:not([data-page="chat"])) .bn-icon {
   translate: 0 7px;
 }
-:root[data-background="image"] body.message-style-immersive :is(.reply-actions > button, .risu-onboarding-bar) {
+:root[data-background="image"] body.message-style-immersive :is(.reply-actions > button, .quick-reply-chip, .risu-onboarding-bar) {
   background: rgb(0 0 0 / 0.34);
   box-shadow: none;
   color: var(--shell-ink);
@@ -2946,7 +2973,7 @@ body.no-character #empty-home {
   background: var(--think-line-image);
 }
 /* The app's own words and buttons around a card frontend stand straight on the picture as well. */
-:root[data-background="image"] .message-style-immersive .msg-bubble
+:root[data-background="image"] .message-style-immersive .msg
   :is(
     .yeyu-card-frontend-bar > .btn,
     .yeyu-card-frontend-bar > .msg-more > .btn,
@@ -2966,7 +2993,7 @@ body.no-character #empty-home {
   color: var(--danger-on-image);
 }
 :root[data-background="image"] .message-style-immersive
-  :is(.yeyu-card-frontend, .yeyu-card-frontend-streaming, .yeyu-card-media-missing) {
+  :is(.yeyu-card-frontend, .yeyu-card-panel-bar, .yeyu-card-frontend-streaming, .yeyu-card-media-missing) {
   --frontend-rule: var(--think-line-image);
   border-color: var(--think-line-image);
 }

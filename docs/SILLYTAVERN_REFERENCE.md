@@ -9,7 +9,7 @@
 身份是复现依据，只在一轮上游同步里更新：
 
 1. 各仓库拉取新版，用 `git diff <登记提交> <新提交>` 逐条看会影响卡、世界书、预设、脚本和生成内容的改动；上游自己的界面、服务端与账号功能不跟。
-2. 要跟的改进现有实现与测试；不跟的写进[兼容矩阵](COMPATIBILITY_MATRIX.md)的例外并注明理由，已记录的有意差异保持不变。
+2. 要跟的改进现有实现与测试；不跟的写进[兼容矩阵](COMPATIBILITY_MATRIX.md)的例外并注明理由。
 3. 检出新版，更新登记文件，以及 `73-card-frontend-body.js` 与 `32-risu-runtime.js` 对卡片回报的版本（测试会核对两者一致）。
 4. 运行下面的核验脚本和本页“语义复现入口”的探针。
 
@@ -30,13 +30,6 @@ node server.js --browserLaunchEnabled=false
 ```
 
 服务就绪后手动在浏览器打开 `http://127.0.0.1:8000/`；终端按 Ctrl+C 停止服务。对照复现不运行仓库内 `Start.bat`，避免其安装步骤改变依赖目录。启动前按 ST 的 `package-lock.json` 用 `npm ci --omit=dev --no-audit --no-fund` 安装依赖，启动命令本身不安装或更新依赖。服务配置保持 `listen: false`、`port: 8000`、`allowKeysExposure: false`。
-
-## 导入并运行角色卡
-
-1. 在 SillyTavern 角色列表点击 `Import Character from File`；对应官方页面控件为 `#character_import_button`，文件输入为 `#character_import_file`。
-2. 选择保留支持范围内的原始 PNG/JSON，不改写原文件。
-3. 打开导入后的角色，确认角色页与首条消息实际出现；需要判断运行语义时发送一条不含私人内容的短测试消息。
-4. 记录卡名、源文件 SHA-256、ST/插件身份、导入是否完成、角色/首条消息是否显示，以及测试消息是否完成。不要复制角色正文、Prompt 或响应正文。
 
 ## 观察证据
 

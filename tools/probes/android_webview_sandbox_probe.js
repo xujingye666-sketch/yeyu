@@ -1,6 +1,6 @@
 'use strict';
 // Scripted platform-boundary probe for the same-origin card frontend runtime, run against the real
-// Android WebView on the emulator. It proves that a srcdoc iframe created from the packaged file page
+// Android WebView on the emulator. It proves that a srcdoc iframe created from the packaged page
 // executes, reaches its true parent and browser storage, receives globals, and uses direct host calls.
 // Driven by tools/probes/run_android_emulator_smoke.ps1, which forwards the WebView devtools socket.
 const port = Number(process.argv[2] || 9222);
@@ -9,63 +9,12 @@ const endpoint = `http://127.0.0.1:${port}`;
 async function pageTarget() {
   const response = await fetch(`${endpoint}/json/list`, {signal:AbortSignal.timeout(5000)});
   const targets = await response.json();
-  const page = targets.find(target => target.type === 'page' && String(target.url || '').startsWith('file:///android_asset/'));
-  if (!page) throw new Error('未找到 file:///android_asset 页面目标：' + JSON.stringify(targets.map(t => t.url)));
+  const page = targets.find(target => target.type === 'page' && String(target.url || '').startsWith('http://127.0.0.1:8000/'));
+  if (!page) throw new Error('未找到 本机酒馆页面目标：' + JSON.stringify(targets.map(t => t.url)));
   return page;
 }
 
-function connect(url) {
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url);
-    const pending = new Map();
-    let seq = 0;
-    const openTimer = setTimeout(() => {
-      reject(new Error('WebView CDP connection timeout'));
-      socket.close();
-    }, 10000);
-    socket.addEventListener('open', () => {
-      clearTimeout(openTimer);
-      resolve({
-      call(method, params) {
-        if (socket.readyState !== WebSocket.OPEN) return Promise.reject(new Error('WebView CDP connection closed'));
-        const id = ++seq;
-        return new Promise((ok, fail) => {
-          const timer = setTimeout(() => {
-            pending.delete(id);
-            fail(new Error('CDP timeout: ' + method));
-          }, 120000);
-          pending.set(id, {ok, fail, timer});
-          socket.send(JSON.stringify({id, method, params: params || {}}));
-        });
-      },
-      close() { socket.close(); }
-      });
-    });
-    socket.addEventListener('error', () => {
-      clearTimeout(openTimer);
-      reject(new Error('无法连接 WebView 调试端口 ' + url));
-    });
-    socket.addEventListener('close', () => {
-      clearTimeout(openTimer);
-      reject(new Error('WebView CDP connection closed'));
-      for (const slot of pending.values()) {
-        clearTimeout(slot.timer);
-        slot.fail(new Error('WebView CDP connection closed'));
-      }
-      pending.clear();
-    });
-    socket.addEventListener('message', event => {
-      const message = JSON.parse(String(event.data));
-      const slot = pending.get(message.id);
-      if (!slot) return;
-      clearTimeout(slot.timer);
-      pending.delete(message.id);
-      if (message.error) slot.fail(new Error(message.error.message || 'CDP 调用失败'));
-      else slot.ok(message.result);
-    });
-  });
-}
-
+const {connect} = require('./android_cdp');
 // Runs inside the real WebView page and uses the shipped mount/document/runtime path.
 const PROBE = function () {
   return new Promise(resolve => {
@@ -117,7 +66,7 @@ const PROBE = function () {
 };
 
 // Risu has its own scriptless display frames and Worker/Wasm engine. Exercise the shipped paths
-// on the packaged file origin; the smoke runner owns and clears this emulator's synthetic data.
+// on the packaged page origin; the smoke runner owns and clears this emulator's synthetic data.
 const RISU_PROBE = async function () {
   const steps = [], calls = [], pending = new Set();
   const snapshot = () => {
@@ -254,18 +203,15 @@ async function probeNativeImageDownload(client) {
     const base='http://'+(adbPath?'127.0.0.1':'10.0.2.2')+':'+fixturePort;
     const evaluated=await client.call('Runtime.evaluate', {expression:`(async()=>{
       const data=await downloadCardImage(${JSON.stringify(base+'/valid.png')});
-      const nativeData=await fetchCardImageNative(${JSON.stringify(base+'/valid.png')});
       let rejected=false,rejection='';try{await downloadCardImage(${JSON.stringify(base+'/partial.png')});}catch(error){rejected=true;rejection=String(error.message||error);}
-      return {data,nativeData,rejected,rejection,pending:Object.keys(_nativeCardImageRequests).length};
+      return {data,rejected,rejection};
     })()`,awaitPromise:true,returnByValue:true});
     if(evaluated.exceptionDetails)throw new Error('Native image probe failed: '+JSON.stringify({exception:evaluated.exceptionDetails,requests}));
     const result=evaluated.result.value;
     assert(Buffer.from(result.data.split(',')[1],'base64').equals(bytes),'Native image download changed original bytes');
-    assert(Buffer.from(result.nativeData.split(',')[1],'base64').equals(bytes),'Native bridge changed original image bytes');
-    assert(requests.some(request=>request.path==='/valid.png'&&request.userAgent==='Yeyu/1.0'),'Native bridge did not fetch the valid PNG');
+    assert(requests.some(request=>request.path==='/valid.png'&&request.userAgent.includes('Chrome/')),'Relay did not fetch the valid PNG');
     assert(result.rejected,'Native image download accepted an incomplete PNG');
-    assert.strictEqual(result.pending,0);
-    return {originalBytes:true,nativeBridgeOriginalBytes:true,partialRejected:true,partialRejection:result.rejection,privateHost:true,customPort:true,pending:0,requests};
+    return {originalBytes:true,partialRejected:true,partialRejection:result.rejection,privateHost:true,customPort:true,requests};
   } finally {
     if (adbPath) adb('reverse', '--remove', 'tcp:' + fixturePort);
     server.closeAllConnections();await new Promise(resolve=>server.close(resolve));

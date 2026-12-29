@@ -533,8 +533,10 @@ function branchReturnPreviewHtml(pending) {
       : '只新增一条支线摘要，不复制支线最后一条原文。') +
     '</p>' +
     (continueMode
-      ? '<h3>最后一条消息</h3><div class="branch-return-preview-message">' +
-        esc(branchReturnLastMessageText(pack.lastMessage)) +
+      ? '<h3>最后一条消息</h3><div class="branch-return-preview-message"><strong>' +
+        esc(pack.lastMessage.speaker) +
+        '</strong>' +
+        esc(pack.lastMessage.content) +
         '</div>'
       : '<h3>固定支线状态</h3><div class="branch-return-completed-notice">' +
         esc(BRANCH_RETURN_COMPLETED_NOTICE) +
@@ -1036,8 +1038,8 @@ function branchReturnReadOnlyMessageHtml(char, message) {
     persona = typeof getActivePersona === 'function' && getActivePersona(char && char.id),
     speaker = isUser ? (persona && persona.name) || '用户' : message.speaker || canonicalCharacterName(char),
     body = isUser
-      ? md(cleanDisplayText(message.content, 'user'), { role: 'user' })
-      : md(cleanDisplayText(message.content, 'assistant'), { role: 'assistant' });
+      ? md(cleanDisplayText(message.content, 'user'), { role: 'user', place: 'branch' })
+      : md(cleanDisplayText(message.content, 'assistant'), { role: 'assistant', place: 'branch' });
   return (
     '<div class="msg ' +
     (isUser ? 'user' : 'char') +

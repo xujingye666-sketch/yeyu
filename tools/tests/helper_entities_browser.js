@@ -25,7 +25,7 @@ let browser, server;
     D = defaults();
     D.settings.useMemory = false;
     const char = parseCard({name: 'Entity owner', first_mes: 'opening', extensions: {tavern_helper: {scripts: [
-      {type: 'script', id: 'entity-fixture', name: 'Entity fixture', enabled: true, content: 'window.entityReady = true;'}
+      {type: 'script', id: 'entity-fixture', name: 'Entity fixture', enabled: true, content: 'window.parent.Mvu = {getMvuData: getVariables, replaceMvuData: replaceVariables}; window.entityReady = true;'}
     ]}}});
     char.id = 'entity-owner';
     const session = createBlankSession('Entity session', 'entity-session');
@@ -399,6 +399,7 @@ let browser, server;
     openCardSettings();
   });
   const scriptVariableEditor = page.locator('#host-variable-editor');
+  await scriptVariableEditor.locator('summary').click();
   await scriptVariableEditor.locator('[data-variable-scope]').selectOption('script');
   const scriptVariableSelect = scriptVariableEditor.locator('[data-variable-script]');
   await scriptVariableSelect.waitFor();

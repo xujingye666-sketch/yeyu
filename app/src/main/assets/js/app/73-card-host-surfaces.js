@@ -492,3 +492,22 @@ var cardHostBindSurfaces = (function () {
     window.addEventListener('resize', cardHostScheduleScreen);
   };
 })();
+
+// ---- settings panels ----
+// SillyTavern opens and closes any .inline-drawer whose heading is pressed; panels are written for that.
+document.addEventListener('click', function (event) {
+  var heading = event.target.closest && event.target.closest('.script-settings .inline-drawer-toggle'),
+    drawer = heading && heading.closest('.inline-drawer'),
+    content = drawer && drawer.querySelector('.inline-drawer-content'),
+    icon = drawer && drawer.querySelector(':scope > .inline-drawer-header .inline-drawer-icon');
+  if (!content) return;
+  var open = getComputedStyle(content).display === 'none';
+  content.style.display = open ? 'block' : 'none';
+  if (icon) {
+    icon.classList.toggle('down', !open);
+    icon.classList.toggle('fa-circle-chevron-down', !open);
+    icon.classList.toggle('up', open);
+    icon.classList.toggle('fa-circle-chevron-up', open);
+  }
+  drawer.dispatchEvent(new CustomEvent('inline-drawer-toggle', { bubbles: true }));
+});

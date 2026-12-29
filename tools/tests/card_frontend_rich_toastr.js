@@ -57,6 +57,19 @@ const root=path.resolve(__dirname,'../..'),assets=path.join(root,'app/src/main/a
     await frame.evaluate(src=>{window.__mediaToast=toastr.info(`<img alt="资源释放" src="${src}">`,'',{timeOut:0});},pixel);
     const mediaToast=page.locator('.card-frontend-toast').filter({has:page.locator('img[alt="资源释放"]')});await mediaToast.waitFor();await frame.evaluate(()=>toastr.clear(window.__mediaToast));await page.waitForFunction(()=>{const node=Array.from(document.querySelectorAll('.card-frontend-toast.is-leaving')).find(row=>row.textContent.includes('')&&row.querySelector('img[alt="资源释放"]'));return node&&!node.querySelector('img').hasAttribute('src');});await page.waitForFunction(()=>!document.querySelector('img[alt="资源释放"]'));
 
+    // Long notices leave the error and the count within reach; opened, every one is whole and the rest is a scroll away.
+    await frame.evaluate(()=>{for(let i=0;i<14;i++)toastr.info('很长的通知内容，'.repeat(24)+i,'',{timeOut:0});toastr.error('出错了，'.repeat(20),'',{timeOut:0});});
+    await page.locator('.toast-more').waitFor();
+    const within=await page.evaluate(()=>[...document.querySelectorAll('.toast-more,.card-frontend-toast.level-error')].map(node=>node.getBoundingClientRect().bottom<=innerHeight));
+    assert.deepStrictEqual(within,[true,true],'长通知不得把错误和展开入口挤出屏幕');
+    await page.locator('.toast-more').click();
+    const opened=await page.locator('#toasts').evaluate(box=>({cut:[...box.children].filter(node=>node.scrollHeight>node.clientHeight+1).length,shown:[...box.children].filter(node=>!node.hidden).length,scrolls:box.scrollHeight>box.clientHeight&&box.getBoundingClientRect().bottom<=innerHeight}));
+    assert.deepStrictEqual(opened,{cut:0,shown:15,scrolls:true});
+    // One alone can be longer than the screen; it has nothing to wait behind and scrolls.
+    await frame.evaluate(()=>{toastr.clear();});await page.waitForFunction(()=>!document.querySelector('#toasts').childElementCount);
+    await page.evaluate(()=>toast('出错了，'.repeat(400),'err'));
+    await page.waitForFunction(()=>{const box=document.querySelector('#toasts');return box.scrollHeight>box.clientHeight&&box.getBoundingClientRect().bottom<=innerHeight&&getComputedStyle(box).overflowY==='auto';});
+
     assert.deepStrictEqual(errors,[],errors.join('\n'));
     console.log(JSON.stringify({stage:'card-frontend-rich-toastr',viewport:'390x844',levels:['info','success','warning','error'],directHostHandle:true,title:true,richProgress:true,buttonCallback:true,inlineEventsBlocked:true,javascriptUrlBlocked:true,customTimeout:true,mediaReleased:true,hostToastUnchanged:true}));
   }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

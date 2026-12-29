@@ -70,12 +70,19 @@ function renderHostVariableEditor() {
   }
   var selectedType = host.querySelector('[data-variable-scope]')?.value || 'chat',
     selectedMessage = host.querySelector('[data-variable-message]')?.value || 'latest',
-    selectedScript = host.querySelector('[data-variable-script]')?.value || '';
-  host.replaceChildren();
-  var title = document.createElement('h3');
-  title.className = 'ui-group-title';
+    selectedScript = host.querySelector('[data-variable-script]')?.value || '',
+    fold = document.createElement('details'),
+    summary = document.createElement('summary'),
+    title = document.createElement('span'),
+    body = document.createElement('div');
+  fold.className = 'ui-fold';
+  fold.open = !!host.querySelector('details')?.open;
+  title.className = 'ui-fold-title';
   title.textContent = '脚本变量';
-  host.appendChild(title);
+  body.className = 'host-variable-body';
+  summary.append(title);
+  fold.append(summary, body);
+  host.replaceChildren(fold);
   var scope = document.createElement('select');
   scope.dataset.variableScope = '';
   var scopeNames = {
@@ -95,7 +102,7 @@ function renderHostVariableEditor() {
   scope.value = selectedType;
   scope.setAttribute('aria-label', '变量范围');
   scope.onchange = renderHostVariableEditor;
-  host.appendChild(scope);
+  body.appendChild(scope);
   var option = { type: selectedType };
   if (selectedType === 'message') {
     var messageSelect = document.createElement('select');
@@ -113,7 +120,7 @@ function renderHostVariableEditor() {
     });
     messageSelect.value = selectedMessage;
     messageSelect.onchange = renderHostVariableEditor;
-    host.appendChild(messageSelect);
+    body.appendChild(messageSelect);
     option.message_id = selectedMessage === 'latest' ? 'latest' : Number(selectedMessage);
   } else if (selectedType === 'script') {
     var scripts = typeof cardFrontendAllScriptRows === 'function' ? cardFrontendAllScriptRows(context.char) : [],
@@ -132,7 +139,7 @@ function renderHostVariableEditor() {
     if (!scripts.length) {
       var noScripts = document.createElement('p');
       noScripts.textContent = '没有可编辑的脚本';
-      host.appendChild(noScripts);
+      body.appendChild(noScripts);
       return;
     }
     scriptSelect.value = scripts.some(function (script) {
@@ -141,7 +148,7 @@ function renderHostVariableEditor() {
       ? selectedScript
       : scriptSelect.options[0].value;
     scriptSelect.onchange = renderHostVariableEditor;
-    host.appendChild(scriptSelect);
+    body.appendChild(scriptSelect);
     var scriptTarget = JSON.parse(scriptSelect.value);
     option.script_scope = scriptTarget[0];
     option.script_id = scriptTarget[1];
@@ -152,7 +159,7 @@ function renderHostVariableEditor() {
   } catch (error) {
     var empty = document.createElement('p');
     empty.textContent = error.message;
-    host.appendChild(empty);
+    body.appendChild(empty);
     return;
   }
   var edits = [],
@@ -271,5 +278,5 @@ function renderHostVariableEditor() {
       notice.textContent = error.message;
     }
   };
-  host.appendChild(form);
+  body.appendChild(form);
 }

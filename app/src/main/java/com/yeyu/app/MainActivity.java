@@ -11,8 +11,6 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
-import android.graphics.ImageDecoder;
-import android.graphics.Bitmap;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
@@ -40,26 +38,16 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.SocketTimeoutException;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
-import java.util.Locale;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import android.util.Base64;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    private static final String APP_URL = "file:///android_asset/index.html";
+    private static final String APP_URL = TavernService.ORIGIN + "/";
+    private TavernService tavern;
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int REPLY_NOTICE_REQUEST = 1002;
     private static final String REPLY_NOTICE_PREFERENCES = "reply_notice";
@@ -94,57 +82,37 @@ public final class MainActivity extends Activity {
     private int navigationBarInsetBottom = -1;
     private final Runnable imeReportRunnable = this::reportImeInsets;
     private final ViewTreeObserver.OnGlobalLayoutListener imeLayoutListener = this::scheduleImeInsetsReport;
-    private static final int CARD_IMAGE_WORKERS = 3;
-    private static final int CARD_IMAGE_QUEUE_CAPACITY = 6;
-    private static final int CARD_IMAGE_CONNECT_TIMEOUT_MS = 15_000;
-    private static final int CARD_IMAGE_READ_TIMEOUT_MS = 30_000;
     private static final long RENDERER_CRASH_WINDOW_MS = 60_000L;
     private static final int RENDERER_CRASH_LIMIT = 3;
     private final ArrayDeque<Long> rendererCrashTimes = new ArrayDeque<>();
-    private final ThreadPoolExecutor imageExecutor = new ThreadPoolExecutor(
-            CARD_IMAGE_WORKERS, CARD_IMAGE_WORKERS, 0L, TimeUnit.MILLISECONDS,
-            new ArrayBlockingQueue<Runnable>(CARD_IMAGE_QUEUE_CAPACITY),
-            new ThreadPoolExecutor.AbortPolicy());
     public final class AndroidBridge {
-        @JavascriptInterface public String saveFile(String content, String name, String mime, String folder) {
+        private final String token = TavernService.random();
+        private boolean accepts(String key) {
+            return key != null && java.security.MessageDigest.isEqual(token.getBytes(StandardCharsets.UTF_8),
+                key.getBytes(StandardCharsets.UTF_8));
+        }
+        @JavascriptInterface public String saveFile(String key,String content, String name, String mime, String folder) {
+            if (!accepts(key)) return "ERR";
             try { return performSave(content, name, mime, folder); }
             catch (Exception error) { return "ERR:" + saveFailureMessage(error); }
         }
 
-        @JavascriptInterface public void setSystemBars(boolean light) {
+        @JavascriptInterface public void setSystemBars(String key,boolean light) {
+            if (!accepts(key)) return;
             runOnUiThread(() -> {
                 applySystemBarTheme(light);
                 notifySystemBarInsets();
             });
         }
 
-        @JavascriptInterface public void setCardFrontendFullscreenMode(String mode) {
+        @JavascriptInterface public void setCardFrontendFullscreenMode(String key,String mode) {
+            if (!accepts(key)) return;
             pendingCardFrontendFullscreenMode = "desktop".equals(mode) || "phone".equals(mode) ? mode : "";
         }
 
-        @JavascriptInterface public void fetchCardImage(String url, String requestId) {
-            final String source = url == null ? "" : url.trim();
-            final String id = requestId == null ? "" : requestId.trim();
-            CardImageDownload job = new CardImageDownload(id, source, imageGeneration);
-            CardImageDownload previous = imageDownloads.put(id, job);
-            if (previous != null) previous.cancel();
-            try { imageExecutor.execute(job); }
-            catch (RejectedExecutionException ignored) {
-                imageDownloads.remove(id, job);
-                runOnUiThread(() -> {
-                    if (job.generation == imageGeneration)
-                        notifyCardImageResult(id, "", "图片下载队列已满，请稍后重试");
-                });
-            }
-        }
-
-        @JavascriptInterface public void cancelCardImage(String requestId) {
-            CardImageDownload job = imageDownloads.remove(requestId == null ? "" : requestId.trim());
-            if (job != null) job.cancel();
-        }
-
         // Grab feedback for long-press list reordering; the View API follows the system haptic setting and needs no permission.
-        @JavascriptInterface public void hapticLongPress() {
+        @JavascriptInterface public void hapticLongPress(String key) {
+            if (!accepts(key)) return;
             runOnUiThread(() -> {
                 WebView target = webView;
                 if (target != null) target.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
@@ -153,11 +121,13 @@ public final class MainActivity extends Activity {
 
         // Only says that something changed. What it is the shell reads from its own page, so a card script calling
         // this cannot put anything into a notification.
-        @JavascriptInterface public void onReplyStatusChanged() {
+        @JavascriptInterface public void onReplyStatusChanged(String key) {
+            if (!accepts(key)) return;
             runOnUiThread(() -> readReplyStatus());
         }
 
-        @JavascriptInterface public void onWebViewPauseReady(String epochText, boolean safeToPause) {
+        @JavascriptInterface public void onWebViewPauseReady(String key,String epochText, boolean safeToPause) {
+            if (!accepts(key)) return;
             final int epoch;
             try { epoch = Integer.parseInt(epochText == null ? "" : epochText); }
             catch (Exception ignored) { return; }
@@ -355,16 +325,6 @@ public final class MainActivity extends Activity {
         webView.evaluateJavascript(script, null);
     }
 
-    private void notifyCardImageResult(String requestId, String data, String error) {
-        if (webView == null) return;
-        String script = "window.__yeyuCardImageResult&&window.__yeyuCardImageResult("
-                + JSONObject.quote(requestId) + ","
-                + (data != null && !data.isEmpty() ? "true" : "false") + ","
-                + JSONObject.quote(data == null ? "" : data) + ","
-                + JSONObject.quote(error == null ? "" : error) + ")";
-        webView.evaluateJavascript(script, null);
-    }
-
     private void flushWebViewPersistence(String reason) {
         WebView target = webView;
         if (target == null) return;
@@ -472,152 +432,8 @@ public final class MainActivity extends Activity {
                 + JSONObject.quote(target.sessionId) + ");true", null);
     }
 
-    private static URL validateImageUrl(String value) throws Exception {
-        URL parsed = new URL(value);
-        String protocol = parsed.getProtocol();
-        if (!("http".equalsIgnoreCase(protocol) || "https".equalsIgnoreCase(protocol))) {
-            throw new IllegalArgumentException("图片地址协议不受支持");
-        }
-        int port = parsed.getPort();
-        if (parsed.getUserInfo() != null || parsed.getHost().isEmpty() || port < -1 || port == 0 || port > 65535) {
-            throw new IllegalArgumentException("图片地址无效");
-        }
-        parsed.toURI();
-        return parsed;
-    }
-
-    private static String imageMime(String contentType, URL url) {
-        String mime = contentType == null ? "" : contentType.split(";", 2)[0].trim().toLowerCase(Locale.US);
-        if ("image/png".equals(mime) || "image/jpeg".equals(mime)
-                || "image/webp".equals(mime) || "image/gif".equals(mime)) return mime;
-        String path = url.getPath().toLowerCase(Locale.US);
-        if (path.endsWith(".png")) return "image/png";
-        if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
-        if (path.endsWith(".webp")) return "image/webp";
-        if (path.endsWith(".gif")) return "image/gif";
-        return "";
-    }
-
-    private static boolean imageSignature(byte[] bytes, String mime) {
-        if (bytes == null || bytes.length < 4) return false;
-        if ("image/png".equals(mime)) return bytes.length >= 8 && (bytes[0] & 0xff) == 0x89 && (bytes[1] & 0xff) == 0x50 && (bytes[2] & 0xff) == 0x4e && (bytes[3] & 0xff) == 0x47;
-        if ("image/jpeg".equals(mime)) return (bytes[0] & 0xff) == 0xff && (bytes[1] & 0xff) == 0xd8 && (bytes[2] & 0xff) == 0xff;
-        if ("image/gif".equals(mime)) return bytes.length >= 6 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8';
-        return "image/webp".equals(mime) && bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
-    }
-
-    private volatile int imageGeneration;
-    private final ConcurrentHashMap<String, CardImageDownload> imageDownloads = new ConcurrentHashMap<>();
-
-    private void cancelCardImageDownloads() {
-        imageGeneration++;
-        for (CardImageDownload job : imageDownloads.values()) job.cancel();
-        imageDownloads.clear();
-    }
-
-    private final class CardImageDownload implements Runnable {
-        final String id, source;
-        final int generation;
-        volatile boolean cancelled;
-        volatile Thread thread;
-        private HttpURLConnection connection;
-
-        CardImageDownload(String id, String source, int generation) {
-            this.id = id;
-            this.source = source;
-            this.generation = generation;
-        }
-
-        void cancel() {
-            HttpURLConnection active;
-            synchronized (this) { cancelled = true; active = connection; }
-            imageExecutor.remove(this);
-            Thread activeThread = thread;
-            if (activeThread != null) activeThread.interrupt();
-            if (active != null) active.disconnect();
-        }
-
-        synchronized void connect(HttpURLConnection active) throws InterruptedException {
-            if (cancelled || generation != imageGeneration) throw new InterruptedException("图片下载已取消");
-            connection = active;
-        }
-
-        synchronized void disconnected(HttpURLConnection active) {
-            if (connection == active) connection = null;
-        }
-
-        @Override public void run() {
-            thread = Thread.currentThread();
-            String data = "", error = "";
-            try {
-                if (cancelled || generation != imageGeneration) return;
-                data = downloadCardImage(source, this);
-            } catch (SocketTimeoutException timeout) { error = "图片下载超时，请稍后重试"; }
-            catch (Exception failure) { error = friendlyMessage(failure); }
-            finally {
-                thread = null;
-                if (cancelled || generation != imageGeneration) imageDownloads.remove(id, this);
-            }
-            final String result = data, message = error;
-            runOnUiThread(() -> {
-                if (imageDownloads.remove(id, this) && !cancelled && generation == imageGeneration)
-                    notifyCardImageResult(id, result, message);
-            });
-        }
-    }
-
-    private static String downloadCardImage(String source, CardImageDownload job) throws Exception {
-        URL current = validateImageUrl(source);
-        for (int redirect = 0; redirect < 4; redirect++) {
-            HttpURLConnection connection = (HttpURLConnection) current.openConnection();
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(CARD_IMAGE_CONNECT_TIMEOUT_MS);
-            connection.setReadTimeout(CARD_IMAGE_READ_TIMEOUT_MS);
-            connection.setRequestProperty("Accept", "image/png,image/jpeg,image/webp,image/gif");
-            connection.setRequestProperty("User-Agent", "Yeyu/1.0");
-            try {
-                job.connect(connection);
-                int status = connection.getResponseCode();
-                if (status >= 300 && status < 400) {
-                    String location = connection.getHeaderField("Location");
-                    if (location == null || location.trim().isEmpty()) throw new IllegalStateException("图片重定向地址为空");
-                    current = validateImageUrl(new URL(current, location).toString());
-                    continue;
-                }
-                if (status < 200 || status >= 300) throw new IllegalStateException("图片请求失败 HTTP " + status);
-                String mime = imageMime(connection.getContentType(), current);
-                if (mime.isEmpty()) throw new IllegalArgumentException("图片格式不是 PNG/JPEG/WebP/GIF");
-                int length = connection.getContentLength();
-                ByteArrayOutputStream output = new ByteArrayOutputStream(Math.max(1024, Math.min(length > 0 ? length : 65536, 65536)));
-                byte[] buffer = new byte[8192];
-                int read;
-                try (java.io.InputStream input = connection.getInputStream()) {
-                    while ((read = input.read(buffer)) != -1) {
-                        if (job.cancelled) throw new InterruptedException("图片下载已取消");
-                        output.write(buffer, 0, read);
-                    }
-                }
-                byte[] bytes = output.toByteArray();
-                if (!imageSignature(bytes, mime)) throw new IllegalArgumentException("图片内容损坏，无法读取");
-                // Decode only a validation thumbnail; keep the downloaded bytes unchanged.
-                Bitmap bitmap = ImageDecoder.decodeBitmap(
-                    ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)),
-                    (decoder, info, imageSource) -> {
-                        decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-                        decoder.setTargetSampleSize(Math.max(info.getSize().getWidth(), info.getSize().getHeight()));
-                    });
-                bitmap.recycle();
-                if (job.cancelled) throw new InterruptedException("图片下载已取消");
-                return "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
-            } finally {
-                connection.disconnect();
-                job.disconnected(connection);
-            }
-        }
-        throw new IllegalStateException("图片重定向次数过多");
-    }
-
     private final class AppWebViewClient extends WebViewClient {
+        private final AndroidBridge bridge = new AndroidBridge();
         @Override public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
             if (isInternalWebViewUrl(url)) {
@@ -626,18 +442,29 @@ public final class MainActivity extends Activity {
             }
         }
 
+        @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+            if (r.isForMainFrame() && !isInternalWebViewUrl(r.getUrl().toString()))
+                return new android.webkit.WebResourceResponse("text/plain","utf-8",204,"No Content",
+                    java.util.Map.of("Cache-Control","no-store"),new java.io.ByteArrayInputStream(new byte[0]));
+            return tavern.answer(r,bridge.token);
+        }
+
         private boolean openExternal(Uri uri) {
+            if (TavernPages.owns(uri)) return !isInternalWebViewUrl(uri.toString());
             String scheme = uri == null ? null : uri.getScheme();
             if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
                 try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Exception ignored) {}
                 return true;
             }
-            if ("file".equalsIgnoreCase(scheme)) return !isInternalWebViewUrl(uri.toString());
+
             return true;
         }
 
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            if (!request.isForMainFrame()) return true;
+            if (!request.isForMainFrame()) {
+                String scheme = request.getUrl().getScheme();
+                return !"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme);
+            }
             return openExternal(request.getUrl());
         }
 
@@ -756,17 +583,16 @@ public final class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(true);
-        // The bundled file page and its card frames call user-selected providers without requiring CORS.
-        settings.setAllowUniversalAccessFromFileURLs(true);
+        settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
-        view.setWebViewClient(new AppWebViewClient());
-        view.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+        AppWebViewClient client = new AppWebViewClient();
+        view.setWebViewClient(client);
+        view.addJavascriptInterface(client.bridge, "YeyuPlatform");
         view.setWebChromeClient(new WebChromeClient() {
             @Override public void onShowCustomView(View customView, CustomViewCallback callback) {
                 showFullscreenView(customView, callback);
@@ -800,7 +626,7 @@ public final class MainActivity extends Activity {
 
     private boolean isInternalWebViewUrl(String url) {
         String page = withoutQueryAndFragment(url);
-        return APP_URL.equals(page);
+        return APP_URL.equals(page) || (APP_URL+"index.html").equals(page);
     }
 
     private PackageInfo installedPackageInfo() {
@@ -828,7 +654,7 @@ public final class MainActivity extends Activity {
         // pauseTimers() is process-wide and may outlive the WebView that paused it.
         fresh.resumeTimers();
         setContentView(fresh);
-        fresh.loadUrl(appUrlWithVersion());
+        new HomeTransfer(fresh,appUrlWithVersion(),tavern).start();
         fresh.post(() -> {
             if (webView == fresh && fresh.getHeight() > 0) imeBaselineWebViewHeight = fresh.getHeight();
         });
@@ -848,7 +674,6 @@ public final class MainActivity extends Activity {
     private void removeRendererGoneWebView(WebView lostView, boolean activeWebView) {
         if (lostView == null) return;
         if (activeWebView) {
-            cancelCardImageDownloads();
             clearImeStateForLostWebView(lostView);
         }
         else lostView.removeCallbacks(imeReportRunnable);
@@ -934,6 +759,7 @@ public final class MainActivity extends Activity {
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         getWindow().setStatusBarColor(INK_BACKGROUND);
         getWindow().setNavigationBarColor(INK_BACKGROUND);
+        tavern = TavernService.get(this);
         replyNotifier = new ReplyNotifier(this);
         // A task brought back from the recent apps still carries the notification that once opened it.
         if (state == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0)
@@ -1027,12 +853,10 @@ public final class MainActivity extends Activity {
         ReplyService.stop();
         if (fullscreenView != null) hideFullscreenView();
         completeFileChooser(null);
-        cancelCardImageDownloads();
-        imageExecutor.shutdownNow();
         if (webView != null) {
             setImeInsetsReportingEnabled(false);
             webView.resumeTimers();
-            webView.removeJavascriptInterface("AndroidBridge"); webView.destroy(); webView = null;
+            webView.removeJavascriptInterface("YeyuPlatform"); webView.destroy(); webView = null;
         }
         super.onDestroy();
     }

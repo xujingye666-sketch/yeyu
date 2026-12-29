@@ -264,10 +264,10 @@ const scenarios = {
   async 存储失败与到期(page) {
     const before = await library(page);
     await page.evaluate(() => {
-      const put = IDBObjectStore.prototype.put;
-      IDBObjectStore.prototype.put = function (value, key) {
-        if (window.full && this.name === 'recycle_bin') throw new DOMException('full', 'QuotaExceededError');
-        return put.call(this, value, key);
+      const {library} = window.YeyuTavern, {commit} = library;
+      library.commit = async changes => {
+        if (window.full && changes.some(row => row.op === 'put' && row.store === 'recycle_bin')) throw new DOMException('full', 'QuotaExceededError');
+        return commit(changes);
       };
       window.full = true;
     });
@@ -279,10 +279,8 @@ const scenarios = {
     await answer(page, () => deleteCharacter('lamp'), true);
     // 29 days stay, 30 go with their pictures.
     const age = days => page.evaluate(async days => {
-      const db = await YeyuRepository.open();
       const item = (await YeyuRepository.loadRecycleBin())[0];
-      await new Promise(resolve => { db.transaction('recycle_bin', 'readwrite').objectStore('recycle_bin').put({...item, deletedAt: Date.now() - days * 864e5}, ['item', item.id]).onsuccess = resolve; });
-      db.close();
+      await window.YeyuTavern.library.commit([{op: 'put', store: 'recycle_bin', key: JSON.stringify(['item', item.id]), json: JSON.stringify({...item, deletedAt: Date.now() - days * 864e5})}]);
       return (await purgeExpiredRecycleBin()).length;
     }, days);
     assert.equal(await age(29), 1);
@@ -294,10 +292,10 @@ const scenarios = {
   async 保存撞上删除(page) {
     const before = await library(page), pictures = await media(page);
     await page.evaluate(() => {
-      const put = IDBObjectStore.prototype.put;
-      IDBObjectStore.prototype.put = function (value, key) {
-        if (window.full && (this.name === 'recycle_bin' || window.full === 'all')) throw new DOMException('full', 'QuotaExceededError');
-        return put.call(this, value, key);
+      const {library} = window.YeyuTavern, {commit} = library;
+      library.commit = async changes => {
+        if (window.full && changes.some(row => row.op === 'put' && (row.store === 'recycle_bin' || window.full === 'all'))) throw new DOMException('full', 'QuotaExceededError');
+        return commit(changes);
       };
     });
     for (const full of ['bin', 'all']) {
@@ -397,32 +395,6 @@ const scenarios = {
       const {sessions} = D.chats.lamp, main = sessions.find(row => row.name === '第一夜'), point = sessions.find(row => row.name === '存档');
       return [point.id === 'point', main.msgs[1].checkpointSessionId === point.id, point.parentSessionId === main.id];
     }), [false, true, true]);
-  },
-  async 旧版数据库(page) {
-    const before = await library(page), pictures = await media(page);
-    // The database as the version before the recycle bin left it. The page lets go of its own when another replaces it.
-    await page.evaluate(async () => {
-      const wait = request => new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
-      const db = await YeyuRepository.open(), names = [...db.objectStoreNames].filter(name => name !== 'recycle_bin'), kept = {};
-      for (const name of names) {
-        const store = db.transaction(name).objectStore(name);
-        kept[name] = await Promise.all([wait(store.getAllKeys()), wait(store.getAll())]);
-      }
-      db.close();
-      window.saveData = async () => {};
-      await wait(indexedDB.deleteDatabase(YeyuRepository.DB_NAME));
-      const request = indexedDB.open(YeyuRepository.DB_NAME, 5);
-      request.onupgradeneeded = () => names.forEach(name => {
-        const store = request.result.createObjectStore(name);
-        kept[name][0].forEach((key, index) => store.put(kept[name][1][index], key));
-      });
-      (await wait(request)).close();
-    });
-    await page.reload();
-    await waitForAppReady(page);
-    assert.deepEqual([await library(page), await media(page), await bin(page)], [before, pictures, []], '升级后逐项不丢');
-    await answer(page, () => deleteCharacter('lamp'), true);
-    assert.equal((await bin(page)).length, 1);
   },
 };
 

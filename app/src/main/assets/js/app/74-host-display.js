@@ -1,4 +1,4 @@
-// The message a display call names, among those a script reads; `pending` when it is the reply being written.
+// The message a display call names, among those a script reads; `pending` when it is the reply being written or not saved yet.
 function hostDisplayMessage(session, value) {
   var rows = sessionMessagesShown(session),
     index;
@@ -9,7 +9,11 @@ function hostDisplayMessage(session, value) {
     });
   else if (typeof value === 'number' && Number.isInteger(value)) index = value < 0 ? rows.length + value : value;
   if (index == null || index < 0 || index >= rows.length) throw new Error('消息楼层不存在：' + String(value));
-  return { index: index, message: rows[index], pending: index >= session.msgs.length };
+  return {
+    index: index,
+    message: rows[index],
+    pending: messageShownPending(session, index) || messageSwipeHeld(session, session.msgs[index]),
+  };
 }
 function hostDisplayFormat(live, text, option) {
   var context = cardFrontendRequireCurrent(live),
@@ -39,8 +43,8 @@ async function hostDisplayRefresh(live, value) {
     shown = hostDisplayMessage(context.session, value),
     index = shown.index,
     message = shown.message;
-  // The reply being written redraws itself as it grows and is announced once it is saved.
-  if (shown.pending) return;
+  // The reply being written redraws itself as it grows and is announced once it is saved and shown.
+  if (shown.pending || replyUnshown(message)) return;
   var depth = regexScriptMessageDepths(context.session.msgs)[index];
   _promptTemplateRenderCache.delete(message);
   await promptTemplateAwaitRender(message, function () {

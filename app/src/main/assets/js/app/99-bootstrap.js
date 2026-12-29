@@ -1,6 +1,6 @@
 var _composerResizeObserver = null;
 function syncComposerMetrics() {
-  var wrap = $('chat-input-wrap');
+  var wrap = $('form_sheld');
   if (!wrap) return;
   var height = Math.round(wrap.getBoundingClientRect().height);
   var root = document.documentElement;
@@ -10,7 +10,7 @@ function syncComposerMetrics() {
   if (anchor) applyChatReadingAnchor(anchor);
 }
 function setupComposerMetrics() {
-  var wrap = $('chat-input-wrap');
+  var wrap = $('form_sheld');
   if (!wrap) return;
   if (window.ResizeObserver) {
     _composerResizeObserver = new ResizeObserver(function () {
@@ -33,8 +33,8 @@ var CHAT_HEADER_POPOVERS = [
     close: closeSessionManager,
   },
   {
-    inside: '#chat-tools-panel, #chat-tools-toggle',
-    trigger: 'chat-tools-toggle',
+    inside: '#chat-tools-panel, #extensionsMenuButton',
+    trigger: 'extensionsMenuButton',
     isOpen: function () {
       return !$('chat-tools-panel').hidden;
     },
@@ -49,10 +49,10 @@ var CHAT_HEADER_POPOVERS = [
     close: closeChatNavigation,
   },
   {
-    inside: '#composer-menu, #composer-menu-toggle',
-    trigger: 'composer-menu-toggle',
+    inside: '#options, #options_button',
+    trigger: 'options_button',
     isOpen: function () {
-      return !$('composer-menu').hidden;
+      return !$('options').hidden;
     },
     close: closeComposerMenu,
   },
@@ -200,7 +200,7 @@ function keyboardEditableElement(element) {
 // card frontend inside a message. The sidebar, panels, dialogs and destination pages are laid over the
 // chat and keep their own inputs in view, so their keyboard must not lift the chat underneath.
 function keyboardBelongsToChat(element) {
-  return !!(element && element.closest && element.closest('#chat-input-wrap, #chat'));
+  return !!(element && element.closest && element.closest('#form_sheld, #chat'));
 }
 function keepFocusedInputVisible(open, viewportTop, viewportHeight) {
   if (!open) return;
@@ -294,6 +294,7 @@ function syncKeyboardViewport() {
 }
 // 'card-screen' leaves the answer to the native side, whose dialog no card script can cover or block.
 window.handleNativeBack = function () {
+  if (closeCardMessageLayer()) return true;
   if (cardHostHoldsScreen()) return 'card-screen';
   if (typeof closeAppSelect === 'function' && closeAppSelect()) return true;
   if (document.querySelector('.msg-more.open')) {
@@ -322,6 +323,53 @@ window.handleNativeBack = function () {
   if (closeOpenMessageActions()) return true;
   return false;
 };
+// Popovers and modal dialogs in card markup, in a message or elsewhere, are drawn above the whole app, so they go first, the last opened
+// before the others. A popover tells before it opens; a dialog does so only in newer WebViews, its attribute in all.
+var _cardMessageLayerOrder = new WeakMap(),
+  _cardMessageLayerCount = 0;
+function noteCardMessageLayer(node) {
+  if (node.closest('.yeyu-rich-content')) _cardMessageLayerOrder.set(node, ++_cardMessageLayerCount);
+}
+function noteOpenedCardDialogs(records) {
+  records.forEach(function (record) {
+    if (record.target.nodeName === 'DIALOG' && record.oldValue == null && record.target.open)
+      noteCardMessageLayer(record.target);
+  });
+}
+var _cardDialogObserver = new MutationObserver(noteOpenedCardDialogs);
+_cardDialogObserver.observe(document.body, {
+  attributes: true,
+  attributeFilter: ['open'],
+  attributeOldValue: true,
+  subtree: true,
+});
+document.addEventListener(
+  'beforetoggle',
+  function (event) {
+    // Dialogs opened earlier in the same script come first.
+    noteOpenedCardDialogs(_cardDialogObserver.takeRecords());
+    if (event.newState === 'open') noteCardMessageLayer(event.target);
+  },
+  true
+);
+function closeCardMessageLayer() {
+  var opened = function (node) {
+      return _cardMessageLayerOrder.get(node) || 0;
+    },
+    // A modal dialog blocks the page even when nothing of it is to be seen.
+    layer = Array.from(document.querySelectorAll('.yeyu-rich-content :is(:popover-open, dialog:modal)'))
+      .filter(function (node) {
+        return node.matches('dialog:modal') || node.getClientRects().length > 0;
+      })
+      .sort(function (a, b) {
+        return opened(a) - opened(b);
+      })
+      .pop();
+  if (!layer) return false;
+  if (layer.matches(':popover-open')) layer.hidePopover();
+  else layer.close();
+  return true;
+}
 // Steps back within the settings page first, then out of whichever page is up.
 function leaveAppPage() {
   if (currentAppPage() === 'chat') return false;
@@ -385,13 +433,6 @@ function init() {
     setTimeout(function () {
       toast('欢迎使用夜欲：先导入角色卡或创建一个角色吧', 'info');
     }, 700);
-  }
-
-  // Request persistent storage (important for IndexedDB reliability)
-  if (navigator.storage && navigator.storage.persist) {
-    navigator.storage.persist().then(function (granted) {
-      if (granted) console.log('Storage persisted');
-    });
   }
 
   syncLayoutBreakpoint();
@@ -487,7 +528,22 @@ function showStorageRecoveryScreen(error) {
   }
 }
 
-// Async bootstrap: load from IndexedDB then init
+// One page at a time writes the library, the one opened last. The others stop here until they are asked to go on.
+window.addEventListener('tavern-seat-taken', function () {
+  if (document.getElementById('seat-taken-screen')) return;
+  _persistenceBlocked = true;
+  cancelScheduledSave();
+  var overlay = document.createElement('div');
+  overlay.id = 'seat-taken-screen';
+  overlay.className = 'storage-recovery-screen';
+  overlay.innerHTML =
+    '<div class="storage-recovery-card"><h2>这个页面已经停用</h2>' +
+    '<p>夜欲后来又打开了一次，之后的内容由新页面保存。重新载入就能接着用。</p>' +
+    '<button type="button" class="btn primary" onclick="location.reload()">重新载入</button></div>';
+  document.body.appendChild(overlay);
+});
+
+// Async bootstrap: read the library, then init
 loadDataAsync()
   .then(function (value) {
     D = sanitizeLoadedData(value || defaults());
@@ -504,9 +560,12 @@ loadDataAsync()
       });
     }, 5000);
     if (_storageHealth.readOnlyFallback) renderStorageHealthStatus();
-    else if (_pendingPrimarySections.size) {
-      renderStorageHealthStatus();
-      flushPendingSave().catch(function () {});
+    else {
+      showStoredAvatars();
+      if (_pendingPrimarySections.size) {
+        renderStorageHealthStatus();
+        flushPendingSave().catch(function () {});
+      }
     }
     // Installed APK uses the native shell; browser installation prompts are intentionally ignored.
   })

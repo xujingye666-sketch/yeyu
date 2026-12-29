@@ -86,7 +86,7 @@ let server;
     };
   }, fixture);
 
-  assert.strictEqual(setup.schema, 5, 'IndexedDB schema 必须是 v5');
+  assert.strictEqual(setup.schema, 5, '馆藏 schema 必须是 v5');
   assert.ok(setup.before.every(asset => asset.mediaKey && !asset.hasBlob && !asset.hasDataUrl), '重载后媒体资产应保持仅引用状态');
   assert.ok(setup.after.every(asset => asset.hasBlob && !asset.hasDataUrl), '图片、音频、视频的聊天水合必须统一返回 Blob');
   assert.match(setup.storedAudioPrefix, /^data:audio\/mpeg;base64,/, '媒体读取必须继续返回 data URL');
@@ -299,7 +299,7 @@ let server;
   assert.ok(Object.values(duplicatePortraitLifecycle.decodedAfterSwitch).every(Boolean), '正常聊天重绘和角色切换后图片必须均可解码');
   assert.ok(Object.values(duplicatePortraitLifecycle.decodedAfterSave).every(Boolean), '保存副本和原角色后图片必须均可解码');
   assert.ok(Object.values(duplicateReloadLifecycle.decoded).every(Boolean), '页面重载后图片必须均可解码：'+JSON.stringify(duplicateReloadLifecycle.decoded));
-  assert.ok(duplicateReloadLifecycle.stored.every(item => item.key && item.valid), 'IndexedDB 中两个角色的头像和背景媒体引用必须全部有效');
+  assert.ok(duplicateReloadLifecycle.stored.every(item => item.key && item.valid), '馆藏中两个角色的头像和背景媒体引用必须全部有效');
   assert.ok(duplicateReloadLifecycle.storedPrefixes.every(item => /^data:image\//.test(item.avatar) && /^data:image\//.test(item.background)), '两个角色读取的头像和背景必须仍为 data URL');
   assert.deepStrictEqual(duplicateReloadLifecycle.independent, {avatarDisplay:true, backgroundDisplay:true, avatarUrl:true, backgroundUrl:true}, '重载后两个角色仍必须建立独立展示缓存');
 

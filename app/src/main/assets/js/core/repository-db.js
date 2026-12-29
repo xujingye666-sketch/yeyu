@@ -1,4 +1,4 @@
-// IndexedDB connection, shared state and data helpers of the repository scripts.
+// Transactions on the tavern's library, shared state and data helpers of the repository scripts.
 /**
  * Registry the repository scripts share while loading: each installs its own member in load order, and
  * repository.js removes the registry once window.YeyuRepository is built.
@@ -90,23 +90,35 @@
  * What hashValue serializes binary data as: its size, not its bytes.
  * @typedef {{binary: 'Uint8Array', length: number} | {binary: 'Blob', size: number, type: string}} RepoBinaryDescriptor
  */
+/** @typedef {string | string[]} RepoKey  An array key is stored as its JSON text. */
+/**
+ * One store within a transaction.
+ * @typedef {Object} RepoStore
+ * @property {<T>(key: RepoKey) => Promise<T | undefined>} get  undefined when there is no such record.
+ * @property {<T>(prefix: string) => Promise<[string, T][]>} getAll  The records whose key starts so, in key order.
+ * @property {() => Promise<string[]>} getAllKeys
+ * @property {() => Promise<number>} count
+ * @property {(value: unknown, key: RepoKey) => void} put  Takes the value as it is now.
+ * @property {(key: RepoKey) => void} delete
+ */
+/**
+ * Work on the library. Reads asked for in one turn are of one moment; writes wait for `commit`, which keeps all of
+ * them or none.
+ * @typedef {Object} RepoTx
+ * @property {(name: string) => RepoStore} objectStore
+ * @property {() => Promise<void>} commit
+ */
 /**
  * @typedef {Object} RepoDbModule
- * @property {string} DB_NAME
- * @property {number} DB_VERSION
  * @property {number} SCHEMA
  * @property {string[]} STORES
  * @property {string} STREAM_DRAFT_PREFIX
  * @property {() => void} resetRepositoryState
- * @property {<T>(req: IDBRequest<T>) => Promise<T>} request
  * @property {(error: unknown, fallback?: string) => Error} asError
  * @property {(draftId: unknown) => string} streamDraftStorageKey
  * @property {(ids: unknown) => string[]} normalizeStreamDraftIds
  * @property {(value: unknown) => RepoStreamDraft} cloneStreamDraftRecord
- * @property {(tx: IDBTransaction) => Promise<void>} transactionDone
- * @property {() => Promise<IDBDatabase>} open
- * @property {(stores: string | string[], mode: IDBTransactionMode) => Promise<IDBTransaction>} transaction
- * @property {() => Promise<IDBDatabase>} connection  The page's connection, opened if need be.
+ * @property {(stores: string | string[]) => RepoTx} transaction
  * @property {(data: Partial<RepoLibrary> | null | undefined) => RepoParts} split
  * @property {(parts: Partial<RepoParts> | null | undefined) => RepoLibrary} compose
  * @property {(v: unknown) => string} hashValue
@@ -118,10 +130,7 @@
 (function (g) {
   'use strict';
   var modules = g.YeyuRepositoryModules || (g.YeyuRepositoryModules = {});
-  var DB_NAME = 'TavernAI',
-    // The recycle bin came with version 6 as a store of its own; the records of schema 5 did not change with it.
-    DB_VERSION = 6,
-    SCHEMA = 5;
+  var SCHEMA = 5;
   var STORES = [
     'app_meta',
     'characters',
@@ -162,17 +171,6 @@
     state.sessionSnapshots.clear();
     state.boxSnapshots.clear();
     state.pendingHeld = null;
-  }
-  /** @type {RepoDbModule['request']} */
-  function request(req) {
-    return new Promise(function (resolve, reject) {
-      req.onsuccess = function () {
-        resolve(req.result);
-      };
-      req.onerror = function () {
-        reject(asError(req.error, '本地存储操作失败'));
-      };
-    });
   }
   // DOMException 原文是英文，在此翻成面向用户的中文；原始异常保留在 cause 供排障。
   /** @type {RepoDbModule['asError']} */
@@ -225,103 +223,85 @@
     if (!copy || typeof copy !== 'object' || Array.isArray(copy) || !copy.draftId) throw new Error('流式草稿记录无效');
     return copy;
   }
-  /** @type {RepoDbModule['transactionDone']} */
-  function transactionDone(tx) {
-    return new Promise(function (resolve, reject) {
-      var settled = false;
-      function fail() {
-        if (settled) return;
-        settled = true;
-        reject(asError(tx.error, 'transaction aborted'));
-      }
-      tx.oncomplete = function () {
-        if (settled) return;
-        settled = true;
-        resolve();
-      };
-      tx.onerror = fail;
-      tx.onabort = fail;
-    });
+  /** @param {RepoKey} key */
+  function keyText(key) {
+    return Array.isArray(key) ? JSON.stringify(key) : String(key);
   }
-  /** @type {RepoDbModule['open']} */
-  function open() {
-    return new Promise(function (resolve, reject) {
-      var req = indexedDB.open(DB_NAME, DB_VERSION);
-      var blocked = false;
-      req.onblocked = function () {
-        blocked = true;
-        reject(new Error('本地数据库升级被其他页面占用，请关闭其他页面后重新尝试'));
-      };
-      req.onupgradeneeded = function (event) {
-        resetRepositoryState();
-        var db = req.result;
-        STORES.forEach(function (name) {
-          if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
-        });
-        // Schema 4 kept every conversation in one record; it is split per session inside this same
-        // version-change transaction, so a failed or unverified split aborts and leaves schema 4 untouched.
-        // Every repository script has loaded before open() runs; an upgrade always has its transaction.
-        if (event.oldVersion >= 1 && event.oldVersion < 5)
-          /** @type {Required<RepoModules>} */ (modules).chats.migrateFromWholeRecord(
-            /** @type {IDBTransaction} */ (req.transaction)
-          );
-      };
-      req.onsuccess = function () {
-        if (blocked) {
-          req.result.close();
-          return;
-        }
-        req.result.onversionchange = function () {
-          req.result.close();
-        };
-        resolve(req.result);
-      };
-      req.onerror = function () {
-        reject(asError(req.error, 'IndexedDB 打开失败'));
-      };
-    });
-  }
-  // One connection serves the page; it is reopened only after the browser closes it (another page's
-  // upgrade or deletion, or the system reclaiming it).
-  /** @type {Promise<IDBDatabase> | null} */
-  var connecting = null;
-  /** @type {RepoDbModule['connection']} */
-  function connection() {
-    if (!connecting) {
-      function forget() {
-        if (connecting === pending) connecting = null;
-      }
-      var pending = open().then(
-        function (idb) {
-          idb.addEventListener('versionchange', forget);
-          idb.addEventListener('close', forget);
-          return idb;
-        },
-        function (error) {
-          forget();
-          throw error;
-        }
-      );
-      connecting = pending;
-    }
-    return connecting;
-  }
-  // Starts a transaction on the shared connection, reopening once if the browser had closed it.
   /** @type {RepoDbModule['transaction']} */
-  async function transaction(stores, mode) {
-    var idb = await connection();
-    try {
-      return idb.transaction(stores, mode);
-    } catch (error) {
-      if (!error || /** @type {Partial<Error>} */ (error).name !== 'InvalidStateError') throw error;
-      try {
-        idb.close();
-      } catch {
-        // Best-effort teardown: the target may already be closed.
-      }
-      connecting = null;
-      return (await connection()).transaction(stores, mode);
+  function transaction(stores) {
+    /** @type {{read: TavernRead, resolve: (value: unknown) => void, reject: (error: unknown) => void}[]} */
+    var asked = [],
+      /** @type {TavernChange[]} */
+      changes = [];
+    function sendReads() {
+      var batch = asked;
+      asked = [];
+      g.YeyuTavern.library
+        .read(
+          batch.map(function (one) {
+            return one.read;
+          })
+        )
+        .then(
+          function (values) {
+            batch.forEach(function (one, index) {
+              one.resolve(values[index]);
+            });
+          },
+          function (error) {
+            batch.forEach(function (one) {
+              one.reject(asError(error, '本地存储读取失败'));
+            });
+          }
+        );
     }
+    /**
+     * @template T  What the read is known to answer with.
+     * @param {TavernRead} read
+     * @returns {Promise<T>}
+     */
+    function ask(read) {
+      return new Promise(function (resolve, reject) {
+        if (!asked.length) queueMicrotask(sendReads);
+        asked.push({ read: read, resolve: /** @type {(value: unknown) => void} */ (resolve), reject: reject });
+      });
+    }
+    /** @param {string} name @returns {RepoStore} */
+    function objectStore(name) {
+      if (!STORES.includes(name) || ![stores].flat().includes(name)) throw new Error('本次操作没有打开 ' + name);
+      return {
+        get: function (key) {
+          return ask({ store: name, key: keyText(key) });
+        },
+        getAll: function (prefix) {
+          return ask({ store: name, prefix: prefix });
+        },
+        getAllKeys: function () {
+          return ask({ store: name, keys: true });
+        },
+        count: function () {
+          return ask({ store: name, count: true });
+        },
+        put: function (value, key) {
+          changes.push(
+            value instanceof Blob
+              ? { op: 'put', store: name, key: keyText(key), blob: value }
+              : { op: 'put', store: name, key: keyText(key), json: JSON.stringify(value) }
+          );
+        },
+        delete: function (key) {
+          changes.push({ op: 'delete', store: name, key: keyText(key) });
+        },
+      };
+    }
+    return {
+      objectStore: objectStore,
+      commit: async function () {
+        var batch = changes;
+        changes = [];
+        if (batch.length) await g.YeyuTavern.library.commit(batch);
+      },
+    };
   }
   /** @type {RepoDbModule['split']} */
   function split(data) {
@@ -960,21 +940,15 @@
     });
   }
   modules.db = {
-    DB_NAME: DB_NAME,
-    DB_VERSION: DB_VERSION,
     SCHEMA: SCHEMA,
     STORES: STORES,
     STREAM_DRAFT_PREFIX: STREAM_DRAFT_PREFIX,
     resetRepositoryState: resetRepositoryState,
-    request: request,
     asError: asError,
     streamDraftStorageKey: streamDraftStorageKey,
     normalizeStreamDraftIds: normalizeStreamDraftIds,
     cloneStreamDraftRecord: cloneStreamDraftRecord,
-    transactionDone: transactionDone,
-    open: open,
     transaction: transaction,
-    connection: connection,
     split: split,
     compose: compose,
     hashValue: hashValue,

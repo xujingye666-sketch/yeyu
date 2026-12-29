@@ -71,8 +71,8 @@ let server;
     renderQuickReplyBar();
     renderQuickReplyManager();
   });
-  await page.locator('#quick-reply-bar .quick-reply-chip').nth(1).waitFor({state: 'visible'});
-  await page.locator('#quick-reply-bar .quick-reply-chip').nth(1).tap();
+  await page.locator('#qr--bar .quick-reply-chip').nth(1).waitFor({state: 'visible'});
+  await page.locator('#qr--bar .quick-reply-chip').nth(1).tap();
   await page.waitForFunction(() => D.settings.stscript.globalVars.clicked === '2');
   await page.evaluate(() => _qrChain);
   await page.getByRole('button', {name: '设置'}).click();
@@ -92,11 +92,78 @@ let server;
   const duplicateRow = page.locator('#qr-manager .qr-entry-row[data-qr-entry="2"]');
   await duplicateRow.getByRole('button', {name: '编辑'}).click();
   await page.locator('#qr-edit-label').fill('第二条');
-  await page.locator('#qr-entry-editor').getByRole('button', {name: '保存条目'}).click();
+  await page.locator('#qr-entry-modal').getByRole('button', {name: '保存条目'}).click();
   await page.waitForFunction(() => qrEntryById(qrFindSet('生命周期'), 2).label === '第二条');
   await page.evaluate(() => _qrCommitChain);
   await page.waitForFunction(() => document.querySelector('#qr-manager .qr-entry-row[data-qr-entry="2"] strong')?.textContent === '第二条');
   assert.deepStrictEqual(await page.locator('#qr-manager .qr-entry-row strong').allTextContents(), ['重复', '第二条']);
+  // Saving redraws the list; focus must return to the rebuilt edit button rather than falling to BODY.
+  assert.strictEqual(
+    await page.evaluate(() => !!document.activeElement?.matches('#qr-manager .qr-entry-row[data-qr-entry="2"] [data-qr-action="edit"]')),
+    true,
+    'saving an entry must restore focus to its rebuilt edit button'
+  );
+
+  // Unsaved edits in #qr-entry-modal prompt on cancel, close X, overlay and native back; saving closes without asking.
+  await page.locator('#qr-manager .qr-entry-row[data-qr-entry="2"]').getByRole('button', {name: '编辑'}).click();
+  await page.locator('#qr-edit-message').fill('/echo 未保存改动');
+  for (const dismiss of ['cancel', 'close', 'overlay', 'back']) {
+    if (dismiss === 'cancel') await page.locator('#qr-entry-modal .modal-ft .btn.text').click();
+    else if (dismiss === 'close') await page.locator('#qr-entry-modal .modal-close').click();
+    else if (dismiss === 'overlay') await page.evaluate(() => $('qr-entry-modal').dispatchEvent(new MouseEvent('click', {bubbles: true})));
+    else await page.evaluate(() => handleNativeBack());
+    await page.locator('#app-prompt-title', {hasText: '放弃未保存的修改'}).waitFor();
+    if (dismiss !== 'back') {
+      await page.evaluate(() => resolveAppPrompt(false));
+      assert.strictEqual(await page.locator('#qr-entry-modal').evaluate(n => n.classList.contains('open')), true, dismiss + ' cancel must keep editor open');
+    } else {
+      await page.locator('#app-prompt-ok').click();
+      await page.waitForFunction(() => !$('qr-entry-modal').classList.contains('open'));
+    }
+  }
+  assert.strictEqual(await page.evaluate(() => qrEntryById(qrFindSet('生命周期'), 2).message), '/setglobalvar key=clicked 2',
+    'discarding unsaved entry edits must leave stored entry unchanged');
+
+  // While entry A is saving, dismissal and opening entry B are blocked, and form fields were snapshotted before commit.
+  const saveRace = await page.evaluate(async () => {
+    qrManagerEdit('生命周期', '2');
+    $('qr-edit-label').value = '快照标签';
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const realSave = saveData;
+    let entered = false;
+    window.saveData = async (...args) => {
+      entered = true;
+      await gate;
+      return realSave(...args);
+    };
+    const saving = qrManagerSaveEdit('生命周期', '2');
+    while (!entered) await new Promise(resolve => setTimeout(resolve, 0));
+    const during = {
+      inFlight: modalSaveInFlight('qr-entry-modal'),
+      closeBlocked: closeModal('qr-entry-modal') === false,
+      formLocked: !!$('qr-edit-label').closest('[inert]'),
+      dismissKeptOpen: (dismissModalLayer('qr-entry-modal'), $('qr-entry-modal').classList.contains('open')),
+    };
+    qrManagerEdit('生命周期', '1');
+    during.openBBlocked = $('qr-edit-label').value === '快照标签';
+    $('qr-edit-label').value = '排队后篡改';
+    release();
+    try { await saving; } finally { window.saveData = realSave; }
+    return {
+      during,
+      savedLabel: qrEntryById(qrFindSet('生命周期'), 2).label,
+      closed: !$('qr-entry-modal').classList.contains('open'),
+      otherLabel: qrEntryById(qrFindSet('生命周期'), 1).label,
+    };
+  });
+  assert.deepStrictEqual(saveRace, {
+    during: {inFlight: true, closeBlocked: true, formLocked: true, dismissKeptOpen: true, openBBlocked: true},
+    savedLabel: '快照标签',
+    closed: true,
+    otherLabel: '重复',
+  }, 'entry save must snapshot form values upfront and guard the modal while in flight');
+  await page.evaluate(() => qrCommit(['meta'], () => { qrEntryById(qrFindSet('生命周期'), 2).label = '第二条'; }));
 
   await page.locator('#qr-manager .qr-entry-row[data-qr-entry="2"] button').nth(2).click();
   await page.locator('#app-prompt-ok').click();
@@ -291,6 +358,34 @@ let server;
     return results;
   }), ['done', false, 'idle', ['OK', 'stopped']]);
 
+  // A slash script started directly from a card frontend (with _qrAbort active but _qrRun null) must still expose
+  // both stop controls (#send_but and #qr-run-row) and clear them once stopped.
+  const cardFrontendStop = await page.evaluate(async () => {
+    const frame = _cardScriptLibraryLive.frame.contentWindow;
+    const running = frame.eval("triggerSlash('/delay 5000')").catch(() => 'stopped');
+    while (!_qrAbort) await new Promise(resolve => setTimeout(resolve, 0));
+    const active = {
+      hasLabel: !!_qrRun,
+      barVisible: !$('stscript-run-status').hidden,
+      rowVisible: !$('qr-run-row').hidden,
+      sendStopMode: $('send_but').classList.contains('stop-mode'),
+    };
+    $('send_but').click();
+    const outcome = await running;
+    await qrAwaitIdle();
+    const idle = {
+      barHidden: $('stscript-run-status').hidden,
+      rowHidden: $('qr-run-row').hidden,
+      sendStopMode: $('send_but').classList.contains('stop-mode'),
+    };
+    return {active, outcome, idle};
+  });
+  assert.deepStrictEqual(cardFrontendStop, {
+    active: {hasLabel: false, barVisible: true, rowVisible: true, sendStopMode: true},
+    outcome: 'stopped',
+    idle: {barHidden: true, rowHidden: true, sendStopMode: false},
+  }, 'card-frontend slash runs must show and clear both manual stop controls without _qrRun');
+
   // Changing a set redraws the manager without losing what is typed in the open entry, and a name in use is
   // only taken over after asking.
   await page.locator('#qr-manager .qr-set-row', {hasText: '生命周期'}).click();
@@ -316,18 +411,18 @@ let server;
     await flushPendingSave();
     const messagesBefore = JSON.stringify(session.msgs);
 
-    // Both real storage boundaries must fail: IndexedDB alone can fall back to the recovery snapshot.
+    // Both real storage boundaries must fail: the library alone can fall back to the recovery snapshot.
     async function rejectSessionSave(work) {
       const persistedBefore = (await YeyuRepository.readAll()).data;
-      const originalPut = IDBObjectStore.prototype.put, originalSetItem = Storage.prototype.setItem;
+      const {library} = window.YeyuTavern, {commit} = library, originalSetItem = Storage.prototype.setItem;
       let primaryFailures = 0, recoveryFailures = 0;
       try {
-        IDBObjectStore.prototype.put = function() {
-          if (this.name === 'sessions') {
+        library.commit = async changes => {
+          if (changes.some(row => row.op === 'put' && row.store === 'sessions')) {
             primaryFailures++;
-            throw new DOMException('lifecycle IndexedDB storage failure', 'QuotaExceededError');
+            throw new DOMException('lifecycle library storage failure', 'QuotaExceededError');
           }
-          return originalPut.apply(this, arguments);
+          return commit(changes);
         };
         Storage.prototype.setItem = function(key) {
           if (key === FALLBACK_KEY) {
@@ -338,7 +433,7 @@ let server;
         };
         await check.rejects(work, /本地存储写入失败/);
       } finally {
-        IDBObjectStore.prototype.put = originalPut;
+        library.commit = commit;
         Storage.prototype.setItem = originalSetItem;
       }
       check.ok(primaryFailures > 0 && recoveryFailures > 0, 'both storage faults must be exercised');
@@ -356,18 +451,18 @@ let server;
     check.deepStrictEqual(session.quickReply, bindingsBefore, 'failed chat binding must restore all previous bindings');
 
     // The resident library refresh reads every message's variables for its SillyTavern.chat.
-    // Arm the fault only after the sessions transaction completes, so the variable really reaches storage first.
+    // Arm the fault only after the sessions commit completes, so the variable really reaches storage first.
     const message = session.msgs[0];
     check.ok(message, 'the library refresh needs an existing message to project');
     message.yeyuMvu = {version: 1, activeIndex: 0, candidates: [{variables: {refreshFaultProbe: true}}]};
     await saveData('sessions', {urgent: true});
     const committedBefore = (await YeyuRepository.readAll()).data;
-    const originalPut = IDBObjectStore.prototype.put, originalView = hostWriteMessageDataView;
+    const {library} = window.YeyuTavern, {commit} = library, originalView = hostWriteMessageDataView;
     let committed = false, refreshFailures = 0;
     try {
-      IDBObjectStore.prototype.put = function() {
-        if (this.name === 'sessions') this.transaction.addEventListener('complete', () => { committed = true; }, {once: true});
-        return originalPut.apply(this, arguments);
+      library.commit = async changes => {
+        await commit(changes);
+        if (changes.some(row => row.op === 'put' && row.store === 'sessions')) committed = true;
       };
       hostWriteMessageDataView = function() {
         const data = originalView.apply(this, arguments);
@@ -379,7 +474,7 @@ let server;
       };
       await check.rejects(() => run('/setvar key=saved yes'), /lifecycle context refresh failure/);
     } finally {
-      IDBObjectStore.prototype.put = originalPut;
+      library.commit = commit;
       hostWriteMessageDataView = originalView;
     }
     check.ok(committed && refreshFailures === 1, 'refresh fault must occur once after a real sessions commit');

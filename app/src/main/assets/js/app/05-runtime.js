@@ -1378,19 +1378,7 @@ function renderModelPresetForm() {
       esc(def.label) +
       '</span><span class="field-row-value">' +
       esc(modelRouteSummary(settings, route)) +
-      '</span></summary><div class="field-row-body"><div class="ui-actions"><button type="button" id="s-route-' +
-      def.key +
-      '-detect" class="btn text sm accent" data-probe-slot="' +
-      escAttr(def.key) +
-      '" onclick="detectRouteModels(' +
-      jsArg(def.key) +
-      ')">检测模型</button><button type="button" id="s-route-' +
-      def.key +
-      '-test" class="btn text sm accent" data-probe-slot="' +
-      escAttr(def.key) +
-      '" onclick="testRouteConnectivity(' +
-      jsArg(def.key) +
-      ')">测试</button></div><div class="model-route-controls"><select id="s-route-' +
+      '</span></summary><div class="field-row-body"><div class="model-route-controls"><select id="s-route-' +
       def.key +
       '-provider" class="model-route-provider" onchange="changeRouteProvider(' +
       jsArg(def.key) +
@@ -1406,7 +1394,19 @@ function renderModelPresetForm() {
       routeModelOptions(providerId, route.model) +
       '</select>' +
       thinking +
-      '</div><small class="model-route-status" id="s-route-' +
+      '</div><div class="ui-actions"><button type="button" id="s-route-' +
+      def.key +
+      '-detect" class="btn text sm accent" data-probe-slot="' +
+      escAttr(def.key) +
+      '" onclick="detectRouteModels(' +
+      jsArg(def.key) +
+      ')">检测模型</button><button type="button" id="s-route-' +
+      def.key +
+      '-test" class="btn text sm accent" data-probe-slot="' +
+      escAttr(def.key) +
+      '" onclick="testRouteConnectivity(' +
+      jsArg(def.key) +
+      ')">测试</button></div><small class="model-route-status" id="s-route-' +
       def.key +
       '-status" aria-live="polite"></small></div></details>'
     );
@@ -1963,11 +1963,7 @@ async function retryPendingPrimarySave() {
     if (_pendingPrimarySections.size) throw new Error('内容继续临时保留在本机');
     toast('保存已恢复正常，之前的内容已写入', 'ok');
     if (releasedReadOnly)
-      attachStoredAvatars(D).then(function () {
-        renderCharList();
-        renderPersonaList();
-        updateChatUI();
-      });
+      showStoredAvatars();
     // 只读期间草稿只读进了内存，恢复写入后再按当前数据核对并自动保存。
     if (releasedReadOnly && typeof settleLoadedStreamDrafts === 'function')
       settleLoadedStreamDrafts().then(
@@ -2121,28 +2117,54 @@ function restoreRecoverySnapshotBinary(value, binary) {
   });
   return value;
 }
+// The recovery snapshot is shared by every page of the app, and only the page opened last may touch it: an earlier one
+// would put its older library over what has been saved since, or take away the only copy the newer page could write.
+var RECOVERY_OWNER_KEY = 'yeyu_page';
+try {
+  // Scripts of a page opened earlier may run later. An owner from the future is from before the clock was set back.
+  let owner = Number(localStorage.getItem(RECOVERY_OWNER_KEY));
+  if (owner <= performance.timeOrigin || owner > Date.now())
+    localStorage.setItem(RECOVERY_OWNER_KEY, String(performance.timeOrigin));
+} catch {
+  // Without room for this there is none for a snapshot either.
+}
+function ownsRecoverySnapshot() {
+  var owner = localStorage.getItem(RECOVERY_OWNER_KEY);
+  return !owner || owner === String(performance.timeOrigin);
+}
 function removeFallbackSnapshot() {
   try {
-    localStorage.removeItem(FALLBACK_KEY);
+    if (ownsRecoverySnapshot()) localStorage.removeItem(FALLBACK_KEY);
   } catch {
     // Storage is unavailable or full; this state is optional.
   }
 }
-// A recovery snapshot names stored portraits without their bytes; once the database can be read, the ones
-// the page shows everywhere are attached again as a normal load does. A failed read leaves them blank.
-function attachStoredAvatars(data) {
-  return Promise.all(
-    (data.characters || []).concat(data.personas || []).map(async function (item) {
-      var key = item && item._media && item._media.avatar_image;
-      if (!key || item.avatar_image || (item._mediaBlobs && item._mediaBlobs.avatar_image)) return;
-      try {
-        var blob = await window.YeyuRepository.loadMediaBlob(key);
-        if (blob) item._mediaBlobs = Object.assign({}, item._mediaBlobs, { avatar_image: blob });
-      } catch (error) {
-        console.warn('恢复快照的头像读取失败', error);
-      }
-    })
-  );
+// Reads the stored portraits that `items` name but do not hold yet, one after another so that nothing else has to
+// wait behind them, and answers with the items that got theirs. A failed read leaves a portrait blank.
+async function attachStoredAvatars(items) {
+  var attached = [];
+  for (const item of items) {
+    const key = item && item._media && item._media.avatar_image,
+      wanted = () => item._media.avatar_image === key && !item.avatar_image && !(item._mediaBlobs || {}).avatar_image;
+    if (!key || !wanted()) continue;
+    try {
+      const blob = await window.YeyuRepository.loadMediaBlob(key);
+      if (!blob || !item._media || !wanted()) continue;
+      item._mediaBlobs = Object.assign({}, item._mediaBlobs, { avatar_image: blob });
+      attached.push(item);
+    } catch (error) {
+      console.warn('头像读取失败', error);
+    }
+  }
+  return attached;
+}
+// The library opens with the open character's portrait and the personas'; all others follow once the page stands.
+async function showStoredAvatars() {
+  var attached = await attachStoredAvatars(D.characters.concat(D.personas));
+  if (!attached.length) return;
+  renderCharList();
+  renderPersonaList();
+  if (attached.includes(getChar())) updateChatUI();
 }
 async function loadDataAsync() {
   // The save-failure snapshot in localStorage: its raw text, and the data it holds once parsed. A snapshot
@@ -2201,7 +2223,7 @@ async function loadDataAsync() {
       loaded.data &&
       (!fallbackCandidate || Math.max(0, Number(loaded.updatedAt) || 0) >= fallbackCandidate.savedAt)
     ) {
-      _storageHealth.source = 'IndexedDB 分区仓库';
+      _storageHealth.source = '本机数据';
       if (fallbackCandidate) removeFallbackSnapshot();
       return mergeLoadedData(loaded.data);
     }
@@ -2210,9 +2232,7 @@ async function loadDataAsync() {
     console.warn('结构化仓库读取失败，尝试本地回退', e);
   }
   if (fallbackCandidate) {
-    var recovered = adoptFallbackSnapshot(fallbackCandidate, repositoryError);
-    if (!repositoryError) await attachStoredAvatars(recovered);
-    return recovered;
+    return adoptFallbackSnapshot(fallbackCandidate, repositoryError);
   }
   if (repositoryError || fallback.error) {
     var readError = new Error('本地数据读取失败，为避免覆盖原数据已停止写入');
@@ -2264,6 +2284,8 @@ function takeSaveBatch() {
     clearStreamDraftIds: Array.from(new Set([..._pendingPrimaryStreamDraftClearIds, ..._pendingStreamDraftClearIds])),
     recycle: takePendingRecycle(),
   };
+  // What is told of a save is what it wrote, whatever has changed again since.
+  batch.changes = hostChangesTake(batch.sections);
   _saveDrainPromise = null;
   _saveResolve = null;
   _saveReject = null;
@@ -2300,7 +2322,7 @@ async function writeSnapshot(take, onFallbackSaved) {
     await window.YeyuRepository.save(D, { take: take });
     removeFallbackSnapshot();
     _storageHealth.lastSaveAt = Date.now();
-    _storageHealth.lastSaveMode = 'IndexedDB 正常保存';
+    _storageHealth.lastSaveMode = '已保存';
     _storageHealth.lastError = '';
     if (typeof renderStorageHealthStatus === 'function') renderStorageHealthStatus();
     return true;
@@ -2308,7 +2330,8 @@ async function writeSnapshot(take, onFallbackSaved) {
     var batch = take();
     // The snapshot has no recycle bin: what was to move there would be nowhere. The caller puts it back instead.
     if (batch.recycle) throw primaryError;
-    console.error('IndexedDB 写入失败，使用恢复快照', primaryError);
+    if (primaryError && primaryError.name === 'TavernSeatError') throw primaryError;
+    console.error('保存失败，使用恢复快照', primaryError);
     try {
       var fallbackSnapshot, snapshotRevision, snapshotHeld;
       do {
@@ -2320,6 +2343,10 @@ async function writeSnapshot(take, onFallbackSaved) {
         var persistentData = window.YeyuRepository ? Object.assign({}, D, window.YeyuRepository.recoveryCopy(D)) : D;
         fallbackSnapshot = await stringifyRecoverySnapshot(persistentData);
       } while (snapshotRevision !== _saveMutationRevision);
+      if (!ownsRecoverySnapshot()) {
+        window.dispatchEvent(new Event('tavern-seat-taken'));
+        throw primaryError;
+      }
       localStorage.setItem(
         FALLBACK_KEY,
         JSON.stringify({
@@ -2411,6 +2438,8 @@ function triggerSaveDrain() {
               _pendingPrimaryStreamDraftClearIds.add(id);
             });
           });
+          // The recovery snapshot was copied later than the batch was taken, and holds every section.
+          batch.changes = hostChangesTake(batch.sections.concat(joined.sections));
           if (joined.resolve) joined.resolve();
         });
         var saved = take();
@@ -2424,6 +2453,7 @@ function triggerSaveDrain() {
           });
         }
         if (saved.resolve) saved.resolve();
+        hostChangesSaved(saved.changes);
       }
     } catch (e) {
       // 被拒绝的保存由调用方回滚，随它一起请求的草稿删除也作废，否则下一次保存会删掉仍受保护的草稿。

@@ -3,8 +3,7 @@ param(
     [string]$Gate = "Fast",
     [string]$Commit = "HEAD",
     [string]$ReportPath = "",
-    [switch]$BaseOnly,
-    [switch]$AllowDirty
+    [switch]$BaseOnly
 )
 
 # Verifies the persisted gate report for a given commit and gate regardless of how stdout was piped.
@@ -51,7 +50,7 @@ if ($report.startHeadCommit -and ([string]$report.startHeadCommit).ToLowerInvari
     $startShort = ([string]$report.startHeadCommit).Substring(0, [math]::Min(8, ([string]$report.startHeadCommit).Length))
     $problems.Add("start commit mismatch: expected $($expectedCommit.Substring(0,8)), gate started on $startShort")
 }
-if (-not $AllowDirty -and -not $report.workingTreeClean) {
+if (-not $report.workingTreeClean) {
     $problems.Add("working tree was dirty during gate run ($($report.dirtyCount) entries)")
 }
 if (-not $report.checksPassed -or -not $report.validGatePass -or [int]$report.exitCode -ne 0) {

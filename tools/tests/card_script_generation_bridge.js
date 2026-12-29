@@ -6,11 +6,11 @@ const assert = require("assert");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const {loadPlaywright, listenOnBrowserSafePort} = require("./source");
+const {createAssetServer, loadPlaywright, listenOnBrowserSafePort} = require("./source");
 const {waitForAppReady} = require("./helpers/app-ready");
 
 const root = path.resolve(process.env.YEYU_TEST_ROOT || path.resolve(__dirname, "../.."));
-const assets = require("./source").testAssetsRoot();
+const appServer = createAssetServer(path.join(__dirname, "../../app/src/main/assets"));
 const evidenceDir = path.join(root, ".tmp", process.env.YEYU_EVIDENCE_NAME || "card-script-generation-bridge");
 
 function serve(req, res) {
@@ -33,14 +33,7 @@ function serve(req, res) {
     push();
     return;
   }
-  if (url.pathname === "/favicon.ico") { res.writeHead(204); res.end(); return; }
-  const relative = decodeURIComponent(url.pathname).replace(/^\/+/, "") || "index.html";
-  const file = path.join(assets, relative);
-  if (!file.startsWith(assets) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
-  const ext = path.extname(file);
-  const type = ext === ".html" ? "text/html; charset=utf-8" : ext === ".js" ? "application/javascript; charset=utf-8" : ext === ".css" ? "text/css; charset=utf-8" : "application/octet-stream";
-  res.writeHead(200, {"content-type": type, "cache-control": "no-store"});
-  res.end(fs.readFileSync(file));
+  appServer.emit("request", req, res);
 }
 
 (async () => {

@@ -428,6 +428,25 @@ async function commitEditMessage() {
   }
 }
 
+// Takes a message out of what the model is sent, or back in; the conversation shows it either way.
+async function setMessageHidden(idx, hidden) {
+  var char = getChar(),
+    sess = char && getActiveSession(char.id),
+    message = sess && sess.msgs[idx];
+  if (!message || blockDuringGenerationOrPostCommit('隐藏消息', sess)) return false;
+  var mutation = beginMessageMutation(char, sess, message);
+  if (hidden) message.hidden = true;
+  else delete message.hidden;
+  try {
+    await saveData('sessions');
+  } catch (error) {
+    mutation.rollback();
+    toast('保存失败，消息没有改变：' + error.message, 'err');
+    return false;
+  }
+  renderChat();
+  return true;
+}
 // 界面上能左右切换的普通回复才提供「删除当前候选」，与候选切换控件的显示条件一致；开场白的候选来自角色卡，只能整条删除。
 function messageDeletableSwipeCount(message) {
   return message && message.role === 'assistant' && message.opening !== true
@@ -608,7 +627,7 @@ async function switchOpeningGreetingNow(idx, step, options) {
 }
 
 // 「末尾回复」的下标：跳过末尾的 /imagine 系统图片消息，让重新生成、续写（含 /regen、/continue 与 TavernHelper
-// 的同名生成入口）和界面右滑新候选仍作用于它前面的回复。ST 重新生成会删掉末尾这条，属有意差异；
+// 的同名生成入口）和界面右滑新候选仍作用于它前面的回复。ST 重新生成会删掉末尾这条，夜欲保留它；
 // 楼号宏、/swipes-*、TavernHelper 的消息下标与其 swipe 生成仍按真实末尾计。
 function replyTailIndex(msgs) {
   var index = (msgs || []).length - 1;

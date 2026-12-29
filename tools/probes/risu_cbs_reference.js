@@ -1,7 +1,7 @@
 'use strict';
 // Renders random CBS templates with RisuAI's engine (@panpka/rapidcbs) and with core/risu-cbs.js, and compares the
 // text and the chat variables they leave. The generator writes what cards write; it leaves out what
-// docs/RISU_REFERENCE.md lists as different on purpose, erasing macros, functions defined inside other tags, and
+// docs/RISU_REFERENCE.md lists as different from upstream, erasing macros, functions defined inside other tags, and
 // fractional powers, whose last digit the two maths libraries round differently.
 const assert = require('assert');
 const fs = require('fs');

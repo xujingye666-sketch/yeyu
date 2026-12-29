@@ -1,6 +1,6 @@
 'use strict';
 
-// Opening the app is not a write. Reopening it over a library the app itself saved leaves every IndexedDB store
+// Opening the app is not a write. Reopening it over a library the app itself saved leaves every store
 // exactly as it was, unknown fields and media included. The one write startup owns is saving interrupted drafts,
 // and that write only appends: a stale draft whose reply still exists becomes a hidden candidate at the end of the
 // reply's swipes, while what the reader sees, the summary and long-term memory stay. A draft whose save fails on
@@ -8,6 +8,8 @@
 const assert = require('assert');
 const path = require('path');
 const {createAssetServer, listenOnBrowserSafePort, loadPlaywright} = require('./source');
+const {Library} = require('./tavern_server');
+const {storedRows, fillStore} = require('./helpers/library');
 const {waitForAppReady} = require('./helpers/app-ready');
 
 const DRAFT_PREFIX = 'stream_draft_v1:';
@@ -15,49 +17,9 @@ const STALE_DRAFT_TEXT = '旧的重写草稿：守夜人把灯芯剪短。';
 const FAILED_DRAFT_TEXT = '保存失败的草稿：雨声压过了脚步。';
 const PIXEL_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-// Every store as raw rows, Blobs and typed arrays by bytes, object keys sorted.
-async function dumpStores() {
-  const encode = async value => {
-    if (value instanceof Blob) return {blobType: value.type, bytes: Array.from(new Uint8Array(await value.arrayBuffer())).join(',')};
-    if (ArrayBuffer.isView(value)) return {typed: value.constructor.name, bytes: Array.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)).join(',')};
-    if (Array.isArray(value)) return Promise.all(value.map(encode));
-    if (value && typeof value === 'object') {
-      const out = {};
-      for (const key of Object.keys(value).sort()) out[key] = await encode(value[key]);
-      return out;
-    }
-    return value;
-  };
-  const db = await new Promise((resolve, reject) => {
-    const request = indexedDB.open(YeyuRepository.DB_NAME || 'TavernAI');
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  try {
-    const dump = {};
-    for (const name of Array.from(db.objectStoreNames).sort()) {
-      const rows = await new Promise((resolve, reject) => {
-        const tx = db.transaction(name, 'readonly'), store = tx.objectStore(name);
-        const keys = store.getAllKeys(), values = store.getAll();
-        tx.oncomplete = () => resolve(keys.result.map((key, index) => [key, values.result[index]]));
-        tx.onerror = () => reject(tx.error);
-      });
-      dump[name] = await encode(rows);
-    }
-    return dump;
-  } finally {
-    db.close();
-  }
-}
-
-// A device whose storage is full: session writes fail in IndexedDB and the recovery snapshot cannot be written.
+// On a full device the recovery snapshot cannot be written either.
 function installFullStorage() {
   if (!new URLSearchParams(location.search).has('full-storage')) return;
-  const put = IDBObjectStore.prototype.put;
-  IDBObjectStore.prototype.put = function () {
-    if (this.name === 'sessions') throw new DOMException('fixture storage is full', 'QuotaExceededError');
-    return put.apply(this, arguments);
-  };
   Storage.prototype.setItem = function () {
     throw new DOMException('fixture storage is full', 'QuotaExceededError');
   };
@@ -66,19 +28,19 @@ function installFullStorage() {
 // Saving a draft is a save: it removes the draft record and stamps the meta record's save time.
 function withoutDrafts(dump) {
   const copy = JSON.parse(JSON.stringify(dump));
-  copy.app_meta = copy.app_meta.filter(([key]) => !String(key).startsWith(DRAFT_PREFIX));
+  copy.app_meta = copy.app_meta.filter(([key]) => !key.startsWith(DRAFT_PREFIX));
   for (const [key, value] of copy.app_meta) if (key === 'state') delete value.updatedAt;
   return copy;
 }
 
 function draftKeys(dump) {
-  return dump.app_meta.map(([key]) => String(key)).filter(key => key.startsWith(DRAFT_PREFIX));
+  return dump.app_meta.map(([key]) => key).filter(key => key.startsWith(DRAFT_PREFIX));
 }
 
 // The sessions store keeps one record per conversation next to its index record.
 function storedMessage(dump, seq) {
   for (const [key, session] of dump.sessions) {
-    if (!Array.isArray(key) || key[0] !== 'session') continue;
+    if (!key.startsWith('["session",')) continue;
     const message = (session.msgs || []).find(row => row.seq === seq);
     if (message) return message;
   }
@@ -107,7 +69,8 @@ function assertOnlyAppendedCandidates(before, after, seq, label) {
 
 let browser, server;
 (async () => {
-  server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'));
+  const library = new Library();
+  server = createAssetServer(path.resolve(__dirname, '../../app/src/main/assets'), {library});
   const port = await listenOnBrowserSafePort(server);
   const url = `http://127.0.0.1:${port}/index.html`;
   browser = await loadPlaywright().chromium.launch();
@@ -124,7 +87,7 @@ let browser, server;
       await new Promise(resolve => setTimeout(resolve, 600));
       if (typeof flushPendingSave === 'function') await flushPendingSave().catch(() => {});
     });
-    return page.evaluate(dumpStores);
+    return storedRows(library);
   };
 
   await open();
@@ -170,13 +133,13 @@ let browser, server;
   const resave = async () => {
     await open();
     await page.evaluate(() => saveData(['meta', 'characters', 'personas', 'worldbook', 'sessions'], {urgent: true}));
-    return page.evaluate(dumpStores);
+    return storedRows(library);
   };
   const saved = await resave();
   assert.ok(saved.media.length >= 1, '夹具应把头像存成媒体 Blob');
 
   const reopened = await open();
-  assert.deepStrictEqual(reopened, saved, '应用重新打开自己保存的数据库时不得写入任何 Store');
+  assert.deepStrictEqual(reopened, saved, '应用重新打开自己保存的馆藏时不得写入任何 Store');
   assert.deepStrictEqual(await open(), saved, '再次打开仍不得写入任何 Store');
   assert.deepStrictEqual(await page.evaluate(() => {
     const char = getChar(), session = getActiveSession(char.id);
@@ -193,7 +156,7 @@ let browser, server;
       {text, committedBaseHash: 'base-before-later-edits'});
     await persistStreamDraftRecord(draft);
   }, STALE_DRAFT_TEXT);
-  const withStaleDraft = await page.evaluate(dumpStores);
+  const withStaleDraft = storedRows(library);
   assert.strictEqual(draftKeys(withStaleDraft).length, 1);
   const afterStaleDraft = await open();
   assert.deepStrictEqual(draftKeys(afterStaleDraft), [], '已自动保存的草稿记录应被删除');
@@ -225,9 +188,10 @@ let browser, server;
     }
     return texts;
   }, FAILED_DRAFT_TEXT);
-  const withFailingDraft = await page.evaluate(dumpStores);
+  const withFailingDraft = storedRows(library);
   const failedKeys = draftKeys(withFailingDraft);
   assert.strictEqual(failedKeys.length, failedTexts.length);
+  const makeRoom = fillStore(library, 'sessions');
   const onFullDevice = await open('?full-storage');
   // Saving notes the reply each draft is about to become a candidate of; their text stays protected.
   assert.deepStrictEqual(draftKeys(onFullDevice), failedKeys, '存储写满导致启动保存失败时，超出上限的草稿也不得被清理');
@@ -235,6 +199,7 @@ let browser, server;
   assert.deepStrictEqual(withoutDrafts(onFullDevice), withoutDrafts(withFailingDraft), '存储写满时启动保存失败不得改动其他数据');
   assert.match(await page.locator('#stream-draft-recovery-slot .stream-draft-recovery').first().innerText(), /上次生成未完成[\s\S]*重试保存/, '保存失败的草稿应留在聊天里可重试');
   assert.match(await page.locator('#stream-draft-recovery-slot .stream-draft-recovery small').first().innerText(), /自动保存失败：.+草稿仍受保护/, '失效草稿自动保存失败时，恢复卡应显示失败原因');
+  makeRoom();
   const afterRecovery = await open();
   assert.deepStrictEqual(draftKeys(afterRecovery), [], '存储恢复后草稿应被保存并删除记录');
   assert.deepStrictEqual(assertOnlyAppendedCandidates(withFailingDraft, afterRecovery, 3, '存储恢复后保存草稿').sort(), [...failedTexts].sort());

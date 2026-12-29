@@ -26,15 +26,17 @@ node tools/probes/read_phone_visual_profile.js
 
 聊天壳多状态截图：`node tools/probes/chat_shell_visual.js [角色图片路径或-] [标签] [人格头像路径]`。省略图片时生成背景色测试图，标签 `muted` 使用低饱和灰绿，其余使用高饱和渐变。图片只作为背景与头像读取，角色、会话和对话均由脚本构造，不导入或执行图片内的角色卡脚本。前两张为无角色页的深浅主题。结果位于 `.tmp/chat-shell-rework/oneplus13-pjz110/<标签>/`，附各状态 DOM 尺寸、字体度量、常驻高度和页面错误记录。输入焦点截图不包含真实 Android 软键盘。
 
-管理页面与二级界面截图：`node tools/probes/ui_workflows_visual.js [角色图片路径或-] [标签]`。使用同一设备参数与只读图片边界，结果写入 `.tmp/ui-workflows-visual/oneplus13-pjz110/<标签>/`。`daylight` 或 `generated` 标签覆盖所有弹窗及主要展开态，其他标签覆盖深浅目的地、选择器、卡片设置和反馈。探针只执行受控空操作脚本核对脚本库外壳层级，不运行图片内的脚本；模拟 IME 回调只验证可用区域与导航布局，不代表实际键盘外观或真机流畅性。
+其他截图探针（参数和输出目录看脚本，截图都在 `.tmp/` 下）：
 
-在同一命令后加 `--page-tabs` 只采集无角色页面与三个目的地的深浅主题、初始及滚动状态，输出 `.tmp/ui-page-tabs/oneplus13-pjz110/<标签>/`。静态截图等待有限时长的过渡完成，循环进度反馈不阻止采集。
+| 画面 | 命令 |
+| --- | --- |
+| 管理页面与二级界面 | `node tools/probes/ui_workflows_visual.js [角色图片路径或-] [标签]`；标签为 `daylight` 或 `generated` 时才截完整弹窗与展开态（深浅两套）；全量较久，`--part=1`、`2a`、`2b`、`3a`、`3b` 分段截，可并行 |
+| 无角色页与三个目的地 | 同上，加 `--page-tabs` |
+| 转盘人物志设置 | 同上，加 `--wheel-manager-only` |
+| 转盘对局页 | 同上，加 `--wheel-game-only` |
+| 立绘展示 | `node tools/probes/expression_stage_visual.js <含标准 emotion 的角色卡.png>` |
 
-加 `--wheel-manager-only` 只采集转盘人物志设置（顶部与滚到底的输出上限）的深浅主题，仍使用同一设备参数与隔离样本。
-
-加 `--wheel-game-only` 只采集转盘对局页的深浅主题，输出 `.tmp/ui-wheel-game/`：多数值进行中（收起与展开）、120 项展开、2 项单轮盘、无数值、人物志思考中（收起与展开）与正文生成中、完成、失败、方案无法继续，以及转动弹窗转动前与停下后。方案与进度由脚本合成，不调用模型。
-
-立绘展示验收：`node tools/probes/expression_stage_visual.js <含标准 emotion 的角色卡.png>`。只读解析图片，不运行卡片脚本或模型；按一加 13 参数采集普通/VN 舞台、换图与隐藏过渡、减少动态效果、键盘/iframe 避让及跨会话清图，结果在 `.tmp/expression-stage-visual/oneplus13-pjz110/`。
+这些探针只读取给出的图片（当背景、头像，或从卡里取立绘），不运行卡片脚本，也不调用模型；模拟的键盘回调只验证可用区域与布局，不代表真实键盘外观或真机流畅性。
 
 浏览器动效演示：`node tools/probes/ui_workflows_visual.js - vivid --motion-preview`，输出 `.tmp/ui-motion-preview/oneplus13-pjz110/vivid/motion-preview.mp4` 与 `timeline.json`。使用本机已有 FFmpeg（通过 PATH 或 `FFMPEG_PATH` 定位）编码浏览器采集帧，30 fps 是视频编码设置，不能用于判断实际手机帧率；输入焦点没有真实 Android 键盘。
 

@@ -216,7 +216,7 @@ async function hostFacadeAction(live, name, args) {
   // post-commit guard: it exists to keep the user from interleaving with the background run.
   if (name === 'deleteMessage') {
     if (args[1] != null) {
-      var target = hostWriteScriptMessageIndex(session, args[0]);
+      var target = hostWriteScriptMessageIndex(session, args[0], true);
       if (target === HOST_WRITE_PENDING_MESSAGE) return;
       return deleteMessageSwipeCandidate(args[1], {
         messageIndex: target == null ? Number(args[0]) : target,
@@ -227,7 +227,7 @@ async function hostFacadeAction(live, name, args) {
   }
   if (name === 'swipe') {
     var option = args[1] || {},
-      index = hostWriteScriptMessageIndex(session, option.forceMesId == null ? -1 : option.forceMesId);
+      index = hostWriteScriptMessageIndex(session, option.forceMesId == null ? -1 : option.forceMesId, true);
     if (index === HOST_WRITE_PENDING_MESSAGE) return false;
     return switchMessageSwipe(index, args[0] === 'left' ? -1 : 1, {
       targetIndex: option.forceSwipeId,

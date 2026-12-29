@@ -136,7 +136,9 @@ function setAboutUpdateStatus(text, release) {
     : null;
 }
 function openAboutDialog() {
-  $('about-version').textContent = currentAppVersion();
+  var version = currentAppVersion();
+  $('about-version').textContent = version;
+  if ($('about-version-row')) $('about-version-row').hidden = !version;
   setAboutUpdateStatus('', null);
   openModal('about-modal');
 }

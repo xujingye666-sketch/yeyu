@@ -152,6 +152,7 @@ let server;
       const firstReply = session.msgs.find(row => row.role === 'assistant');
       check(firstReply && !document.querySelector('[data-msg-seq="' + firstReply.seq + '"] [data-message-image-action]'), '最新 AI 回复的更多菜单不重复生图');
       await doSendMessage('second interactive test');
+      await _generationPostCommitTasks.get(session);
       check(!!document.querySelector('[data-msg-seq="' + firstReply.seq + '"] [data-message-image-action]'), '连续生成后旧 AI 回复的更多菜单恢复生图入口');
       check(!document.getElementById('composer-image-btn').disabled, '连续生成后输入栏生图仍可用');
       check(transportCount === 4 && payloadEvents.join(',') === 'ready,data,ready,data,ready,data,ready,data', '普通生成与 generate/generateRaw 必须使用相同事件语义');

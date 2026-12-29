@@ -24,6 +24,7 @@ function applyTheme(theme) {
   syncThemeColorMeta();
   applyReadingTones(theme);
   if (typeof risuRefreshFrameAppearance === 'function') risuRefreshFrameAppearance();
+  if (changed) hostChangeEmit('THEME_UPDATED');
   clearTimeout(_systemBarTimer);
   _systemBarTimer = setTimeout(applySystemBars, changed ? 180 : 0);
 }
@@ -145,6 +146,7 @@ function commitBackgroundTheme(imgSrc, result, token, charId, done) {
         return;
       }
       markBackgroundPresence(!!imgSrc);
+      hostChangeEmit('BACKGROUND_CHANGED', [back.style.backgroundImage || 'none']);
       _currentBackgroundMetrics = result ? result.metrics : null;
       _backgroundPalette = result
         ? {
@@ -1031,7 +1033,7 @@ function updateChatUI() {
   if (typeof syncTavernUserAvatarImage === 'function') syncTavernUserAvatarImage(char && char.id);
   if (char) {
     const ch = $('chat-header');
-    const cw = $('chat-input-wrap');
+    const cw = $('form_sheld');
     const ce = $('chat-empty');
     if (ch) {
       ch.style.display = 'flex';
@@ -1090,7 +1092,7 @@ function updateChatUI() {
     var token = ++_backgroundAnalysisToken;
     clearBackgroundThemeImmediately(token, '');
     var ch2 = $('chat-header'),
-      cw2 = $('chat-input-wrap'),
+      cw2 = $('form_sheld'),
       tb2 = $('tokens-bar');
     if (ch2) ch2.style.visibility = '';
     if (cw2) cw2.style.visibility = '';
@@ -1109,7 +1111,7 @@ function updateChatUI() {
       badge.removeAttribute('title');
       badge.classList.remove('persona-bound');
     });
-    var quick = $('quick-reply-bar');
+    var quick = $('qr--bar');
     if (quick) {
       quick.hidden = true;
       quick.innerHTML = '';
@@ -1424,6 +1426,10 @@ async function createScriptBackgroundTheme(args) {
   }
   return '';
 }
+function galleryRefMatches(a, b) {
+  if (!a || !b || a.charId !== b.charId) return false;
+  return a.assetId ? a.assetId === b.assetId : !b.assetId && a.field === b.field;
+}
 async function openCharacterGallery(char, options) {
   if (!char) throw new Error('请先选择角色');
   var container = document.createElement('div');
@@ -1431,7 +1437,7 @@ async function openCharacterGallery(char, options) {
   var actions = document.createElement('div');
   actions.className = 'script-gallery-actions';
   var upload = document.createElement('button');
-  upload.className = 'btn';
+  upload.className = 'btn primary';
   upload.textContent = '添加图片';
   actions.appendChild(upload);
   var follow = document.createElement('button');
@@ -1444,43 +1450,70 @@ async function openCharacterGallery(char, options) {
   var grid = document.createElement('div');
   grid.className = 'script-gallery-grid';
   container.append(actions, grid);
-  async function refresh() {
+  // Selection and lock updates only touch state markers so focus, scroll position and decoded images stay put.
+  function syncSelection() {
+    var sess = getActiveSession(char.id),
+      activeRef = currentScriptBackgroundReference(char);
+    lock.textContent = sess && sess.lockedBackground ? '解除背景锁定' : '锁定当前背景';
+    grid.querySelectorAll('.script-gallery-item').forEach(function (button) {
+      var active = galleryRefMatches(button._galleryRef, activeRef),
+        thumb = button.querySelector('.script-gallery-thumb'),
+        badge = thumb && thumb.querySelector('.script-gallery-badge');
+      button.classList.toggle('is-active', active);
+      if (active) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+      if (active && thumb && !badge) {
+        badge = document.createElement('span');
+        badge.className = 'script-gallery-badge';
+        badge.textContent = '当前背景';
+        thumb.appendChild(badge);
+      } else if (!active && badge) badge.remove();
+    });
+  }
+  async function renderItems() {
     grid.replaceChildren();
     var rows = await characterGalleryItems(char);
-    var sess = getActiveSession(char.id);
-    lock.textContent = sess && sess.lockedBackground ? '解除背景锁定' : '锁定当前背景';
     if (!rows.length) {
-      var empty = document.createElement('p');
-      empty.textContent = '还没有图片，添加后可查看或设为背景。';
+      var empty = document.createElement('div');
+      empty.className = 'ui-empty';
+      empty.innerHTML = '<strong>还没有图片</strong><p>添加后可查看或设为背景。</p>';
       grid.appendChild(empty);
     }
     rows.forEach(function (row) {
       var button = document.createElement('button');
+      button.type = 'button';
       button.className = 'script-gallery-item';
       button.title = '设为背景：' + row.name;
+      button._galleryRef = row.ref;
+      var thumb = document.createElement('div');
+      thumb.className = 'script-gallery-thumb';
       var img = document.createElement('img');
       img.src = row.src;
       img.alt = row.name;
-      button.appendChild(img);
+      thumb.appendChild(img);
+      button.appendChild(thumb);
       var label = document.createElement('span');
+      label.className = 'script-gallery-name';
       label.textContent = row.name;
       button.appendChild(label);
       button.onclick = async function () {
         try {
           await saveScriptBackgroundSelection(row.ref);
+          syncSelection();
         } catch (error) {
           toast(error.message);
         }
       };
       grid.appendChild(button);
     });
+    syncSelection();
   }
   upload.onclick = async function () {
     try {
       var image = await scriptPickImage();
       if (!image) return;
       await addCharacterGalleryImage(char, image);
-      await refresh();
+      await renderItems();
     } catch (error) {
       toast(error.message);
     }
@@ -1488,6 +1521,7 @@ async function openCharacterGallery(char, options) {
   follow.onclick = async function () {
     try {
       await saveScriptBackgroundSelection(null, true);
+      syncSelection();
     } catch (error) {
       toast(error.message);
     }
@@ -1497,12 +1531,12 @@ async function openCharacterGallery(char, options) {
       var sess = getActiveSession(char.id);
       if (!sess) return;
       await setScriptBackgroundLock(char, !sess.lockedBackground);
-      await refresh();
+      syncSelection();
     } catch (error) {
       toast(error.message);
     }
   };
-  await refresh();
-  var dialog = scriptDialog(char.name + ' · 图库', container, [{ label: '完成', value: true }], { wide: true });
+  await renderItems();
+  var dialog = scriptDialog(char.name + ' · 图库', container, [{ label: '完成', value: false }], { wide: true });
   if (!options || options.wait !== false) return dialog;
 }

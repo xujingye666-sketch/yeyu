@@ -707,9 +707,12 @@ function characterMacroNextStart(source, from) {
 }
 // Pairs every macro opening with its closing in one pass, keyed by the opening's offset; an opening
 // left out never closes. `closings` names the scopes closed somewhere in the text. Scanning each opening separately made unclosed "{{" runs quadratic.
+// `comments` holds what each scoped comment encloses; braces and tags in there pair among themselves only.
 function characterMacroTokenEnds(source) {
   var ends = {},
-    open = [];
+    open = [],
+    comments = characterMacroComments(source);
+  source = comments.outside;
   for (var i = 0; i < source.length - 1; i++) {
     var pair = source.charAt(i) + source.charAt(i + 1);
     if (pair === '{{' && characterMacroPlainBrace(source, i)) continue;
@@ -723,7 +726,34 @@ function characterMacroTokenEnds(source) {
   }
   ends.closings = new Set();
   for (var match of source.matchAll(/\{\{\s*\/\s*([a-z][\w-]*)\s*\}\}/gi)) ends.closings.add(match[1].toLowerCase());
+  ends.comments = comments.found;
   return ends;
+}
+// Scoped comments, {{//}}…{{///}}, by the offset they open at, and the text with what they enclose blanked out.
+function characterMacroComments(source) {
+  var found = {},
+    outside = '',
+    cursor = 0,
+    opened = [],
+    pairs = [];
+  for (var tag of source.matchAll(/\{\{\s*\/\/(\/*)\s*\}\}/g)) {
+    if (!tag[1]) opened.push(tag);
+    else if (opened.length) pairs.push({ opening: opened.pop(), closing: tag });
+  }
+  pairs
+    .sort(function (a, b) {
+      return a.opening.index - b.opening.index;
+    })
+    .forEach(function (pair) {
+      var from = pair.opening.index + pair.opening[0].length,
+        to = pair.closing.index;
+      // One inside another is found when that one is evaluated.
+      if (from <= cursor) return;
+      found[pair.opening.index] = { text: source.slice(from, to), at: from, end: to + pair.closing[0].length };
+      outside += source.slice(cursor, from) + ' '.repeat(to - from);
+      cursor = to;
+    });
+  return { found: found, outside: outside + source.slice(cursor) };
 }
 // Splits on "::" outside nested macros, so a condition like {{getvar::x}} stays one argument.
 function characterMacroTopLevelArgs(text) {
@@ -873,9 +903,9 @@ function characterMacroIf(opening, branches, ctx, depth) {
 }
 // Applies a macro whose last argument was written between its tags.
 function characterMacroApplyScope(opening, content, ctx, depth, offset) {
-  if (opening.name === 'comment') return '';
   var head = evaluateCharacterMacroText(opening.body, ctx, depth + 1, offset + opening.bodyAt),
     value = evaluateCharacterMacroText(content, ctx, depth + 1, opening.contentAt);
+  if (opening.name === 'comment') return '';
   if (!opening.preserve) value = characterMacroTrimScope(value);
   if (opening.name === 'trim') return value.trim();
   if (!/var/.test(opening.name))
@@ -925,8 +955,7 @@ function characterMacroScoped(source, ends, token, end, ctx, depth, offset) {
   };
 }
 function evaluateCharacterMacroText(source, ctx, depth, offset) {
-  // Remove opaque scoped comments before pairing macros, including any unmatched braces or if tags inside.
-  source = String(source == null ? '' : source).replace(/\{\{\/\/\}\}[\s\S]*?\{\{\/{3,}\}\}/g, '');
+  source = String(source == null ? '' : source);
   offset = offset || 0;
   if (depth > CHARACTER_MACRO_MAX_DEPTH || source.indexOf('{{') < 0) return source;
   var ends = characterMacroTokenEnds(source),
@@ -938,6 +967,14 @@ function evaluateCharacterMacroText(source, ctx, depth, offset) {
     if (end === undefined) {
       out += source.slice(cursor, start + 2);
       cursor = start + 2;
+      continue;
+    }
+    var comment = ends.comments[start];
+    if (comment) {
+      // A comment prints nothing, but the macros it holds run.
+      out += source.slice(cursor, start);
+      evaluateCharacterMacroText(comment.text, ctx, depth + 1, offset + comment.at);
+      cursor = comment.end;
       continue;
     }
     var token = source.slice(start, end),
@@ -957,7 +994,11 @@ function evaluateCharacterMacroText(source, ctx, depth, offset) {
   return out + source.slice(cursor);
 }
 function evaluateCharacterMacroToken(token, ctx, depth, offset) {
-  if (/^\{\{\s*\/\/|^\{\{comment\s*(?:::|:|\s)/i.test(token)) return '';
+  var comment = /^\{\{\s*(?:\/\/|comment\s*(?:::|:|\s))/i.exec(token);
+  if (comment) {
+    evaluateCharacterMacroText(token.slice(comment[0].length, -2), ctx, depth + 1, offset + comment[0].length);
+    return '';
+  }
   var opening = characterMacroIfOpening(token);
   if (opening && opening.inline != null) {
     var inline = opening.inline + '{{/if}}',

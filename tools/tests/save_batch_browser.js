@@ -6,39 +6,31 @@ runStreamPage(async scenario => {
   await scenario('保存批次独立返回结果', `
     const {session} = await reset();
     await saveData(null, {urgent: true});
-    const put = IDBObjectStore.prototype.put;
-    const transaction = IDBDatabase.prototype.transaction;
+    const library = YeyuTavern.library, commit = library.commit;
     const setItem = Storage.prototype.setItem;
     let second, injected = false;
-    IDBObjectStore.prototype.put = function(value, key) {
-      if (this.name === 'app_meta' && key === 'state' && value.settings.batchFailure)
+    library.commit = async changes => {
+      if (changes.some(row => row.op === 'put' && row.store === 'app_meta' && row.key === 'state' && JSON.parse(row.json).settings.batchFailure))
         throw new DOMException('second batch quota', 'QuotaExceededError');
-      return put.call(this, value, key);
+      await commit(changes);
+      if (!injected && changes.some(row => row.store === 'sessions')) {
+        injected = true;
+        D.settings.batchFailure = true;
+        second = saveData('meta', {urgent: true});
+      }
     };
     Storage.prototype.setItem = function(key, value) {
       if (key === FALLBACK_KEY) throw new DOMException('fallback quota', 'QuotaExceededError');
       return setItem.call(this, key, value);
     };
-    IDBDatabase.prototype.transaction = function(names, mode, options) {
-      const tx = transaction.call(this, names, mode, options);
-      if (!injected && mode === 'readwrite' && Array.from(tx.objectStoreNames).includes('sessions')) {
-        injected = true;
-        tx.addEventListener('complete', () => {
-          D.settings.batchFailure = true;
-          second = saveData('meta', {urgent: true});
-        });
-      }
-      return tx;
-    };
     session.msgs.push({role: 'assistant', seq: 2, content: '已成功的第一批'});
     let firstError, secondError;
     try {
       firstError = await failure(() => saveData('sessions', {urgent: true}));
-      assert.ok(second, '第二批应在第一批事务完成时排队');
+      assert.ok(second, '第二批应在第一批写入完成时排队');
       secondError = await failure(() => second);
     } finally {
-      IDBObjectStore.prototype.put = put;
-      IDBDatabase.prototype.transaction = transaction;
+      library.commit = commit;
       Storage.prototype.setItem = setItem;
       delete D.settings.batchFailure;
     }
@@ -53,12 +45,12 @@ runStreamPage(async scenario => {
   await scenario('恢复快照只确认实际捕获的保存', `
     const {char} = await reset();
     await saveData(null, {urgent: true});
-    const put = IDBObjectStore.prototype.put;
+    const library = YeyuTavern.library, commit = library.commit;
     const setItem = Storage.prototype.setItem;
     let second, writes = 0;
-    IDBObjectStore.prototype.put = function(value, key) {
-      if (this.name === 'app_meta' && key === 'state') throw new DOMException('primary quota', 'QuotaExceededError');
-      return put.call(this, value, key);
+    library.commit = async changes => {
+      if (changes.some(row => row.op === 'put' && row.store === 'app_meta' && row.key === 'state')) throw new DOMException('primary quota', 'QuotaExceededError');
+      return commit(changes);
     };
     Storage.prototype.setItem = function(key, value) {
       const result = setItem.call(this, key, value);
@@ -78,7 +70,7 @@ runStreamPage(async scenario => {
       assert.deepStrictEqual(stored.clearedStreamDraftIds, ['late-draft'], '晚到草稿删除意图必须随其所属批次保存');
       assert.strictEqual(writes, 2);
     } finally {
-      IDBObjectStore.prototype.put = put;
+      library.commit = commit;
       Storage.prototype.setItem = setItem;
     }
     await flushPendingSave();

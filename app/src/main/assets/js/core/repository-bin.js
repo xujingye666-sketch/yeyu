@@ -25,9 +25,9 @@
  * @typedef {Object} RepoBinModule
  * @property {string} STORE
  * @property {(change: RepoBinChange | null | undefined) => RepoBinPlan | null} plan
- * @property {(tx: IDBTransaction, plan: RepoBinPlan) => void} apply
- * @property {(tx: IDBTransaction) => Promise<RepoBinItem[]>} readItems
- * @property {(tx: IDBTransaction, id: string) => Promise<RepoBinContent | undefined>} readContent
+ * @property {(tx: RepoTx, plan: RepoBinPlan) => void} apply
+ * @property {(tx: RepoTx) => Promise<RepoBinItem[]>} readItems
+ * @property {(tx: RepoTx, id: string) => Promise<RepoBinContent | undefined>} readContent
  */
 (function (g) {
   'use strict';
@@ -123,12 +123,18 @@
   }
   /** @type {RepoBinModule['readItems']} */
   function readItems(tx) {
-    // An array key sorts after every string one.
-    return db.request(tx.objectStore(STORE).getAll(IDBKeyRange.bound(['item'], ['item', []])));
+    return tx
+      .objectStore(STORE)
+      .getAll('["item",')
+      .then(function (rows) {
+        return rows.map(function (row) {
+          return row[1];
+        });
+      });
   }
   /** @type {RepoBinModule['readContent']} */
   function readContent(tx, id) {
-    return db.request(tx.objectStore(STORE).get(contentKey(id)));
+    return tx.objectStore(STORE).get(contentKey(id));
   }
   modules.bin = { STORE: STORE, plan: plan, apply: apply, readItems: readItems, readContent: readContent };
 })(typeof window !== 'undefined' ? window : globalThis);

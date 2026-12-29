@@ -17,7 +17,7 @@ let browser, server;
     const session = createBlankSession('历史宏', 'history-effects-session');
     D.characters = [char]; D.currentCharId = char.id;
     D.chats = {[char.id]: {activeSid: session.id, sessions: [session]}};
-    const raw = '{{.shorthand++}}{{incvar}}scoped{{/incvar}}{{addvar::counter::1}}{{addglobalvar::globalCounter::1}}值={{getvar::counter}}，{{char}}{{//}}OPAQUE{{setvar::commentLeak::1}}{{/if}}{{////}}';
+    const raw = '{{.shorthand++}}{{incvar}}scoped{{/incvar}}{{addvar::counter::1}}{{addglobalvar::globalCounter::1}}值={{getvar::counter}}，{{char}}{{//}}OPAQUE{{incvar::inComment}}{{unclosed {{/if}}{{////}}{{// 行内 {{incvar::inline}} }}{{if 0}}{{//}}{{incvar::skipped}}{{///}}{{/if}}';
     const message = await saveMsg('user', raw);
     buildMessages(char, session.msgs, session, {commit: false});
     buildMessages(char, session.msgs, session, {commit: false});
@@ -29,8 +29,9 @@ let browser, server;
     const globalOnce = D.settings.stscript.globalVars.globalCounter;
     session.stscriptVars.counter = 7; char.name = '新名';
     const dynamic = buildMessages(char, session.msgs, session, {commit: true}).messages;
-    if (session.stscriptVars.commentLeak != null || dynamic.some(row => row.content.includes('OPAQUE')))
-      throw new Error('作用域注释正文或内部宏副作用泄漏');
+    if (session.stscriptVars.inComment !== 1 || session.stscriptVars.inline !== 1 || session.stscriptVars.skipped != null ||
+      dynamic.some(row => /OPAQUE|行内|unclosed|\{\{/.test(row.content)))
+      throw new Error('注释里的写变量宏须恰好生效一次，注释本身不输出：' + JSON.stringify(session.stscriptVars));
     callDeepSeek = async () => ({content: '{{addvar::counter::10}}新回复', reasoning: '', finishReason: 'stop'});
     const sent = await doSendMessage('下一轮');
     if (generationTarget && generationTarget.postCommitTask) await generationTarget.postCommitTask;

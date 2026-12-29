@@ -38,7 +38,7 @@ let server;
       const card = {spec: 'chara_card_v2', spec_version: '2.0', data: {name: '判断角色', description: '中文内容',
         character_book: {name: '判断书', entries: [{name: '条目', content: '灵梦住在神社里，平时负责打扫。', ...entry}]}}};
       loadCharacterCardJsonIntoImportPreview(JSON.stringify(card), '粘贴 JSON');
-      const text = $('import-preview').textContent, risk = /直接导入时 (\d+) 个外语触发词/.exec(text);
+      const text = $('import-preview').textContent, risk = /(\d+) 个触发词还没有中文/.exec(text);
       stageStandaloneWorldBookImport({entries: [{name: '条目', content: '灵梦住在神社里，平时负责打扫。', ...entry}]}, '判断书.json');
       const book = auditStandaloneWorldBookImportLocalization(_pendingWorldBookImports[0]);
       resetPendingWorldBookImport(true);

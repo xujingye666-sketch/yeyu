@@ -2060,7 +2060,6 @@ function installYeyuRisuCBS(g) {
             ? ''
             : 'max-width:' + context.assetWidth + 'rem;',
         // Primitives read as undefined fields.
-        // prettier-ignore
         mime = String(
           (entry &&
             (/** @type {OpenRecord} */ (entry).mime ||

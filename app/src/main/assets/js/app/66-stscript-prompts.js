@@ -128,9 +128,9 @@ function stscriptActiveReasoningTemplate() {
     }) || s.reasoningTemplates[0]
   );
 }
-function stscriptParseReasoningText(value, strict) {
+function stscriptParseReasoningText(value, strict, ownTemplate) {
   var text = String(value || ''),
-    template = stscriptActiveReasoningTemplate();
+    template = ownTemplate || stscriptActiveReasoningTemplate();
   if (!template || !template.prefix || !template.suffix) return null;
   var pattern =
       (strict === false ? '' : '^\\s*?') +
@@ -1298,7 +1298,7 @@ stscriptAddCommand({
   aliases: ['generate-stop'],
   callback: function () {
     var running = typeof generationWorkPending === 'function' && generationWorkPending();
-    if (running && typeof stopGeneration === 'function') stopGeneration();
+    stopGeneration();
     return String(running);
   },
 });
@@ -1507,8 +1507,8 @@ var STSCRIPT_PROMPT_PROFILE_GROUPS = {
     empty: '还没有命名系统提示词',
     idPrefix: 'system_prompt_',
     fields: [
-      { key: 'content', label: '正文', rows: 6, placeholder: '放在预设主提示词之后、角色卡自带系统提示词之前' },
-      { key: 'postHistory', label: '后置内容', rows: 4, placeholder: '放在角色卡后置指令之后；可留空' },
+      { key: 'content', label: '正文', rows: 6, hint: '放在预设主提示词之后、角色卡自带系统提示词之前。' },
+      { key: 'postHistory', label: '后置内容', rows: 4, hint: '放在角色卡后置指令之后；可留空。' },
     ],
     settings: stscriptSystemPromptFormSettings,
     rows: function (s) {
@@ -1656,6 +1656,7 @@ function stscriptOpenPromptProfileEntry(row) {
             esc(value) +
             '</textarea>'
           : '<input id="' + id + '" type="text" placeholder="' + placeholder + '" value="' + escAttr(value) + '">') +
+        (field.hint ? '<div class="hint">' + esc(field.hint) + '</div>' : '') +
         '</div>'
       );
     })

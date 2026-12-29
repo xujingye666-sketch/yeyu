@@ -834,7 +834,7 @@ async function withAndroidPage(serial, work) {
   let client;
   try {
     const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    const pages = targets.filter(t => t.type === 'page' && /^file:\/\/\/android_asset\/index\.html(?:\?|$)/.test(t.url));
+    const pages = targets.filter(t => t.type === 'page' && /^http:\/\/127\.0\.0\.1:8000\/(?:\?|$)/.test(t.url));
     if (pages.length !== 1) throw new Error('夜欲内置页面目标不唯一');
     client = await connect(pages[0].webSocketDebuggerUrl);
     await installMeasureHelpers(client.call);

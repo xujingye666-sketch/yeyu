@@ -482,7 +482,7 @@ body.pages-turning :is(.modal-overlay.app-page, .app-page > .modal, .settings-ho
 .modal-overlay .ui-fold > summary::after {
   order: 1;
   flex: 0 0 auto;
-  margin: 0 var(--space-1) 0 auto;
+  margin: 0 var(--space-1) 3px auto;
 }
 .ui-fold-title {
   overflow: hidden;
@@ -801,8 +801,28 @@ body.pages-turning :is(.modal-overlay.app-page, .app-page > .modal, .settings-ho
   opacity: 0.45;
 }
 
-/* A bare range is a seek bar; every other value uses the slider block below. */
+/* A bare range is a seek bar; every other value uses the slider block below. How far the thumb has come fills the track,
+   whoever put the range there and however its value is set. Nothing moves by itself, so reduced motion must not take it
+   away (base.css). */
+@property --played {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 0%;
+}
+@keyframes rangePlayed {
+  from {
+    --played: 100%;
+  }
+  to {
+    --played: 0%;
+  }
+}
 input[type='range'] {
+  overflow: hidden;
+  timeline-scope: --range-thumb;
+  animation: rangePlayed linear both !important;
+  animation-timeline: --range-thumb !important;
+  animation-range: entry 100% exit 0% !important;
   appearance: none;
   -webkit-appearance: none;
   height: 22px;
@@ -814,9 +834,10 @@ input[type='range'] {
 input[type='range']::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: var(--radius-pill);
-  background: linear-gradient(90deg, var(--accent-fill) var(--played, 0%), var(--ui-line-bright) var(--played, 0%));
+  background: linear-gradient(90deg, var(--accent-fill) var(--played), var(--ui-line-bright) var(--played));
 }
 input[type='range']::-webkit-slider-thumb {
+  view-timeline: --range-thumb inline;
   appearance: none;
   -webkit-appearance: none;
   width: 6px;
@@ -1265,7 +1286,7 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   float: right;
   width: 7px;
   height: 7px;
-  margin: 0.5em var(--space-1) 0 var(--space-3);
+  margin: 0.3em var(--space-1) 0 var(--space-3);
   border: solid var(--t-dim);
   border-width: 0 1.5px 1.5px 0;
   transform: rotate(45deg);
@@ -1325,6 +1346,9 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   gap: var(--space-3);
   pointer-events: none;
 }
+#toasts > * {
+  flex: none;
+}
 .toast {
   position: relative;
   max-width: 360px;
@@ -1338,7 +1362,7 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   /* App notices are text only; taps pass through to the header underneath. */
   pointer-events: none;
 }
-/* Outcome is a small dot on the first line, never a coloured frame. */
+/* Outcome shows as a small dot on the first line. */
 .toast:is(.ok, .err, .warning, .level-info, .level-success, .level-warning, .level-error) {
   padding-left: calc(var(--space-5) + 7px + var(--space-2));
 }
@@ -1377,6 +1401,25 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
 .toast-action {
   flex: none;
   margin-left: auto;
+}
+/* Notices beyond what the page has room for wait behind this count. */
+.toast-more {
+  align-self: flex-end;
+  min-height: var(--button-small-h);
+  padding: 0 var(--space-5);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-soft);
+  color: var(--t-dim);
+  font: 400 var(--type-help) / 1 var(--font);
+  pointer-events: auto;
+  cursor: pointer;
+}
+#toasts.is-open {
+  max-height: calc(100dvh - var(--safe-top) - 2 * var(--space-7));
+  overflow-y: auto;
+  pointer-events: auto;
 }
 @keyframes toastEnter {
   from {

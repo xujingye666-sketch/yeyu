@@ -54,7 +54,7 @@ let server;
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page, {
-    ignoreConsoleError: message => message.text().startsWith('IndexedDB 写入失败'),
+    ignoreConsoleError: message => message.text().startsWith('保存失败，使用恢复快照'),
   });
   const appReady = () => waitForAppReady(page);
   const chat = page.locator('#chat');

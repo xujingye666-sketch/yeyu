@@ -250,13 +250,13 @@ var StoryDirection = (function () {
       escAttr(row.id) +
       '"><span class="story-direction-order" aria-hidden="true">' +
       (completed ? uiIcon('check') : row.index + 1) +
-      '</span><div class="story-direction-main"><input class="story-direction-text-input" type="text" maxlength="' +
+      '</span><div class="story-direction-main"><textarea class="story-direction-text-input" rows="1" maxlength="' +
       MAX_ITEM_TEXT +
-      '" value="' +
-      escAttr(row.text) +
       '" placeholder="写下这一阶段要发生什么" data-direction-field="text" aria-label="阶段目标 ' +
       (row.index + 1) +
-      '"><div class="story-direction-meta"><span class="story-direction-budget">' +
+      '">' +
+      esc(row.text) +
+      '</textarea><div class="story-direction-meta"><span class="story-direction-budget">' +
       budget +
       '</span><span class="story-direction-progress">' +
       esc(label) +
@@ -336,7 +336,7 @@ var StoryDirection = (function () {
         });
         renderQueue(modal, currentPanelSession());
         var input = modal.querySelector(
-          '.story-direction-queue-row input[data-direction-field="text"]:placeholder-shown'
+          '.story-direction-queue-row textarea[data-direction-field="text"]:placeholder-shown'
         );
         if (input) input.focus();
       });

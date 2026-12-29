@@ -70,7 +70,6 @@ $gateReportTag = if ($Gate -eq "Fast" -and $BaseOnly) { "$Gate-BaseOnly" } else 
 $testSummaryFile = Join-Path $qaReportDir "last-test-summary-$gateReportTag.json"
 $gateReportRelPath = ".tmp/qa/gate-result-$gateReportTag.json"
 $gateReportFile = Join-Path $qaReportDir "gate-result-$gateReportTag.json"
-$latestGateReportFile = Join-Path $qaReportDir "latest-gate-result.json"
 $testSummary = $null
 $startRepoState = Get-QualityGateRepoState -Root $root
 $repoMutatedDuringRun = $false
@@ -117,7 +116,7 @@ try {
         $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT
         Invoke-Checked "Gradle Lint and Debug" { .\gradlew.bat :app:lintDebug :app:assembleDebug --daemon --configuration-cache }
         Invoke-Checked "Original-signed Release" { .\gradlew.bat :app:assembleRelease --daemon --configuration-cache }
-        Invoke-Checked "APK identity, signature, assets, icons, and native capabilities" { & (Join-Path $PSScriptRoot "verify_apk.ps1") -Apk "app\build\outputs\apk\release\app-release.apk" -SourceRef ([string]$releaseIdentity.sourceCommit) }
+        Invoke-Checked "APK identity, signature, assets, icons, and native bridge allowlist" { & (Join-Path $PSScriptRoot "verify_apk.ps1") -Apk "app\build\outputs\apk\release\app-release.apk" -SourceRef ([string]$releaseIdentity.sourceCommit) }
     }
 } catch {
     $failure = $_.Exception.Message
@@ -175,7 +174,6 @@ try {
     New-Item -ItemType Directory -Force -Path $qaReportDir | Out-Null
     $summaryPretty = $summaryObject | ConvertTo-Json -Depth 6
     Set-Content -LiteralPath $gateReportFile -Value $summaryPretty -Encoding UTF8
-    Set-Content -LiteralPath $latestGateReportFile -Value $summaryPretty -Encoding UTF8
     $summary = $summaryObject | ConvertTo-Json -Depth 6 -Compress
     Write-Host "QUALITY_GATE_SUMMARY_JSON=$summary"
 }

@@ -29,6 +29,8 @@ var SOUND_VOLUME_DEFAULT = 50,
     waiting: null,
     idle: 0,
     preview: null,
+    // From before any card script puts its own fetch in the page's place: the app's sounds are none of its business.
+    fetch: window.fetch.bind(window),
   };
 function normalizeSoundVolume(level) {
   var value = Math.round(Number(level));
@@ -41,23 +43,10 @@ function previewSoundVolume(level) {
 function soundVolume() {
   return normalizeSoundVolume(_sound.preview == null ? D && D.settings && D.settings.soundVolume : _sound.preview);
 }
-function soundAsset(name) {
-  return new Promise(function (resolve, reject) {
-    var request = new XMLHttpRequest(),
-      fail = function () {
-        reject(new Error('Sound unavailable: ' + name));
-      };
-    request.open('GET', 'audio/' + name + '.wav');
-    request.responseType = 'arraybuffer';
-    request.onload = function () {
-      // Android serves file:///android_asset with status 0.
-      var ok = (request.status === 0 || request.status === 200) && request.response && request.response.byteLength;
-      if (ok) resolve(request.response);
-      else fail();
-    };
-    request.onerror = fail;
-    request.send();
-  });
+async function soundAsset(name) {
+  var response = await _sound.fetch('audio/' + name + '.wav');
+  if (!response.ok) throw new Error('Sound unavailable: ' + name);
+  return response.arrayBuffer();
 }
 // Opens the output and decodes the recordings once. A recording that cannot be read stays silent.
 function openSound() {

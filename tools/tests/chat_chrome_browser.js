@@ -48,19 +48,19 @@ const {openStreamPage} = require('./helpers/stream-page');
     await scroll(-300);
     assert.deepStrictEqual(
       await page.evaluate(() => ({
-        hasBadge: !!document.querySelector('#composer-menu-toggle .composer-self-badge'),
-        hintBefore: $('composer-menu-toggle').classList.contains('is-hint'),
+        hasBadge: !!document.querySelector('#options_button .composer-self-badge'),
+        hintBefore: $('options_button').classList.contains('is-hint'),
       })),
       {hasBadge: true, hintBefore: true},
       '未点开过「我的操作」时，头像角标常驻并带一次性呼吸提示'
     );
-    await page.locator('#composer-menu-toggle').click();
+    await page.locator('#options_button').click();
     assert.strictEqual(await away(), false, '回翻后打开菜单，外壳立即归位');
     assert.deepStrictEqual(
       await page.evaluate(() => {
         syncComposerSelf();
         return {
-          hintAfter: $('composer-menu-toggle').classList.contains('is-hint'),
+          hintAfter: $('options_button').classList.contains('is-hint'),
           seen: localStorage.getItem('yeyu_composer_menu_seen'),
         };
       }),
@@ -86,24 +86,24 @@ const {openStreamPage} = require('./helpers/stream-page');
     await scroll(99999);
 
     // Everything the old toolbar did is still a tap or two away.
-    await page.locator('#composer-menu-toggle').click();
-    assert.deepStrictEqual(await page.locator('#composer-menu .chat-menu-item').allInnerTexts(), ['替我写一条', '用【】控制走向', '切换人格', '自动朗读']);
+    await page.locator('#options_button').click();
+    assert.deepStrictEqual(await page.locator('#options .chat-menu-item').allInnerTexts(), ['替我写一条', '用【】控制走向', '切换人格', '自动朗读']);
     assert.match(await page.locator('#tokens-text').innerText(), /约 \d+ \/ 4000/);
     assert.strictEqual(await page.evaluate(() => { const ring = document.getElementById('context-ring'); return ring.classList.contains('is-on') && Number(ring.style.getPropertyValue('--used')) > 0; }), true, '发送键外环显示上下文用量');
-    await page.locator('#composer-menu .chat-menu-item', {hasText: '【】'}).click();
-    assert.deepStrictEqual(await page.evaluate(() => [$('send_textarea').value, $('send_textarea').selectionStart, $('composer-menu').hidden || $('composer-menu').classList.contains('ui-leaving')]), ['【】', 1, true]);
+    await page.locator('#options .chat-menu-item', {hasText: '【】'}).click();
+    assert.deepStrictEqual(await page.evaluate(() => [$('send_textarea').value, $('send_textarea').selectionStart, $('options').hidden || $('options').classList.contains('ui-leaving')]), ['【】', 1, true]);
     await page.evaluate(() => { $('send_textarea').value = ''; $('send_textarea').blur(); toggleComposerMenu(); });
     assert.strictEqual(await page.evaluate(() => handleNativeBack()), true, '返回键先收起菜单');
-    assert.strictEqual(await page.evaluate(() => $('composer-menu-toggle').getAttribute('aria-expanded')), 'false');
+    assert.strictEqual(await page.evaluate(() => $('options_button').getAttribute('aria-expanded')), 'false');
     assert.strictEqual(await page.locator('#reply-actions').isVisible(), true);
     // A message still waiting for its reply can be answered from here, without being sent again.
     await seed('user');
-    assert.deepStrictEqual(await page.evaluate(() => ['reply-regenerate', 'reply-continue', 'composer-image-btn'].map(id => $(id).hidden ? '' : $(id).innerText.trim() || 'icon')), ['生成回复', '', 'icon']);
+    assert.deepStrictEqual(await page.evaluate(() => ['option_regenerate', 'option_continue', 'composer-image-btn'].map(id => $(id).hidden ? '' : $(id).innerText.trim() || 'icon')), ['生成回复', '', 'icon']);
     await scenario('补回复', `window.fetch = async () => body([chunk('她回过头来。'), sse({choices: [{delta: {}, finish_reason: 'stop'}]}), done]);`);
-    await page.locator('#reply-regenerate').click();
+    await page.locator('#option_regenerate').click();
     await page.waitForFunction(() => _generationState === 'idle' && getMsgs(getChar().id).length === 40);
     assert.deepStrictEqual(await page.evaluate(() => { const msgs = getMsgs(getChar().id); return [msgs[38].role, msgs[39].role, msgs[39].content, msgs.filter(row => row.content === msgs[38].content).length]; }), ['user', 'assistant', '她回过头来。', 1]);
-    assert.strictEqual(await page.locator('#reply-regenerate').innerText(), '重新生成');
+    assert.strictEqual(await page.locator('#option_regenerate').innerText(), '重新生成');
 
     // Immersive: nothing but the lines, someone else's name when it is someone else, and a rail to travel along.
     await seed();
@@ -142,7 +142,8 @@ const {openStreamPage} = require('./helpers/stream-page');
       const wait = ms => new Promise(resolve => setTimeout(resolve, ms)), left = node => Math.round(node.getBoundingClientRect().left);
       const ground = () => $('page-ground').getClientRects().length ? Number(getComputedStyle($('page-ground')).opacity) : null;
       // Moments of the turn are set, not waited for.
-      const at = ms => document.getAnimations().forEach(motion => { motion.pause(); motion.currentTime = ms; });
+      const moving = () => document.getAnimations().filter(motion => motion.timeline === document.timeline);
+      const at = ms => moving().forEach(motion => { motion.pause(); motion.currentTime = ms; });
       switchAppPage('settings');
       at(0);
       const starting = {ground: ground() < 0.1, page: left($('settings-modal')) > 300};
@@ -157,7 +158,7 @@ const {openStreamPage} = require('./helpers/stream-page');
         shown().forEach((now, i) => now && before[i] && breaks.push(Math.abs(now[0] - before[i][0]) > 12, Math.abs(now[1] - before[i][1]) > 0.06));
         if (ms) at(ms);
       }
-      document.getAnimations().forEach(motion => motion.play());
+      moving().forEach(motion => motion.play());
       half.steady = breaks.length >= 6 && !breaks.includes(true);
       await wait(500);
       const back = {ground: ground(), chat: [left($('app')), $('app').inert, getComputedStyle($('app')).opacity], open: document.querySelectorAll('.app-page.open, .app-page.ui-leaving').length, turning: document.body.classList.contains('pages-turning')};

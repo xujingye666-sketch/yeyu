@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $artifactRoot = Join-Path $projectRoot ".tmp\android-emulator-smoke"
 $packageName = "com.yeyu.app"
@@ -231,7 +232,7 @@ try {
     if ($imeReport -notmatch 'mInputShown=true' -or $imeReport -notmatch 'mIsInputViewShown=true') { throw "IME did not open inside the WebView" }
 
     # The same-origin card runtime is a platform boundary: only the real WebView can prove that a
-    # packaged file-page srcdoc iframe reaches its true parent and storage without sandbox attributes.
+    # packaged page srcdoc iframe reaches its true parent and storage without sandbox attributes.
     $appPid = (@(& $script:adbPath -s $script:deviceSerial shell pidof $packageName) -join '').Trim()
     if ($appPid -notmatch '^\d+$') { throw "Yeyu process not found; cannot probe the card frontend runtime" }
     $devtoolsSocket = "webview_devtools_remote_$appPid"

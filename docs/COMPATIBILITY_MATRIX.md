@@ -1,6 +1,6 @@
 # 生态兼容能力矩阵
 
-本页只记录固定参考环境下的不支持、部分支持、有意差异及不可从公开能力清单推断的边界；不代表当前上游的全部能力。已支持成员不在文档重复列举。
+本页只记录固定参考环境下的不支持、部分支持、与参考的差异及不可从公开能力清单推断的边界；不代表当前上游的全部能力。已支持成员不在文档重复列举。标「用户选择」的是维护者定下的差异，其余是与参考的现有差异。
 
 ## 1. 口径与参考身份
 
@@ -27,7 +27,7 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 | --- | --- |
 | 卡片与聊天文件库 | 只提供本地卡片导入和消息主模型，不复刻 ST 服务端目录或文件管理 UI；未知扩展保留但只执行已声明消费者。格式、容器拒绝项及未知字段规则以[导入约定](DATA_MODEL.md#8-导入与未知字段)为准。 |
 | Markdown 与 showdown 的差异 | `#` 后须有空格；文字下的 `---` 只作分隔线，不作 setext 标题；行首 `- `/`* ` 须带空格。不支持四空格缩进代码、引用/列表懒续行、引用式链接、`<url>` 自动链接、emoji 短码和下划线强调。表格遇空行或无竖线行结束，分隔列至少两个 `-`，单元格 HTML 不解析；空行保持换行、不合并段落。只有 HTTP(S) 链接生成 `<a>`；与卡片 HTML 行内元素同行的文字不成块。HTML、卡片前端及围栏先保护，输出仍净化。 |
-| 消息 HTML 的属性 | 外观、控件类型与尺寸属性同 ST 保留。有意差异：`popover`/`command` 与图片热区（`usemap`）不生效，文件选择控件禁用，`label for`、`list` 与页内链接只指向本条消息，单选组和同名 `details` 只在本条消息内互斥（ST 会跨消息互相取消）。聊天图片认宽度（百分比或像素）；只给高度时作最大高度，比例不变。 |
+| 消息 HTML 的属性 | 同 ST 保留，按 id 的引用（`label for`、`list`、`popovertarget`/`commandfor`、页内链接）、图片热区、单选组和同名 `details` 跨消息生效。差异：按 id 的引用只找得到卡片内容里的元素，找不到应用自己的。聊天图片认宽度（百分比或像素）；只给高度时作最大高度，比例不变。 |
 | MVU 执行所有者 | 有 bundle 就由卡片 bundle 接管；没有 bundle 的单一 Zod Schema 才本地回放。bundle＋Zod 的原脚本仍执行，但本地引擎退出，共用既有候选而不双写或迁移。 |
 | 远程网页与裸 iframe | 完整 HTML/head/body 前端和启用脚本产生的元素保留浏览器网络行为；裸 iframe 文本不提升为卡片前端。卡片自己的远程字体也保留浏览器行为。宿主本地图标版本与加载约定见[发行依赖](THIRD_PARTY.md)。 |
 | 普通态与全屏布局 | 普通态宽度取气泡内容盒/沉浸消息网格，高度由内容撑开，聊天页负责纵向滚动；排版参考高度取聊天可用高度扣操作栏与边框，TH 高度变量同时写子文档和 iframe。卡片 Fullscreen API 统一映射宿主画布，嵌套调用不再建一层；Android 使用独立运行态，不依赖延迟 Promise 或 CSS 全屏伪类。Android 全屏画面避开挖孔与底部手势区，空出部分为纯黑：横屏左右各让出一个挖孔宽度，竖屏左右不缩；让开的边距不再经 `env(safe-area-inset-*)` 交给卡片，避免重复扣除。脚本在宿主页自建、不透明且铺满屏的界面（含竖屏里自转 90 度的）按同样边距缩进，文字、按钮、画布和内嵌页都已避开的那条边不再缩；半透明遮罩、小窗和悬浮按钮不动。电脑版为 1080px 逻辑视口，实际内容独立滚动，1–4 倍用户缩放不改变内容范围。 |
@@ -50,7 +50,7 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 | 例外 | 当前语义与坑 |
 | --- | --- |
 | 无宿主宏与未知宏 | `55-prompt-core.js` 的 `CHARACTER_OFFICIAL_SUPPORTED_MACROS` / `CHARACTER_OFFICIAL_UNAVAILABLE_MACROS` 是唯一名称清单；无禁用词注册表、text-completion instruct 状态，相关宏明确拒绝。未知宏保留字面量。 |
-| ST 宏差异 | 行内注释和 `{{//}}…{{///}}` 作用域体内的宏均不执行，闭合可多斜杠；ST 新引擎会先求作用域体内 setvar 等副作用，夜欲有意让注释整体不求值——作者注释掉 setvar 就是要停用它。卡片 `generate` 中的 `{{lastGenerationType}}` 返回 `card-frontend`，上游 TH 不发 `GENERATION_STARTED`，故 ST 保持上次类型。变量写法比 ST 宽：`{{setvar a::x}}`、省略值或值里含 `::` 的 setvar 照常执行，ST 保留原文；`timeDiff` 按界面语言输出。变量速写 `{{.x}}`/`{{$x}}` 的名称与运算符同 ST，只认英文字母开头的名称。群名类宏按单角色返回角色名，`notChar` 返回用户名。别把宏返回值再次扫描：嵌套参数先展开、if 分支延迟，未知外层内部的嵌套宏仍求值；额外 `{`、最终反转义和 UTC 小于 16 按小时的语义以固定 ST 参考为准。 |
+| ST 宏差异 | 卡片 `generate` 中的 `{{lastGenerationType}}` 返回 `card-frontend`，上游 TH 不发 `GENERATION_STARTED`，故 ST 保持上次类型。变量写法比 ST 宽：`{{setvar a::x}}`、省略值或值里含 `::` 的 setvar 照常执行，ST 保留原文；`timeDiff` 按界面语言输出。变量速写 `{{.x}}`/`{{$x}}` 的名称与运算符同 ST，只认英文字母开头的名称。群名类宏按单角色返回角色名，`notChar` 返回用户名。别把宏返回值再次扫描：嵌套参数先展开、if 分支延迟，未知外层内部的嵌套宏仍求值；额外 `{`、最终反转义和 UTC 小于 16 按小时的语义以固定 ST 参考为准。 |
 | 表情宏宿主 | lastExpression 读取目标单角色会话最近选择，defaultExpression 读取本角色素材组默认项，availableExpressions 列出本组可用素材标签；无 Extras/classifier 全局标签表，不模拟其他角色或群聊状态。 |
 | 世界书默认位置 | 外来 Risu/NovelAI/Agnai 转换书放角色设定前，夜欲新建条目默认放角色设定后。不复制 ST 外部文件库。字段、正则关键字判定与受限表达式规则见[世界书映射](DATA_MODEL.md#215-世界书条目字段映射)。 |
 | Regex 深度 | ST 正则的统一深度只数可见消息；隐藏、comment、imagine 图片消息不参与计数，自己的深度取其后的可见消息数；续写目标为 -1。未勾「仅显示/仅发送」的脚本在 ST 中于收发时改写原文，因此先于已勾的脚本执行且不看深度；夜欲按同样先后处理显示与发送副本，原文不变。EJS 模板正则保留其上游的 `chat.length - idx - 1`。不要把两者合并。世界书仅 promptOnly 改写（导入时两个 only 都勾的同样改写，与 ST 一致）；在编辑器里同时勾显示/发送的不改写，只有发送且无官方 only 标记的算 promptOnly；@D 缺深度按 4，其他位置不作深度过滤。 |
@@ -61,7 +61,7 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 | Quick Reply context 与管理 | `contextList` 不属持久模型，`qr-contextadd/del/clear` 不可用；不另建 ST 的额外 scope、编辑管理、插件命令。按上游 disableSend 规则，只有 `/` 开头且允许发送的 QR 当脚本执行，其余填输入框，允许发送则发出。 |
 | Quick Reply 发送与报错 | 夜欲等待嵌套发送完成，期间不自动执行；生成前、用户消息后和世界书触发阶段拒绝嵌套发送并保留输入框文本（ST 不等待）。自动执行运行错误显示提示（ST 仅 console），各条隔离错误但 AbortError 上抛；`/run` 解析错只提示，运行错抛调用方。 |
 
-`/imagine`（及 `/sd`、`/img`、`/image`）使用「设置 → 生图」来源，一条命令一张，具体行为由 `tools/tests/stscript_imagine_browser.js` 固定。与 ST 的差异及不生效参数必须保留：
+`/imagine`（及 `/sd`、`/img`、`/image`）使用「设置 → 生图」来源，一条命令一张，具体行为由 `tools/tests/stscript_imagine_browser.js` 固定。与 ST 的差异及不生效参数：
 
 - 自由文本按卡片提示词处理：直接总结来源原样发送，去敏感化来源先改写；去掉 ST `char` 前缀和 `{{charPrefix}}` 空前缀。不作 LLM 自由扩写或多模态描述；来源/风格/Comfy 工作流命令不可用，统一在设置管理。
 - `scene` 与 `last` 取材相同（ST 的 scene 是剧情回顾加角色/环境）；`raw_last` 取最新非系统消息可读正文，不拼 SD 权重或角色设定。触发词取材走既有出图提示词路由；`edit` 只对触发词生效，取消返回空串。
@@ -78,18 +78,20 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 
 - 消息 frame 按可见性和同时运行上限挂载，离屏回收与重挂规则见[挂载调度](FRONTEND_MODULES.md#消息前端挂载调度)。常驻脚本共用角色 library frame 并按顺序启动（某条停在顶层 `await` 时不阻塞后面的，见[脚本等待](FRONTEND_MODULES.md#脚本等待与本地资源)），所以 `reloadIframe` 重载整组而非单脚本物理 frame；逻辑脚本名/id 仍按调用栈取得。全局脚本调用消息 id 明确抛错。
 - `SillyTavern/Mvu` 只投影真实主模型；`registerMvuSchema`、`getRequestHeaders` 使用明确错误，其他未暴露名称没有对象键。主窗口脚本所需 facade 只临时投影，由所属 iframe 卸载恢复。无真实产品来源的事件不伪造。
-- 消息页面提供 ST 的结构：容器 `#chat`、直接子元素 `.mes`、`.mes_block`、正文 `.mes_text`、名字 `.ch_name .name_text`、放按钮的 `.mes_buttons` 与 `.extraMesButtons`，行上有 `mesid`、`swipeid`、`ch_name`、`is_user`、`is_system`、`type`，最后一行带 `.last_mes`；维护约定见[消息行结构](FRONTEND_MODULES.md#消息行结构)。与 ST 仍不同：
-  - 没有 `bookmark_link`、`force_avatar`、`timestamp` 属性，也没有头像、思考块、编辑框、候选箭头等 ST 类名和 `#message_template`；往模板里加按钮的脚本改为给每一行加。
+- 消息页面提供 ST 的结构：容器 `#chat`、直接子元素 `.mes`、`.mes_block`、正文 `.mes_text`、名字 `.ch_name .name_text`、放按钮的 `.mes_buttons` 与 `.extraMesButtons`，切换候选的 `.swipe_left`、`.swipe_right` 与页码 `.swipes-counter`，行上有 `mesid`、`swipeid`、`ch_name`、`is_user`、`is_system`、`type`，最后一行带 `.last_mes`；维护约定见[消息行结构](FRONTEND_MODULES.md#消息行结构)。与 ST 仍不同：
+  - 没有 `bookmark_link`、`force_avatar`、`timestamp` 属性，也没有头像、思考块、编辑框等 ST 类名和 `#message_template`；往模板里加按钮的脚本改为给每一行加。
   - `.mes_text` 不是 `.mes_block` 的直接子元素，中间还隔着气泡；用 `.mes_block > .mes_text` 或 `children()` 找正文的脚本改用后代查找。
-  - `.mes_buttons` 是点开消息才出现的操作栏，`.extraMesButtons` 是其中的“更多”菜单；系统消息和支线记录没有操作栏，脚本放进按钮后直接显示。
-  - 正在写的回复从显示起就能按 `mesid` 读到，`getChatMessages`、`getLastMessageId` 与 `SillyTavern.chat` 都把它算作最后一条，内容是到目前为止的原文；按序号工作的消息、变量、刷新和格式化接口都这样计数，倒数也从它算起，读到哪条就写到哪条。提交前它只读：变量读到空对象，写入、删除、刷新、切换候选不生效也不报错，插入和旋转只动它前面的消息，`saveChat` 不写回（ST 里这些会改到它）。变量的 `latest`、宏（如 `{{lastMessageId}}`、`{{lastMessage}}`）和 STScript 命令仍只认已提交的消息，免得没写完的内容进入发给模型的文字。消息内前端的 `SillyTavern.chat` 是只读快照，改消息用 `setChatMessages`。
+  - `.mes_buttons` 是点开消息才出现的操作栏，`.extraMesButtons` 是其中的“更多”菜单；系统消息和支线记录没有操作栏，脚本放进按钮后直接显示。候选箭头和页码也在操作栏里，只在能切换的消息上有：多条开场白、多个候选的回复和最后一条回复；ST 每条消息都有，只显示最后一条的。
+  - 正在写的回复从显示起就能按 `mesid` 读到，`getChatMessages`、`getLastMessageId` 与 `SillyTavern.chat` 都把它算作最后一条，内容是到目前为止的原文；按序号工作的消息、变量、刷新和格式化接口都这样计数，倒数也从它算起，读到哪条就写到哪条。正在写的新候选从 `MESSAGE_SWIPED` 起占着它那条消息，候选号指向还没有的那一个。存好前两者都只读：变量读到空对象，写入、删除、刷新、切换候选不生效也不报错，插入和旋转只动它前面的消息，`saveChat` 不写回（ST 里这些会改到它）。变量的 `latest`、宏（如 `{{lastMessageId}}`、`{{lastMessage}}`）和 STScript 命令仍只认已提交的消息，免得没写完的内容进入发给模型的文字。消息内前端的 `SillyTavern.chat` 是只读快照，改消息用 `setChatMessages`。
   - 隐藏的消息 `is_system` 仍为 `false`，与 `SillyTavern.chat` 一致。代拟用户消息时的临时气泡不是消息，不带 `.mes`。
+  - 操作按钮、头像和思考块带 ST 的类名（`mes_edit`、`mes_copy`、`mes_translate`、`mes_narrate`、`sd_message_gen`、`mes_create_branch`、`mes_hide`、`mes_unhide`、`mes_edit_delete`、`extraMesButtonsHint`、`mesAvatarWrapper`、`avatar`、`mes_reasoning_details`、`mes_reasoning`、`timestamp`）。`mes_hide`、`mes_unhide` 没有可见按钮，只供脚本点击。编辑在弹窗里进行，没有 `mes_edit_buttons` 和 `#curEditTextarea`。
+  - 正文气泡按内容收窄，ST 总是占满整行；脚本在 `.mes_text` 里放了界面时也占满。
   - 前端代码块在 `.mes_text` 里只有运行中的界面，不保留 ST 折叠的源码 `pre`。
   - 脚本加到宿主页的节点和样式不论写法，都随它退出（停止、重新载入、切换角色；消息里的前端还包括切换会话）清掉，脚本自己的 `pagehide` 清理也照常找得到它们；被它包住的应用节点留在原位，被它挪走的放回原处，被它改写的消息重新显示。消息行之外，脚本直接改在应用节点上的内联样式、属性、类名和文字不还原，由脚本自己清理。ST 不替脚本清理。
   - `setChatMessages`、`setChatMessage` 重绘后逐条发 `USER_MESSAGE_RENDERED` 或 `CHARACTER_MESSAGE_RENDERED`，`refresh: 'all'` 也只对改过的消息发；ST 此时重新载入整段聊天，改发 `CHAT_CHANGED`。
   - 脚本加在 `.mes_text` 之外的元素、类名和属性在重绘后保留；加进思考块、图片、头像内部的，以及应用自己也用的属性（`title`、`hidden`、`aria-*` 等）会随那一部分重绘被换掉。消息里的前端离屏收回也算退出，重新挂载后再加；同一条消息的行离开页面（收回历史、切换对话）后也要重新加，可监听 `MORE_MESSAGES_LOADED` 和 `CHAT_CHANGED`。直接加在 `#chat` 下、不在消息行里的元素不保留。
-- `waitGlobalInitialized('Mvu')` 必须同时等到父页真实 Mvu，以及第 0 楼或末 10 楼任一当前 swipe 的 stat_data；只读最多 11 个候选，不刷新上下文。默认静默等待，显式 timeout 才拒绝，取消/销毁按 AbortError 清理，不能计时假成功。脚本未下载时由[脚本库](FRONTEND_MODULES.md#脚本等待与本地资源)统一恢复和提示，消息页面不各自提示。
-- 聊天页、消息列表、输入框与发送按钮直接用酒馆的 id（`#sheld`、`#chat`、`#send_textarea`、`#send_but`），父页 DOM/jQuery 取到的就是真实控件；失效 frame 的旧异步回调不能再取得输入控件，错误在主界面可见。标准两类 ResizeObserver loop 通知不算脚本失败，其余错误仍报告。
+- `waitGlobalInitialized('Mvu')` 必须同时等到父页真实 Mvu，以及第 0 楼或末 10 楼任一当前 swipe 的 stat_data；只读最多 11 个候选，不刷新上下文。默认静默等待，显式 timeout 才拒绝，取消/销毁按 AbortError 清理，不能计时假成功。常驻脚本里的 `Mvu` 在卡片没有变量协议、也没有脚本带来它时是 `undefined`；把 `Mvu` 放到父页的脚本即视为 MVU，不要求卡片文字里看得出。脚本未下载时由[脚本库](FRONTEND_MODULES.md#脚本等待与本地资源)统一恢复和提示，消息页面不各自提示。
+- 聊天页的部件直接用酒馆的 id，父页 DOM/jQuery 取到的就是真实控件：`#sheld`、`#chat`、`#form_sheld`、`#send_form`、`#leftSendForm`、`#rightSendForm`、`#send_textarea`、`#send_but`、`#mes_stop`（只给脚本看状态和点击，停止生成仍由发送键负责）、`#options_button`、`#options`、`#option_regenerate`、`#option_continue`、`#option_impersonate`、`#option_start_new_chat`、`#extensionsMenuButton`、`#extensionsMenu`、`#qr--bar`、`#movingDivs`。`#send_but` 是 `button`，ST 是 `div`。`#extensions_settings`、`#extensions_settings2` 在设置的“扩展”页最下面，脚本放进东西才显示，`.inline-drawer` 照常展开收起。常驻脚本的 `$` 作用于聊天页，消息内前端的 `$` 作用于自己的页面，都与酒馆助手一致；失效 frame 的旧异步回调不能再取得输入控件，错误在主界面可见。标准两类 ResizeObserver loop 通知不算脚本失败，其余错误仍报告。
 
 ### 3.2 `TavernHelper` 顶层公开成员
 
@@ -109,23 +111,23 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 | 模型/proxy 枚举 | getProxyPresetNames 为启用供应商设置顺序；getModelList 复用 OpenAI-compatible GET /models，不伪装 ST proxy/status 网络拓扑。 |
 | 生成并发与停止 | Prompt 暂态区（向量、Regex/世界书、续写）串行，网络可并行；id 注册/停止全局，不限发起 frame。should_silence 只控制绑定停止按钮，不限制显式停止。 |
 
-生成事件有意差异（完整键值/负载由 generation oracle 负责）：
+生成事件差异（完整键值/负载由 generation oracle 负责）：
 
-1. MESSAGE_SENT 在用户消息渲染后发，ST 在前。
-2. 新候选 MESSAGE_SWIPED 发出时尚未写候选，ST 已有空候选。
-3. GENERATION_ENDED 在回复 received/rendered 之后，ST 流式在前；停止顺序为 STOPPED → RECEIVED → RENDERED → ENDED，ST 为 ENDED → STOPPED → RECEIVED。
-4. STOPPED 仅在停止进行中的主生成时发，ST 无条件；STREAM_TOKEN_RECEIVED 至少 100ms 合并，整段 JSON 回复不发。
-5. 重新生成不发 MESSAGE_DELETED，因为保留原回复并在失败还原。
-6. 切会话时脚本库等手头的事做完才收到 CHAT_CHANGED(新 id)，1 秒内做不完或期间又调用了接口的就重新启动；ST 立刻派发，没做完的会写进新会话。与某段会话有关的事件派发到一半换了会话，剩下的监听器收不到。
-7. 消息 frame 脚本运行后给自身楼层补 rendered，并按 frame/楼层/事件/seq/正文哈希去重；上游收不到自身楼层 rendered。
+1. 用户选择：STREAM_TOKEN_RECEIVED 至少 100ms 合并一次，ST 每收到一段就发一次并等监听器做完才显示：监听器慢时逐段发会明显拖慢出字。
+2. 用户选择：重新生成不发 MESSAGE_DELETED，因为保留原回复并在失败还原。
+3. 用户选择：切会话时脚本库等手头的事做完才收到 CHAT_CHANGED(新 id)，1 秒内做不完或期间又调用了接口的就重新启动；ST 立刻派发，没做完的会写进新会话。与某段会话有关的事件派发到一半换了会话，剩下的监听器收不到。
+4. 整段返回的回复等脚本处理期间用户按停止：立刻显示回复，本轮剩下的脚本处理跳过，不发 CHARACTER_MESSAGE_RENDERED，MVU 变量稍后补算；ST 此时停止不起作用，会走完。
+5. 回复已收完、正在保存或等脚本时：脚本的 stopGeneration 只发 GENERATION_STOPPED，`/stop` 会中断后续处理；ST 两个入口都只发通知。
 
 临时 helper 不伪造 tavern started/ended；预览按 ST dryRun 派发并消费参数改写、跳过 QR 生成前脚本。`GENERATE_AFTER_DATA` 的附加 chat 是 prompt 的读写别名，原地改动与整体替换一致。不要从 UI 停止按钮推导事件来源。
 
 generate/generateRaw 在配置转换前发 GENERATION_REQUESTED，监听器可原地改写配置；should_return_reasoning 为真时返回仅含实际元数据的详情对象，否则保持字符串。工具调用仍按未知配置拒绝；世界书扫描过程事件（worldinfo_entries_loaded、worldinfo_scan_done）不派发，MVU 额外模型解析因此不能按阶段筛掉更新专用条目；上游的 reasoning token 事件及内部 js_generation_before_end 尚未接入，不把详情返回值等同于这些事件。
 
+人格的增删改和切换、角色正文、世界书、预设、对话删除、模型和设置，保存成功后才通知脚本，给的是那次保存写入的内容；没存成的、保存时没有变化的都不通知（`SETTINGS_UPDATED` 在 ST 是每次保存都发）。预设里的代理密码和认证头不随 `OAI_PRESET_SAVED` 给出。主题、背景、立绘、弹窗和朗读在当时通知。`APP_READY` 与 ST 一样，晚来的监听器立刻收到。以下不派发：对话和角色改名后标识不变，只改名字，不发 `CHAT_RENAMED`、`CHARACTER_RENAMED`（ST 的标识就是文件名，脚本据此搬迁数据）；群聊、密钥、自定义连接、服务器文件和工具调用，夜欲没有对应功能。
+
 ### 3.3 其余公开入口
 
-`SillyTavern.getContext()` 可以随时调用，不复制任何角色卡：`characters` 每一项的正文字段直接给出，`data` 等卡片数据在脚本第一次读到时才复制那一张，复制出来的归脚本自己，改动不写回；`characterId`、`chatId`、`chat` 是调用当时的值。`callGenericPopup`、`POPUP_TYPE`、`POPUP_RESULT` 按参考支持文本、确认、输入与纯展示四类，含按钮文字、额外按钮、额外输入项和开关回调；裁剪图片类明确报错，`wide`、`large` 只在宽屏生效，图标、动画和透明样式不采用，没有 `Popup` 类。脚本改过的 `chat[].variables` 由 `saveChat` 写回对应候选；没调用 `saveChat` 的顶层改动随下一条消息一起保存。它不伪造 accountStorage、全局 tag/tokenizer 注册表、扩展模板/安装服务、翻译包、连接管理、ToolManager、DataBank 或 manifest；预设管理器仅 OpenAI-compatible。Mvu 有 bundle 时委托 parent.Mvu，parseMessage 始终返回克隆。音频的 STRING `play=false` 实际为真、`/audioenable` 空返回且不改状态，是上游真实行为，不能当成待修复 bug。
+`SillyTavern.getContext()` 可以随时调用，不复制任何角色卡：`characters` 每一项的正文字段直接给出，`data` 等卡片数据在脚本第一次读到时才复制那一张，复制出来的归脚本自己，改动不写回；`characterId`、`chatId`、`chat` 是调用当时的值。`callGenericPopup`、`POPUP_TYPE`、`POPUP_RESULT` 按参考支持文本、确认、输入与纯展示四类，含按钮文字、额外按钮、额外输入项和开关回调；裁剪图片类明确报错，`wide`、`large` 只在宽屏生效，图标、动画和透明样式不采用；`Popup` 类与它用同一套弹窗。脚本用 `SlashCommandParser` 登记的命令随脚本退出收回，正在运行的命令行里也不再执行；`executeSlashCommandsWithOptions` 与 `triggerSlash` 共用一条执行链，生成期间不执行。`generateRaw` 不处理 `trimNames`。`accountStorage` 存在本机。工具调用如实回答不支持。脚本改过的 `chat[].variables` 由 `saveChat` 写回对应候选；没调用 `saveChat` 的顶层改动随下一条消息一起保存。以下没有提供，读到的是 `undefined`：`addOneMessage`、`clearChat`、`saveReply`、`sendSystemMessage`（新增消息用 `createChatMessages`）、分词器表、扩展模板与安装服务、连接管理与请求服务类、DataBank、manifest、`timestampToMoment`；预设管理器仅 OpenAI-compatible。Mvu 有 bundle 时委托 parent.Mvu，parseMessage 始终返回克隆。音频的 STRING `play=false` 实际为真、`/audioenable` 空返回且不改状态，是上游真实行为，不能当成待修复 bug。
 
 ## 4. ST-Prompt-Template 公开能力例外
 
@@ -137,7 +139,7 @@ generate/generateRaw 在配置转换前发 GENERATION_REQUESTED，监听器可�
 | render_permanent/raw | 一律为当前 swipe 的可失效显示快照，原消息保持原文；完成前或失败后不显示 EJS 源码。 |
 | `[GENERATE:REGEX:pattern]` | 固定参考只有文档，无 src/dist 实现，不发明语义。 |
 | `@INJECT` | 上游 `.filter()` 漏 return，候选恒零且默认关闭；夜欲同样为空操作，过滤特殊条目而不泄漏到普通世界书。它与有效的 context injectPrompt 注册表不同。 |
-| 预处理与标题 | 正文/主次关键字按各自字段求值，不复刻上游误用正文求值关键字的缺陷。特殊条目沿参考默认反转启用（按条目当前开关，关闭才执行），启用的特殊项也不普通注入。标题大小写不敏感，是有意超集；阶段标题按前缀，Preprocessing 按包含匹配。带参数但参考无法匹配的 decorator 不扩写同义语法。 |
+| 预处理与标题 | 正文/主次关键字按各自字段求值，不复刻上游误用正文求值关键字的缺陷。特殊条目沿参考默认反转启用（按条目当前开关，关闭才执行），启用的特殊项也不普通注入。标题大小写不敏感，比参考宽；阶段标题按前缀，Preprocessing 按包含匹配。带参数但参考无法匹配的 decorator 不扩写同义语法。 |
 | 私有运行面与开关 | 参考 cache/worker/sandbox/editor 关闭；夜欲不建第二套缓存、沙箱、Worker、编辑器或持久配置。setFeatures 要求缺失运行面时报错；关闭 enabled/generate/raw 会裸出 EJS，故拒绝，关闭 render 则隐藏源码。extensionSettings.EjsTemplate 只投影实时视图、写入委托 setFeatures，不持久化第二份。 |
 | 装饰器 | 完整 16 名称见 oracle；dont_deactivate 不冒充第 17 项。普通非 preprocessing 的 private 采用 async-IIFE，夜欲已经分离 decorator，不能重新把 private 字面量拼到请求。普通 disabled 条件/预处理不执行，always_enabled 可启用。 |
 

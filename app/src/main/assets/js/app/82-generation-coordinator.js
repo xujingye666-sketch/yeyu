@@ -322,18 +322,27 @@ var {
         }
       }
       assertGenerationTargetOwnership(target, sess);
+      // As in SillyTavern, scripts hear of the message before it is on the page.
+      var owner = {
+        char: char,
+        session: sess,
+        saved: function (message) {
+          turn.submittedMessage = message;
+          assertGenerationTargetOwnership(target, sess);
+          refreshCardScriptLibraryContext(char, sess);
+          return broadcastSentMessageEvent('MESSAGE_SENT', sess, message);
+        },
+      };
       if (isRisuCharacter(char)) {
         var risuInput = await risuPrepareInput(char, sess, content, target);
         assertGenerationTargetOwnership(target, sess);
-        turn.submittedMessage = await saveMsg(
+        await saveMsg(
           'user',
           content,
           { risu: { source: content, text: risuInput, template: target.risuInputTemplate } },
-          { char: char, session: sess }
+          owner
         );
-      } else turn.submittedMessage = await saveMsg('user', content, null, { char: char, session: sess });
-      assertGenerationTargetOwnership(target, sess);
-      await broadcastSentMessageEvent('MESSAGE_SENT', sess, turn.submittedMessage);
+      } else await saveMsg('user', content, null, owner);
       assertGenerationTargetOwnership(target, sess);
       await presetTaskCall('onUserMessage', {
         characterId: char.id,
@@ -428,8 +437,8 @@ var finishGeneration = (function () {
       : { target: target, epoch: epoch, controller: new AbortController() };
   }
   // Queues the tail that tells card scripts the generation ended, behind the reply's post-commit work when
-  // there is any: preset after-AI if the reply still owes it, then GENERATION_ENDED and the script library's
-  // commit notice, then a card rerender.
+  // there is any: preset after-AI if the reply still owes it, then GENERATION_ENDED unless they have been told, and
+  // the script library's commit notice, then a card rerender.
   function queueGenerationEndedTail(target, session, endRun, finishEvent) {
     var pendingCommitTask = session ? _generationPostCommitTasks.get(session) : target && target.postCommitTask,
       hadPostCommitTask = !!pendingCommitTask;
@@ -451,13 +460,7 @@ var finishGeneration = (function () {
         if (!waitOptions.current()) return;
         await generationBoundedWork(
           async function () {
-            // ST reports the chat length, even when no reply was committed.
-            if (finishEvent)
-              await cardFrontendAwaitBroadcastEvent(
-                CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_ENDED,
-                [session && Array.isArray(session.msgs) ? session.msgs.length : 0],
-                { signal: endController.signal, session: session }
-              );
+            if (finishEvent) await announceGenerationEnded(target, session, endController.signal);
             if (waitOptions.current()) cardScriptLibraryGenerationCommitted(target);
           },
           endController,
@@ -486,6 +489,7 @@ var finishGeneration = (function () {
     if (generationFinishSuperseded(target, epoch, epochSession)) return;
     if (epoch && epochSession) _generationFinishedEpochs.set(epochSession, epoch);
     settleReplyStatus(target);
+    closePendingSwipe();
     var endRun = generationEndRun(target, finishSession, epoch);
     hostPromptFinish(finishSession);
     var releaseFinishEvent = beginGenerationFinishEvent(target, finishSession),
@@ -874,6 +878,21 @@ var doAPICall = (function () {
       };
     return requestOptions;
   }
+  async function finishImpersonation(call, result, signal) {
+    var target = call.target,
+      text = String(result.display || '');
+    target.replyOutcome = 'none';
+    if (offerImpersonation(target, text)) {
+      target.replyOutcome = 'saved';
+      if (result.streamed) announceGenerationEnded(target, call.sess);
+      await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.IMPERSONATE_READY, [text], {
+        signal: signal,
+      });
+    }
+    publishUsage(result.usage || null, target);
+    scheduleTokensBar(call.char);
+    return text;
+  }
   async function doAPICall(options) {
     setGenerationStatusLabel('正在生成');
     options = options || {};
@@ -913,17 +932,7 @@ var doAPICall = (function () {
       }
       if (target.mode === 'impersonate') {
         call.finishTokens();
-        var impersonated = String(result.display || '');
-        target.replyOutcome = 'none';
-        if (offerImpersonation(target, impersonated)) {
-          target.replyOutcome = 'saved';
-          await cardFrontendAwaitBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.IMPERSONATE_READY, [impersonated], {
-            signal: promptController.signal,
-          });
-        }
-        publishUsage(result.usage || null, target);
-        scheduleTokensBar(call.char);
-        return impersonated;
+        return await finishImpersonation(call, result, promptController.signal);
       }
       // 手动续写的回复接在原文后面，对外交回的是合并后的整段正文。
       var committed = await commitGeneratedResponse(
@@ -936,7 +945,7 @@ var doAPICall = (function () {
       );
       call.checkCancelled();
       assertGenerationTargetOwnership(target, call.sess);
-      if (options.interactive === true) playSound('done');
+      if (options.interactive === true) Promise.resolve(target.replyShown).then(() => playSound('done'));
       if (!target.postCommitTask && !target.presetAfterAiQueued) await notifyPresetTaskAfterAi(target);
       return risuAfterGeneration(target, options, manualContinuation ? committed : result.display);
     } finally {

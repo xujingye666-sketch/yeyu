@@ -1,0 +1,651 @@
+/* Settings panels SillyTavern extensions put into the settings page, in markup and class names of SillyTavern's own
+   (73-card-host-surfaces.js). The classes come out as this app's groups, rows, switches and buttons, so that a panel
+   nobody here has seen still reads as one of the app's pages. A panel's own styles load after this file: rules that
+   have to win over them name the section twice. */
+
+.script-settings:not(:has(> div > :not(#tavern_helper))) {
+  display: none;
+}
+.script-settings > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.script-settings > div:not(:has(> :not(#tavern_helper))) {
+  display: none;
+}
+.script-settings > div + div:not(:empty) {
+  margin-top: var(--space-3);
+}
+.script-settings {
+  --panel-row: 42px;
+  color: var(--t);
+  font: 400 var(--type-item) / 1.5 var(--font);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- SillyTavern's layout helpers ---------- */
+.script-settings .flex-container {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.script-settings .flexFlowColumn {
+  flex-flow: column;
+}
+.script-settings :is(.flexnowrap, .flexNoWrap) {
+  flex-wrap: nowrap;
+}
+.script-settings .flexNoGap {
+  gap: 0;
+}
+.script-settings :is(.alignitemscenter, .alignItemsCenter) {
+  align-items: center;
+}
+.script-settings :is(.justifySpaceBetween, .justifyspacebetween, .spaceBetween) {
+  justify-content: space-between;
+}
+.script-settings .justifyCenter {
+  justify-content: center;
+}
+.script-settings .textAlignCenter {
+  text-align: center;
+}
+.script-settings :is(.flex1, .expander) {
+  flex: 1;
+  min-width: 0;
+}
+/* Multi-column short inputs wrap to pairs on phone widths and align their controls along the bottom edge. */
+.script-settings .flex-container:has(> .flex1 > :is(input, textarea, select, .app-select)) {
+  align-items: flex-end;
+}
+.script-settings .flex-container > .flex1:has(> :is(input, textarea, select, .app-select)) {
+  flex: 1 1 116px;
+}
+.script-settings .flex2 {
+  flex: 2;
+  min-width: 0;
+}
+.script-settings :is(.wide100p, .width100p) {
+  width: 100%;
+}
+.script-settings .wide50p {
+  width: 50%;
+}
+.script-settings .widthNatural {
+  width: auto;
+  min-width: 0;
+}
+.script-settings .margin0 {
+  margin: 0;
+}
+.script-settings .overflowHidden {
+  overflow: hidden;
+}
+.script-settings .monospace {
+  font-family: var(--mono);
+}
+.script-settings :is(.opacity50p, .toggle-description) {
+  color: var(--t-dim);
+}
+
+/* ---------- A panel: its name is a row, what it holds opens below ---------- */
+.script-settings .inline-drawer-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  min-height: var(--row-h);
+  padding: 0 var(--space-6);
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+  cursor: pointer;
+}
+.script-settings .inline-drawer-header :is(b, strong) {
+  color: var(--t);
+  font: 500 var(--type-item) / 1.4 var(--font);
+}
+.script-settings .inline-drawer-header:has(> .inline-drawer-icon.up) :is(b, strong) {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.script-settings .inline-drawer-header > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.script-settings .inline-drawer-header:active > * {
+  opacity: 0.7;
+}
+.script-settings.script-settings .inline-drawer-icon {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  margin: 0 var(--space-1) 3px 0;
+  border: solid var(--t-dim);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  transition: transform var(--motion-fast) var(--motion-ease);
+}
+.script-settings .inline-drawer-icon::before {
+  content: none;
+}
+.script-settings.script-settings .inline-drawer-icon.up {
+  transform: translateY(3px) rotate(-135deg);
+}
+.script-settings .inline-drawer-content {
+  display: none;
+  margin: var(--space-3) 0 var(--space-6);
+  padding: var(--space-3) var(--space-6) var(--space-5);
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+}
+/* A panel within a panel is a fold of the card it is in. */
+.script-settings .inline-drawer .inline-drawer :is(.inline-drawer-header, .inline-drawer-content) {
+  margin: 0;
+  padding-inline: 0;
+  background: none;
+}
+
+/* ---------- What a panel is written with ---------- */
+.script-settings :is(h1, h2, h3, h4, h5):not(.ui-group-title) {
+  margin: var(--space-5) 0 var(--space-2);
+  color: var(--t-bright);
+  font: 600 var(--type-label) / 1.4 var(--font);
+}
+.script-settings .inline-drawer-content > :is(h1, h2, h3, h4, h5):first-child {
+  margin-top: var(--space-2);
+}
+.script-settings :is(small, .range-block-title, .notes-link, .hint) {
+  color: var(--t-dim);
+  font-size: var(--type-help);
+  line-height: 1.5;
+}
+.script-settings p {
+  margin: var(--space-2) 0;
+}
+.script-settings hr {
+  height: 1px;
+  margin: var(--space-4) 0;
+  border: 0;
+  background: var(--ui-line);
+}
+.script-settings .inline-drawer-content br {
+  line-height: var(--space-3);
+}
+.script-settings a {
+  color: var(--accent-ink);
+  text-decoration: none;
+}
+.script-settings label:not(.checkbox_label, :has(> input)) {
+  display: block;
+  margin: var(--space-3) 0 var(--space-1);
+  color: var(--t);
+  font: 500 var(--type-label) / 1.4 var(--font);
+}
+.script-settings .inline-drawer-content :is(.text_pole, .app-select) {
+  margin: 0 0 var(--space-2);
+}
+
+/* A tick is a switch at the end of its row. */
+.script-settings.script-settings label:has(> input[type='checkbox']) {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--panel-row);
+  margin: 0;
+  padding: var(--space-2) 0;
+  color: var(--t);
+  font: 400 var(--type-item) / 1.4 var(--font);
+  cursor: pointer;
+}
+/* Horizontal rows that hold a checkbox beside other controls or peer checkboxes must not force 100% width. */
+.script-settings.script-settings .flex-container:not(.flexFlowColumn) > label:has(> input[type='checkbox']) {
+  flex: 1 1 160px;
+  width: auto;
+}
+.script-settings :is(.flexFlowColumn, :not(.flex-container)) > label:has(> input[type='checkbox']) + label:has(> input[type='checkbox']) {
+  border-top: 1px solid var(--ui-line);
+}
+.script-settings.script-settings label > input[type='checkbox'] {
+  position: relative;
+  display: block;
+  flex: 0 0 var(--switch-w);
+  order: 1;
+  width: var(--switch-w);
+  height: var(--switch-h);
+  margin: 0 0 0 auto;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--ui-line-bright);
+  transition: background-color var(--motion-fast) var(--motion-ease);
+}
+.script-settings.script-settings label > input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: calc(var(--switch-h) - 6px);
+  height: calc(var(--switch-h) - 6px);
+  border: 0;
+  border-radius: 50%;
+  background: var(--t-dim);
+  transform: none;
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    background-color var(--motion-fast) var(--motion-ease);
+}
+.script-settings.script-settings label > input[type='checkbox']:checked {
+  background: var(--accent-grad);
+}
+.script-settings.script-settings label > input[type='checkbox']:checked::after {
+  background: var(--on-accent);
+  transform: translateX(calc(var(--switch-w) - var(--switch-h)));
+}
+.script-settings label:has(> input[type='radio']) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-h);
+  padding: var(--space-1) 0;
+}
+.script-settings label > input[type='radio'] ~ :is(input, .app-select) {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 72px;
+}
+.script-settings label > input[type='radio'] ~ input[type='number'] {
+  flex: 0 0 72px;
+  width: 72px;
+}
+.script-settings :is(ul, ol) {
+  margin: var(--space-2) 0;
+  padding-left: var(--space-7);
+}
+
+/* The question mark beside a name opens its explanation: quiet, with room for a finger. */
+.script-settings.script-settings .fa-circle-question {
+  flex: 0 0 auto;
+  margin: calc(var(--space-3) * -1);
+  padding: var(--space-3);
+  color: var(--t-faint);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.script-settings.script-settings .menu_button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  width: auto;
+  height: auto;
+  min-height: var(--control-h);
+  margin: 0;
+  padding: var(--space-2) var(--space-5);
+  border: 0;
+  border-radius: var(--radius-sm);
+  /* A step above the card it lies on. */
+  background: var(--bg-hover);
+  color: var(--t);
+  text-align: center;
+  white-space: normal;
+  cursor: pointer;
+  transition: scale var(--press-transition);
+}
+/* Keep Font Awesome icon buttons on their own icon font family and weight (solid, regular or brands). */
+.script-settings.script-settings .menu_button:not(.fa-solid, .fa-regular, .fa-brands, .fas, .far, .fab) {
+  font: 500 var(--type-control) / 1.4 var(--font);
+}
+/* Share row width only when buttons sit in a button row, not beside a label or in plain block flow. */
+.script-settings.script-settings :is(.flex-container:not(.flexFlowColumn), .mvu-button-wrap, .mvu-regex-actions) > .menu_button:not(i, .right_menu_button) {
+  flex: 1 1 auto;
+}
+.script-settings .menu_button:active {
+  scale: var(--press-scale-wide);
+}
+.script-settings.script-settings .menu_button:is(.redWarningBG, .red_button, .caution) {
+  background: var(--red-bg);
+  color: var(--danger);
+}
+.script-settings .menu_button.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+/* Buttons that are only an icon, and those that sit in a heading. Keep the icon's own FA weight/family intact. */
+.script-settings.script-settings :is(i.menu_button, .right_menu_button) {
+  flex: 0 0 auto;
+  width: var(--icon-button);
+  min-height: var(--icon-button);
+  padding: 0;
+  background: none;
+  color: var(--t-dim);
+}
+
+/* A number with a track beside it. Setting ranges keep ui.css's --played fill with a taller touch target. */
+.script-settings .range-block {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-5);
+}
+.script-settings .range-block-title {
+  width: 100%;
+  text-align: left;
+}
+.script-settings .range-block-range-and-counter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  width: 100%;
+}
+.script-settings :is(.range-block-range, .range-block > input[type='range']) {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.script-settings.script-settings :is(.range-block-counter input, input[type='number']) {
+  text-align: center;
+}
+.script-settings :is(.range-block-counter, .range-block > input[type='number']) {
+  flex: 0 0 72px;
+  width: 72px;
+}
+.script-settings input[type='range'] {
+  width: 100%;
+  height: var(--control-h);
+  min-height: var(--control-h);
+}
+.script-settings input[type='range']::-webkit-slider-runnable-track {
+  height: 8px;
+}
+.script-settings input[type='range']::-webkit-slider-thumb {
+  width: 14px;
+  height: 20px;
+  margin-top: -6px;
+}
+
+.script-settings table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--type-help);
+}
+.script-settings :is(th, td) {
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--ui-line);
+  text-align: left;
+}
+.script-settings tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* ---------- MVU's panel ----------
+   The panel nearly every card brings. Its sections are the page's own: a title, then one soft card of ruled rows. */
+.script-settings .inline-drawer-content:has(> .mvu-section) {
+  padding: var(--space-3) 0 0;
+  background: none;
+}
+.script-settings.script-settings .mvu-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.script-settings.script-settings .mvu-section + *,
+.script-settings.script-settings .inline-drawer-content > .mvu-details + * {
+  margin-top: var(--space-7);
+}
+.script-settings.script-settings .mvu-section__title {
+  gap: var(--space-2);
+}
+/* One step below the extension's drawer heading so multiple open extensions keep clear ownership. */
+.script-settings .mvu-section__title strong {
+  color: var(--t-dim);
+  font: 500 var(--type-help) / 1.4 var(--font);
+}
+.script-settings.script-settings .mvu-section__content {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0 var(--space-6);
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+}
+.script-settings :is(.mvu-section__content, .mvu-details__content, .mvu-character-override__group) > * + * {
+  border-top: 1px solid var(--ui-line);
+}
+/* The version is a remark bound to the extension header, not a setting section of its own. */
+.script-settings.script-settings .mvu-section:has(> .mvu-section__content > span:only-child) {
+  flex-flow: row;
+  gap: var(--space-3);
+  margin: calc(var(--space-1) * -1) 0 0;
+  padding-inline: var(--space-2);
+  color: var(--t-dim);
+  font-size: var(--type-help);
+}
+.script-settings.script-settings .mvu-section:has(> .mvu-section__content > span:only-child) + * {
+  margin-top: var(--space-4);
+}
+.script-settings.script-settings .mvu-section__content:has(> span:only-child) {
+  padding: 0;
+  background: none;
+}
+.script-settings .mvu-section:has(> .mvu-section__content > span:only-child) strong {
+  color: inherit;
+  font: inherit;
+}
+
+/* Rows: a name with its value at the end; text gets a line of its own below the name. */
+.script-settings.script-settings .mvu-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+  padding: var(--space-3) 0;
+  border-inline: 0;
+  border-bottom: 0;
+  border-radius: 0;
+  background: none;
+}
+.script-settings.script-settings .mvu-field__label {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--t);
+  font: 400 var(--type-item) / 1.5 var(--font);
+  opacity: 1;
+}
+.script-settings.script-settings .mvu-field:has(> :is(.app-select, .checkbox_label, input[type='number'])) {
+  flex-flow: row wrap;
+  align-items: center;
+  min-height: var(--panel-row);
+  padding: 0;
+}
+.script-settings.script-settings .mvu-field:has(> :is(.app-select, .checkbox_label, input[type='number'])) > .mvu-field__label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.script-settings.script-settings .mvu-field > input[type='number'] {
+  flex: 0 0 76px;
+  width: 76px;
+  margin: 0;
+}
+.script-settings.script-settings .mvu-field > .checkbox_label {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0;
+}
+/* The switch already says on or off; the name is on the left. */
+.script-settings .mvu-field > .checkbox_label > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+/* Only break trailing extras onto a full row when the field itself is row-wrapping, never in column fields. */
+.script-settings.script-settings
+  .mvu-field:has(> :is(.app-select, .checkbox_label, input[type='number']))
+  > :not(.mvu-field__label, .app-select, .checkbox_label, input) {
+  flex: 1 0 100%;
+}
+/* A choice in a row is its value in quiet text, as in the app's own rows. */
+.script-settings.script-settings :is(.mvu-field, .mvu-section__content, .mvu-details__content) > .app-select {
+  min-width: 0;
+  margin: 0;
+}
+.script-settings.script-settings .mvu-field > .app-select {
+  flex: 0 1 auto;
+  width: auto;
+}
+.script-settings.script-settings :is(.mvu-field, .mvu-section__content, .mvu-details__content) > .app-select > .app-select-trigger {
+  min-height: var(--panel-row);
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  color: var(--t-dim);
+}
+.script-settings .mvu-field > .app-select > .app-select-trigger > span {
+  text-align: right;
+}
+.script-settings :is(.mvu-section__content, .mvu-details__content) > .app-select > .app-select-trigger {
+  color: var(--t);
+}
+
+.script-settings.script-settings .mvu-details {
+  padding: 0;
+  border-style: solid;
+  border-color: var(--ui-line);
+  border-width: 1px 0 0;
+  border-radius: 0;
+  background: none;
+}
+.script-settings.script-settings .inline-drawer-content > .mvu-details {
+  padding: 0 var(--space-6);
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+}
+.script-settings.script-settings .mvu-details__summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--panel-row);
+  color: var(--t);
+  font: 400 var(--type-item) / 1.4 var(--font);
+  opacity: 1;
+}
+.script-settings.script-settings .mvu-details[open] > .mvu-details__summary {
+  color: var(--accent-ink);
+}
+.script-settings.script-settings .mvu-details__summary::after {
+  float: none;
+  margin: 0 var(--space-1) 3px auto;
+}
+.script-settings.script-settings .mvu-details__title-suffix {
+  margin: 0;
+}
+.script-settings.script-settings .mvu-details__content {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0 0 var(--space-3) var(--space-5);
+}
+.script-settings.script-settings .mvu-details__content:has(> .mvu-license-table-wrap) {
+  padding-left: 0;
+}
+.script-settings.script-settings .mvu-auto-request-conditions {
+  gap: 0;
+  margin: 0 0 0 var(--space-1);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--ui-line);
+}
+.script-settings.script-settings :is(.mvu-note, .mvu-warning) {
+  padding: var(--space-3) 0;
+  border: 0;
+  background: none;
+  color: var(--t-dim);
+  font-size: var(--type-help);
+  opacity: 1;
+}
+.script-settings.script-settings .mvu-warning {
+  color: var(--warning);
+}
+.script-settings.script-settings :is(.mvu-field-error, .mvu-character-override__regex-error) {
+  color: var(--danger);
+}
+.script-settings.script-settings .mvu-button-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-5) 0;
+}
+.script-settings.script-settings .mvu-regex-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  padding: var(--space-3) 0 var(--space-4);
+}
+.script-settings.script-settings .mvu-button-wrap .menu_button {
+  justify-content: center;
+  overflow: visible;
+}
+.script-settings.script-settings .mvu-range-number {
+  display: grid;
+  grid-template-columns: 1fr 76px;
+  align-items: center;
+  gap: var(--space-5);
+  margin: var(--space-1) 0;
+}
+.script-settings.script-settings .mvu-range-number > * {
+  margin: 0;
+}
+
+/* What the current card sets for itself. */
+.script-settings.script-settings .mvu-character-override__metadata {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-5);
+  min-height: var(--panel-row);
+  align-items: center;
+  padding: 0;
+  background: none;
+}
+.script-settings.script-settings .mvu-character-override__metadata dt {
+  font-weight: 400;
+  opacity: 1;
+}
+.script-settings.script-settings .mvu-character-override__metadata dd {
+  color: var(--t-dim);
+  text-align: right;
+}
+.script-settings.script-settings .mvu-character-override__fieldset {
+  gap: 0;
+}
+.script-settings.script-settings .mvu-character-override__group {
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.script-settings.script-settings .mvu-character-override__group-title {
+  padding: var(--space-6) 0 var(--space-2);
+  color: var(--t-dim);
+  font: 500 var(--type-help) / 1.4 var(--font);
+}
+.script-settings .mvu-character-override__group > .mvu-character-override__group-title + * {
+  border-top: 0;
+}
+.script-settings.script-settings .mvu-license-table-wrap {
+  border: 0;
+}

@@ -20,7 +20,11 @@ var CARD_HOST_POPUP_TYPE = Object.freeze({ TEXT: 1, CONFIRM: 2, INPUT: 3, DISPLA
   }),
   // A blocking popup (allowEscapeClose: false) offers to be left when the back key comes twice this fast.
   CARD_HOST_POPUP_FORCE_MS = 500,
-  _cardHostPopups = new Set();
+  _cardHostPopups = new Set(),
+  // Whose a popup is. The popup itself goes to scripts, which have no business with the instance.
+  _cardHostPopupOwners = new WeakMap(),
+  // What the last popup closed was answered.
+  _cardHostPopupLast = null;
 function cardHostPopupElement(tag, className, text) {
   var node = document.createElement(tag);
   if (className) node.className = className;
@@ -171,7 +175,7 @@ function cardHostPopupDismiss(popup, blocking) {
   popup.lastDismiss = now;
   if (!again || popup.asking) return true;
   popup.asking = cardHostPopupOpen(
-    popup.owner,
+    _cardHostPopupOwners.get(popup),
     '卡片希望你先回答这个窗口。强行关闭后，它正在做的事可能停在半途。',
     CARD_HOST_POPUP_TYPE.CONFIRM,
     '',
@@ -238,25 +242,26 @@ function cardHostPopupShow(popup, options) {
   scheduleAutoGrowTextareas(popup.dlg);
   if (popup.focus) popup.focus.focus({ preventScroll: true });
 }
-// Opens a popup for `owner`, a live card instance. `promise` answers what callGenericPopup answers;
-// `close` takes the popup down unanswered when its card goes.
-function cardHostPopupOpen(owner, content, type, value, options) {
+// Builds a popup for `owner`, a live card instance; `open` shows it. `promise` answers what callGenericPopup answers;
+// `close` takes the popup down unanswered when its card goes. `options.popup` is the object a script
+// made with `new Popup`: its callbacks get that one.
+function cardHostPopupCreate(owner, content, type, value, options) {
   options = options && typeof options === 'object' ? options : {};
   type = Number(type);
   if (type === CARD_HOST_POPUP_TYPE.CROP) throw new Error('夜欲不支持裁剪图片的弹窗');
   if (!Object.values(CARD_HOST_POPUP_TYPE).includes(type)) type = CARD_HOST_POPUP_TYPE.TEXT;
   var settle,
-    popup = {
+    popup = Object.assign(options.popup || {}, {
       id: 'card-popup-' + crypto.randomUUID(),
       type: type,
-      owner: owner,
       customFields: [],
       lastDismiss: 0,
       asking: null,
       promise: new Promise(function (resolve) {
         settle = resolve;
       }),
-    };
+    });
+  _cardHostPopupOwners.set(popup, owner);
   popup.hide = function () {
     if (!_cardHostPopups.delete(popup)) return false;
     if (popup.asking) popup.asking.close();
@@ -278,7 +283,9 @@ function cardHostPopupOpen(owner, content, type, value, options) {
       if (typeof options.onClose === 'function') await options.onClose(popup);
     } finally {
       popup.dlg.remove();
+      _cardHostPopupLast = { value: popup.value, result: popup.result, inputResults: popup.inputResults };
       settle(popup.value);
+      hostChangeEmit('POPUP_CLOSED', [popup]);
     }
   };
   // onClosing may keep the popup open by answering false; it reads the pending answer from the popup.
@@ -310,14 +317,24 @@ function cardHostPopupOpen(owner, content, type, value, options) {
   popup.completeCancelled = () => popup.complete(CARD_HOST_POPUP_RESULT.CANCELLED);
   cardHostPopupBuild(popup, content, value, options);
   cardHostPopupKeys(popup, options.defaultResult === undefined ? 1 : options.defaultResult);
+  return popup;
+}
+// Shows a popup made for `owner`.
+function cardHostPopupReveal(popup, options) {
+  options = options || {};
   _cardHostPopups.add(popup);
   cardHostPopupShow(popup, options);
   if (typeof options.onOpen === 'function') options.onOpen(popup);
+  hostChangeEmit('POPUP_OPENED', [popup]);
+}
+function cardHostPopupOpen(owner, content, type, value, options) {
+  var popup = cardHostPopupCreate(owner, content, type, value, options);
+  cardHostPopupReveal(popup, options);
   return popup;
 }
 // A card that goes takes its open questions along: nobody is left to hear the answer.
 function cardHostPopupDropFor(owner) {
   _cardHostPopups.forEach(function (popup) {
-    if (popup.owner === owner) popup.close();
+    if (_cardHostPopupOwners.get(popup) === owner) popup.close();
   });
 }

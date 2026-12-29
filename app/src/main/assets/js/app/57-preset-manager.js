@@ -3120,6 +3120,7 @@ function openCompletionPresetPromptEditor(prompt, index) {
     $(id).value = shown[id];
   });
   $('pm-entry-id').value = String(prompt.identifier || '');
+  if ($('pm-entry-id-field')) $('pm-entry-id-field').hidden = !!_completionPresetPromptPending;
   var marker = prompt.marker === true,
     identifier = String(prompt.identifier || ''),
     source = PRESET_PLACEHOLDER_SOURCES[identifier] || '预设提供的占位';

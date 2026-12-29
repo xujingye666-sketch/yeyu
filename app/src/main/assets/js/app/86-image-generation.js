@@ -796,7 +796,7 @@ function messageImageActionHtml(char, session, message, index) {
     return '';
   var running = messageImageRunVisible(_messageImageRuns.get(messageImageRunKey(char.id, session.id, message.seq)));
   return (
-    '<button class="btn sm" data-message-image-action onclick="generateMessageImage(' +
+    '<button class="btn sm mes_button sd_message_gen" data-message-image-action onclick="generateMessageImage(' +
     index +
     ');closeMessageMore()">' +
     (running ? uiIcon('stop') + ' 停止生图' : uiIcon('palette') + ' 生图') +
@@ -1151,7 +1151,7 @@ async function generateRisuInlayImage(char, session, prompt, signal) {
 // ----- ST /imagine（66 号注册命令，执行在这里）-----
 // 对照固定 ST stable-diffusion 扩展：触发词整串匹配、不分大小写，其余文本为自由模式提示词；
 // 一条命令出一张图，非 quiet 时新建系统图片消息；成功返回图片地址，失败提示并返回空串（不抛）。
-// 有意差异见 COMPATIBILITY_MATRIX §2.3。
+// 与 ST 的差异见 COMPATIBILITY_MATRIX §2.3。
 const ST_IMAGINE_TRIGGERS = ['you', 'me', 'scene', 'raw_last', 'last', 'face', 'background'];
 // 触发词的画面主体，作为写提示词输入里的 message（受保护提示词正文不变，只换取材）。
 const ST_IMAGINE_SUBJECTS = {

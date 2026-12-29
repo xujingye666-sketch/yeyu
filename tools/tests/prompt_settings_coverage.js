@@ -163,7 +163,7 @@ let server;
     ensureProviderSettings(D.settings);
     await saveData('meta', {urgent: true});
 
-    // Key labels and values share the page draft; verify cancel and save against IndexedDB.
+    // Key labels and values share the page draft; verify cancel and save against the library.
     const realInputForMerge = window.appInput;
     switchAppPage('settings');
     document.getElementById('s-api-key').value = 'key-draft-cancel';

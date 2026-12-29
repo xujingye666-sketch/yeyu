@@ -1,0 +1,25 @@
+// Test-only debug variant, isolated from the normal output. Inject the platform's ENOSPC
+// after real writes but before publication. No test hook or flag in application sources.
+gradle.beforeProject { project ->
+    if (project.path != ':app') return
+    project.layout.buildDirectory.set(project.file('../.tmp/space-probe'))
+    project.plugins.withId('com.android.application') {
+        project.android.buildTypes.debug.applicationIdSuffix = '.spaceprobe'
+    }
+    gradle.projectsEvaluated {
+        project.tasks.withType(JavaCompile).each { task ->
+            if (task.name != 'compileDebugJavaWithJavac') return
+            def source = project.file('src/main/java/com/yeyu/app/TavernLibrary.java')
+            def output = project.file('../.tmp/space-probe/fault/TavernLibrary.java')
+            def before = 'change.stage(r.in,root,budget);'
+            def code = source.getText('UTF-8')
+            assert code.contains(before)
+            output.parentFile.mkdirs()
+            output.setText(code.replace(before, before + '''
+                if (change.key.equals("partial"))
+                    throw new ErrnoException("write", OsConstants.ENOSPC);'''), 'UTF-8')
+            task.exclude { item -> item.file == source }
+            task.source(output)
+        }
+    }
+}

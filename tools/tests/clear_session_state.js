@@ -41,16 +41,13 @@ let browser, server;
       _activeStreamDraft = null;
       setGenerationState('idle'); renderChat(); updateChatUI();
       if (mode !== 'primary') {
-        const put = IDBObjectStore.prototype.put, remove = IDBObjectStore.prototype.delete, set = Storage.prototype.setItem;
-        window.__restoreClearStorage = () => {IDBObjectStore.prototype.put = put; IDBObjectStore.prototype.delete = remove; Storage.prototype.setItem = set;};
+        const {library} = window.YeyuTavern, {commit} = library, set = Storage.prototype.setItem;
+        window.__restoreClearStorage = () => {library.commit = commit; Storage.prototype.setItem = set;};
         window.__clearFailedWrites = 0;
-        IDBObjectStore.prototype.put = function () {
-          if (this.name === 'sessions') {window.__clearFailedWrites++; throw new DOMException('fixture full', 'QuotaExceededError');}
-          return put.apply(this, arguments);
-        };
-        IDBObjectStore.prototype.delete = function () {
-          if (mode === 'fallback' && this.name === 'app_meta') {window.__clearFailedWrites++; throw new DOMException('fixture full', 'QuotaExceededError');}
-          return remove.apply(this, arguments);
+        const refused = row => row.op === 'put' ? row.store === 'sessions' : mode === 'fallback' && row.store === 'app_meta';
+        library.commit = async changes => {
+          if (changes.some(refused)) {window.__clearFailedWrites++; throw new DOMException('fixture full', 'QuotaExceededError');}
+          return commit(changes);
         };
         Storage.prototype.setItem = function (key) {
           if (mode === 'failed' && key === FALLBACK_KEY) throw new DOMException('fixture full', 'QuotaExceededError');

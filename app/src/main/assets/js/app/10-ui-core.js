@@ -123,7 +123,7 @@ const $ = (id) => document.getElementById(id);
 // meaning; the message bubble (80-messages-generation.js) and the Risu message frame (35-risu-display.js)
 // both use it.
 const MESSAGE_TAP_CONTROL_SELECTOR =
-  'a,button,input,textarea,select,label,summary,details,audio,video,iframe,[contenteditable="true"],[data-yeyu-interactive]';
+  'a,area,button,input,textarea,select,label,summary,details,dialog,[popover],audio,video,iframe,[contenteditable="true"],[data-yeyu-interactive]';
 function esc(s) {
   if (s === undefined || s === null) return '';
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -276,7 +276,6 @@ function safeCardMediaSource(value, kind, allowBlob) {
     dataMatch = source.match(/^data:(image|audio|video)\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i);
   if (dataMatch && (!type || dataMatch[1].toLowerCase() === type)) return source;
   if (allowBlob && /^blob:[^\s]+$/i.test(source)) return source;
-  if (/^file:\/\/\/android_asset\/[a-zA-Z0-9_./-]+$/i.test(source) && source.indexOf('..') < 0) return source;
   return '';
 }
 var _cardAssetObjectUrls = new Map(),
@@ -593,6 +592,53 @@ function toast(msg, type = 'info', action) {
     setTimeout(() => e.remove(), uiMotionDuration('--motion-fast'));
   }, lifetime);
 }
+// Card scripts can raise a dozen notices at once. The latest few show, fewer when they are long; the rest wait behind a
+// count that a tap opens, and come forward as the others leave. A warning or an error always shows.
+(function () {
+  var SHOWN = 3,
+    box = $('toasts'),
+    raised = [],
+    more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'toast-more';
+  more.onclick = function () {
+    box.classList.add('is-open');
+    fold();
+  };
+  function crowded() {
+    return box.offsetHeight > innerHeight * 0.6;
+  }
+  function fold() {
+    var folding = raised.filter(function (notice) {
+        return !notice.matches('.err, .warning, .level-error, .level-warning');
+      }),
+      behind = box.classList.contains('is-open') ? 0 : Math.max(0, folding.length - SHOWN);
+    folding.forEach(function (notice, index) {
+      notice.hidden = index < behind;
+    });
+    if (!raised.length) box.classList.remove('is-open');
+    else if (!box.classList.contains('is-open')) {
+      while (behind < folding.length - 1 && crowded()) folding[behind++].hidden = true;
+      // Nothing left to put away: what stays has to scroll.
+      if (crowded()) box.classList.add('is-open');
+    }
+    more.textContent = '还有 ' + behind + ' 条';
+    if (behind) {
+      if (box.lastChild !== more) box.append(more);
+    } else more.remove();
+  }
+  new MutationObserver(function (records) {
+    records.forEach(function (record) {
+      record.addedNodes.forEach(function (node) {
+        if (node !== more && node.nodeType === 1) raised.push(node);
+      });
+    });
+    raised = raised.filter(function (node) {
+      return node.parentNode === box;
+    });
+    fold();
+  }).observe(box, { childList: true });
+})();
 function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
@@ -793,7 +839,11 @@ async function translateCreatorNotesForUser(char, note) {
 }
 // The creator notes dialog is static markup in index.html, so its elements are always there.
 function renderCreatorNotesText(text) {
-  $('creator-notes-content').innerHTML = md(decodeMarkupEntities(text), { role: 'assistant', safeMarkup: true });
+  $('creator-notes-content').innerHTML = md(decodeMarkupEntities(text), {
+    role: 'assistant',
+    safeMarkup: true,
+    place: 'notes',
+  });
 }
 function setCreatorNotesStatus(text) {
   $('creator-notes-status').textContent = String(text || '');
@@ -876,7 +926,7 @@ async function showCreatorNotesBeforeChat(char) {
   $('creator-notes-translate-btn').disabled = false;
   $('creator-notes-confirm').disabled = false;
   renderCreatorNotesText(note);
-  setCreatorNotesStatus('只给你看，不会发送给角色；点「翻译为中文」后才会调用翻译接口。');
+  setCreatorNotesStatus('只给你看，不发给角色；点「翻译为中文」后才会调用翻译接口。');
   updateCreatorNotesTranslationButton();
   registerModalClose('creator-notes-modal', CREATOR_NOTES_MODAL_CLOSE);
   openModal('creator-notes-modal');
@@ -917,7 +967,7 @@ function imageHeaderDimensions(bytes) {
     });
   }
   function jpegFrameDimensions() {
-    for (var offset = 2; offset + 8 < bytes.length; ) {
+    for (var offset = 2; offset + 8 < bytes.length;) {
       if (bytes[offset] !== 0xff) {
         offset++;
         continue;
@@ -1234,7 +1284,7 @@ function greetingPreviewHtml(char, displayText) {
         return findCardMediaAsset(assets, normalizeRemoteCardUrl(url) || url);
       })
       .map(function (ref) {
-        return cardImageHtml(ref, { mediaAssets: assets, mediaOwnerId: char && char.id });
+        return cardImageHtml(ref, { mediaAssets: assets, mediaOwnerId: char && char.id, place: 'preview' });
       })
       .join(''),
     text = window.YeyuPure.readableMessageText(visible.replace(/<[^>]+>/g, ' '), { keepCodeBodies: true });
@@ -1400,7 +1450,7 @@ function renderCardSettingsFields(char) {
     risu = isRisuCharacter(char);
   document.querySelector('#card-settings-modal .hint').textContent = risu
     ? '查看这张 Risu 卡片的能力；尚未接入的能力会单独标明。'
-    : '查看这张卡片的依赖和运行状态；这里的开关只作用于这张卡片。';
+    : '这里的开关只作用于这张卡片。';
   renderCardDependencyStatus(char, dependencyReport);
   // Filling the dialog before it is marked open is the one case that must ignore the visibility gate.
   renderCardScriptStatus(char, true);
@@ -1771,6 +1821,7 @@ function sanitizeLoadedGenerationMeta(meta) {
   if (providerStopReason) next.providerStopReason = providerStopReason;
   if (meta.sourceDraftId) next.sourceDraftId = String(meta.sourceDraftId);
   if (meta.receiptPending) next.receiptPending = String(meta.receiptPending);
+  if (meta.untold) next.untold = String(meta.untold);
   var interruptionReason = String(meta.interruptionReason || '');
   if (next.incomplete && generationInterruptionPersisted(interruptionReason)) {
     next.interruptionReason = interruptionReason;
@@ -1893,8 +1944,8 @@ function reasoningBlockHeadHtml(live, message) {
           ? '已思考 ' + seconds + ' 秒'
           : '思考过程';
   return (
-    '<span class="think-head"><svg class="ui-icon think-icon" aria-hidden="true"><use href="#i-bulb" xlink:href="#i-bulb"></use></svg>' +
-    '<span class="think-title">' +
+    '<span class="think-head mes_reasoning_header"><svg class="ui-icon think-icon" aria-hidden="true"><use href="#i-bulb" xlink:href="#i-bulb"></use></svg>' +
+    '<span class="think-title mes_reasoning_header_title">' +
     title +
     '</span>' +
     (thinking ? '<span class="think-timer">' + reasoningTimerText(live) + '</span>' : '') +
@@ -1930,14 +1981,14 @@ function reasoningBlockHtml(reasoning, message, live) {
         ? message.reasoningCollapsed === false
         : !(message && message.reasoningCollapsed === true);
   return (
-    '<details class="think-block" data-reasoning-details="true"' +
+    '<details class="think-block mes_reasoning_details" data-reasoning-details="true"' +
     (thinking ? ' data-thinking="true"' : '') +
     (open ? ' open' : '') +
-    '><summary>' +
+    '><summary class="mes_reasoning_summary">' +
     reasoningBlockHeadHtml(live, message) +
     '<span class="think-preview">' +
     esc(reasoningPreviewLine(reasoning, thinking)) +
-    '</span></summary><div class="think-body">' +
+    '</span></summary><div class="think-body mes_reasoning">' +
     esc(reasoning).replace(/\r\n?|\n/g, '<br>') +
     '</div></details>'
   );
@@ -2037,7 +2088,7 @@ function clockTime(ts) {
 // Empty when the message has no time; the renderer then marks the bubble meta-empty (messageMetaLayoutClass) to hide the row.
 function messageTimeHtml(ts) {
   return ts
-    ? '<span class="msg-time"><span class="msg-clock">' +
+    ? '<span class="msg-time timestamp"><span class="msg-clock">' +
         clockTime(ts) +
         '</span><span class="msg-ago">' +
         relativeTime(ts) +
@@ -2441,10 +2492,10 @@ function cardImageHtml(ref, options) {
     });
     return '';
   }
-  return cardInlineImageTag(ref, src, dimensions);
+  return cardInlineImageTag(ref, src, dimensions, options.place);
 }
 // Known dimensions are always positive (cardAssetDimensions only keeps those).
-function cardInlineImageTag(ref, src, dimensions) {
+function cardInlineImageTag(ref, src, dimensions, place) {
   var remote = remoteImageUrl(src);
   return (
     '<img class="card-inline-image yeyu-card-media yeyu-card-image" src="' +
@@ -2452,6 +2503,7 @@ function cardInlineImageTag(ref, src, dimensions) {
     '" alt="' +
     escAttr(ref.alt || '图片') +
     '"' +
+    (ref.map ? ' usemap="' + escAttr(RichDisplay.mapReference(ref.map, place)) + '"' : '') +
     (remote ? ' data-yeyu-src="' + escAttr(remote) + '"' : '') +
     ' loading="eager" decoding="async"' +
     (dimensions ? ' width="' + dimensions.width + '" height="' + dimensions.height + '"' : '') +
@@ -2483,7 +2535,6 @@ var RichDisplay = (function () {
   }
   // Class and id tokens of a selector: identifier characters, non-ASCII and CSS escapes.
   var SELECTOR_NAME = /([.#])((?:[A-Za-z0-9_\u00A0-\uFFFF-]|\\[0-9A-Fa-f]{1,6}[ \t\n\r\f]?|\\[^\r\n\f0-9A-Fa-f])+)/g,
-    SELECTOR_ID = /#(?:[A-Za-z0-9_\u00A0-\uFFFF-]|\\[^\r\n\f])/,
     SELECTOR_STATE =
       /:not\(:(?:active|checked|disabled|focus|hover|open|target)\)|::[\w-]+(?:\([^()]*\))?|:(?:active|any-link|before|after|checked|default|disabled|enabled|first-letter|first-line|focus(?:-visible|-within)?|hover|link|open|placeholder-shown|target|visited)(?![\w-])/g,
     SELECTOR_ORDER = /:(?:empty|(?:first|last|only)-(?:child|of-type)|nth-[\w-]+\([^()]*\))/g;
@@ -2531,9 +2582,7 @@ var RichDisplay = (function () {
         var selector = part.trim().replace(SELECTOR_NAME, function (_, marker, raw) {
           var name = unescapeCssName(raw);
           if (marker === '.') return '.' + scopedClassName(context.namespace, name);
-          if (!context.idMap[name])
-            context.idMap[name] = 'yeyu-card-' + context.namespace + '-i' + Object.keys(context.idMap).length;
-          return '#' + context.idMap[name];
+          return '#' + CSS.escape(context.place + name);
         });
         selector = selector
           .replace(/:root\b/gi, '.' + scope)
@@ -2676,33 +2725,26 @@ var RichDisplay = (function () {
     cssParser.textContent = css;
     return cssParser.sheet ? cssParser.sheet.cssRules : null;
   }
-  function cssSelectsIds(rules) {
-    return Array.from(rules || []).some(function (rule) {
-      return (rule.type === 1 && SELECTOR_ID.test(String(rule.selectorText || ''))) || cssSelectsIds(rule.cssRules);
-    });
-  }
   // The scope of rich content follows its stylesheet: the same card CSS gets the same scope, class
-  // names and rewritten text in every message. Ids stay unique to the message, since a shared id
-  // would send labels and in-page links to another message, so CSS selecting ids keeps its own scope.
-  function cssScopePlan(css, messageNamespace) {
-    var shared = sharedCss.get(css);
+  // names and rewritten text in every message of a place.
+  function cssScopePlan(css, place) {
+    var key = place + '\u0000' + css,
+      shared = sharedCss.get(key);
     if (shared) {
-      sharedCss.delete(css);
-      sharedCss.set(css, shared);
-      return { css: css, namespace: shared.namespace, rewritten: shared };
+      sharedCss.delete(key);
+      sharedCss.set(key, shared);
+      return { namespace: shared.namespace, rewritten: shared };
     }
-    var rules = parsedCssRules(css),
-      perMessage = !!rules && cssSelectsIds(rules);
-    return { css: css, namespace: perMessage ? messageNamespace : hashText(css), rules: rules, shared: !perMessage };
+    return { key: key, namespace: hashText(place === CHAT_PLACE ? css : key), rules: parsedCssRules(css) };
   }
-  function rewriteCss(plan, scope, idMap) {
+  function rewriteCss(plan, scope, place) {
     if (plan.rewritten) return plan.rewritten;
     var names = { keyframes: Object.create(null), fonts: Object.create(null) },
       scopePattern = escapeRegexText(scope),
       context = {
         scope: scope,
         namespace: plan.namespace,
-        idMap: idMap,
+        place: place,
         passageRules: { out: new Set(), drawn: new Set(), centred: new Set(), place: new Set() },
         repeatedScope: new RegExp('\\.' + scopePattern + '(?:\\s+\\.' + scopePattern + ')+', 'g'),
       },
@@ -2714,10 +2756,8 @@ var RichDisplay = (function () {
         result.passageRules[kind] = Array.from(context.passageRules[kind]).join(',');
       });
     }
-    if (plan.shared) {
-      sharedCss.set(plan.css, result);
-      if (sharedCss.size > SHARED_CSS_LIMIT) sharedCss.delete(sharedCss.keys().next().value);
-    }
+    sharedCss.set(plan.key, result);
+    if (sharedCss.size > SHARED_CSS_LIMIT) sharedCss.delete(sharedCss.keys().next().value);
     return result;
   }
   function missingMedia(label) {
@@ -2744,9 +2784,32 @@ var RichDisplay = (function () {
     }
     return '';
   }
+  // Ids of card markup share one prefix per place it is shown in. In the chat, as in SillyTavern, a label, a link or a
+  // button thus finds the first element of that id in any message, and never one of the app's own.
+  var CHAT_PLACE = 'yeyu-card-id-';
+  function placePrefix(place) {
+    return place ? 'yeyu-card-' + place + '-' : CHAT_PLACE;
+  }
+  // An image map is found by name, in the same places as an id.
+  function mapReference(value, place) {
+    return '#' + placePrefix(place) + String(value || '').replace(/^#/, '');
+  }
+  // Radio buttons of one name are one group throughout the page unless a form owns them. Those of a place share one, so
+  // they switch each other off as in SillyTavern and leave the app's own alone.
+  function radioFormId(place) {
+    var id = 'yeyu-radios-' + place;
+    if (!document.getElementById(id)) {
+      var form = document.createElement('form');
+      form.id = id;
+      form.method = 'dialog';
+      form.hidden = true;
+      document.body.appendChild(form);
+    }
+    return id;
+  }
   // Holds what a card's markup sends, loads, opens or names to what it may reach: forms stay on the page, addresses are
-  // those the app opens, files are not asked for, and ids and groups are the message's own.
-  function guardReferences(fragment, idMap, messageNamespace) {
+  // those the app opens, and ids are those of card markup.
+  function guardReferences(fragment, place) {
     Array.from(fragment.querySelectorAll('form')).forEach(function (form) {
       // submit() skips the submit event; dialog submission also has no navigation default action.
       form.setAttribute('method', 'dialog');
@@ -2754,24 +2817,28 @@ var RichDisplay = (function () {
     Array.from(fragment.querySelectorAll('[formmethod]')).forEach(function (control) {
       control.removeAttribute('formmethod');
     });
-    ['for', 'list'].forEach(function (name) {
+    ['for', 'list', 'popovertarget', 'commandfor'].forEach(function (name) {
       Array.from(fragment.querySelectorAll('[' + name + ']')).forEach(function (element) {
-        var value = idMap[element.getAttribute(name)];
-        if (value) element.setAttribute(name, value);
-        else element.removeAttribute(name);
+        element.setAttribute(name, place + element.getAttribute(name));
       });
     });
-    Array.from(fragment.querySelectorAll('details[name]')).forEach(function (details) {
-      details.setAttribute('name', 'yeyu-card-' + messageNamespace + '-' + details.getAttribute('name'));
+    Array.from(fragment.querySelectorAll('map[name]')).forEach(function (map) {
+      map.setAttribute('name', place + map.getAttribute('name'));
     });
-    Array.from(fragment.querySelectorAll('input[type="file" i]')).forEach(function (input) {
-      input.disabled = true;
+    Array.from(fragment.querySelectorAll('[usemap]')).forEach(function (image) {
+      image.setAttribute('usemap', '#' + place + image.getAttribute('usemap').replace(/^#/, ''));
     });
+    Array.from(fragment.querySelectorAll('input[type="radio" i]')).forEach(function (radio) {
+      if (!radio.closest('form')) radio.setAttribute('form', radioFormId(place));
+    });
+    if (place !== CHAT_PLACE)
+      Array.from(fragment.querySelectorAll('details[name]')).forEach(function (details) {
+        details.setAttribute('name', place + details.getAttribute('name'));
+      });
     Array.from(fragment.querySelectorAll('a,area')).forEach(function (link) {
-      var href = String(link.getAttribute('href') || ''),
-        inside = href[0] === '#' && idMap[href.slice(1)];
-      if (inside) {
-        link.setAttribute('href', '#' + inside);
+      var href = String(link.getAttribute('href') || '');
+      if (/^#./.test(href)) {
+        link.setAttribute('href', '#' + place + href.slice(1));
         link.removeAttribute('target');
         return;
       }
@@ -2806,18 +2873,15 @@ var RichDisplay = (function () {
       if (!remote) source.removeAttribute('srcset');
     });
   }
-  function namespaceFragment(fragment, source) {
-    var messageNamespace = hashText(source),
-      idMap = Object.create(null),
-      idIndex = 0,
-      styleNodes = Array.from(fragment.querySelectorAll('style')),
+  function namespaceFragment(fragment, place) {
+    var styleNodes = Array.from(fragment.querySelectorAll('style')),
       plan = cssScopePlan(
         styleNodes
           .map(function (node) {
             return node.textContent || '';
           })
           .join('\n'),
-        messageNamespace
+        place
       ),
       namespace = plan.namespace,
       scope = 'yeyu-rich-scope-' + namespace;
@@ -2837,12 +2901,9 @@ var RichDisplay = (function () {
         );
       }
       var id = element.getAttribute('id');
-      if (id) {
-        if (!idMap[id]) idMap[id] = 'yeyu-card-' + messageNamespace + '-i' + idIndex++;
-        element.setAttribute('id', idMap[id]);
-      }
+      if (id) element.setAttribute('id', place + id);
     });
-    var rewritten = rewriteCss(plan, scope, idMap);
+    var rewritten = rewriteCss(plan, scope, place);
     styleNodes.forEach(function (node) {
       node.remove();
     });
@@ -2857,7 +2918,7 @@ var RichDisplay = (function () {
       if (value) element.setAttribute('style', value);
       else element.removeAttribute('style');
     });
-    guardReferences(fragment, idMap, messageNamespace);
+    guardReferences(fragment, place);
     Array.from(fragment.querySelectorAll('img')).forEach(function (image) {
       image.removeAttribute('srcset');
       var src = safeCardMediaSource(image.getAttribute('src'), 'image', true);
@@ -2899,7 +2960,8 @@ var RichDisplay = (function () {
       fragment: fragment,
     };
   }
-  function prepare(value) {
+  // `place` names where the markup is shown when that is not the chat.
+  function prepare(value, place) {
     var source = String(value || ''),
       fragment = DOMPurify.sanitize(source, {
         RETURN_DOM_FRAGMENT: true,
@@ -2910,26 +2972,16 @@ var RichDisplay = (function () {
         // Every attribute is held to this, so what is no address at all passes too: colours, sizes, types. Relative
         // addresses pass with them, and namespaceFragment checks those that load or lead somewhere.
         ALLOWED_URI_REGEXP:
-          /^(?:(?:https?|blob):|data:(?:image|audio|video)\/|file:\/\/\/android_asset\/|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
+          /^(?:(?:https?|blob):|data:(?:image|audio|video)\/|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
         // `content`, an element without a meaning of its own, is only the wrapper presets put around a reply. Its text
         // is the message's, like that of any other tag the browser does not know.
         FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'template', 'base', 'meta', 'link', 'content'],
         ADD_FORBID_CONTENTS: ['script', 'iframe', 'object', 'embed', 'template'],
-        // Popovers open above the whole app, and maps of image links are named across messages.
-        FORBID_ATTR: [
-          'srcdoc',
-          'action',
-          'popover',
-          'popovertarget',
-          'popovertargetaction',
-          'command',
-          'commandfor',
-          'usemap',
-        ],
+        FORBID_ATTR: ['srcdoc', 'action'],
       });
     // A wrapper that is dropped leaves its text in pieces.
     fragment.normalize();
-    var result = namespaceFragment(fragment, source);
+    var result = namespaceFragment(fragment, placePrefix(place));
     result.text = result.hasMarkup ? '' : String(fragment.textContent || '');
     return result;
   }
@@ -3130,7 +3182,12 @@ var RichDisplay = (function () {
     if (stylesChanged) syncSharedStyles();
   }).observe(document.documentElement, { childList: true, subtree: true });
   watchMedia(document.documentElement);
-  return { prepare: prepare, missingImage: missingImage, missingMediaStyle: missingMediaStyle };
+  return {
+    prepare: prepare,
+    mapReference: mapReference,
+    missingImage: missingImage,
+    missingMediaStyle: missingMediaStyle,
+  };
 })();
 // Every redraw renders the same message texts again. Sanitising, CSS scoping and semantic markup
 // depend only on the text (slot markers included), the role and the two flags in the key, so their
@@ -3149,6 +3206,7 @@ function markdownBodyHtml(text, options) {
       (options.closeOpenMarkers ? '1' : '0') +
       (safeMarkup ? '1' : '0') +
       (inline ? '1' : '0') +
+      (options.place || '') +
       '\u0000' +
       text,
     cached = _markdownBodyCache.get(key);
@@ -3157,7 +3215,7 @@ function markdownBodyHtml(text, options) {
     _markdownBodyCache.set(key, cached);
     return cached;
   }
-  var prepared = safeMarkup ? RichDisplay.prepare(text) : null,
+  var prepared = safeMarkup ? RichDisplay.prepare(text, options.place) : null,
     source = prepared ? prepared.text : text,
     writer = createPassageWriter(safeMarkup),
     html;
@@ -3174,9 +3232,7 @@ function markdownBodyHtml(text, options) {
           trailInline: inline || markdownSharesLine(node.nextSibling),
         });
     });
-    // Radio buttons of one name are one group throughout the page unless a form holds them.
-    var tag = root.querySelector('input[type="radio" i]') && !root.querySelector('form') ? 'form' : 'div';
-    html = '<' + tag + ' class="' + root.className + '">' + writer.html() + '</' + tag + '>';
+    html = '<div class="' + root.className + '">' + writer.html() + '</div>';
   } else if (inline) html = markdownInlineHtml(source, role, options.closeOpenMarkers);
   else {
     writeSemanticBlocks(writer, source, role, options.closeOpenMarkers);
@@ -3194,6 +3250,7 @@ function markdownBodyHtml(text, options) {
   }
   return html;
 }
+// options.place: where card markup is shown when that is not the chat, so its ids and groups stay out of the messages.
 function md(text, options) {
   options = options || {};
   if (!text) return '';

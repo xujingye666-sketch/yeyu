@@ -88,25 +88,24 @@ let browser, server;
     check(owners.every(owner => owner.dataBankAttachments.length === 1 && owner.dataBankAttachments[0].mediaKey && !('text' in owner.dataBankAttachments[0]) && !('data_url' in owner.dataBankAttachments[0])), 'three owners persist references only');
     D = saved; char = D.characters[0]; session = D.chats[char.id].sessions[0]; context = dataBankCurrent();
     check(await script('/db-get CHAR') === 'banana character', 'lazy text after reload');
-    const transaction = IDBDatabase.prototype.transaction, mediaWrites=[];
-    IDBDatabase.prototype.transaction=function(stores, mode) {
-      if(mode==='readwrite' && Array.from(typeof stores==='string'?[stores]:stores).includes('media')) mediaWrites.push(stores);
-      return transaction.apply(this,arguments);
-    };
+    // A cleanup lists all media keys to find the ones nothing uses.
+    const {library} = window.YeyuTavern, {read, commit} = library, mediaWrites=[], mediaCleanups=[];
+    library.commit=async changes=>{if(changes.some(row=>row.store==='media'))mediaWrites.push(changes);return commit(changes);};
+    library.read=async reads=>{if(reads.some(row=>row.store==='media'&&row.keys))mediaCleanups.push(reads);return read(reads);};
     try {
       session.msgs.push({role:'user',content:'save without media',seq:2});
       await saveData('sessions',{urgent:true});
       D.settings.dataBankRevisionTest=1; await saveData('meta',{urgent:true});
-      check(mediaWrites.length===0,'ordinary message and meta save avoid media write/cleanup');
+      check(mediaWrites.length+mediaCleanups.length===0,'ordinary message and meta save avoid media write/cleanup');
       for(const [owner,section] of [[D.settings,'meta'],[session,'sessions'],[char,'characters']]) {
         const attachment=owner.dataBankAttachments[0], text=await dataBankText(attachment);
         attachment.text=text+' updated-inline'; await saveData(section,{urgent:true});
         check(!('text' in attachment) && (await YeyuRepository.loadMediaBlob(attachment.mediaKey)) instanceof Blob,'inline owner detaches '+section);
         attachment.text=text; await saveData(section,{urgent:true});
       }
-      check(mediaWrites.length>0,'attachment writes use media');
+      check(mediaWrites.length>0&&mediaCleanups.length>0,'attachment writes use media');
       session.msgs.pop(); await saveData('sessions',{urgent:true});
-    } finally {IDBDatabase.prototype.transaction=transaction;}
+    } finally {Object.assign(library,{read,commit});}
 
     char.dataBankAttachments[0].futureField = { preserve: 7 };
     await saveData('characters', { urgent: true });

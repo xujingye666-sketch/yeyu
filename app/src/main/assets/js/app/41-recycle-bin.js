@@ -206,7 +206,7 @@ async function restoreRecycledCharacter(item, content) {
   var data = recycledData(content),
     char = data.characters[0],
     journal = createMutationJournal();
-  await attachStoredAvatars({ characters: [char] });
+  await attachStoredAvatars([char]);
   if (item.version || characterById(char.id)) renameRecycledCharacter(data, content, char);
   var pointer = characterPrimaryBookName(char),
     settings = D.settings,

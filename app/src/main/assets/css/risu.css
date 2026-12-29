@@ -53,50 +53,26 @@ body.risu-character #chat {
   overflow-x: hidden;
 }
 .risu-option-group {
+  margin-top: var(--space-6);
+}
+#risu-options-body > .hint {
   margin: 0 0 var(--space-3);
-  border-bottom: 1px solid var(--ui-line);
 }
-.risu-option-group > summary {
-  min-height: var(--control-h);
-  padding: var(--space-2) 0;
-  color: var(--t-bright);
-  font-size: var(--type-section);
-  font-weight: 700;
-  cursor: pointer;
+#risu-options-body .ui-group-title {
+  margin: var(--space-6) 0 var(--space-3);
 }
-.risu-option-group[open] > summary {
-  margin-bottom: var(--space-2);
+#risu-options-body > .ui-group-title:first-child {
+  margin-top: 0;
 }
-.risu-option-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(108px, 44%);
-  align-items: center;
-  gap: var(--space-3);
-  min-height: var(--control-h);
-  padding: var(--space-2) 0;
+.risu-option-row:not(.switch-field) {
+  padding: var(--space-4) 0 var(--space-5);
 }
-.risu-option-row > label,
-.risu-option-row > span,
-.risu-option-row label > span {
-  min-width: 0;
+.risu-option-row > label {
   overflow-wrap: anywhere;
-  color: var(--t);
-  font-size: var(--type-body);
-}
-.risu-option-row input:not([type='checkbox']):not([type='radio']),
-.risu-option-row select,
-.risu-option-row textarea {
-  width: 100%;
-  min-width: 0;
 }
 .risu-option-row textarea {
   max-height: var(--textarea-long-max-h);
   resize: vertical;
-}
-.risu-option-divider {
-  margin: var(--space-4) 0 var(--space-2);
-  color: var(--t-bright);
-  font-size: var(--type-section);
 }
 /* The card's onboarding: its questions one below another, or a page the card draws. */
 .onboarding-question + .onboarding-question,
@@ -115,7 +91,17 @@ body.risu-character #chat {
   white-space: pre-wrap;
 }
 .onboarding-question > .choice-list {
+  gap: 0;
   max-height: none;
+  margin-inline: 0;
+}
+.onboarding-question > .choice-list > .choice-option {
+  min-height: var(--row-h);
+  padding-inline: var(--space-5);
+  border-radius: 0;
+}
+.onboarding-question > .choice-list > .choice-option + .choice-option {
+  border-top: 1px solid var(--ui-line);
 }
 .onboarding-missing {
   margin: var(--space-2) 0 0;
@@ -279,11 +265,5 @@ body.risu-large-portrait .msg.char > .msg-avatar img {
   .chat-chrome-away .risu-onboarding-float {
     opacity: 0;
     pointer-events: none;
-  }
-}
-@media (max-width: 520px) {
-  .risu-option-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-1);
   }
 }

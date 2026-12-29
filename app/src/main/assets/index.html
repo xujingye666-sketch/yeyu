@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="css/native.css">
 <link rel="stylesheet" href="css/workflows.css">
 <link rel="stylesheet" href="css/ui.css">
+<link rel="stylesheet" href="css/extensions.css">
 <link rel="stylesheet" href="css/chat.css">
 <link rel="stylesheet" href="css/risu.css">
 </head>
@@ -99,7 +100,7 @@
     </div></div>
   </aside>
 
-  <main id="sheld">
+  <div id="sheld" role="main">
     <img id="user_avatar_image" alt="" aria-hidden="true" hidden>
     <div id="storage-health-banner" class="storage-health-banner" role="status" aria-live="assertive" hidden>
       <svg class="ui-icon" aria-hidden="true"><use href="#i-alert" xlink:href="#i-alert"></use></svg>
@@ -107,7 +108,7 @@
       <button type="button" class="btn sm" onclick="retryPendingPrimarySave()">重新尝试保存</button>
     </div>
     <div class="session-manager-panel chat-popover" id="session-manager-panel" aria-hidden="true" aria-label="全部对话" tabindex="-1">
-      <div class="session-manager-heading"><h2>全部对话</h2><span id="session-count"></span><button type="button" class="btn text accent sm" onclick="addSession()">新建对话</button></div>
+      <div class="session-manager-heading"><h2>全部对话</h2><span id="session-count"></span><button type="button" class="btn text accent sm" id="option_start_new_chat" onclick="addSession()">新建对话</button></div>
       <div class="session-manager-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search" xlink:href="#i-search"></use></svg><input type="text" id="session-manager-search" aria-label="搜索对话名称" placeholder="搜索对话名称" oninput="scheduleSessionManagerRender()"></div>
       <div class="session-manager-list edge-fade" id="session-manager-list"></div>
     </div>
@@ -124,7 +125,7 @@
       <div class="chat-capsule">
       <button type="button" class="chat-header-icon" id="risu-onboarding-shortcut" onclick="openRisuOnboarding()" title="开场引导" aria-label="开场引导" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-clipboard" xlink:href="#i-clipboard"></use></svg></button>
       <button type="button" class="chat-header-icon chat-navigation-reveal" id="chat-navigation-reveal" onclick="toggleChatNavigation()" title="阅读导航" aria-label="阅读导航" aria-controls="chat-anchor-panel" aria-expanded="false" style="display:none" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-compass" xlink:href="#i-compass"></use></svg></button>
-      <button type="button" class="chat-header-icon" id="chat-tools-toggle" onclick="toggleChatTools()" aria-label="对话工具" aria-controls="chat-tools-panel" aria-expanded="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-more" xlink:href="#i-more"></use></svg></button>
+      <button type="button" class="chat-header-icon" id="extensionsMenuButton" onclick="toggleChatTools()" aria-label="对话工具" aria-controls="chat-tools-panel" aria-expanded="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-more" xlink:href="#i-more"></use></svg></button>
       </div>
     </div>
     <section class="chat-tools-panel chat-popover" id="chat-tools-panel" role="dialog" aria-label="对话工具" tabindex="-1" hidden>
@@ -134,7 +135,7 @@
         <span class="badge" id="mem-badge" style="display:none"></span>
         <span class="badge badge-persona" id="persona-active-badge" style="display:none"></span>
       </p>
-      <div class="ch-actions">
+      <div class="ch-actions" id="extensionsMenu">
         <button type="button" class="chat-menu-item story-objective-btn" onclick="closeChatTools();openLatestStoryObjective()"><svg class="ui-icon" aria-hidden="true"><use href="#i-spark" xlink:href="#i-spark"></use></svg>剧情方向</button>
         <button type="button" class="chat-menu-item latest-turn-statistics-btn" onclick="closeChatTools();openLatestTurnStatistics()"><svg class="ui-icon" aria-hidden="true"><use href="#i-chart" xlink:href="#i-chart"></use></svg>本轮统计</button>
         <button type="button" class="chat-menu-item" onclick="closeChatTools();openSpeechSettings()"><svg class="ui-icon" aria-hidden="true"><use href="#i-volume"></use></svg>角色声音</button>
@@ -155,8 +156,8 @@
         <div class="slider-field"><div class="slider-hd"><span>音量</span><input class="slider-number" type="number" id="card-bgm-volume" aria-label="背景音乐音量" min="0" max="100" step="1" onchange="setCardAudioVolume('bgm',this,true)" oninput="setCardAudioVolume('bgm',this)"></div><div class="slider" data-slider-for="card-bgm-volume" data-step="1"></div></div>
         <div class="card-audio-controls">
           <select id="card-bgm-mode" onchange="setCardAudioMode('bgm',this.value)" aria-label="背景音乐播放模式"><option value="repeat_all">列表循环</option><option value="repeat_one">单曲循环</option><option value="shuffle">随机播放</option><option value="play_one_and_stop">播完停止</option></select>
-          <button type="button" class="btn sm" id="card-bgm-mute" onclick="toggleCardAudioMute('bgm')" aria-pressed="false">静音</button>
-          <button type="button" class="btn sm card-bgm-pause" id="card-bgm-pause" onclick="toggleCardAudioPause('bgm')" disabled>播放</button>
+          <button type="button" class="btn" id="card-bgm-mute" onclick="toggleCardAudioMute('bgm')" aria-pressed="false">静音</button>
+          <button type="button" class="btn card-bgm-pause" id="card-bgm-pause" onclick="toggleCardAudioPause('bgm')" disabled>播放</button>
         </div>
       </div>
       <div class="card-audio-channel" data-audio-type="ambient">
@@ -167,8 +168,8 @@
         <div class="slider-field"><div class="slider-hd"><span>音量</span><input class="slider-number" type="number" id="card-ambient-volume" aria-label="环境音音量" min="0" max="100" step="1" onchange="setCardAudioVolume('ambient',this,true)" oninput="setCardAudioVolume('ambient',this)"></div><div class="slider" data-slider-for="card-ambient-volume" data-step="1"></div></div>
         <div class="card-audio-controls">
           <select id="card-ambient-mode" onchange="setCardAudioMode('ambient',this.value)" aria-label="环境音播放模式"><option value="play_one_and_stop">播完停止</option><option value="repeat_all">列表循环</option><option value="repeat_one">单曲循环</option><option value="shuffle">随机播放</option></select>
-          <button type="button" class="btn sm" id="card-ambient-mute" onclick="toggleCardAudioMute('ambient')" aria-pressed="false">静音</button>
-          <button type="button" class="btn sm card-bgm-pause" id="card-ambient-pause" onclick="toggleCardAudioPause('ambient')" disabled>播放</button>
+          <button type="button" class="btn" id="card-ambient-mute" onclick="toggleCardAudioMute('ambient')" aria-pressed="false">静音</button>
+          <button type="button" class="btn card-bgm-pause" id="card-ambient-pause" onclick="toggleCardAudioPause('ambient')" disabled>播放</button>
         </div>
       </div>
       <p class="card-audio-feedback" id="card-audio-feedback" role="status" aria-live="polite"></p>
@@ -227,24 +228,25 @@
     </section>
     <button type="button" id="chat-new-content" class="chat-new-content" hidden onclick="jumpChatToNewContent()" title="回到最新内容" aria-label="回到最新内容"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-down" xlink:href="#i-arrow-down"></use></svg></button>
     <div id="typing"><div class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></div><span id="generation-status-text">正在生成</span></div>
-    <div class="chat-input-wrap" id="chat-input-wrap">
+    <div class="chat-input-wrap" id="form_sheld">
       <button type="button" id="risu-onboarding-bar" class="risu-onboarding-bar" onclick="openRisuOnboarding()" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-clipboard" xlink:href="#i-clipboard"></use></svg><span><strong id="risu-onboarding-bar-title"></strong><small>先做几个选择，故事照着展开</small></span><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-right" xlink:href="#i-chevron-right"></use></svg></button>
       <div id="stream-draft-recovery-slot" class="stream-draft-recovery-slot" aria-live="polite" hidden></div>
-      <div id="quick-reply-bar" class="quick-reply-bar" hidden></div>
+      <div id="qr--bar" class="quick-reply-bar" hidden></div>
       <div id="stscript-run-status" class="stscript-run-status" hidden><span id="stscript-run-label"></span><button type="button" class="btn sm danger" onclick="stopStscriptRun()">停止</button></div>
       <div class="reply-actions" id="reply-actions" aria-label="最新回复">
-        <button type="button" id="reply-regenerate" onclick="regenerateLast()"><svg class="ui-icon" aria-hidden="true"><use href="#i-refresh" xlink:href="#i-refresh"></use></svg><span>重新生成</span></button>
-        <button type="button" id="reply-continue" onclick="continueGeneration()"><svg class="ui-icon" aria-hidden="true"><use href="#i-forward-double" xlink:href="#i-forward-double"></use></svg>续写</button>
+        <button type="button" id="option_regenerate" onclick="regenerateLast()"><svg class="ui-icon" aria-hidden="true"><use href="#i-refresh" xlink:href="#i-refresh"></use></svg><span>重新生成</span></button>
+        <button type="button" id="option_continue" onclick="continueGeneration()"><svg class="ui-icon" aria-hidden="true"><use href="#i-forward-double" xlink:href="#i-forward-double"></use></svg>续写</button>
         <button type="button" id="composer-image-btn" title="为最新 AI 回复生图" aria-label="为最新 AI 回复生图" onclick="generateLatestMessageImage()"><svg class="ui-icon" aria-hidden="true"><use href="#i-palette" xlink:href="#i-palette"></use></svg></button>
       </div>
-      <div class="chat-input-inner">
-        <button type="button" class="composer-self" id="composer-menu-toggle" aria-label="我的操作" aria-controls="composer-menu" aria-expanded="false" onclick="toggleComposerMenu()"><span class="composer-self-avatar" id="composer-self-avatar"></span><span class="composer-self-badge" aria-hidden="true"><svg class="ui-icon"><use href="#i-chevron-down" xlink:href="#i-chevron-down"></use></svg></span></button>
+      <div class="chat-input-inner" id="send_form">
+        <div id="leftSendForm">
+        <button type="button" class="composer-self" id="options_button" aria-label="我的操作" aria-controls="options" aria-expanded="false" onclick="toggleComposerMenu()"><span class="composer-self-avatar" id="composer-self-avatar"></span><span class="composer-self-badge" aria-hidden="true"><svg class="ui-icon"><use href="#i-chevron-down" xlink:href="#i-chevron-down"></use></svg></span></button></div>
         <textarea id="send_textarea" placeholder="说点什么…" rows="1" enterkeyhint="enter" onkeydown="handleKey(event)"></textarea>
         <button type="button" class="composer-pair" aria-label="插入全角方头括号" onpointerdown="event.preventDefault()" onclick="insertComposerPair('【','】')"><svg class="ui-icon" aria-hidden="true"><use href="#i-pair-corner" xlink:href="#i-pair-corner"></use></svg></button>
-        <span class="composer-send"><svg class="context-ring" id="context-ring" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18.5"/><circle cx="20" cy="20" r="18.5" pathLength="100"/></svg><button type="button" class="primary composer-action-btn" id="send_but" onclick="handleComposerAction()" aria-label="发送消息"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-up" xlink:href="#i-arrow-up"></use></svg></button></span>
+        <div id="rightSendForm"><span class="composer-send"><svg class="context-ring" id="context-ring" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="18.5"/><circle cx="20" cy="20" r="18.5" pathLength="100"/></svg><button type="button" class="primary composer-action-btn" id="send_but" onclick="handleComposerAction()" aria-label="发送消息"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-up" xlink:href="#i-arrow-up"></use></svg></button></span><div id="mes_stop" style="display:none" aria-hidden="true" onclick="stopGeneration()"></div></div>
       </div>
-      <section class="composer-menu chat-popover" id="composer-menu" role="dialog" aria-label="我的操作" tabindex="-1" hidden>
-        <button type="button" class="chat-menu-item" title="生成一条用户回复草稿" onclick="closeComposerMenu();impersonateUser()"><svg class="ui-icon" aria-hidden="true"><use href="#i-edit" xlink:href="#i-edit"></use></svg>替我写一条</button>
+      <section class="composer-menu chat-popover" id="options" role="dialog" aria-label="我的操作" tabindex="-1" hidden>
+        <button type="button" class="chat-menu-item" id="option_impersonate" title="生成一条用户回复草稿" onclick="closeComposerMenu();impersonateUser()"><svg class="ui-icon" aria-hidden="true"><use href="#i-edit" xlink:href="#i-edit"></use></svg>替我写一条</button>
         <button type="button" class="chat-menu-item" onclick="closeComposerMenu();insertComposerPair('【','】')"><svg class="ui-icon" aria-hidden="true"><use href="#i-pair-corner" xlink:href="#i-pair-corner"></use></svg>用【】控制走向</button>
         <button type="button" class="chat-menu-item" onclick="closeComposerMenu();openSidebarTab('personas')"><svg class="ui-icon" aria-hidden="true"><use href="#i-user" xlink:href="#i-user"></use></svg>切换人格</button>
         <button type="button" class="chat-menu-item" id="speech-auto-btn" aria-pressed="false" onclick="toggleAutoSpeech()"><svg class="ui-icon" aria-hidden="true"><use href="#i-volume" xlink:href="#i-volume"></use></svg><span>自动朗读</span><span class="switch-control" aria-hidden="true"></span></button>
@@ -256,7 +258,7 @@
         </div>
       </section>
     </div>
-  </main>
+  </div>
 </div>
 
 <section id="wheel-game-view" class="wheel-game-view palette-scope" aria-hidden="true" aria-label="转盘对局">
@@ -273,6 +275,8 @@
   </main>
 </section>
 
+<div id="movingDivs"></div>
+
 <div id="bottom-nav">
   <div class="bn-inner">
     <span class="bn-indicator" aria-hidden="true"></span>
@@ -285,7 +289,7 @@
 <!-- ====== MODALS ====== -->
 
 <!-- Settings Modal -->
-<div class="modal-overlay" id="speech-settings-modal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="speech-settings-title"><div class="modal-hd"><h2 id="speech-settings-title">语音朗读</h2><button type="button" class="modal-close" aria-label="关闭语音设置" onclick="closeModal('speech-settings-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><div class="modal-body" id="speech-settings-fields"></div><div class="modal-ft"><button type="button" class="btn text" onclick="closeModal('speech-settings-modal')">取消</button><button type="button" class="btn" onclick="previewSpeechVoice()">试听</button><button type="button" class="btn text" onclick="stopSpeech()">停止</button><button type="button" class="btn primary" onclick="saveSpeechSettings()">保存</button></div></div></div>
+<div class="modal-overlay" id="speech-settings-modal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="speech-settings-title"><div class="modal-hd"><h2 id="speech-settings-title">语音朗读</h2><button type="button" class="modal-close" aria-label="关闭语音设置" onclick="closeModal('speech-settings-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div><div class="modal-body" id="speech-settings-fields"></div><div class="modal-ft"><button type="button" class="btn text" onclick="closeModal('speech-settings-modal')">取消</button><button type="button" class="btn" data-speech-preview onclick="previewSpeechVoice()">试听</button><button type="button" class="btn primary" onclick="saveSpeechSettings()">保存</button></div></div></div>
 
 <div class="modal-overlay" id="settings-modal">
   <div class="modal">
@@ -345,8 +349,9 @@
           </section>
           <div class="ui-group"><button type="button" class="nav-row" onclick="openCurrentCharacterGallery()"><strong>角色图库与背景</strong></button></div>
         </div>
-        <div class="modal-body page-leaf" role="tabpanel" aria-label="扩展">
+        <div class="modal-body page-leaf" id="rm_extensions_block" role="tabpanel" aria-label="扩展">
           <div class="ui-group"><button type="button" class="nav-row" data-section="retrieval" onclick="openSettingsSection('retrieval')"><strong>语义检索</strong><span class="nav-row-value"></span></button><button type="button" class="nav-row" data-section="regex" onclick="openSettingsSection('regex')"><strong>正则脚本</strong><span class="nav-row-value"></span></button><button type="button" class="nav-row" data-section="qr" onclick="openSettingsSection('qr')"><strong>快捷栏</strong><span class="nav-row-value"></span></button></div>
+          <section class="ui-section script-settings"><h3 class="ui-group-title">卡片脚本</h3><div id="extensions_settings"><div id="tavern_helper" hidden></div></div><div id="extensions_settings2"></div></section>
         </div>
       </div></div>
     </div>
@@ -443,7 +448,7 @@
           <div class="ui-group field-group">
             <div class="fg switch-field"><label class="switch-row" for="s-embedding-enabled"><span class="switch-copy"><strong>启用语义检索</strong><small>从下一次发送起生效。</small></span><input type="checkbox" id="s-embedding-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
             <div class="fg switch-field"><label class="switch-row" for="s-vector-chats-enabled"><span class="switch-copy"><strong>检索长记忆</strong><small>按当前对话含义查找相关的辅助记忆。</small></span><input type="checkbox" id="s-vector-chats-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
-            <div class="fg switch-field"><label class="switch-row" for="s-vector-worldbook-enabled"><span class="switch-copy"><strong>检索向量世界书</strong><small>只查找标记为「向量」的世界书条目。</small></span><input type="checkbox" id="s-vector-worldbook-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <div class="fg switch-field"><label class="switch-row" for="s-vector-worldbook-enabled"><span class="switch-copy"><strong>检索世界书</strong><small>只查找触发策略为「按含义」的条目。</small></span><input type="checkbox" id="s-vector-worldbook-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
           </div>
         </section>
         <section class="ui-section">
@@ -518,7 +523,7 @@
       <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-speech-title">语音朗读</h3></div>
       <div class="modal-body">
         <div id="speech-global-fields"></div>
-        <div class="ui-section ui-actions"><button type="button" class="btn" onclick="previewSpeechVoice()">试听</button><button type="button" class="btn text" onclick="stopSpeech()">停止</button></div>
+        <div class="ui-section speech-preview-bar"><div class="ui-actions"><button type="button" class="btn" data-speech-preview onclick="previewSpeechVoice()">试听</button></div></div>
       </div>
     </section>
     <section class="settings-sub" id="st-regex" aria-labelledby="st-regex-title" hidden>
@@ -577,7 +582,7 @@
     <div class="modal-body">
       <div class="fg"><label for="regex-script-name">名称</label><input type="text" id="regex-script-name" maxlength="120" placeholder="例如：清理残留标记"></div>
       <div class="fg"><label for="regex-script-owner">归属</label><select id="regex-script-owner"></select><div class="hint">全局脚本用于所有角色；角色脚本只用于该角色的聊天。</div></div>
-      <div class="fg"><label for="regex-script-find">查找</label><input type="text" id="regex-script-find" class="code-input" spellcheck="false" autocomplete="off" onchange="updateRegexScriptEditorSafety()" placeholder="/\[旁白\]：?/g"><div id="regex-script-safety" class="regex-script-editor-safety" aria-live="polite"></div><div class="hint">可填裸表达式；忽略大小写或替换全部匹配时写成 <code>/pattern/i</code>、<code>/pattern/g</code>。</div></div>
+      <div class="fg"><label for="regex-script-find">查找</label><input type="text" id="regex-script-find" class="code-input" spellcheck="false" autocomplete="off" oninput="updateRegexScriptEditorSafety()" placeholder="/\[旁白\]：?/g"><div id="regex-script-safety" class="regex-script-editor-safety" aria-live="polite"></div><div class="hint">可填裸表达式；忽略大小写或替换全部匹配时写成 <code>/pattern/i</code>、<code>/pattern/g</code>。</div></div>
       <div class="fg"><label for="regex-script-replace">替换为</label><textarea id="regex-script-replace" class="code-input" rows="3" spellcheck="false" placeholder="留空即删除匹配内容"></textarea><div class="hint">支持 <code>$1</code>、<code>$&amp;</code>，以及换成当前名称的 <code>{{user}}</code>、<code>{{char}}</code>。</div></div>
       <fieldset class="fg regex-script-choice"><legend>作用对象</legend><div class="ui-group"><label class="check-row"><input type="checkbox" id="regex-script-target-user"><span class="check-row-copy"><strong>用户消息</strong><small>你发送的聊天内容</small></span></label><label class="check-row"><input type="checkbox" id="regex-script-target-assistant"><span class="check-row-copy"><strong>AI 回复</strong><small>角色返回的聊天内容</small></span></label><label class="check-row"><input type="checkbox" id="regex-script-target-worldbook"><span class="check-row-copy"><strong>世界书</strong><small>本轮实际注入的正文，原文不变</small></span></label></div></fieldset>
       <fieldset class="fg regex-script-choice"><legend>作用环节</legend><div class="ui-group"><label class="check-row"><input type="checkbox" id="regex-script-phase-display"><span class="check-row-copy"><strong>聊天显示</strong><small>只改变界面上看到的文字</small></span></label><label class="check-row"><input type="checkbox" id="regex-script-phase-send"><span class="check-row-copy"><strong>发送给 AI</strong><small>构建下一次请求时替换</small></span></label></div></fieldset>
@@ -587,11 +592,20 @@
   </div>
 </div>
 
+<!-- Quick Reply Entry Editor Modal -->
+<div class="modal-overlay" id="qr-entry-modal" data-panel="editor">
+  <div class="modal qr-entry-dialog" role="dialog" aria-modal="true" aria-labelledby="qr-entry-modal-title">
+    <div class="modal-hd"><h2 id="qr-entry-modal-title">编辑条目</h2><button type="button" class="modal-close" aria-label="关闭" onclick="requestCloseModal('qr-entry-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
+    <div class="modal-body edge-fade" id="qr-entry-modal-body"></div>
+    <div class="modal-ft"><button type="button" class="btn text" onclick="requestCloseModal('qr-entry-modal')">取消</button><button type="button" class="btn primary" id="qr-entry-save-btn">保存条目</button></div>
+  </div>
+</div>
+
 <!-- Greeting Selector Modal -->
 <div class="modal-overlay" id="risu-options-modal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="risu-options-title"><div class="modal-hd"><h2 id="risu-options-title">演出选项</h2><button type="button" class="modal-close" aria-label="关闭演出选项" onclick="closeModal('risu-options-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div><div class="modal-body" id="risu-options-body"></div><div class="modal-ft"><button type="button" class="btn primary" onclick="closeModal('risu-options-modal')">完成</button></div></div></div>
 <div class="modal-overlay" id="risu-onboarding-modal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="risu-onboarding-title"><div class="modal-hd"><h2 id="risu-onboarding-title"></h2><button type="button" class="modal-close" aria-label="关闭开场引导" onclick="closeModal('risu-onboarding-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div><div class="modal-body" id="risu-onboarding-body"></div><div class="modal-ft"><button type="button" class="btn text risu-onboarding-later" onclick="closeModal('risu-onboarding-modal')">稍后</button><button type="button" class="btn text" onclick="skipRisuOnboarding()">跳过</button><button type="button" class="btn primary" onclick="finishRisuOnboarding()">完成</button></div></div></div>
 <div class="modal-overlay" id="greeting-modal"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="greeting-modal-title"><div class="modal-hd"><h2 id="greeting-modal-title">选择开场白</h2><button type="button" class="modal-close" aria-label="关闭" onclick="resolveGreetingChoice(null)"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div><div class="modal-body"><p class="hint ui-intro">选择这次对话的开场白，列表只显示开头部分。</p><div id="greeting-list" class="greeting-list" role="radiogroup" aria-labelledby="greeting-modal-title"></div></div><div class="modal-ft"><button type="button" class="btn text" onclick="resolveGreetingChoice(null)">取消</button><button type="button" class="btn primary" onclick="confirmGreetingChoice()">开始对话</button></div></div></div>
-<div class="modal-overlay" id="card-settings-modal"><div class="modal card-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="card-settings-title"><div class="modal-hd"><h2 id="card-settings-title">卡片设置</h2><button type="button" class="modal-close" aria-label="关闭卡片设置" onclick="cancelCardSettings()"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div><div class="modal-body"><p class="hint ui-intro">查看这张卡片的依赖和运行状态；这里的开关只作用于这张卡片。</p><section id="card-dependency-status" class="ui-section card-dependency-group" hidden></section><section id="card-script-status" class="ui-section card-script-group" hidden></section><section id="mvu-runtime-status" class="ui-section mvu-runtime-group" hidden></section></div><div class="modal-ft"><button type="button" class="btn primary" onclick="cancelCardSettings()">完成</button></div></div></div>
+<div class="modal-overlay" id="card-settings-modal"><div class="modal card-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="card-settings-title"><div class="modal-hd"><h2 id="card-settings-title">卡片设置</h2><button type="button" class="modal-close" aria-label="关闭卡片设置" onclick="cancelCardSettings()"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div><div class="modal-body"><p class="hint ui-intro">这里的开关只作用于这张卡片。</p><section id="card-dependency-status" class="ui-section card-dependency-group" hidden></section><section id="card-script-status" class="ui-section card-script-group" hidden></section><section id="mvu-runtime-status" class="ui-section mvu-runtime-group" hidden></section></div><div class="modal-ft"><button type="button" class="btn primary" onclick="cancelCardSettings()">完成</button></div></div></div>
 
 <!-- Prompt Manager Modal -->
 <div class="modal-overlay" id="prompt-manager-modal">
@@ -692,7 +706,6 @@
     <div class="modal-hd"><h2>提示词条目</h2><button class="modal-close" aria-label="关闭" onclick="cancelCompletionPresetPrompt()"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
     <div class="modal-body">
       <div class="fg"><label for="pm-entry-name">名称</label><input id="pm-entry-name"><div class="hint">只用于列表显示，不发送给模型。</div></div>
-      <div class="fg"><label for="pm-entry-id">标识符</label><input id="pm-entry-id" class="code-input" disabled><div class="hint">预设用它匹配顺序，已有条目不可修改。</div></div>
         <div class="fg"><label for="pm-entry-role">消息角色</label><select id="pm-entry-role" data-control="segment"><option value="system">系统</option><option value="user">用户</option><option value="assistant">助手</option></select></div>
         <div class="fg"><label for="pm-entry-position">加入位置</label><select id="pm-entry-position" data-control="segment" onchange="syncCompletionPresetEntryPosition()"><option value="relative">按预设顺序</option><option value="in_chat">插入聊天记录</option></select></div>
       <div id="pm-entry-position-fields" class="fg-row">
@@ -703,6 +716,7 @@
       <div id="pm-entry-content-field" class="fg"><label for="pm-entry-content">内容</label><textarea id="pm-entry-content" data-autogrow="long" rows="12"></textarea></div>
       <div id="pm-entry-impersonate-field" class="fg switch-field"><label class="switch-row" for="pm-entry-impersonate"><span class="switch-copy"><strong>代拟时也发送</strong><small>让这条提示词同时用于起草用户发言。</small></span><input type="checkbox" id="pm-entry-impersonate"><span class="switch-control" aria-hidden="true"></span></label></div>
       <p id="pm-entry-marker" class="notice" hidden>这是占位条目，内容取自「<b id="pm-entry-marker-source"></b>」，不能在这里编辑。</p>
+      <div id="pm-entry-id-field" class="fg"><label for="pm-entry-id">标识符</label><input id="pm-entry-id" class="code-input" disabled><div class="hint">预设用它匹配顺序，已有条目不可修改。</div></div>
     </div>
     <div class="modal-ft"><button class="btn text" onclick="cancelCompletionPresetPrompt()">取消</button><button class="btn primary" onclick="saveCompletionPresetPrompt()">完成</button></div>
   </div>
@@ -818,7 +832,7 @@
 <div class="modal-overlay locked-modal" id="memory-progress-modal" aria-modal="true" role="dialog">
   <div class="modal memory-progress-dialog">
     <div class="modal-hd"><h2 id="memory-progress-title">正在总结长期记忆</h2></div>
-    <div class="modal-body"><div class="memory-progress-track"><i></i></div><p id="memory-progress-text">正在整理较早对话…</p><div class="hint">取消或失败都不会改动原摘要和聊天内容。</div></div>
+    <div class="modal-body"><p id="memory-progress-text">正在整理较早对话…</p><div class="memory-progress-track"><i></i></div><div class="hint">取消或失败都不会改动原摘要和聊天内容。</div></div>
     <div class="modal-ft"><button class="btn text" id="memory-progress-cancel" onclick="cancelMemoryJob()">取消处理</button></div>
   </div>
 </div>
@@ -934,9 +948,9 @@
   <div class="modal persona-crop-dialog" role="dialog" aria-modal="true" aria-labelledby="avatar-crop-title">
     <div class="modal-hd"><h2 id="avatar-crop-title">裁剪人格头像</h2><button type="button" class="modal-close" aria-label="关闭" onclick="cancelPersonaCrop()"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
     <div class="modal-body">
-      <div class="persona-crop-stage" id="persona-crop-stage"><canvas id="persona-crop-canvas" width="720" height="720" onpointerdown="startPersonaCropDrag(event)" onpointermove="movePersonaCropDrag(event)" onpointerup="endPersonaCropDrag()" onpointercancel="endPersonaCropDrag()" onpointerleave="endPersonaCropDrag()"></canvas></div>
+      <div class="persona-crop-stage" id="persona-crop-stage"><canvas id="persona-crop-canvas" width="720" height="720" onpointerdown="startPersonaCropDrag(event)" onpointermove="movePersonaCropDrag(event)" onpointerup="endPersonaCropDrag()" onpointercancel="endPersonaCropDrag()" onpointerleave="endPersonaCropDrag()"></canvas><div class="persona-crop-mask" aria-hidden="true"></div></div>
       <p class="persona-crop-help">拖动图片调整位置。</p>
-      <div class="fg slider-field persona-crop-zoom"><div class="slider-hd"><span>缩放倍数</span><input class="slider-number" type="number" id="persona-crop-scale" aria-label="缩放倍数" min="1" max="4" step="0.01" value="1" oninput="updatePersonaCropScale(this)" onchange="updatePersonaCropScale(this,true)"></div><div class="slider" data-slider-for="persona-crop-scale" data-step="0.01"></div></div>
+      <div class="fg slider-field persona-crop-zoom"><div class="slider-hd"><span>缩放倍数</span><input class="slider-number" type="number" id="persona-crop-scale" aria-label="缩放倍数" min="1" max="4" step="0.01" value="1" oninput="updatePersonaCropScale(this)" onchange="updatePersonaCropScale(this,true)"></div><div class="slider" data-slider-for="persona-crop-scale" data-step="0.01"></div><div class="slider-ends" aria-hidden="true"><span>原图</span><span>放大</span></div></div>
     </div>
     <div class="modal-ft"><button type="button" class="btn text" onclick="cancelPersonaCrop()">取消</button><button type="button" class="btn primary" onclick="confirmPersonaCrop()">使用这张头像</button></div>
   </div>
@@ -1104,6 +1118,15 @@
   </div>
 </div>
 
+<!-- World Book Category Settings Modal -->
+<div class="modal-overlay" id="wb-category-settings-modal" data-panel="sheet">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="wb-category-settings-title">
+    <div class="modal-hd"><h2 id="wb-category-settings-title">分类设置</h2><button type="button" class="modal-close" aria-label="关闭分类设置" onclick="requestCloseModal('wb-category-settings-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
+    <div class="modal-body edge-fade" id="wb-category-settings-body"></div>
+    <div class="modal-ft"><button type="button" class="btn text" onclick="requestCloseModal('wb-category-settings-modal')">取消</button><button type="button" class="btn primary" id="wb-category-settings-save">保存</button></div>
+  </div>
+</div>
+
 <!-- About Modal -->
 <div class="modal-overlay" id="about-modal">
   <div class="modal about-dialog" role="dialog" aria-modal="true" aria-labelledby="about-title">
@@ -1111,8 +1134,8 @@
     <div class="modal-body">
       <p class="hint ui-intro">夜欲是一款在手机本地运行的角色对话应用，支持导入 SillyTavern 与 RisuAI 格式的角色卡，以及 SillyTavern 的预设和世界书，接入你自行配置的模型服务即可对话。所有角色、聊天记录和设置都保存在本机。</p>
       <div class="ui-group">
-        <div class="about-row"><span class="nav-row-copy"><strong>当前版本</strong><small id="about-version"></small></span></div>
-        <button type="button" class="nav-row about-copy-row" onclick="copyAboutEmail()"><span class="nav-row-copy"><strong>联系邮箱</strong><small>xujingye666@gmail.com</small></span></button>
+        <div class="about-row" id="about-version-row"><span class="nav-row-copy"><strong>当前版本</strong><small id="about-version"></small></span></div>
+        <button type="button" class="nav-row about-copy-row" onclick="copyAboutEmail()"><span class="nav-row-copy"><strong>联系邮箱</strong><small>xujingye666@gmail.com</small></span><span class="about-copy-affordance" aria-hidden="true"><svg class="ui-icon"><use href="#i-copy" xlink:href="#i-copy"></use></svg>复制</span></button>
         <a class="nav-row" href="https://github.com/xujingye666-sketch/yeyu"><span class="nav-row-copy"><strong>项目地址</strong><small>github.com/xujingye666-sketch/yeyu</small></span></a>
       </div>
       <p class="hint about-update-status" id="about-update-status" aria-live="polite"></p>
@@ -1294,6 +1317,7 @@
 <script defer src="js/core/risu-lua-worker.js"></script>
 <script defer src="js/core/risu-lua.js"></script>
 <script defer src="js/core/wheel-scheme-engine.js"></script>
+<script defer src="js/core/tavern.js"></script>
 <script defer src="js/core/repository-db.js"></script>
 <script defer src="js/core/repository-media.js"></script>
 <script defer src="js/core/repository-chats.js"></script>
@@ -1370,6 +1394,7 @@
 <script defer src="js/app/73-card-frontend.js"></script>
 <script defer src="js/app/73-card-host-nodes.js"></script>
 <script defer src="js/app/73-card-host-surfaces.js"></script>
+<script defer src="js/app/73-card-host-panels.js"></script>
 <script defer src="js/app/73-card-host-popup.js"></script>
 <script defer src="js/app/74-host-write-contract.js"></script>
 <script defer src="js/app/74-host-entities.js"></script>
@@ -1379,6 +1404,8 @@
 <script defer src="js/app/74-host-variable-ui.js"></script>
 <script defer src="js/app/74-host-mvu.js"></script>
 <script defer src="js/app/74-host-facade.js"></script>
+<script defer src="js/app/74-host-context.js"></script>
+<script defer src="js/app/74-host-changes.js"></script>
 <script defer src="js/app/75-prompt-template.js"></script>
 <script defer src="js/app/76-preset-task-runtime.js"></script>
 <script defer src="js/app/80-messages-generation.js"></script>

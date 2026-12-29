@@ -60,6 +60,8 @@ var _generationEpochCounter = 0,
  */
 function activateGenerationEpoch(target, session) {
   if (!target.epoch || _generationFinishedEpochs.get(session) === target.epoch) {
+    // One started by a script still dealing with the last reply does not wait for it.
+    showUnshownReply(session);
     speechGenerationStarted(target);
     target.epoch = ++_generationEpochCounter;
     target.quickReplyPreventAuto = !!_qrPreventAuto[_qrPreventAuto.length - 1];
@@ -237,7 +239,7 @@ function setGenerationStatusLabel(text) {
 }
 /** @returns {string} */
 function generationStatusText() {
-  if (_generationState === 'idle') return '';
+  if (_generationState === 'idle') return _unshownReply ? '正在处理回复' : '';
   if (_generationState === 'stopping') return '正在停止';
   if (_generationState === 'committing') return '正在保存回复';
   return _generationStallSeconds
@@ -327,7 +329,8 @@ function setGenerationState(state, options) {
   if (!active) _generationStatusLabel = '';
   if (previous === 'idle' && active) _generationActiveSince = Date.now();
   if (previous === 'idle' && active && isNearChatBottom($('chat'))) adoptChatViewportFollow('generation-start');
-  if (!active && previous !== 'idle' && getChatViewportState().mode === 'follow')
+  // A reply not shown yet is still followed to its place, which then hands the viewport back itself.
+  if (!active && previous !== 'idle' && !_unshownReply && getChatViewportState().mode === 'follow')
     adoptChatViewportReading('generation-end', captureChatReadingAnchor(true));
   if (previous === 'idle' && _generationState === 'preparing') abortController = new AbortController();
   if (previous === 'idle' && active) {
@@ -338,6 +341,8 @@ function setGenerationState(state, options) {
     _generationDispatchesCardEvents = false;
   }
   document.body.classList.toggle('generation-active', active);
+  // Scripts see by this place whether a reply is being written, and press it to stop.
+  /** @type {HTMLElement} */ ($('mes_stop')).style.display = active ? 'flex' : 'none';
   renderComposerActionButton();
   var status = $('generation-status-text');
   if (status) status.textContent = generationStatusText();
@@ -356,7 +361,11 @@ function setGenerationState(state, options) {
 function syncGenerationStatusBar() {
   var bar = $('typing');
   if (!bar) return;
-  var active = _generationState !== 'idle' && _generationState !== 'stopping' && _generationState !== 'committing',
+  // A continuation being dealt with by scripts leaves no trace in the chat either.
+  var active =
+      _generationState === 'idle'
+        ? !!_unshownReply
+        : _generationState !== 'stopping' && _generationState !== 'committing',
     shownInChat = chatShowsGenerationInline();
   bar.classList.toggle('show', active && (!shownInChat || !!_generationWaitLabel || _generationStallSeconds > 0));
 }
@@ -418,9 +427,9 @@ function generationStopTapGuardMs() {
   return 400;
 }
 function handleComposerAction() {
-  if (_qrRun || _generationState !== 'idle' || transientRequestsReleasable()) {
+  if (qrHasActiveRun() || _generationState !== 'idle' || transientRequestsReleasable()) {
     if (_generationState !== 'idle' && Date.now() - _generationActiveSince < generationStopTapGuardMs()) return;
-    if (_qrRun) stopStscriptRun();
+    if (qrHasActiveRun()) stopStscriptRun();
     stopGeneration();
     return;
   }
@@ -456,6 +465,40 @@ function blockDuringGeneration(action, silent) {
   return true;
 }
 
+// Scripts hear once that a generation has ended, at the moment SillyTavern takes its stop button away: when it is
+// stopped, when a streamed reply is complete and before it is reported, or when everything else is done.
+/** @type {WeakMap<AppChatSession, {target: GenerationTarget, epoch: number | undefined, heard: Promise<unknown>}>} */
+var _generationEndsAnnounced = new WeakMap();
+/**
+ * Resolves once every script has dealt with it.
+ * @param {GenerationTarget} target
+ * @param {AppChatSession} session
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<unknown>}
+ */
+function announceGenerationEnded(target, session, signal) {
+  var told = _generationEndsAnnounced.get(session);
+  if (told && (told.target === target || (target.epoch && told.epoch === target.epoch))) return told.heard;
+  if (cardFrontendRoundPreparing(target)) return Promise.resolve();
+  // As in SillyTavern, the length of the chat, a reply still being written included.
+  var heard = cardFrontendAwaitBroadcastEvent(
+    CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_ENDED,
+    [sessionMessagesShown(session).length],
+    { session: session, signal: signal }
+  );
+  _generationEndsAnnounced.set(session, { target: target, epoch: target.epoch, heard: heard });
+  heard.catch(function () {});
+  return heard;
+}
+// Every stop is announced, whether there was anything to stop or not; one that ends the reply says so first.
+/** @param {GenerationTarget | null} [target] */
+function announceGenerationStopped(target) {
+  target = target || generationTarget;
+  var session = target && generationSessionForTarget(target);
+  if (target && session) announceGenerationEnded(target, session);
+  cardFrontendBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_STOPPED, []);
+}
+
 function stopGeneration() {
   cancelRisuExecutions();
   cancelExpressionClassification();
@@ -463,6 +506,8 @@ function stopGeneration() {
   if (_generationState === 'idle' || _generationState === 'stopping') {
     // A repeated stop is the fallback for a main request the first stop could not reach.
     var pendingController = _generationState === 'stopping' ? abortController : null;
+    // Stopping the scripts that hold a reply back shows it as it is.
+    announceGenerationStopped(_unshownReply && _unshownReply.target);
     abortTransientRequestControllers();
     cancelCardFrontendGeneration();
     if (pendingController && !pendingController.signal.aborted) pendingController.abort();
@@ -471,12 +516,13 @@ function stopGeneration() {
   // Committing awaits transient helper requests; a provider that never answers one would otherwise
   // pin the composer on 正在保存回复 with no way out, so a stop has to release them here.
   if (_generationState === 'committing') {
+    announceGenerationStopped();
     abortTransientRequestControllers();
     return;
   }
   ++_streamPaintEpoch;
   setGenerationState('stopping');
-  cardFrontendBroadcastEvent(CARD_FRONTEND_TAVERN_EVENT_VALUES.GENERATION_STOPPED, []);
+  announceGenerationStopped();
   presetTaskCall('onGenerationStopped');
   flushStreamDrafts('user_cancelled');
   cardScriptSendInterceptHostStop();

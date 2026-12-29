@@ -16,9 +16,7 @@ function streamPendingIndicatorHtml(char) {
   var avatar = displayImageSrc(char, 'avatar_image'),
     avatarHtml = avatar ? '<img src="' + escAttr(avatar) + '" alt="">' : '';
   return (
-    '<div class="msg-avatar">' +
-    avatarHtml +
-    '</div>' +
+    messageAvatarHtml(avatarHtml) +
     immersiveMessageHeadHtml(char, 'assistant', avatarHtml) +
     '<div class="msg-body">' +
     STREAM_PENDING_DOTS +
@@ -96,13 +94,14 @@ function newReplyRowShown(ct, owner) {
   return !!(reply && ct.querySelector(':scope > [data-msg-seq="' + Number(reply.seq) + '"]'));
 }
 // 生成态每轮都会切好几次，只有归属真的变了才动列表，免得给无关的状态切换加上一次 DOM 往返。
-// 保存期间接着等：整段返回的回复要到提交才画出来。
+// 保存期间接着等：整段返回的回复要到提交后、脚本处理完才画出来，这时生成可能已经空闲。
 function noteGenerationStateForStreamIndicator(state) {
   var target = generationTarget,
-    owner =
-      (state === 'preparing' || state === 'streaming') &&
-      target &&
-      ['new', 'regenerate', 'swipe'].includes(String(target.mode || 'new'))
+    owner = _unshownReply
+      ? _unshownReply.target
+      : (state === 'preparing' || state === 'streaming') &&
+          target &&
+          ['new', 'regenerate', 'swipe'].includes(String(target.mode || 'new'))
         ? target
         : state === 'committing' && _streamPendingIndicatorOwner === target
           ? target
@@ -672,7 +671,7 @@ var MESSAGE_ROW_PARTS = [
   MESSAGE_ROW_ATTRIBUTES =
     /^(?:id|title|onclick|role|inert|hidden|aria-[a-z]+|mesid|swipeid|ch_name|is_user|is_system|type|data-(?:msg-seq|stream-[a-z-]+))$/,
   MESSAGE_ROW_CLASSES =
-    /^(?:mes|user|char|open|actions-open|anchor-hit|reverted|ui-leaving|ch_name|has-media|branch-return-card|(?:msg|meta|stream)-[a-z-]+|msg)$/;
+    /^(?:mes|user|char|open|actions-open|anchor-hit|reverted|ui-leaving|ch_name|has-media|branch-return-card|mesAvatarWrapper|(?:msg|meta|stream)-[a-z-]+|msg)$/;
 function messageRowPart(node) {
   if (!node || node.nodeType !== 1) return '';
   if (node.classList.contains('stream-live-text')) return 'msg-live-text';
@@ -832,13 +831,84 @@ function noteStreamReplySaved(reply) {
   _streamReply.message = reply;
   _streamReply.saved = true;
 }
+// A new candidate being written, from its MESSAGE_SWIPED on. As in SillyTavern its message then has the number of a
+// candidate not there yet, without variables, and keeps the old text until the new one starts. Once `written` it is
+// read as it is, but scripts may write to it only when it is saved: until then it can still be taken back.
+var _pendingSwipe = null;
+var PENDING_SWIPE_EXTRA_DROPPED = [
+  'memory',
+  'display_text',
+  'media',
+  'inline_image',
+  'files',
+  'fileLength',
+  'generationType',
+  'negative',
+  'title',
+  'append_title',
+];
+function openPendingSwipe(session, message) {
+  var shown = Object.assign({}, message, {
+    swipeId: messageSwipeCount(message),
+    extra: Object.assign({}, message.extra),
+  });
+  if (!Array.isArray(message.swipes)) shown.swipes = [String(message.content || '')];
+  PENDING_SWIPE_EXTRA_DROPPED.forEach(function (key) {
+    delete shown.extra[key];
+  });
+  _pendingSwipe = {
+    session: session,
+    message: message,
+    shown: shown,
+    from: messageActiveSwipeIndex(message),
+    written: false,
+  };
+}
+function closePendingSwipe(message) {
+  if (!_pendingSwipe || (message && _pendingSwipe.message !== message)) return;
+  var session = _pendingSwipe.session;
+  _pendingSwipe = null;
+  refreshCardScriptLibraryContext(null, session);
+}
+// Whether scripts have to leave this message alone because its new candidate is not saved yet.
+function messageSwipeHeld(session, message) {
+  return !!(message && _pendingSwipe && _pendingSwipe.session === session && _pendingSwipe.message === message);
+}
+// Whether the message a script knows by this number is a reply still being written.
+function messageShownPending(session, index) {
+  return index >= session.msgs.length || (messageSwipeHeld(session, session.msgs[index]) && !_pendingSwipe.written);
+}
+// A reply that came whole, in the conversation but not on the page yet: as in SillyTavern it is drawn once every script
+// that hears MESSAGE_RECEIVED is done with it. Until then its place keeps showing what it showed while it was waited for.
+var _unshownReply = null;
+function holdReplyFromPage(target, session, message) {
+  _unshownReply = { target: target, session: session, message: message, show: null };
+  noteGenerationStateForStreamIndicator(_generationState);
+}
+function replyUnshown(message) {
+  return !!message && !!_unshownReply && _unshownReply.message === message;
+}
+// Stops keeping it back; whoever draws the page next shows it.
+function releaseUnshownReply() {
+  if (!_unshownReply) return;
+  _unshownReply = null;
+  noteGenerationStateForStreamIndicator(_generationState);
+}
+function showUnshownReply(session) {
+  if (_unshownReply && _unshownReply.session === session && _unshownReply.show) _unshownReply.show();
+}
 // The conversation as scripts find it on the page: its messages, and after them the reply whose row is still being
 // written, with the text so far. SillyTavern keeps such a reply in its chat from the start; here it is only shown
 // to scripts, never stored or sent.
 function sessionMessagesShown(session) {
   var messages = session && Array.isArray(session.msgs) ? session.msgs : [],
+    pending = _pendingSwipe && _pendingSwipe.session === session && !_pendingSwipe.written ? _pendingSwipe : null,
     host = _streamReply && !_streamReply.saved && _streamReply.session === session ? $('chat') : null,
     row = host && liveStreamRow(host);
+  if (pending)
+    return messages.map(function (message) {
+      return message === pending.message ? pending.shown : message;
+    });
   return row && row.classList.contains('mes') ? messages.concat(_streamReply.message) : messages;
 }
 // Keeps the row on the slot after the last message; null once the reply has a message, whose own row it then is.
@@ -1093,7 +1163,7 @@ var streamResponse = (function () {
     row.className = run.isImpersonate ? 'msg char' : 'mes msg char';
     row.id = 'stream-msg';
     row.innerHTML =
-      `<div class="msg-avatar">${avatarHtml}</div>${immersiveMessageHeadHtml(run.char, 'assistant', avatarHtml)}` +
+      `${messageAvatarHtml(avatarHtml)}${immersiveMessageHeadHtml(run.char, 'assistant', avatarHtml)}` +
       '<div class="msg-body mes_block"><div class="msg-bubble stream-active-bubble"><div class="stream-live-text">' +
       '<div class="stream-reasoning-slot"></div><div class="mes_text"></div><div class="mes_media_wrapper"></div>' +
       '</div></div><div class="mes_buttons"><div class="msg-more"><div class="msg-more-menu extraMesButtons"></div></div></div></div>';
@@ -1243,9 +1313,7 @@ var streamResponse = (function () {
   function roundDraftText(run) {
     var received = receivedText(run);
     if (!run.autoContinueBase) return received;
-    return run.streamRefused
-      ? run.autoContinueBase
-      : mergeContinuationContent(run.autoContinueBase, received);
+    return run.streamRefused ? run.autoContinueBase : mergeContinuationContent(run.autoContinueBase, received);
   }
   function checkpointReceivedText(run, force) {
     if (run.isImpersonate || (!run.full && !run.autoContinueBase)) return;
@@ -1316,6 +1384,11 @@ var streamResponse = (function () {
     run.paintFrame = 0;
     run.paintPending = false;
   }
+  function endPaints(run) {
+    run.streamPaintDone = true;
+    run.reasoningTimer.stop();
+    cancelPendingPaint(run);
+  }
   function paintStream(run, force) {
     if (run.streamPaintDone && !force) return;
     var now = performance.now();
@@ -1325,9 +1398,7 @@ var streamResponse = (function () {
       interval = streamPaintInterval(run),
       remaining = Math.max(0, interval - (now - run.lastPaint));
     if (force) {
-      run.streamPaintDone = true;
-      run.reasoningTimer.stop();
-      cancelPendingPaint(run);
+      endPaints(run);
       paintStreamNow(run, true);
       return;
     }
@@ -1460,6 +1531,7 @@ var streamResponse = (function () {
       else paint();
     }
     if (_streamReply && !_streamReply.saved && !run.targetMessage) _streamReply.message.content = frame.combined;
+    if (_pendingSwipe && _pendingSwipe.message === run.targetMessage) _pendingSwipe.shown.content = frame.combined;
     run.lastLiveText = frame.key;
     settleViewportAfterMedia(frame.slots ? frame.slots.live : frame.el, run.viewportState);
   }
@@ -1737,7 +1809,9 @@ var streamResponse = (function () {
       !run.finishReason &&
       looksLikeSSETransport(resp, run.rawResponse, run.sawSSEEvents)
     )
-      throw markGenerationInterruption(new Error('流在协议结束前关闭'), 'network_interrupted');
+      throw Object.assign(markGenerationInterruption(new Error('流在协议结束前关闭'), 'network_interrupted'), {
+        streamClosed: true,
+      });
   }
   // A relay may label a whole JSON answer as a stream: a body with no SSE event and no text is read as
   // one completion document.
@@ -1823,12 +1897,14 @@ var streamResponse = (function () {
       (interruption && interruption.kind) || (navigator.onLine === false ? 'network_offline' : 'network_interrupted')
     );
     if (e && e.status) streamError.status = e.status;
+    if (e && e.streamClosed) streamError.streamClosed = true;
     if (e && e.responseText) streamError.responseText = e.responseText;
     if (run.streamRefused) streamError.finishReason = 'refusal';
     if (partialResult) streamError.partialResult = partialResult;
     return streamError;
   }
-  // Closes a completed read before its draft is flushed; returns what the read's own relay delivered.
+  // Closes a completed read before its draft is flushed; returns what the read's own relay delivered. A reply that came
+  // whole is not painted here: the commit shows it once the scripts have received it.
   function completeStreamRead(run) {
     if (isGenerationCancelled()) {
       if (!run.options.tokenRelay) run.tokenRelay.close();
@@ -1836,7 +1912,10 @@ var streamResponse = (function () {
     }
     var streamTokensDelivered = run.options.tokenRelay ? null : run.tokenRelay.finish();
     checkpointReceivedText(run, true);
-    if (!run.isImpersonate) paintStream(run, true);
+    if (!run.isImpersonate) {
+      if (run.sawSSEEvents || run.risuStream) paintStream(run, true);
+      else endPaints(run);
+    }
     // No further prefix is coming, so anything still waiting for the preview lane would only delay the
     // reply's own final display transform, which the commit is about to ask for on the same worker.
     dropStreamRegexPreviews();

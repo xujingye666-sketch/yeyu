@@ -329,7 +329,7 @@ async function probeCard(page, file) {
   }
   let actualManual = null;
   if (inventory.safeManual.length) {
-    await page.locator('#chat-tools-toggle').click();
+    await page.locator('#extensionsMenuButton').click();
     await page.locator('#risu-options-btn').click();
     const manualButton = page.locator('[data-risu-manual]').filter({ hasText: inventory.safeManual[0].name }).first();
     await manualButton.click();

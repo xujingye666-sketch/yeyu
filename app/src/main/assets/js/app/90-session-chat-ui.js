@@ -110,19 +110,6 @@ function branchReturnText(value, limit) {
     .trim()
     .slice(0, Math.max(0, Number(limit) || 1200));
 }
-function branchReturnLastMessageText(last) {
-  last = last && typeof last === 'object' ? last : {};
-  return (
-    '角色：' +
-    String(last.role || '') +
-    '\n说话者：' +
-    String(last.speaker || '') +
-    '\n消息序号：' +
-    Number(last.seq || 0) +
-    '\n原文：' +
-    String(last.content || '')
-  );
-}
 registerModalClose('branch-merge-modal', {
   dismiss: function () {
     cancelBranchMergePreview();
@@ -269,7 +256,7 @@ function toggleSessionManager() {
 
 function closeChatTools() {
   var panel = $('chat-tools-panel'),
-    button = $('chat-tools-toggle');
+    button = $('extensionsMenuButton');
   if (!panel || !button) return;
   var restoreFocus = panel.contains(document.activeElement);
   transitionUiVisibility(panel, false, function () {
@@ -280,7 +267,7 @@ function closeChatTools() {
 }
 function toggleChatTools() {
   var panel = $('chat-tools-panel'),
-    button = $('chat-tools-toggle');
+    button = $('extensionsMenuButton');
   if (!panel || !button || !getChar()) return;
   if (!panel.hidden) return closeChatTools();
   closeSessionManager();

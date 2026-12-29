@@ -186,6 +186,28 @@ let server;
     assert.strictEqual(String(await page.evaluate(stored)), next);
   }
 
+  // A range in a card script's panel shows how far it is set, however the value came there and with motion switched off.
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({reducedMotion});
+    const played = await page.evaluate(async () => {
+      const input = Object.assign(document.createElement('input'), {type: 'range', min: 0, max: 100, value: 25});
+      input.style.width = '200px';
+      $('extensions_settings').append(input);
+      switchAppPage('settings');
+      showSettingsLeafOf($('rm_extensions_block').firstElementChild);
+      const read = async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 50))));
+        return Math.round(parseFloat(getComputedStyle(input).getPropertyValue('--played')));
+      };
+      const first = await read();
+      input.value = 75;
+      const next = await read();
+      input.remove();
+      return [first, next];
+    });
+    assert(Math.abs(played[0] - 25) <= 5 && Math.abs(played[1] - 75) <= 5, reducedMotion + '：' + played);
+  }
+
   assert.deepStrictEqual(pageErrors, []);
   assert.deepStrictEqual(consoleErrors, []);
   console.log('Settings page regression passed');

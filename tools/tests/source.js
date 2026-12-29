@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const path = require("path");
 const vm = require("vm");
 const http = require("http");
+const { Library, serveLibrary } = require("./tavern_server");
 
 const ASSET_MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -25,12 +26,14 @@ function testAssetsRoot() {
 
 // Serves the app's assets directory over HTTP the way the packaged WebView sees it: no favicon
 // noise, only regular files inside the directory, and no caching unless a test counts loads across reloads.
-function createAssetServer(assets, {onRequest, cacheable = false} = {}) {
+// Each server keeps a library of its own, so a page finds its data again after a reload and no other test's.
+function createAssetServer(assets, {onRequest, cacheable = false, library = new Library()} = {}) {
   const swapped = path.resolve(assets) === SOURCE_ASSETS && testAssetsRoot() !== SOURCE_ASSETS;
   if (swapped) assets = testAssetsRoot();
   const noStore = cacheable ? {} : {'Cache-Control': 'no-store'};
-  return http.createServer((request, response) => {
+  return http.createServer(async (request, response) => {
     if (onRequest) onRequest(request);
+    if (await serveLibrary(library, request, response)) return;
     const relative = decodeURIComponent(String(request.url || '/').split('?')[0]).replace(/^\/+/, '') || 'index.html';
     if (relative === 'favicon.ico') {
       response.writeHead(204, noStore).end();

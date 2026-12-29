@@ -2,18 +2,10 @@
 // Browser globals installed by this file's page.evaluate setup and iframe/remote fixtures through parent.
 'use strict';
 
-const assert=require('assert'),fs=require('fs'),http=require('http'),path=require('path');
-const {loadPlaywright,listenOnBrowserSafePort}=require('./source');
+const assert=require('assert'),http=require('http'),path=require('path');
+const {createAssetServer,loadPlaywright,listenOnBrowserSafePort}=require('./source');
 const {waitForAppReady} = require('./helpers/app-ready');
-const assets=require('./source').testAssetsRoot();
 
-function serveAssets(request,response){
-  const relative=decodeURIComponent(String(request.url||'/').split('?')[0]).replace(/^\/+/, '')||'index.html',file=path.resolve(assets,relative),inside=path.relative(assets,file);
-  if(relative==='favicon.ico'){response.writeHead(204);response.end();return;}
-  if(inside.startsWith('..')||path.isAbsolute(inside)||!fs.existsSync(file)||fs.statSync(file).isDirectory()){response.writeHead(404);response.end();return;}
-  const ext=path.extname(file),type=ext==='.html'?'text/html; charset=utf-8':ext==='.js'?'application/javascript; charset=utf-8':ext==='.css'?'text/css; charset=utf-8':'application/octet-stream';
-  response.writeHead(200,{'content-type':type,'cache-control':'no-store'});response.end(fs.readFileSync(file));
-}
 function remoteServer(routes){return http.createServer((request,response)=>{
   const route=routes[String(request.url||'').split('?')[0]];
   if(!route){response.writeHead(404,{'access-control-allow-origin':'*'});response.end();return;}
@@ -21,7 +13,7 @@ function remoteServer(routes){return http.createServer((request,response)=>{
 });}
 
 (async()=>{
-  const appServer=http.createServer(serveAssets),sourceA=remoteServer({}),sourceB=remoteServer({});
+  const appServer=createAssetServer(path.resolve(__dirname,'../../app/src/main/assets')),sourceA=remoteServer({}),sourceB=remoteServer({});
   const appPort=await listenOnBrowserSafePort(appServer),portA=await listenOnBrowserSafePort(sourceA),portB=await listenOnBrowserSafePort(sourceB),origin=`http://127.0.0.1:${appPort}`,remoteA=`http://127.0.0.1:${portA}`,remoteB=`http://127.0.0.1:${portB}`;
   sourceA.removeAllListeners('request');sourceB.removeAllListeners('request');
   const routesA={

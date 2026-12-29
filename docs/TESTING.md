@@ -1,6 +1,6 @@
 # 验证与测试
 
-本页维护门禁、选测、探针和测试准入。
+本页维护门禁、选测、探针和测试写法。
 
 ## 该跑什么
 
@@ -17,7 +17,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/run_project_checks.ps1 -G
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools/qa/check_gate_result.ps1 -Gate Fast
 ```
 
-门禁只有这两档，只运行确定性测试。每次运行无论通过或失败、输出是否接了管道，都会把包含提交号、工作树状态、结论、失败分类与待补探针的报告落盘到 `.tmp/qa/gate-result-<Gate>.json`（同时写入 `.tmp/qa/latest-gate-result.json`），并在结尾打印 `QUALITY_GATE_RESULT=...` 与 `QUALITY_GATE_PENDING_PROBES=...`。用 `tools/qa/check_gate_result.ps1` 或直接读取该文件核对「某个提交的某档门禁是否通过、还欠哪几项探针」，不依赖管道末尾命令的退出码。
+门禁只有这两档，只运行确定性测试。每次运行无论通过或失败、输出是否接了管道，都会把包含提交号、工作树状态、结论、失败分类与待补探针的报告落盘到 `.tmp/qa/gate-result-<Gate>.json`，并在结尾打印 `QUALITY_GATE_RESULT=...` 与 `QUALITY_GATE_PENDING_PROBES=...`。用 `tools/qa/check_gate_result.ps1` 或直接读取该文件核对「某个提交的某档门禁是否通过、还欠哪几项探针」，不依赖管道末尾命令的退出码。
 
 执行步骤以 [run_project_checks.ps1](../tools/qa/run_project_checks.ps1) 为准，测试与功能域以 [test_manifest.json](../tools/tests/test_manifest.json) 为准。
 
@@ -54,30 +54,28 @@ node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-
 
 ## 静态检查
 
-两档门禁与 CI 都运行 `npm run lint` 和 `npm run typecheck`。规则、受检目录、类型检查文件与 npm 脚本统一定义在 [lint_policy.js](../tools/qa/lint_policy.js)，[lint_guard.js](../tools/qa/lint_guard.js) 核对实际配置与它一致。
+两档门禁与 CI 都运行 `npm run lint` 和 `npm run typecheck`。规则、受检目录与 npm 脚本统一定义在 [lint_policy.js](../tools/qa/lint_policy.js)，[lint_guard.js](../tools/qa/lint_guard.js) 核对实际配置与它一致。
 
 **ESLint**
 
 - 正确性与死代码规则零容忍；空 `catch` 必须写注释说明理由。
-- 复杂度、嵌套、回调层数、参数个数、函数长度是结构红线。历史存量冻结在 [eslint-suppressions.json](../eslint-suppressions.json)，只降不升；修掉存量后运行 `npm run lint:prune` 收紧，随改动提交。
-- 不用行内 `eslint-disable`；`/* global */` 只声明其他文件提供或本文件赋值的名字。确需例外时改策略并写明理由。
+- 复杂度、嵌套、回调层数、参数个数、函数长度是结构红线。历史存量冻结在 [eslint-suppressions.json](../eslint-suppressions.json)，各条结构规则的全仓总数只降不升，存量可以在文件之间挪；修掉存量后运行 `npm run lint:prune` 收紧，随改动提交。
+- 不用行内 `eslint-disable`；`/* global */` 只声明其他文件提供或本文件赋值的名字。确需例外时改 `lint_policy.js` 并写明理由。
 - 经典脚本共用一个全局作用域，全仓无人引用的顶层全局会报错。符号表由 [classic_globals.js](../tools/qa/classic_globals.js) 现场生成，不提交。
 - 自有脚本只放在受检目录，或策略明列的不受检目录（vendor、手动探针与其夹具）。
 
 **类型检查**
 
-- [tsconfig.json](../tsconfig.json) 列出的脚本按 TypeScript 严格模式检查 JSDoc 类型。扩大范围时把文件同时加入策略与 `files`。
+- 受检文件只在 [tsconfig.json](../tsconfig.json) 的 `files` 里列，按 TypeScript 严格模式检查 JSDoc 类型；扩大范围就把文件加进 `files`。
 - 数据形态用 `@typedef` 可辨识联合写在拥有它的脚本里，判别字段取运行时已有字段。
 - 其他脚本的全局在 [tools/qa/types](../tools/qa/types/globals.d.ts) 声明；带守卫 `module.exports` 的脚本被当作 CommonJS，API 在 [core.d.ts](../tools/qa/types/core.d.ts) 经 `import()` 声明，Worker 全局同在该文件。
 - 开放的卡片与用户 JSON 用 `OpenRecord`，不写 `any`、`*` 或 `@ts-` 豁免。
 
-静态检查不区分 Node 外层与浏览器回调，跨环境误用由运行测试发现。`npm run format:check` 只供人工检查，不属于门禁。
+静态检查不区分 Node 外层与浏览器回调，跨环境误用由运行测试发现。
 
-## 测试准入与写法
+## 测试写法
 
-默认不写测试。只在两种情况新增：修好用户或真机发现的 bug 后防止复发；大改已验收功能前，用端到端测试锁住现有行为。已有测试失败时先判断是代码缺陷还是测试过时，过时就直接改或删。
-
-按用户实际使用的场景启动真实应用并验证看到的结果。登记在清单时用 `domain` 归属一个功能域，`keep` 标明保留类别：`data` 数据安全、`main` 日常主路径、`boundary` 保护边界、`compat` 生态兼容。`profiles` 只提供运行环境、超时和并行参数。
+按用户实际使用的场景启动真实应用并验证看到的结果。登记在清单时用 `domain` 归属一个功能域；`profiles` 只提供运行环境、超时和并行参数。
 
 现成工具：
 
@@ -92,12 +90,6 @@ node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-
 
 `page.evaluate` 的异步结果在页面里换到单独的任务再回传：所带 Chromium 的调试协议只弱引用待回传结果，落定后紧接垃圾回收会误报 “Resulting promise was garbage collected”。
 
-## 哪些算已验证
-
-- 凭代码审查与自动验证有九成以上把握的行为按已验证处理。
-- 依赖真实第三方服务的验证（官方接口直连、付费语音等）优先本地模拟，不专门安排实测。
-- 本次没改到的地方不算未验证。
-
 ## 按需探针
 
 真实卡包、大资产、真实网络和平台环境的验证放在 `tools/probes/`，不进门禁，作为受影响流程的专项证据单独报告。界面截图探针见 [VISUAL_ACCEPTANCE.md](VISUAL_ACCEPTANCE.md)，固定上游复现见 [Risu 参考](RISU_REFERENCE.md#取证与复测入口)和 [ST 参考](SILLYTAVERN_REFERENCE.md#语义复现入口)。参数与输出字段以脚本为准，下面只写用途和边界。
@@ -108,6 +100,11 @@ node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-
 - `-Apk <路径>` 使用已有 APK 原字节，否则构建 Debug；Debug 与原证书包不可混装。WebView CDP 转发使用 `adb forward tcp:0` 动态分配空闲本机端口（输出在 JSON 的 `probePort`），不受 9222 占用影响。
 - `-NativeLifecycle` 补测真实 Activity/WebView 上的导航、文件选择与连续取消、返回、后台恢复、renderer 恢复与连续崩溃保护、重载后的 IME 与数据，原生路径改动时启用。它临时关闭 AVD 的缓存进程冻结以便 CDP 观察，结束时恢复；图片夹具走 adb reverse。
 - 日志在 `.tmp/android-emulator-smoke/`，报告区分进程退出、启动超时和探针异常。
+
+**`run_android_tavern.ps1`** — [酒馆服务](TAVERN_SERVICE.md)在手机上的样子，改动存取、联网、页面应答或打包裁剪时跑
+
+- `-Previous <旧安装包>` 必填：先装旧包造数据，再覆盖安装 `-Apk`（缺省是刚编出的 Release 包），逐条核对；其间让页面崩溃一次、写到一半强杀一次，再核对。与 `tavern_service_contract.js` 跑同一份约定。
+- 用独立的只读 AVD，已有模拟器在运行时不启动。`-Space` 改编一个注入「空间不足」的调试包，只测这一项。
 
 **`android_background_reply_probe.js`** — 应用在后台时回复能否写完、通知是否如实
 
@@ -128,7 +125,7 @@ node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-
 **`perf_benchmark.js`** — 加载与渲染的前后对照
 
 - `run --assets <资源目录>` 在同一合成库（含 `--card` 给出的卡、`--heavy-cards <N>` 指定的重卡数量及 150 会话）上测冷启动、切角色、切会话、单条保存、重卡就绪，以及「发送到写完」（请求前、收尾、最长卡顿与启动后首条发送，同时报告 JS 堆内存）；`compare <前.json> <后.json>` 输出中位数倍率。
-- `--seed-assets` 指定写入合成库的资源树，对照数据升级时用旧版写入，新树首次打开单列为一次性升级耗时。
+- `--seed-assets` 指定写入合成库的资源树，两棵树须用同一种馆藏；换成馆藏之前的版本自成一库，只能与它自己比较。
 - 默认 4 倍 CPU 降速、每项 5 次；是桌面 Chromium 的 HTTP 场景对照，不等于 WebView 或真机耗时。
 
 **`chat_render_measure.js`** — 长聊天渲染测量，口径见[测量说明](CHAT_RENDER_MEASUREMENT.md)；真机执行须设备已连线、主人在场并同意。

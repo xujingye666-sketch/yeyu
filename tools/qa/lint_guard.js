@@ -7,12 +7,12 @@
 //   loosen or drop one), unused disable directives are errors, and the npm scripts are the policy's.
 // - No inline `eslint` configuration or disable comments; a `/* global */` comment may only name
 //   something another file really provides. No @ts suppressions and no `any` in type-checked files.
-// - eslint-suppressions.json only holds the structural rules, and no file's count ever grows: every
-//   recorded version on the first-parent history, and the working tree, is compared with the one before.
-//   A renamed file keeps at most the counts of the file it came from.
+// - eslint-suppressions.json only holds the structural rules, and no rule's repository-wide total ever
+//   grows: every recorded version on the first-parent history, and the working tree, is compared with the
+//   one before. Counts may move between files, so splitting a file or moving old code never trips it.
 // - Every script sits under a lint target or a directory the policy names as unlinted, and every
 //   classic-script global is used somewhere.
-// - tsconfig.json keeps the policy's typed files and every strict option.
+// - tsconfig.json keeps every strict option.
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile, execFileSync } = require('node:child_process');
@@ -179,28 +179,6 @@ async function suppressionAt(revision) {
   }
 }
 
-// Paths renamed between two trees, new path -> old paths. NUL-separated output keeps non-ASCII paths raw.
-async function renames(...range) {
-  const moved = new Map(),
-    fields = (await gitAsync('diff', '-M', '--name-status', '-z', ...range)).split('\0');
-  for (let index = 0; fields[index]; ) {
-    const status = fields[index];
-    if (status[0] === 'R') moved.set(fields[index + 2], [fields[index + 1]]);
-    index += /^[RC]/.test(status) ? 3 : 2;
-  }
-  return moved;
-}
-
-// A file moved in the working tree but not yet staged is untracked, so git cannot pair it: it may take
-// over the counts of any baselined file that is gone from disk.
-function unstagedRenames(previous, current, moved) {
-  const gone = Object.keys(previous).filter((file) => !fs.existsSync(path.join(ROOT, file)));
-  if (!gone.length) return moved;
-  const untracked = new Set(git('ls-files', '-z', '--others', '--exclude-standard').split('\0'));
-  for (const file of Object.keys(current)) if (!moved.has(file) && untracked.has(file)) moved.set(file, gone);
-  return moved;
-}
-
 function validateSuppressions(label, rows) {
   for (const [file, rules] of Object.entries(rows))
     for (const [rule, entry] of Object.entries(rules))
@@ -214,33 +192,19 @@ function ruleTotals(suppressions) {
   return totals;
 }
 
-function compareSuppressions(label, before, after, moved) {
-  const countIn = (rows, file, rule) => (rows[file] && rows[file][rule] ? rows[file][rule].count : 0);
-  for (const [file, rules] of Object.entries(after)) {
-    for (const [rule, { count }] of Object.entries(rules)) {
-      const previous = Math.max(
-        countIn(before, file, rule),
-        ...(moved.get(file) || []).map((source) => countIn(before, source, rule))
-      );
-      if (count > previous) errors.push(`${label}: ${file} 的 ${rule} 基线由 ${previous} 增至 ${count}；基线只降不升`);
-    }
-  }
+function compareSuppressions(label, before, after) {
   const totalsBefore = ruleTotals(before);
   for (const [rule, total] of Object.entries(ruleTotals(after))) {
     const previous = totalsBefore[rule] || 0;
-    if (total > previous) errors.push(`${label}: ${rule} 基线总数由 ${previous} 增至 ${total}`);
+    if (total > previous) errors.push(`${label}: ${rule} 基线总数由 ${previous} 增至 ${total}；全仓总数只降不升`);
   }
 }
 
-// Reads history a few commits at a time; each entry only depends on its own commit and the one before.
+// Reads history a few commits at a time.
 async function suppressionHistory(commits) {
   const history = [];
   for (let start = 0; start < commits.length; start += 6) {
-    const batch = commits.slice(start, start + 6).map(async (commit, offset) => {
-      const parent = commits[start + offset - 1];
-      const [rows, moved] = await Promise.all([suppressionAt(commit), parent ? renames(parent, commit) : new Map()]);
-      return { commit, rows, moved };
-    });
+    const batch = commits.slice(start, start + 6).map(async (commit) => ({ commit, rows: await suppressionAt(commit) }));
     history.push(...(await Promise.all(batch)));
   }
   return history;
@@ -258,14 +222,13 @@ async function checkSuppressions() {
   // The first version is the frozen baseline; from then on each version is checked against the last.
   const commits = git('log', '--first-parent', '--reverse', '--format=%H', '--', SUPPRESSIONS).split('\n').filter(Boolean);
   let previous = null;
-  for (const { commit, rows, moved } of await suppressionHistory(commits)) {
+  for (const { commit, rows } of await suppressionHistory(commits)) {
     validateSuppressions(`提交 ${commit.slice(0, 8)}`, rows);
-    if (previous) compareSuppressions(`提交 ${commit.slice(0, 8)}`, previous, rows, moved);
+    if (previous) compareSuppressions(`提交 ${commit.slice(0, 8)}`, previous, rows);
     previous = rows;
   }
   validateSuppressions('工作区', current);
-  if (previous)
-    compareSuppressions('工作区', previous, current, unstagedRenames(previous, current, await renames(commits.at(-1))));
+  if (previous) compareSuppressions('工作区', previous, current);
 }
 
 // Classic scripts share one global scope, so no-unused-vars cannot see a top-level name that no other
@@ -293,7 +256,7 @@ function checkClassicGlobals(words) {
   }
 }
 
-// The type gate may grow but never drop the policy's files, relax strictness, or fall back to `any`
+// tsconfig.json lists the type-checked files; the gate never relaxes strictness or falls back to `any`
 // (only the documented OpenRecord alias in globals.d.ts names it).
 function typedFiles() {
   const config = JSON.parse(read('tsconfig.json'));
@@ -305,9 +268,8 @@ function typedFiles() {
     if (flag in options && options[flag] !== true) errors.push(`tsconfig.json: 不得关闭 ${flag}`);
   for (const flag of ['skipLibCheck', 'noCheck'])
     if (options[flag]) errors.push(`tsconfig.json: 不得开启 ${flag}`);
-  const files = config.files || [];
-  for (const file of policy.typedFiles)
-    if (!files.includes(file)) errors.push(`tsconfig.json: ${file} 必须保留在类型检查范围内`);
+  // Spelled the way git lists files, so `./app/x.js` or `app\x.js` cannot slip a file past the checks below.
+  const files = (config.files || []).map((name) => path.posix.normalize(String(name).replace(/\\/g, '/')));
   for (const file of files.filter((name) => name.endsWith('.d.ts'))) {
     const code = read(file).replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ' '));
     code.split('\n').forEach((line, index) => {

@@ -76,11 +76,15 @@ function openRisuOptions() {
   host.replaceChildren();
   modal.dataset.owner = char.id + ':' + session.id;
   function appendItems(parent, rows) {
+    var card = null;
     rows.forEach(function (item) {
+      if (['group', 'caption', 'divider'].includes(item.type)) card = null;
       if (item.type === 'group') {
         if (!item.children.length) return;
-        var group = risuElement('details', 'risu-option-group');
-        group.append(risuElement('summary', '', item.value));
+        var group = risuElement('details', 'ui-fold risu-option-group'),
+          summary = risuElement('summary');
+        summary.append(risuElement('span', 'ui-fold-title', item.value));
+        group.append(summary);
         appendItems(group, item.children);
         parent.append(group);
         return;
@@ -89,14 +93,14 @@ function openRisuOptions() {
         parent.append(
           risuElement(
             item.type === 'caption' ? 'p' : 'h3',
-            item.type === 'caption' ? 'hint' : 'risu-option-divider',
+            item.type === 'caption' ? 'hint' : 'ui-group-title',
             item.value
           )
         );
         return;
       }
-      var label = risuElement('label', 'risu-option-row'),
-        title = risuElement('span', '', item.value),
+      var row = risuElement('div', 'fg risu-option-row'),
+        label = risuElement('label', '', item.type === 'check' ? '' : item.value),
         input;
       if (item.type === 'select') {
         input = risuElement('select');
@@ -128,8 +132,23 @@ function openRisuOptions() {
           input.disabled = false;
         }
       });
-      label.append(title, input);
-      parent.append(label);
+      input.id = 'risu-option-' + item.key;
+      label.htmlFor = input.id;
+      row.append(label);
+      if (item.type === 'check') {
+        var copy = risuElement('span', 'switch-copy'),
+          control = risuElement('span', 'switch-control');
+        copy.append(risuElement('strong', '', item.value));
+        control.setAttribute('aria-hidden', 'true');
+        row.classList.add('switch-field');
+        label.className = 'switch-row';
+        label.append(copy, input, control);
+      } else row.append(input);
+      if (!card) {
+        card = risuElement('div', 'ui-group field-group');
+        parent.append(card);
+      }
+      card.append(row);
     });
   }
   appendItems(host, items);
@@ -137,7 +156,7 @@ function openRisuOptions() {
     return trigger.type === 'manual' && trigger.comment;
   });
   if (triggers.length) {
-    host.append(risuElement('h3', 'risu-option-divider', '卡片操作'));
+    host.append(risuElement('h3', 'ui-group-title', '卡片操作'));
     var actions = risuElement('div', 'risu-option-actions');
     host.append(actions);
     triggers.forEach(function (trigger) {

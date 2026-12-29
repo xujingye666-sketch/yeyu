@@ -69,6 +69,8 @@ var CARD_HOST_NODE_OWNER = 'data-yeyu-frontend-owner',
   _cardHostTaken = new WeakMap(),
   // Whose a bare text is; it cannot carry a mark.
   _cardHostTextOwner = new WeakMap(),
+  // Whose $ made an element: made in this document, it does not tell by itself.
+  _cardHostMade = new WeakMap(),
   // By instance: those texts, the app elements whose own content was written over, the rules put into the app's
   // stylesheets and the stylesheets made for the page.
   _cardHostTexts = new Map(),
@@ -78,6 +80,11 @@ var CARD_HOST_NODE_OWNER = 'data-yeyu-frontend-owner',
 function cardHostRemember(store, token, value) {
   if (!store.has(token)) store.set(token, new Set());
   store.get(token).add(value);
+}
+function cardHostNoteMade(token, nodes) {
+  nodes.forEach(function (node) {
+    _cardHostMade.set(node, token);
+  });
 }
 function cardHostForget(store, token) {
   var values = Array.from(store.get(token) || []);
@@ -180,7 +187,11 @@ function cardHostCallOwner(caller, args, parent) {
   return (
     cardHostRealmOwner(caller.run) ||
     (file && _cardHostScriptFiles.get(file)) ||
-    Array.from(args).map(cardHostRealmOwner).find(Boolean) ||
+    Array.from(args)
+      .map(function (value) {
+        return _cardHostMade.get(value) || cardHostRealmOwner(value);
+      })
+      .find(Boolean) ||
     ((caller.file || _cardFrontendRunning) &&
       cardFrontendHostNodeOwner(parent && parent.nodeType === 1 && parent.closest('.mes')))
   );
@@ -189,6 +200,7 @@ function cardHostOwn(node, token) {
   if (node.nodeType === 1) {
     if (!node.hasAttribute(CARD_HOST_NODE_OWNER)) node.setAttribute(CARD_HOST_NODE_OWNER, 'yeyu-' + token);
     cardHostWatchSurface(node);
+    cardHostWatchPanel(node);
     return;
   }
   if (node.nodeType !== 3 || !node.data.trim()) return;

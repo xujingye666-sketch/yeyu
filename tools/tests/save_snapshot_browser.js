@@ -11,11 +11,11 @@ runStreamPage(async scenario => {
     const asset = {id: 'sample', bytes: new Uint8Array([1, 2])};
     char.media_assets = [asset];
     await save(null);
-    const put = IDBObjectStore.prototype.put;
+    const library = YeyuTavern.library, commit = library.commit;
     const writes = [];
-    IDBObjectStore.prototype.put = function(...args) {
-      writes.push(this.name);
-      return put.apply(this, args);
+    library.commit = async changes => {
+      writes.push(...changes.filter(row => row.op === 'put').map(row => row.store));
+      return commit(changes);
     };
     try {
       const revision = _worldBookRevision;
@@ -49,7 +49,7 @@ runStreamPage(async scenario => {
       const blob = await YeyuRepository.loadMediaBlob(stored.characters[0].media_assets[0].mediaKey);
       assert.strictEqual(new Uint8Array(await blob.arrayBuffer()).join(), '2,1');
     } finally {
-      IDBObjectStore.prototype.put = put;
+      library.commit = commit;
     }
   `);
 });

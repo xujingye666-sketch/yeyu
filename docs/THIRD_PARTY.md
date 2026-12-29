@@ -2,6 +2,16 @@
 
 本页是应用内置第三方库与素材的唯一登记处。许可证随文件存于同一目录：JS 库在 `app/src/main/assets/js/vendor/`，样式与字体/图片包在 `app/src/main/assets/css/vendor/<包名-版本>/`，音效在 `app/src/main/assets/audio/<用途>/`。
 
+## Android 网络
+
+| 组件 | 用途 | 许可 |
+| --- | --- | --- |
+| [OkHttp](https://github.com/square/okhttp) | 供应商 HTTP(S) 请求、独立取消、HTTP/2 与连接保活 | Apache-2.0 |
+| [Okio](https://github.com/square/okio) | OkHttp 的流式读写 | Apache-2.0 |
+| [Kotlin 标准库](https://github.com/JetBrains/kotlin)、[JetBrains annotations](https://github.com/JetBrains/java-annotations) | 网络依赖的运行时与注解 | Apache-2.0 |
+
+版本由 `app/build.gradle.kts` 和 Gradle 的 `:app:dependencies --configuration releaseRuntimeClasspath` 确定。APK 随附 [Apache-2.0 全文](../app/src/main/assets/js/vendor/pdf-4.7.76.LICENSE)。OkHttp 自带的公共后缀表来自 [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat)，依 [MPL-2.0](https://mozilla.org/MPL/2.0/) 分发，声明在 APK 的 `okhttp3/internal/publicsuffix/NOTICE`。
+
 ## 注入规则
 
 - 消息前端与常驻脚本库的模板按各自表内顺序把 JS/CSS 作为 `<script src>`/`<link>` 注入所属 iframe。这些全局只在对应 iframe 内可见，主页面 index 和 ESLint 全局清单无需添加。注入的都是本地文件；卡片自己 `import` 或引用的远程资源保持原语义。

@@ -73,9 +73,12 @@
 #wb-settings .field-error {
   color: var(--danger);
 }
-#wb-settings [aria-invalid='true'] {
+#wb-settings [aria-invalid='true']:not(.slider-number) {
   border-color: var(--danger);
   box-shadow: 0 0 0 3px var(--red-bg);
+}
+#wb-settings .slider-number[aria-invalid='true'] {
+  color: var(--danger);
 }
 #wb-settings-status .status-line {
   justify-content: center;
@@ -124,10 +127,12 @@
 .storage-recovery-error {
   margin: 0 0 var(--space-6);
   padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-sm);
+  border-left: 2px solid var(--danger);
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
   background: var(--red-bg);
   color: var(--danger);
-  font-size: var(--type-help);
+  font: 400 var(--type-help) / 1.5 var(--font);
+  text-align: left;
   word-break: break-word;
 }
 .stream-live-text {
@@ -218,6 +223,11 @@
   color: var(--t-dim);
   font-size: var(--type-help);
   line-height: 1.55;
+}
+.branch-return-preview-message > strong {
+  display: block;
+  color: var(--t);
+  font-weight: 500;
 }
 .branch-return-preview-message,
 .branch-return-completed-notice {
@@ -1521,8 +1531,8 @@
   margin: var(--space-3) 0;
 }
 /* Data bank */
-.data-bank-manager > .session-manager-search {
-  margin: 0 0 var(--space-5);
+.data-bank-manager > [data-bank-list] {
+  margin-top: var(--space-5);
 }
 .data-bank-manager > .ui-section {
   margin-top: var(--space-8);
@@ -1591,6 +1601,7 @@
 }
 .expression-grid > .ui-empty {
   grid-column: 1 / -1;
+  padding-block: var(--space-4);
 }
 .expression-tile {
   display: grid;
@@ -1658,11 +1669,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-}
-/* A yes/no option keeps its checkbox on the trailing edge at every width. */
-#risu-options-body .risu-option-row:has(> input[type='checkbox']) {
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-4);
 }
 @media (max-width: 768px) {
   .creator-notes-toolbar {
@@ -1748,12 +1754,22 @@
 }
 /* Avatar cropper */
 .persona-crop-stage {
+  position: relative;
   width: min(100%, 360px);
   aspect-ratio: 1;
   margin: 0 auto;
   overflow: hidden;
   border-radius: var(--radius);
   background: var(--bg-input);
+}
+.persona-crop-mask {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 999px var(--bg-overlay),
+    inset 0 0 0 1.5px color-mix(in srgb, var(--on-accent) 72%, transparent);
+  pointer-events: none;
 }
 #persona-crop-canvas {
   display: block;
@@ -1788,55 +1804,11 @@
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.card-dependency-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--space-4);
-  margin: 0;
-  color: var(--t-dim);
-  font-size: var(--type-help);
-  line-height: 1.7;
-}
-.card-dependency-summary > span {
-  white-space: nowrap;
-}
-.card-dependency-summary > span + span::before {
-  content: '·';
-  margin-right: var(--space-4);
-  color: var(--t-faint);
-}
-.card-dependency-summary b {
-  color: var(--t-bright);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.card-dependency-summary > [data-empty] b {
-  color: var(--t-dim);
-  font-weight: 400;
-}
-.card-dependency-summary > [data-dependency-state='preserved']:not([data-empty]) b {
+.field-row-value[data-dependency-state='preserved'] {
   color: var(--warning);
 }
-.card-dependency-summary > [data-dependency-state='missing']:not([data-empty]) b {
+.field-row-value[data-dependency-state='missing'] {
   color: var(--danger);
-}
-.card-dependency-groups {
-  margin-top: var(--space-3);
-  padding: 0 var(--space-5);
-  border-radius: var(--radius);
-  background: var(--surface-soft);
-}
-.card-dependency-groups:empty {
-  display: none;
-}
-.card-dependency-details + .card-dependency-details {
-  border-top: 1px solid var(--ui-line);
-}
-.card-dependency-details > summary {
-  min-height: var(--control-h);
-  padding: var(--space-3) 0;
-  color: var(--t);
-  font: 500 var(--type-control) / 1.4 var(--font);
 }
 .card-dependency-list {
   padding-bottom: var(--space-2);
@@ -1952,6 +1924,10 @@
 }
 .story-direction-main {
   min-width: 0;
+}
+.modal-overlay .story-direction-text-input {
+  height: var(--control-h);
+  min-height: var(--control-h);
 }
 .story-direction-queue-row.is-complete .story-direction-text-input {
   color: var(--t-dim);
@@ -2097,6 +2073,7 @@
 }
 /* The words around a frontend come from data-label, so .mes_text holds the message's own text only. */
 .yeyu-card-frontend [data-label]::after,
+.yeyu-card-panel-bar [data-label]::after,
 .yeyu-card-frontend-streaming::after,
 .yeyu-card-frontend-truncated > summary::after {
   content: attr(data-label);
@@ -2133,6 +2110,47 @@
   width: 14px;
   height: 14px;
   margin: 0;
+}
+/* An interface a card script draws straight into a message, see 73-card-host-panels.js. */
+[data-yeyu-panel='closed'] {
+  display: none !important;
+}
+/* At the end of the chat the way back would lie under what cards let float in the lower right corner. */
+.yeyu-card-panel-bar:has(+ [data-yeyu-panel='closed']) {
+  flex-direction: row-reverse;
+}
+/* Beside a bubble there is only the picture behind it, so the buttons get the capsule message actions have. */
+body:not(.message-style-immersive) .yeyu-card-panel-bar:not(.msg-bubble *) {
+  gap: 0;
+  width: fit-content;
+  margin: var(--space-2) 0 var(--space-2) auto;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--chat-shell-fill-solid);
+  box-shadow: var(--shadow-soft);
+}
+body:not(.message-style-immersive) .yeyu-card-panel-bar:not(.msg-bubble *):has(+ [data-yeyu-panel='closed']) {
+  margin-left: 0;
+}
+body:not(.message-style-immersive) .yeyu-card-panel-bar:not(.msg-bubble *)::before,
+body:not(.message-style-immersive) .yeyu-card-panel-bar:not(.msg-bubble *)::after {
+  content: none;
+}
+[data-yeyu-panel='fullscreen'] {
+  position: fixed !important;
+  inset: 0 !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  max-width: none !important;
+  height: 100% !important;
+  max-height: none !important;
+  margin: 0 !important;
+  overflow: auto !important;
+  overscroll-behavior: none;
+}
+:where([data-yeyu-panel='fullscreen']),
+[data-yeyu-panel='fullscreen']::backdrop {
+  background: var(--bg-base);
 }
 .yeyu-card-frontend-slot,
 .yeyu-card-frontend-canvas {
@@ -2317,6 +2335,10 @@
   box-sizing: border-box;
   max-width: 100%;
   overflow-wrap: anywhere;
+}
+/* Layers a card opens stand in the middle, as the browser puts them, unless the card says otherwise. */
+:where(.yeyu-rich-content) :where([popover], dialog) {
+  margin: auto;
 }
 .yeyu-rich-content details {
   display: block;
@@ -2577,11 +2599,11 @@
 .card-settings-actions > .btn.danger ~ .btn.danger {
   margin-left: 0;
 }
-#host-variable-editor > .app-select + .app-select,
-#host-variable-editor > select + select {
+.host-variable-body > .app-select + .app-select,
+.host-variable-body > select + select {
   margin-top: var(--space-3);
 }
-#host-variable-editor > p {
+.host-variable-body > p {
   margin: var(--space-3) 0 0;
   color: var(--t-dim);
   font-size: var(--type-help);
@@ -2753,7 +2775,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* Latest turn statistics: one titled group per source, a one-line tally, then name … outcome rows. */
+/* Latest turn statistics: one titled group per source, a one-line tally, then two-line name/status + reason rows. */
 .latest-turn-insights {
   display: grid;
   gap: var(--space-8);
@@ -2768,44 +2790,43 @@
   font-variant-numeric: tabular-nums;
 }
 .turn-insight-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-5);
+  display: grid;
+  gap: 2px;
   padding: var(--space-3) 0;
   line-height: var(--line-compact);
+}
+.turn-insight-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
 }
 .turn-insight-name {
   min-width: 0;
   color: var(--t);
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
-div.turn-insight-name {
-  display: grid;
-  gap: 2px;
-}
-.turn-insight-name strong {
-  font-weight: 500;
-}
-.turn-insight-name span {
-  color: var(--t-dim);
-  font-size: var(--type-help);
-  line-height: 1.5;
-}
 .turn-insight-value {
-  flex: 0 1 auto;
-  max-width: 55%;
-  padding-top: 1px;
+  flex: 0 0 auto;
   color: var(--t-dim);
   font-size: var(--type-help);
   font-variant-numeric: tabular-nums;
   text-align: right;
+  white-space: nowrap;
 }
 .turn-insight-row.used .turn-insight-value {
   color: var(--accent-ink);
 }
+.turn-insight-reason {
+  margin: 0;
+  color: var(--t-dim);
+  font-size: var(--type-help);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 /* Choice prompts list their options as rows: app prompts select one then confirm, script prompts act on tap. */
-.prompt-choice-list {
+:is(.prompt-choice-list, .onboarding-question > .choice-list) {
   display: grid;
   overflow: hidden;
   border-radius: var(--radius-sm);
@@ -2941,27 +2962,63 @@ button.prompt-choice:focus-visible {
 }
 .script-gallery-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
   gap: var(--space-3);
+}
+.script-gallery-grid > .ui-empty {
+  grid-column: 1 / -1;
 }
 .script-gallery-item {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  min-width: 0;
   overflow: hidden;
   padding: var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
   background: var(--bg-card);
   color: var(--t);
+  text-align: left;
+  cursor: pointer;
 }
-.script-gallery-item img {
+.script-gallery-item.is-active {
+  background: var(--accent-wash);
+  box-shadow: inset 0 0 0 1.5px var(--accent-line);
+}
+.script-gallery-thumb {
+  position: relative;
   width: 100%;
   height: 130px;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: var(--bg-input);
+}
+.script-gallery-item img {
+  display: block;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
 }
-.script-gallery-item span {
-  overflow-wrap: anywhere;
+.script-gallery-badge {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--accent-grad);
+  color: var(--on-accent);
+  font: 500 var(--type-meta) / 1.3 var(--font);
+  box-shadow: var(--shadow-soft);
+}
+.script-gallery-name {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  color: var(--t);
+  font-size: var(--type-help);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .script-icon-grid {
   display: grid;
@@ -3024,7 +3081,7 @@ fieldset.fg > legend {
   font-family: var(--mono);
   font-size: var(--type-label);
 }
-/* Warnings are one tinted line of warning-coloured text, never a framed box. */
+/* Warnings show as one tinted line of warning-coloured text. */
 .notice,
 .prompt-constraint-warning {
   padding: var(--space-2) var(--space-4);
@@ -3089,8 +3146,26 @@ a.nav-row {
   min-height: var(--row-h);
   padding: var(--space-3) 0;
 }
+.about-row[hidden] {
+  display: none;
+}
+.about-dialog .ui-group > .about-row[hidden] + .nav-row {
+  border-top: 0;
+}
 .nav-row.about-copy-row::after {
   display: none;
+}
+.about-copy-affordance {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--accent-ink);
+  font: 500 var(--type-help) / 1 var(--font);
+}
+.about-copy-affordance .ui-icon {
+  width: 14px;
+  height: 14px;
 }
 .hint.about-update-status {
   margin: var(--space-5) 0 0;
@@ -4064,10 +4139,11 @@ a.nav-row {
 .qr-entry-row.is-hidden .qr-entry-copy strong {
   color: var(--t-dim);
 }
-/* A set row selects the set edited below; the selected row carries the same tint as an open editor. */
+/* A set row selects the set edited below; the selected row carries the choice highlight and checkmark. */
 .qr-set-row {
   display: flex;
   align-items: center;
+  gap: var(--space-4);
   width: 100%;
   min-height: var(--row-h);
   padding: var(--space-2) 0;
@@ -4080,6 +4156,17 @@ a.nav-row {
 }
 .qr-set-row.is-selected {
   width: calc(100% + var(--space-6) * 2);
+  color: var(--t-bright);
+}
+.qr-set-row.is-selected::after {
+  content: '';
+  flex: 0 0 auto;
+  width: 10px;
+  height: 5px;
+  margin: 0 2px 3px 0;
+  border: solid var(--accent-ink);
+  border-width: 0 0 2px 2px;
+  transform: rotate(-45deg);
 }
 .qr-set-row.is-selected:first-child {
   border-top-left-radius: var(--radius);
@@ -4089,20 +4176,17 @@ a.nav-row {
   border-bottom-left-radius: var(--radius);
   border-bottom-right-radius: var(--radius);
 }
-.qr-set-groups + .hint {
-  margin-top: var(--space-3);
-}
 .ui-group-title.qr-current-set {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.ui-group > :is(.is-editing, .is-selected) {
+.ui-group > .is-selected {
   margin-inline: calc(var(--space-6) * -1);
   padding-inline: var(--space-6);
-  background: var(--accent-tint);
+  background: var(--accent-wash);
 }
-.qr-entry-editor {
+.speech-preview-bar {
   margin-top: var(--space-6);
 }
 /* Presets */
@@ -4335,10 +4419,9 @@ button.preset-prompt-main:active {
 }
 .memory-progress-track {
   height: 4px;
-  margin: var(--space-2) 0 var(--space-5);
   overflow: hidden;
   border-radius: var(--radius-pill);
-  background: var(--ui-line);
+  background: var(--bg-input);
 }
 .memory-progress-track i {
   display: block;
@@ -4349,8 +4432,11 @@ button.preset-prompt-main:active {
   animation: memoryProgress 1.15s ease-in-out infinite;
 }
 .memory-progress-dialog p {
-  margin: 0 0 var(--space-2);
+  margin: 0 0 var(--space-4);
   color: var(--t);
+}
+.memory-progress-dialog .hint {
+  margin-top: var(--space-3);
 }
 @keyframes memoryProgress {
   0% {
@@ -4503,4 +4589,5 @@ button.preset-prompt-main:active {
 .card-state-row + * {
   border-top: 1px solid var(--ui-line);
 }
+/* The panels card scripts mount among SillyTavern's extension settings, in the controls of this app. */
 /* Character editor */

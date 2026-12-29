@@ -59,7 +59,7 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 
 ## 脚本、触发器与 Lua 宿主
 
-源码参考以固定 `scripts.ts`（flags/actions/顺序）、`triggers.ts`（事件/条件/effect/权限）、`scriptings.ts`（Lua hook）、`command.ts` 和 `process/index.svelte.ts` 为准；本地调用链读 `33-risu-execution.js`，不在文档复制逐函数实现。以下边界不可因整理或重构改变：
+源码参考以固定 `scripts.ts`（flags/actions/顺序）、`triggers.ts`（事件/条件/effect/权限）、`scriptings.ts`（Lua hook）、`command.ts` 和 `process/index.svelte.ts` 为准；本地调用链读 `33-risu-execution.js`，不在文档复制逐函数实现。
 
 - Risu Regex/CBS/世界书匹配用独立可终止 Worker，不借 ST Regex，不在主线程执行世界书正则。语法错报告后继续下一脚本；超时/取消终止 Worker。批量行失败只撤销该行，后续显示可继续；发送和输出遇到超时仍整次失败。
 - Trigger 普通递归上限 10，低级权限保留官方例外，不另加效果总数/深度门槛；长循环让出并检查停止。V1 比较采用先通过再反向判否，非数值（含字符串 null）成立，未知 operator 也通过并诊断；V2 正向比较不受影响。未知 effect/缺宿主明确失败。选择弹窗（showAlert select、v2GetAlertSelect、Lua alertSelect、`/buttons`）都返回选项序号文本，取消为空串。v2Calculate 与 `calc` 宏共用一份算式实现。
@@ -69,7 +69,7 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 - editprocess 只跑正则、不跑 Lua，Lua editRequest 消费完整消息数组。流式不重复输出副作用，最终按官方 strong 模式处理；显示顺序为 Lua editDisplay → display trigger → CBS/Regex。流式显示只读，变量/情绪/刷新不离开求值。ImgGen 顺序见后表。
 - CHARX 模块按上游替代角色脚本列表、采用卡片 lowLevelAccess，不是卡外模块。Lua edit hook 始终低权限；editDisplay 可写聊天变量，不可改消息/角色或调用低级网络/模型。
 - output/manual 的 sendAIprompt 不设本轮追加次数门槛，由停止按钮终止后续调用。GUI/reload 在提交后刷新，不复刻执行中间态即时绘制。
-- 世界书 global 来源优先 module.lorebook，否则 character_book；global 改动写角色覆盖、local 写会话。激活顺序 global→local，Lua 查询 local→global。保存规则归数据模型，不另开写盘入口。
+- 世界书 global 来源优先 module.lorebook，否则 character_book；激活顺序 global→local，Lua 查询 local→global。改动写到哪里见[数据模型](DATA_MODEL.md#8-导入与未知字段)，不另开写盘入口。
 - 世界书 regex 关键词按 `/pattern/flags` 解析，flags 可空；先编译全部关键词，任一无效则本次匹配为否，每条消息匹配前重置 lastIndex。keep/dont_activate_after_match 标志只作用所属条目，不跨条目串用。
 - depth=0 非 assistant 世界书在普通预设条目后保留激活顺序，再追加 assistant prefill；尾书不参与续写目标识别。inject_at main/globalNote 在角色卡覆盖后作用该槽，禁用槽不发送；预算用同一变换，不重跑脚本/写变量。
 - convertCharbook 保留主次键空白/空项，secondkey 不取决于 selective，name 空值合并；不把 CCv3 id/uid 注入 Risu 条目。原生 id 保留类型、child 严格相等，标志键为 id 或内容哈希；keep/dont_activate 同轮可读，最终随事务提交；卡片触发的嵌套发送写入所属事务，后续嵌套发送可读，随外层提交或撤销。matchLog 保留官方控制字符前缀。
@@ -100,11 +100,11 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 | triggercode | 固定官方有类型但无执行分支，本地同样不执行任意 JS。 |
 | 旧 `{#if 条件 内容#}` | 官方仍支持 deprecated 语法，夜欲不实现、原样输出；上游把 `{#` 也算开栈，含此语法的双花括号配对可能不同。 |
 | 块内未配对 `{{` | 夜欲保留原文、后续结束标签照常关闭；上游导致块不闭合，末尾以 `<` 加已求值块体拼回、块头丢失，此怪癖不复制。 |
-| 开场引导（onboarding） | 问卷、卡片自带页面、提示条、菜单项和悬浮按钮按上游 `onboarding.ts`、`OnboardingModal.svelte`，实现为 `37-risu-onboarding.js`。有意不同：新对话选完开场白后自动打开一次，上游只等用户点提示条；问卷中途关掉，已选答案留到应用退出；没有自定义外观的悬浮按钮收进聊天顶栏；卡片页面放在无脚本隔离帧，选中的元素类名就是 `selected`，不加上游的 `x-risu-` 前缀。 |
+| 开场引导（onboarding） | 问卷、卡片自带页面、提示条、菜单项和悬浮按钮按上游 `onboarding.ts`、`OnboardingModal.svelte`，实现为 `37-risu-onboarding.js`。与上游不同：新对话选完开场白后自动打开一次，上游只等用户点提示条；问卷中途关掉，已选答案留到应用退出；没有自定义外观的悬浮按钮收进聊天顶栏；卡片页面放在无脚本隔离帧，选中的元素类名就是 `selected`，不加上游的 `x-risu-` 前缀。 |
 | 语音/TTS/VITS | 固定上游 `process/command.ts` 的 `/speak` 接夜欲当前角色云端声音（包括 V1/V2 触发器调用命令）；卡内 VITS 模型保真但不播放，默认空 vits 不是实际依赖。 |
 | 演出 toggle | 上游默认数据库全局（只有 locally 模式改聊天），夜欲只属会话。新建/清空/newchat 从当前会话只继承 toggle_；分支/检查点复制全部 Risu 状态，导入不继承，保存规则见[消息会话](DATA_MODEL.md#4-消息会话与派生显示)。两边无默认初始化，未设置读的是字符串 null，所以 tis::键::null 成立、tis::N 不成立；初次全由这些条件构成的开场可为空。 |
 | 触发器局部变量层级 | 只认非负整数层（或其规范数字文本），其他 indent 不建层；层表和变量表都没有原型。上游任何 indent 都直接当对象键，`__proto__`、`constructor` 会写进 JS 原型，这个缺陷不复制。 |
-| 世界书 tokenBudget 0/缺省 | 夜欲不限，上游全部丢弃；0 在上游无实际用途且让整书静默失效，故有意不同。取值规则见[设置](DATA_MODEL.md#23-设置与任务路由)。 |
+| 世界书 tokenBudget 0/缺省 | 夜欲不限，上游全部丢弃；0 在上游无实际用途且让整书静默失效，故与上游不同。卡里 `recursive_scanning`、`scan_depth`、`token_budget` 三项都在才用卡内设置，否则用默认设置（`34-risu-lorebook.js` 的 `risuLorebookDefaultSettings`）；预算怎么算见 `core/risu-lorebook.js` 的 `normalizeSettings` 与 `withinBudget`。 |
 
 卡片出图的差异集中在以下边界，适用于 ImgGen、runImgGen/v2ImgGen、Lua generateImage 和 viewScreen=imggen：
 

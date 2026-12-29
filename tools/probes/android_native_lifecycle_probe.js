@@ -75,7 +75,7 @@ module.exports = async function probeNativeLifecycle({client, connect, pageTarge
       } catch { return false; }
     });
     assert.deepStrictEqual(await evaluate('Object.keys(AndroidBridge).sort()'), [
-      'cancelCardImage', 'fetchCardImage', 'hapticLongPress', 'onReplyStatusChanged', 'onWebViewPauseReady',
+      'hapticLongPress', 'onReplyStatusChanged', 'onWebViewPauseReady',
       'saveFile', 'setCardFrontendFullscreenMode', 'setSystemBars'
     ], 'Restored WebView must expose exactly the existing bridge');
   };
@@ -146,6 +146,34 @@ module.exports = async function probeNativeLifecycle({client, connect, pageTarge
     assert.strictEqual(await evaluate('document.querySelector("#import-modal").classList.contains("open")'), true);
     adb('shell', 'input', 'keyevent', '4');
     await wait('native back closes modal', () => evaluate('!document.querySelector("#import-modal").classList.contains("open")'));
+    // What a card puts in a message: its file button opens the system picker, and back closes its layers before anything else.
+    await evaluate(`(async()=>{window.__nativeKept={characters:D.characters,chats:D.chats,currentCharId:D.currentCharId};const char=parseCard({spec:'chara_card_v2',spec_version:'2.0',data:{name:'probe',description:'',first_mes:'hi'}});char.id='native-card';const session=createBlankSession('probe','native-session');session.greetingChosen=true;const content='<input type="file" accept="text/plain"><button popovertarget="bag">打开背包</button><div id="bag" popover="manual">钥匙</div><dialog id="note">一封信</dialog>';session.msgs=[{role:'assistant',seq:1,time:1,content,swipes:[content],swipeId:0}];session.nextMessageSeq=2;D.characters=[char];D.chats={'native-card':{activeSid:session.id,sessions:[session]}};D.currentCharId='native-card';renderChat();})()`);
+    await touch('#chat .mes input[type=file]');
+    await wait('file picker for a card message', pickerFocused);
+    for (let tries = 0; tries < 3 && pickerFocused(); tries++) {
+      xml = hierarchy();
+      if (xml.includes('text="' + fixtureName + '"')) tapNode(xml, node => node.includes('text="' + fixtureName + '"'));
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+    await wait('card message reads the chosen file', () => evaluate(`(async()=>{const file=document.querySelector('#chat .mes input[type=file]').files[0];return !!file&&await file.text()==='native-file-roundtrip'})()`));
+    const layers = () => evaluate('[...document.querySelectorAll("#chat .mes :is(:popover-open, dialog:modal)")].map(node => node.textContent).join()');
+    await touch('#chat .mes button[popovertarget]');
+    await wait('card popover opened', async () => await layers() === '钥匙');
+    await evaluate('document.querySelector("#chat .mes dialog").showModal()');
+    for (const left of ['钥匙', '']) {
+      adb('shell', 'input', 'keyevent', '4');
+      await wait('native back closes the last opened card layer', async () => await layers() === left);
+    }
+    // The same from the author's notes: the layer goes first, the notes stay open.
+    await evaluate(`(()=>{const notes='<button popovertarget="map">看地图</button><div id="map" popover="manual">地图</div>';renderCreatorNotesText(notes);openModal('creator-notes-modal')})()`);
+    await touch('#creator-notes-content button[popovertarget]');
+    await wait('popover of the author notes opened', () => evaluate('!!document.querySelector("#creator-notes-content [popover]:popover-open")'));
+    adb('shell', 'input', 'keyevent', '4');
+    await wait('native back closes the layer of the author notes', () => evaluate('!document.querySelector("#creator-notes-content [popover]:popover-open")'));
+    assert.strictEqual(await evaluate('document.querySelector("#creator-notes-modal").classList.contains("open")'), true, 'Back closed the author notes along with their layer');
+    await evaluate('closeModal("creator-notes-modal")');
+    assert(focusedActivity().includes('com.yeyu.app/.MainActivity'), 'Back left the app instead of closing the card layer');
+    await evaluate('Object.assign(D,__nativeKept);renderChat()');
     await evaluate(`(async()=>{window.__nativeTimerTicks=0;setInterval(()=>__nativeTimerTicks++,100);await saveData()})()`);
     await wait('foreground timer advances', () => evaluate('__nativeTimerTicks>=3'));
     stage = 'idle background timers paused';

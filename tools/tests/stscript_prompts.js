@@ -21,7 +21,7 @@ let expectedStorageFailure = false;
   const {pageErrors, consoleErrors} = capturePageDiagnostics(page, {
     ignoreFavicon: true,
     appendUrl: true,
-    ignoreConsoleError: message => expectedStorageFailure && message.text().includes('IndexedDB 写入失败，使用恢复快照'),
+    ignoreConsoleError: message => expectedStorageFailure && message.text().includes('保存失败，使用恢复快照'),
   });
   const requests = [];
   let modelResponseContent = '模型回复';
@@ -164,22 +164,22 @@ let expectedStorageFailure = false;
   assert.strictEqual(await run('/preset 测试预设'), '测试预设');
 
   await page.evaluate(() => {
-    const originalPut = IDBObjectStore.prototype.put;
+    const {library} = window.YeyuTavern, {commit} = library;
     const originalSetItem = Storage.prototype.setItem;
     let writes = 0;
-    IDBObjectStore.prototype.put = function() {
-      if (this.name === 'app_meta') {
+    library.commit = async changes => {
+      if (changes.some(row => row.op === 'put' && row.store === 'app_meta')) {
         writes++;
-        throw new DOMException('synthetic IndexedDB transaction failure', 'QuotaExceededError');
+        throw new DOMException('synthetic library commit failure', 'QuotaExceededError');
       }
-      return originalPut.apply(this, arguments);
+      return commit(changes);
     };
     Storage.prototype.setItem = function(key) {
       if (key === FALLBACK_KEY) throw new DOMException('synthetic recovery snapshot failure', 'QuotaExceededError');
       return originalSetItem.apply(this, arguments);
     };
     window.__restoreFailedStorage = () => {
-      IDBObjectStore.prototype.put = originalPut;
+      library.commit = commit;
       Storage.prototype.setItem = originalSetItem;
       return writes;
     };
@@ -195,14 +195,14 @@ let expectedStorageFailure = false;
   });
   const failedWrites = await page.evaluate(() => window.__restoreFailedStorage());
   expectedStorageFailure = false;
-  assert.strictEqual(failedCommand.failed, true, '真实 IndexedDB 与恢复快照同时失败时命令必须拒绝');
+  assert.strictEqual(failedCommand.failed, true, '馆藏与恢复快照同时写入失败时命令必须拒绝');
   assert.strictEqual(failedCommand.name, 'StscriptExecutionError');
-  assert.ok(failedWrites > 0, '保存失败构造必须触达真实 app_meta IndexedDB object store');
+  assert.ok(failedWrites > 0, '保存失败构造必须触达 app_meta 的真实提交');
   assert.deepStrictEqual(await page.evaluate(() => ({
     inUse: D.settings.chatCompletionPresetInUse.prompt_order.find(item => item.character_id === 100001).order.find(item => item.identifier === 'main').enabled,
     saved: D.settings.chatCompletionPresets[0].preset.prompt_order.find(item => item.character_id === 100001).order.find(item => item.identifier === 'main').enabled,
     draft: _completionPresetDraftRows[0].preset.prompt_order.find(item => item.character_id === 100001).order.find(item => item.identifier === 'main').enabled,
-  })), {inUse: false, saved: false, draft: false}, 'IndexedDB 写入失败必须回滚设置、具名预设和面板草稿');
+  })), {inUse: false, saved: false, draft: false}, '馆藏写入失败必须回滚设置、具名预设和面板草稿');
 
   const dryRun = await page.evaluate(async () => {
     const before = {note: D.settings.authorsNote, model: D.settings.providers.find(row => row.id === D.settings.activeProviderId).model};
@@ -310,9 +310,9 @@ let expectedStorageFailure = false;
   assert.strictEqual(await page.evaluate(() => D.settings.activeSystemPromptProfileId), 'sp1', '关闭态不能切换系统提示词');
   assert.strictEqual(await page.evaluate(async () => {
     let writes = 0;
-    const original = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function() { if (this.name === 'app_meta') writes++; return original.apply(this, arguments); };
-    try { await runStscript('/sysprompt 系统档二'); } finally { IDBObjectStore.prototype.put = original; }
+    const {library} = window.YeyuTavern, {commit} = library;
+    library.commit = async changes => { if (changes.some(row => row.op === 'put' && row.store === 'app_meta')) writes++; return commit(changes); };
+    try { await runStscript('/sysprompt 系统档二'); } finally { library.commit = commit; }
     return writes;
   }), 0, '关闭状态选择系统提示词不能触发保存');
   assert.strictEqual(await run('/sysprompt forceGet=true'), '系统档一');

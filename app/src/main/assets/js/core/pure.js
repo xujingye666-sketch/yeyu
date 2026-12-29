@@ -50,6 +50,7 @@
  * @property {string} width
  * @property {string} height
  * @property {string} radius
+ * @property {string} map  The page's map of links laid over it, as `#name`.
  * @property {string} kind
  */
 /** @typedef {{ original: string, cleaned: string, removed: string[], changed: boolean }} PureCleanedNotes */
@@ -529,7 +530,6 @@
     var src = String(value || '').trim();
     if (!src) return '';
     if (allowBlob && /^blob:[^\s]+$/i.test(src)) return src;
-    if (/^file:\/\/\/android_asset\/[a-zA-Z0-9_./-]+$/i.test(src) && src.indexOf('..') < 0) return src;
     if (IMAGE_DATA_URL.test(src)) return src;
     return '';
   }
@@ -596,8 +596,9 @@
      * @param {string} alt
      * @param {string} url
      * @param {PureImagePresentation} [shown]
+     * @param {string} [map]
      */
-    function add(match, alt, url, shown) {
+    function add(match, alt, url, shown, map) {
       url = imageRefUrl(url);
       if (!url) return;
       var p = shown || {};
@@ -609,6 +610,7 @@
         width: p.width || '',
         height: p.height || '',
         radius: p.radius || '',
+        map: map || '',
         kind: 'inline',
       });
     }
@@ -628,7 +630,8 @@
           (style.match(/(?:^|;)\s*width\s*:\s*([^;!]+)/i) || [])[1] || htmlAttr(attrs, 'width'),
           (style.match(/(?:^|;)\s*height\s*:\s*([^;!]+)/i) || [])[1] || htmlAttr(attrs, 'height'),
           (style.match(/(?:^|;)\s*border-radius\s*:\s*([^;]+)/i) || [])[1] || (radius ? radius[1] : '')
-        )
+        ),
+        decodeAttrText(htmlAttr(attrs, 'usemap')).trim()
       );
     }
     return refs.sort(function (a, b) {

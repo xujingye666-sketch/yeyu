@@ -201,6 +201,13 @@ function refreshSpeechUi() {
     node.dataset.speechActive = String(active);
     node.innerHTML = uiIcon(active ? 'stop' : 'volume') + (active ? ' 停止' : ' 朗读');
   });
+  var previewing = !!(_speechRun && _speechRun.preview);
+  document.querySelectorAll('[data-speech-preview]').forEach(function (node) {
+    if (node.dataset.speechActive === String(previewing)) return;
+    node.dataset.speechActive = String(previewing);
+    node.textContent = previewing ? '停止' : '试听';
+    node.classList.toggle('danger', previewing);
+  });
 }
 function syncSpeechSession() {
   var char = getChar(),
@@ -341,6 +348,11 @@ function speechReadMessage(index) {
     text = root ? speechVisibleText(root) : '';
   return speechSettings().readFull ? text : speechDialogue(text);
 }
+// How scripts are told what is being read.
+function speechAbout(char, session, message) {
+  var index = session && message ? session.msgs.indexOf(message) : -1;
+  return { messageId: index < 0 ? null : index, characterName: char ? char.name : '' };
+}
 async function speechPlay(text, char, message, config, expectedEpoch) {
   if (expectedEpoch != null && expectedEpoch !== _speechEpoch) return;
   stopSpeech();
@@ -352,19 +364,24 @@ async function speechPlay(text, char, message, config, expectedEpoch) {
       message: message,
       content: message && message.content,
       tail: session && session.msgs[session.msgs.length - 1],
-    };
+    },
+    about = speechAbout(char, session, message);
   _speechRun = run;
   refreshSpeechUi();
   try {
-    var request = speechRequest(config || speechConfiguration(char), text),
+    config = config || speechConfiguration(char);
+    var request = speechRequest(config, text),
       cacheKey = JSON.stringify([request.url, request.key, request.body]),
       blob = _speechCache.get(cacheKey);
+    hostChangeEmit('TTS_JOB_STARTED', [Object.assign({ text: text, voiceId: speechResolvedVoice(config).voice.voice }, about)]);
     if (!blob) {
       blob = await speechFetchAudio(request, run.controller.signal);
       if (_speechRun !== run) return false;
       _speechCache.set(cacheKey, blob);
     }
     if (_speechRun !== run || document.hidden) return false;
+    hostChangeEmit('TTS_AUDIO_READY', [Object.assign({ text: text, audio: blob, mimeType: blob.type }, about)]);
+    hostChangeEmit('TTS_JOB_COMPLETE', [about]);
     run.url = URL.createObjectURL(blob);
     run.audio = new Audio(run.url);
     run.audio.onended = function () {

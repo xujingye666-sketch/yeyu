@@ -98,6 +98,32 @@ let server;
   await page.locator('#wb-scan-depth').fill('12');
   await page.locator('#wb-modal .modal-ft > button:visible').last().click();
   await page.waitForFunction(() => D.worldBook.scan_depth === 12 && D.worldBook.max_recursion_steps === 0);
+
+  // 分类设置：一项填错在弹窗内标错，不清空其他未保存改动；有改动关闭时提示，全对才保存并关闭。
+  await page.evaluate(() => editWBCategorySettings('w3'));
+  await page.locator('#wb-category-settings-modal.open').waitFor();
+  await page.locator('#wb-category-settings-modal').getByRole('radiogroup', {name: '递归扫描'}).getByRole('radio', {name: '开启'}).click();
+  await page.locator('#wb-category-scan-depth').fill('999');
+  await page.locator('#wb-category-settings-save').click();
+  await page.locator('#wb-category-settings-body .field-error').waitFor();
+  assert.deepStrictEqual(await page.evaluate(() => ({
+    open: $('wb-category-settings-modal').classList.contains('open'),
+    invalid: $('wb-category-scan-depth').getAttribute('aria-invalid'),
+    recursiveKept: $('wb-category-recursive').value,
+    stored: D.worldBook.categories.find(row => row.id === 'w3').settings || null,
+  })), {open: true, invalid: 'true', recursiveKept: 'true', stored: null}, '分类设置校验失败不得关闭弹窗或清空其他改动');
+  await page.locator('#wb-category-settings-modal .modal-ft .btn.text').click();
+  await page.locator('#app-prompt-title', {hasText: '放弃未保存的修改'}).waitFor();
+  await page.evaluate(() => resolveAppPrompt(false));
+  assert.strictEqual(await page.locator('#wb-category-settings-modal').evaluate(n => n.classList.contains('open')), true);
+  await page.locator('#wb-category-scan-depth').fill('12');
+  await page.locator('#wb-category-settings-save').click();
+  await page.waitForFunction(() => !$('wb-category-settings-modal').classList.contains('open'));
+  assert.deepStrictEqual(
+    await page.evaluate(() => D.worldBook.categories.find(row => row.id === 'w3').settings),
+    {scan_depth: 12, recursive: true},
+    '分类设置改对后保存写入且不弹未保存确认'
+  );
   await page.evaluate(() => closeModal('wb-modal'));
 
   // 会话自己指定的世界书也算在用；改会话名后卡面跟着变。

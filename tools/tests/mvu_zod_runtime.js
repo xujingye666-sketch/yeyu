@@ -1,17 +1,14 @@
 /* global __char, __session -- Browser fixtures assigned on window/globalThis in this file. */
 'use strict';
-const assert=require('assert'),fs=require('fs'),http=require('http'),path=require('path');
-const {loadPlaywright,listenOnBrowserSafePort}=require('./source');
+const assert=require('assert'),http=require('http'),path=require('path');
+const {createAssetServer,loadPlaywright,listenOnBrowserSafePort}=require('./source');
 const {waitForAppReady}=require('./helpers/app-ready');
-const assets=require('./source').testAssetsRoot();
+const appServer=createAssetServer(path.resolve(__dirname,'../../app/src/main/assets'));
 let probeHits=0;
 
 function serve(req,res){
-  const relative=decodeURIComponent(String(req.url||'/').split('?')[0]).replace(/^\/+/, '');
-  if(relative==='mvu-probe.js'){probeHits++;res.writeHead(200,{'content-type':'application/javascript','cache-control':'no-store'});res.end('self.__mvuNetworkEscaped=true; export default true;');return;}
-  if(relative==='favicon.ico'){res.writeHead(204);res.end();return;}
-  const file=path.join(assets,relative);if(!file.startsWith(assets)||!fs.existsSync(file)||fs.statSync(file).isDirectory()){res.writeHead(404);res.end();return;}
-  const ext=path.extname(file),type=ext==='.js'?'application/javascript; charset=utf-8':ext==='.html'?'text/html; charset=utf-8':'application/octet-stream';res.writeHead(200,{'content-type':type,'cache-control':'no-store'});res.end(fs.readFileSync(file));
+  if(String(req.url).split('?')[0]==='/mvu-probe.js'){probeHits++;res.writeHead(200,{'content-type':'application/javascript','cache-control':'no-store'});res.end('self.__mvuNetworkEscaped=true; export default true;');return;}
+  appServer.emit('request',req,res);
 }
 
 (async()=>{

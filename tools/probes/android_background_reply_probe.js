@@ -94,7 +94,7 @@ async function attach() {
   const port = adb('forward', 'tcp:0', 'localabstract:webview_devtools_remote_' + pid);
   const tab = await until('页面', async () => {
     try {
-      return (await (await fetch('http://127.0.0.1:' + port + '/json')).json()).find((row) => row.type === 'page' && row.url.includes('index.html'));
+      return (await (await fetch('http://127.0.0.1:' + port + '/json')).json()).find((row) => row.type === 'page' && row.url.startsWith('http://127.0.0.1:8000/?version='));
     } catch { return null; }
   }, 30);
   const socket = new WebSocket(tab.webSocketDebuggerUrl), waiting = new Map();
@@ -128,7 +128,7 @@ async function install(permission) {
   launch();
   await attach();
   await page.run(`const card = parseCard({spec:'chara_card_v2',spec_version:'2.0',data:{name:'${NAME}',description:'自制测试',first_mes:'你好。'}}); pending=[card];
-    await savePendingCharacterCards([card],['direct'],[pendingComponentMode(card)]); const c = D.characters[0]; D.currentCharId = c.id; await ensureChatBoxes(c.id);
+    await savePendingCharacterCards([card],['direct'],[pendingComponentMode(card)],['']); const c = D.characters[0]; D.currentCharId = c.id; await ensureChatBoxes(c.id);
     const s = getActiveSession(c.id); s.greetingChosen = true; s.creatorNotesSeen = true; if (!s.msgs.length) appendOpeningGreeting(c, s, c.first_mes, 0);
     ensureProviderSettings(D.settings); Object.assign(activeProviderForSettings(D.settings), {apiUrl:'http://127.0.0.1:${model.address().port}/v1',apiKey:'synthetic-local',model:'fake',reasoningEffort:'off',promptPostProcessing:'none'});
     Object.assign(D.settings,{useMemory:false,embeddingEnabled:false,styleAuditEnabled:false,maxContextTokens:0}); switchAppPage('chat'); updateChatUI(); renderChat(); await saveData(['meta','characters','sessions']); window.__samePage = true;`);
@@ -351,7 +351,7 @@ const scenarios = {
 (async () => {
   await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve));
   if (adb('devices').includes('emulator-' + PORT)) throw new Error('emulator-' + PORT + ' 已在运行，不碰别人的模拟器');
-  const emulator = spawn(path.join(SDK, 'emulator/emulator.exe'), ['-avd', options.avd, '-port', String(PORT), '-no-snapshot-load', '-no-snapshot-save', '-no-window', '-no-audio', '-no-boot-anim'], { stdio: 'ignore' });
+  const emulator = spawn(path.join(SDK, 'emulator/emulator.exe'), ['-avd', options.avd, '-port', String(PORT), '-read-only', '-no-snapshot-load', '-no-snapshot-save', '-no-window', '-no-audio', '-no-boot-anim'], { stdio: 'ignore', windowsHide: true });
   let freezer = null,
     owned = false;
   try {
@@ -368,6 +368,9 @@ const scenarios = {
     adb('install', '-r', options.apk);
     const port = 'tcp:' + model.address().port;
     adb('reverse', port, port);
+    // On the first start after a boot the debugging socket can go silent while the page is fine: that start is spent here.
+    launch();
+    await sleep(10000);
     for (const name of options.only ? options.only.split(',') : Object.keys(scenarios)) {
       const started = Date.now();
       try {

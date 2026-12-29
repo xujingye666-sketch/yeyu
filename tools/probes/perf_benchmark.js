@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const {loadPlaywright, listenOnBrowserSafePort} = require('../tests/source');
+const {Library, serveLibrary} = require('../tests/tavern_server');
 const {importCardFile, enterCharacter, configureMockProvider, sseBody} = require('../tests/helpers/app-session');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -36,11 +37,12 @@ function parseArgs(argv) {
   return out;
 }
 
-// One origin for every tree a run serves, so IndexedDB written by the seeding tree is the database the measured
-// tree opens (IndexedDB is per origin). The served root is switched between phases, never the port.
+// One origin and one library for every tree a run serves, so the measured tree opens what the seeding tree saved.
+// The served root is switched between phases, never the port.
 function createSwitchableServer() {
   const http = require('http');
-  const server = http.createServer((request, response) => {
+  const server = http.createServer(async (request, response) => {
+    if (await serveLibrary(server.library, request, response)) return;
     const relative = decodeURIComponent(String(request.url || '/').split('?')[0]).replace(/^\/+/, '') || 'index.html';
     const file = path.resolve(server.root, relative), inside = path.relative(server.root, file);
     if (inside.startsWith('..') || path.isAbsolute(inside) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -382,6 +384,7 @@ async function run(args) {
 
   const server = createSwitchableServer();
   server.root = seedAssets;
+  server.library = new Library();
   const port = await listenOnBrowserSafePort(server);
   const url = `http://127.0.0.1:${port}/index.html`;
   const browser = await loadPlaywright().chromium.launch();
@@ -422,10 +425,9 @@ async function run(args) {
 
     await throttle(1);
     await page.goto(url.replace('index.html', 'bench-blank'), {waitUntil: 'commit'});
-    await page.evaluate(() => new Promise((resolve, reject) => {
-      const request = indexedDB.deleteDatabase('TavernAI');
-      request.onsuccess = resolve; request.onerror = () => reject(request.error); request.onblocked = resolve;
-    }));
+    server.library = new Library();
+    // A baseline from before the tavern service keeps its library in the browser.
+    await cdp.send('Storage.clearDataForOrigin', {origin: new URL(url).origin, storageTypes: 'all'});
     server.root = seedAssets;
     await openApp(page, url);
     const cardIds = [];

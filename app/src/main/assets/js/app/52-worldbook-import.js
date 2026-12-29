@@ -504,11 +504,11 @@ function renderWBImportPreview() {
       importPreviewHeadHtml(
         '<span class="import-card-avatar is-book" aria-hidden="true">' + uiIcon('book') + '</span>',
         name,
-        (group.entries || []).length + ' 条来源记录'
+        (group.entries || []).length + ' 条'
       ) +
       importAuditSectionHtml(
         audit,
-        [['可补充中文的分类名', audit.categories]],
+        [['分类名', audit.categories]],
         importUnsupportedItemsHtml(worldBookImportUnsupportedItems(group, name))
       ) +
       importContentModeHtml(
