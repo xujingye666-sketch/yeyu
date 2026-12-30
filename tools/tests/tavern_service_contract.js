@@ -4,11 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const assert = require('node:assert/strict');
+const {listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {openTavernService} = require('./tavern_server');
 
 async function listen(handler) {
   const server = http.createServer(handler);
-  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  await listenOnBrowserSafePort(server);
   return {
     port:server.address().port,
     close:()=>{server.closeAllConnections(); server.close();}
@@ -162,7 +163,6 @@ async function contract(base,parallel) {
 }
 
 async function test() {
-  const {loadPlaywright}=require('./source');
   const client=fs.readFileSync(path.resolve(__dirname,'../../app/src/main/assets/js/core/tavern.js'),'utf8');
   const upstream=await fixture();
   let service,browser;

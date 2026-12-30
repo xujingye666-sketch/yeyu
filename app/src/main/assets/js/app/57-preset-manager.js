@@ -204,9 +204,9 @@ function completionPresetImportRaw(name, raw, rows) {
       return item && typeof item === 'object' && ('findRegex' in item || 'scriptName' in item);
     })
   )
-    throw new Error('这是 ST Regex 脚本列表，不是聊天补全预设；预设面板不会把它当提示词执行');
+    throw new Error('这是正则脚本文件，不是预设，不能在这里导入；可以在「设置 → 正则脚本」里新建对应的脚本');
   if (!raw || Array.isArray(raw) || !Array.isArray(raw.prompts) || !Array.isArray(raw.prompt_order))
-    throw new Error('这不是 ST Chat Completion 预设（需要 prompts 和 prompt_order）');
+    throw new Error('这不是受支持的预设文件，请导入 SillyTavern 聊天预设 JSON');
   rows = Array.isArray(rows) ? rows : presetRows();
   if (
     rows.some(function (row) {
@@ -218,7 +218,7 @@ function completionPresetImportRaw(name, raw, rows) {
     notices = [];
   completionPresetEnsureRegexIds(stored.preset);
   if (presetEnsureGlobalOrderRow(stored.preset))
-    notices.push('该预设没有全局顺序行（character_id 100001），已按 SillyTavern 默认顺序补全；原有顺序行保留不变');
+    notices.push('该预设缺少全局提示词顺序，已按默认顺序补全，原有内容保留不变');
   rows.push(stored);
   return { row: stored, notices: notices };
 }
@@ -429,7 +429,7 @@ function completionPresetSyncHostWrite(name) {
   if (name === 'in_use') {
     if (!active || !completionPresetInUseRaw()) return completionPresetSyncDefaultDraft();
     row = presetNamedRow(active);
-    if (!row) throw new Error('活动预设没有对应的具名主数据');
+    if (!row) throw new Error('当前预设缺少完整数据，请重新选择一个预设');
     row.preset = cloneData(settings.chatCompletionPresetInUse);
     name = active;
   } else {
@@ -2495,7 +2495,7 @@ function completionPresetRenderCompatibility(raw) {
   var box = $('pm-compatibility-status');
   if (!box) return;
   var unsupported = presetUnsupportedFeatures(raw),
-    items = ['不支持群聊。', '预设里的参数和思考等级不会生效，请在「设置」里调整。'];
+    items = ['不支持群聊。', '预设里的采样参数和思考强度不会生效，请在「设置」里调整。'];
   if (unsupported.length)
     items.push('以下占位暂时无法填充，会保留在预设和导出文件里，但不参与生成：' + unsupported.join('、') + '。');
   box.innerHTML = items
@@ -2594,7 +2594,7 @@ async function runCompletionPresetTask(index, button) {
   }
   var runtime = typeof initPresetTaskRuntime === 'function' ? initPresetTaskRuntime() : null;
   if (!runtime) {
-    toast('任务运行器尚未就绪', 'err');
+    toast('预设任务尚未准备好，请稍后再试', 'err');
     return;
   }
   if (button) {
@@ -2606,7 +2606,7 @@ async function runCompletionPresetTask(index, button) {
       source: 'prompt-manager',
       scriptModule: typeof presetTaskScriptModule === 'function' ? presetTaskScriptModule() : {},
     });
-    toast('任务“' + String(task.name || task.id || '') + '”已完成', 'ok');
+    toast('任务「' + String(task.name || task.id || '') + '」已完成', 'ok');
   } catch (error) {
     toast('任务执行失败：' + String((error && error.message) || error), 'err');
   } finally {
@@ -2763,7 +2763,7 @@ var completionPresetRenderPrompts = (function () {
     return (
       '<details class="preset-unused"><summary>备用提示词 <small class="ui-meta">' +
       unused.length +
-      ' 条</small></summary><p class="hint ui-group-hint">备用内容不参与请求，点「加入」放回顺序。</p><div class="ui-group">' +
+      ' 条</small></summary><p class="hint ui-group-hint">备用条目不会发给模型，点「加入」放回顺序。</p><div class="ui-group">' +
       unused
         .map(function (prompt) {
           var promptIndex = prompts.indexOf(prompt),
@@ -2926,7 +2926,7 @@ function completionPresetAddDraftRow(name, raw) {
 async function createPromptPreset() {
   closeModal('preset-picker-modal');
   completionPresetCaptureFields();
-  var name = await completionPresetAskNewName('新预设', '新建聊天补全预设', '新建预设');
+  var name = await completionPresetAskNewName('新预设', '新建预设', '新建预设');
   if (name) completionPresetAddDraftRow(name, presetRawSkeleton());
 }
 async function duplicatePromptPreset() {
@@ -3048,7 +3048,7 @@ async function deleteCompletionPresetPrompt(index) {
     prompt = completionPresetCustomDefinition(raw, index);
   if (!prompt) return false;
   var name = String(prompt.name || prompt.identifier || '未命名提示词');
-  if (!(await appConfirm('确定删除“' + name + '”？这会从当前预设移除该提示词定义。', '删除提示词', '删除')))
+  if (!(await appConfirm('确定删除「' + name + '」？这会从当前预设移除这条提示词。', '删除提示词', '删除')))
     return false;
   if (!completionPresetDeleteRawCustomPrompt(raw, index)) return false;
   completionPresetRenderPrompts();

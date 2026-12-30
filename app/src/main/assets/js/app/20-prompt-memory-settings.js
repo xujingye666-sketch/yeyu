@@ -11,7 +11,7 @@ const ASSISTANT_PROMPT_DEFINITIONS = [
       id: 'pm-style-audit-enabled',
       setting: 'styleAuditEnabled',
       label: '后台检查回复文风',
-      description: '回复完成后检查最近三条，发现问题时在下一次回复前给出简短修正；不改已生成的消息。',
+      description: '每次回复后检查最近 3 条，有问题时在下次回复前给出简短提醒，不改已有消息。',
       statusId: 'style-audit-status',
     },
     prompts: [
@@ -19,7 +19,7 @@ const ASSISTANT_PROMPT_DEFINITIONS = [
         key: 'review',
         label: '文风检查提示词',
         rows: 17,
-        description: '检查最近几条角色回复，只返回“无问题”或一句简短的改进建议。',
+        description: '检查最近几条角色回复，只返回「无问题」或一句简短建议。',
         protectedName: 'DEFAULT_STYLE_AUDIT_PROMPT',
         defaultPrompt: DEFAULT_STYLE_AUDIT_PROMPT,
       },
@@ -29,7 +29,7 @@ const ASSISTANT_PROMPT_DEFINITIONS = [
     key: 'expressions',
     surface: 'prompt-presets',
     label: '立绘表情分类',
-    description: '开启自动表情后，用当前聊天模型判断回复情绪，每条回复额外调用一次。',
+    description: '开启自动表情后，每条回复多调用一次聊天模型来判断情绪。',
     prompts: [
       {
         key: 'classify',
@@ -71,7 +71,7 @@ const ASSISTANT_PROMPT_DEFINITIONS = [
     key: 'imageGeneration',
     surface: 'image-generation',
     label: '出图提示词',
-    description: '聊天模型在保留当前上下文的前提下写出图提示词，每次出图额外调用一次。',
+    description: '出图前结合上下文写提示词，通常每次多调用一次模型。',
     prompts: [
       {
         key: 'summary',
@@ -85,7 +85,7 @@ const ASSISTANT_PROMPT_DEFINITIONS = [
         key: 'desensitize',
         label: '去敏感化',
         rows: 4,
-        description: '追加在直接总结任务后的注意事项，把露骨内容改写成含蓄画面，适合审核严格的图片来源。',
+        description: '追加在「直接总结」后的说明，把露骨内容改写为含蓄画面，适合审核严格的来源。',
         // Cleared, the picture is asked for without this extra note.
         clearable: true,
         protectedName: 'DEFAULT_IMAGE_PROMPT_DESENSITIZE',
@@ -95,7 +95,7 @@ const ASSISTANT_PROMPT_DEFINITIONS = [
         key: 'cardRewrite',
         label: '卡片提示词改写',
         rows: 3,
-        description: '卡片自带出图提示词且来源为去敏感化时，先按此改写再叠加上面那段注意事项出图。',
+        description: '角色卡自带出图提示词且选「去敏感化」时，先按此改写再叠加上方说明。',
         protectedName: 'DEFAULT_IMAGE_CARD_PROMPT_REWRITE',
         defaultPrompt: DEFAULT_IMAGE_CARD_PROMPT_REWRITE,
       },
@@ -345,13 +345,13 @@ function resetAssistantPromptDefaults(assistantKey, surface) {
   scheduleAutoGrowTextareas(document);
   if (surface === 'prompt-presets' && typeof completionPresetNotifyDraftChanged === 'function')
     completionPresetNotifyDraftChanged();
-  toast('已恢复“' + assistant.label + '”的默认提示词，保存后生效', 'info');
+  toast('已恢复「' + assistant.label + '」的默认提示词，点底部「保存」后生效', 'info');
 }
 
 async function resetMemoryPromptsDefault() {
   if (
     !(await appConfirm(
-      '确定恢复默认记忆提示词？当前两个提示词输入框会被覆盖，保存后生效。',
+      '确定恢复默认记忆提示词？当前两段提示词会被覆盖，点底部「保存」后生效。',
       '恢复默认记忆提示词',
       '恢复'
     ))
@@ -362,7 +362,7 @@ async function resetMemoryPromptsDefault() {
   promptConstraintWarningUi.render();
   scheduleAutoGrowTextareas($('memory-manager-modal'));
   syncMemoryManager();
-  toast('已恢复默认记忆提示词，保存后生效', 'info');
+  toast('已恢复默认记忆提示词，点底部「保存」后生效', 'info');
 }
 async function saveMemoryManager() {
   if (blockDuringGeneration('保存对话记忆设置')) return;
@@ -452,8 +452,8 @@ function showMemoryJob(title, textValue) {
     input = $('send_textarea');
   if (input) input.disabled = true;
   if (typeof syncBranchReturnUndoButtons === 'function') syncBranchReturnUndoButtons();
-  if (titleEl) titleEl.textContent = title || '正在处理历史压缩';
-  if (textEl) textEl.textContent = textValue || '正在合并较早消息与当前有效摘要…';
+  if (titleEl) titleEl.textContent = title || '正在整理较早对话';
+  if (textEl) textEl.textContent = textValue || '正在整理较早对话与摘要…';
   if (cancel) {
     cancel.disabled = false;
     cancel.textContent = '取消处理';
@@ -498,7 +498,7 @@ function setApiTestStatus(text, type) {
 function providerFailureText(status, message) {
   message = String(message || '').trim();
   if (!status) return message || '未知错误';
-  return message && message !== 'API错误 ' + status ? 'HTTP ' + status + ' · ' + message : 'HTTP ' + status;
+  return message && message !== 'API 错误 ' + status ? 'HTTP ' + status + ' · ' + message : 'HTTP ' + status;
 }
 function parseApiErrorStatus(resp, text) {
   return providerFailureText(resp.status, providerErrorText(text));
@@ -609,7 +609,7 @@ async function fetchProviderModelIds(provider, controller) {
     key = String(
       typeof providerActiveApiKey === 'function' ? providerActiveApiKey(provider) : provider.apiKey || ''
     ).trim();
-  if (!isValidApiBase(url)) throw new Error('API 地址无效');
+  if (!isValidApiBase(url)) throw new Error('API 地址格式无效，需以 http:// 或 https:// 开头');
   url = providerApiBase(provider.protocol, url);
   var nativeProtocol = providerProtocolIsNative(provider.protocol);
   controller = controller || new AbortController();
@@ -654,7 +654,7 @@ async function fetchProviderModelIds(provider, controller) {
       try {
         json = JSON.parse(text);
       } catch {
-        throw new Error('接口返回的不是有效 JSON');
+        throw new Error('接口返回的内容无法识别，请核对 API 地址和供应商类型');
       }
       var rows = Array.isArray(json)
           ? json
@@ -684,12 +684,12 @@ async function fetchProviderModelIds(provider, controller) {
           : provider.protocol === 'anthropic' && json.has_more
             ? String(json.last_id || '')
             : '';
-      if (cursor && seen.has(cursor)) throw new Error('模型列表分页游标重复');
-      if (provider.protocol === 'anthropic' && json.has_more && !cursor) throw new Error('模型列表缺少分页游标');
+      if (cursor && seen.has(cursor)) throw new Error('供应商返回的模型列表异常，可稍后重试或手动填写模型名');
+      if (provider.protocol === 'anthropic' && json.has_more && !cursor) throw new Error('供应商返回的模型列表不完整，可稍后重试或手动填写模型名');
       if (cursor) seen.add(cursor);
     } while (cursor);
     ids = Array.from(new Set(ids)).sort();
-    if (!ids.length) throw new Error('连接成功，但响应中没有可识别的模型列表');
+    if (!ids.length) throw new Error('已连上接口，但未读到模型列表，请手动填写模型名');
     return ids;
   } finally {
     release();
@@ -732,7 +732,7 @@ function chooseDetectedModel(btn) {
   document.querySelectorAll('.api-model-option').forEach(function (x) {
     x.classList.toggle('selected', x === btn);
   });
-  setApiTestStatus('已选择 ' + id + '；保存设置后生效', 'ok');
+  setApiTestStatus('已选择 ' + id + '；点底部「保存」后生效', 'ok');
 }
 function resetParameterSettings() {
   var shipped = defaults().settings;
@@ -743,7 +743,7 @@ function resetParameterSettings() {
     var fallback = settingsFieldDefault(row, shipped);
     setSettingsFieldControl(input, SETTINGS_FIELD_KINDS[row.kind].show(fallback, fallback, row, shipped));
   });
-  toast('已恢复参数页默认值，点击保存后生效', 'info');
+  toast('已恢复「参数」默认值，点底部「保存」后生效', 'info');
 }
 async function detectRouteModels(key) {
   if (blockDuringGeneration('检测模型')) return;
@@ -768,7 +768,7 @@ async function detectRouteModels(key) {
       return;
     }
     renderModelPresetForm();
-    setProviderProbeStatus(key, '已发现 ' + ids.length + ' 个模型，请在模型框中选择；保存后生效', 'ok');
+    setProviderProbeStatus(key, '已发现 ' + ids.length + ' 个模型，请选择模型后点底部「保存」生效', 'ok');
     toast(
       '已更新“' +
         (
@@ -1313,5 +1313,5 @@ function resetTranslationPrompts() {
     if (input) input.value = settingsPromptField(row.key).defaultText;
   });
   promptConstraintWarningUi.render();
-  toast('已恢复默认翻译提示词，点击保存后生效', 'info');
+  toast('已恢复默认翻译提示词，点底部「保存」后生效', 'info');
 }

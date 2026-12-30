@@ -23,11 +23,11 @@
   },
   "risuAI": {
     "repository": "https://github.com/kwaroran/RisuAI",
-    "version": "2026.12.242",
-    "commit": "d7eba892987eba60e12b33cd63ef6d8e993ee869"
+    "version": "2026.12.244",
+    "commit": "c39132e74800087086718516d1dd130a71b0fd5b"
   },
   "rapidCBS": {
     "repository": "https://github.com/panpka/rapidcbs",
-    "version": "0.3.2"
+    "version": "0.3.4"
   }
 }

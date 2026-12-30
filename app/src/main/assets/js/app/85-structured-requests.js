@@ -131,7 +131,7 @@ async function requestStructuredJson(system, user, options) {
     explicit = options.maxTokens == null ? null : Math.max(0, Math.floor(Number(options.maxTokens) || 0)),
     requested = explicit === null ? dynamic : explicit;
   if ((!route.apiKey && route.protocol !== 'grok-subscription') || !route.apiUrl || !route.model)
-    throw new Error('未配置“' + (routeKey === 'memorySummary' ? '长记忆总结' : '辅助任务') + '”的 API 路由');
+    throw new Error('尚未配置「' + (routeKey === 'memorySummary' ? '长记忆整理' : '辅助任务') + '」的模型，请到「设置 → 供应商与连接」或「设置 → 任务模型」配置');
   var schema = options.schema || routeKey,
     structuredInstruction =
       '结构化结果要求：优先在最终答案 content 中只输出一个完整 JSON 对象；不要输出思考过程、Markdown 解释或前后说明。结果必须满足任务字段与类型要求。';
@@ -179,6 +179,5 @@ async function requestStructuredJson(system, user, options) {
     },
     parsed = parseStructuredCompletion(json, routeKey, schema);
   if (parsed) return parsed;
-  if (structuredOutputTruncated(result)) throw structuredOutputTruncatedError();
-  throw new Error('结构化结果格式不完整，唯一一次格式修复仍未成功，请重试。');
+  throw new Error('模型返回的内容格式不对，自动修复也没成功。可以再试一次，或换个模型。');
 }

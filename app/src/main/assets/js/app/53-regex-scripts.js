@@ -365,7 +365,7 @@ function regexScriptPlan(source) {
             !script.targetUser &&
             !script.targetAssistant &&
             !regexScriptRewritesWorldBook(script)
-          ? '世界书只由仅勾选“发送给 AI”的脚本改写'
+          ? '世界书只由仅勾选「发送给 AI」的脚本改写'
           : !script.applyDisplay && !script.applySend
             ? '没有选择作用环节'
             : !safety.valid
@@ -1706,7 +1706,7 @@ async function applyRegexPresetSelection(id) {
 }
 async function createRegexPresetFromCurrent() {
   var name = await appInput(
-    '保存当前启用的全局、当前聊天补全预设和当前角色正则脚本。',
+    '保存当前启用的全局、当前预设和当前角色的正则脚本。',
     '',
     '新建正则预设',
     '预设名称',
@@ -1736,7 +1736,7 @@ async function updateRegexPresetFromCurrent() {
 async function deleteRegexPresetSelection() {
   var selected = regexPresetSelected();
   if (!selected) return;
-  if (!(await appConfirm('删除正则预设“' + String(selected.name || selected.id) + '”？', '删除正则预设', '删除')))
+  if (!(await appConfirm('删除正则预设「' + String(selected.name || selected.id) + '」？', '删除正则预设', '删除')))
     return;
   try {
     await regexPresetDelete(selected.id);
@@ -1770,8 +1770,8 @@ function regexScriptManagerGroups() {
   groups.push({ key: 'global', title: '全局', rows: userRows });
   groups.push({
     key: 'preset',
-    title: '来自预设〈' + regexScriptPresetName() + '〉',
-    hint: '保存在当前聊天补全预设里，切换预设时随之切换，导出预设时一并带上。',
+    title: '来自预设「' + regexScriptPresetName() + '」',
+    hint: '保存在当前预设里，切换预设时随之切换，导出预设时一并带上。',
     rows: presetScripts.map(function (script) {
       return { scope: 'preset', ownerId: 'in_use', script: script };
     }),
@@ -1779,7 +1779,7 @@ function regexScriptManagerGroups() {
   var ownedGroup = function (owner, char) {
     return {
       key: 'global-owner:' + owner,
-      title: char ? '由角色〈' + regexScriptCharacterName(char) + '〉的脚本写入' : '由已不存在的角色的脚本写入',
+      title: char ? '由角色「' + regexScriptCharacterName(char) + '」的脚本写入' : '由已不存在的角色的脚本写入',
       hint: char ? '卡片脚本写入的全局正则，只对这个角色生效，删除角色时一并删除。' : '不会对任何角色生效。',
       rows: ownedRows[owner],
     };
@@ -1789,7 +1789,7 @@ function regexScriptManagerGroups() {
     var id = String(char.id || '');
     groups.push({
       key: 'character:' + id,
-      title: '来自角色卡〈' + regexScriptCharacterName(char) + '〉',
+      title: '来自角色卡「' + regexScriptCharacterName(char) + '」',
       rows: (Array.isArray(char.regexScripts) ? char.regexScripts : []).map(function (script) {
         return { scope: 'character', ownerId: id, script: script };
       }),
@@ -1821,7 +1821,7 @@ function regexScriptOwnerOptions(selected) {
       '<option value="' +
       escAttr(value) +
       '" selected>全局 · 仅' +
-      esc(writer ? '〈' + regexScriptCharacterName(writer) + '〉' : '已不存在的角色') +
+      esc(writer ? '「' + regexScriptCharacterName(writer) + '」' : '已不存在的角色') +
       '（由其脚本写入）</option>';
   }
   html +=
@@ -2091,7 +2091,7 @@ async function commitRegexScriptEditor() {
           : !form.targetUser && !form.targetAssistant && !form.targetWorldBook
             ? '请至少选择一个作用对象'
             : !form.applyDisplay && !form.applySend
-              ? '请至少选择“聊天显示”或“发送给 AI”之一'
+              ? '请至少选择「聊天显示」或「发送给 AI」之一'
               : '';
     if (!problem) return form;
     toast(problem, 'err');
@@ -2191,7 +2191,7 @@ async function commitRegexScriptEditor() {
   var reason = regexScriptStaticReason(record);
   if (reason) toast('脚本已保存，但当前不会执行：' + reason, 'info');
   else if (form.targetWorldBook && !record.targetWorldBook)
-    toast('正则脚本已保存；世界书只由仅勾选“发送给 AI”的脚本改写，已取消勾选世界书', 'info');
+    toast('正则脚本已保存；世界书只由仅勾选「发送给 AI」的脚本改写，已自动取消勾选世界书', 'info');
   else toast('正则脚本已保存并立即生效', 'ok');
 }
 async function toggleRegexScript(scope, ownerId, id, enabled) {
@@ -2217,7 +2217,7 @@ async function deleteRegexScript(scope, ownerId, id) {
   if (!record) return;
   if (
     !(await appConfirm(
-      '删除正则脚本“' + String(normalizeRegexScriptRecord(record).name) + '”？聊天原文不会受到影响。',
+      '删除正则脚本「' + String(normalizeRegexScriptRecord(record).name) + '」？聊天原文不会受到影响。',
       '删除正则脚本',
       '删除'
     ))

@@ -270,7 +270,7 @@ runStreamPage(async scenario => {
     for (const should_stream of [false, true]) for (const reason of ['refusal', 'max_tokens']) {
       finish = reason;
       const before = sent.length;
-      await assert.rejects(() => invoke('generateRaw', {json_schema: publicSchema, should_stream}), reason === 'refusal' ? /refusal/ : /截断/);
+      await assert.rejects(() => invoke('generateRaw', {json_schema: publicSchema, should_stream}), reason === 'refusal' ? /refusal/ : /长度上限/);
       assert.strictEqual(sent.length, before + 1, '拒绝和截断不能重试或当作完整 schema 成功');
     }
     httpError = true;

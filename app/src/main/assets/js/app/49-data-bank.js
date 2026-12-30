@@ -495,7 +495,7 @@ async function dataBankPrepareForPrompt(char, session, messages, options) {
     if (options.signal && options.signal.aborted) throw error;
     if (options.preview) {
       if (options.previewNotes) options.previewNotes.push('资料库附件检索失败，预览未包含附件内容；发送时会重新检索。');
-    } else if (typeof toast === 'function') toast('附件检索失败，本次继续生成；请检查嵌入设置或重试资料库检索', 'info');
+    } else if (typeof toast === 'function') toast('资料库附件检索失败，本次对话照常继续。可到「设置 → 语义检索」检查接口设置', 'info');
     return;
   }
   if (_dataBankRunBySession.get(session) !== run || dataBankSignature(context) !== signature)

@@ -156,7 +156,7 @@ var {
   // 重新生成与继续生成都落在当前末尾的回复上；末尾是用户消息、还没有回复时，两者都改为补一条新回复。
   const REPLY_TAIL_GENERATION = {
     regenerate: { blocked: '当前末尾消息无法生成回复', failure: '重新生成失败：' },
-    continue: { blocked: '当前末尾消息无法继续', failure: '继续生成失败：' },
+    continue: { blocked: '当前末尾消息无法继续', failure: '续写失败：' },
   };
   async function generateOnReplyTail(mode, options) {
     if (refuseWhileGenerating()) return false;
@@ -178,7 +178,7 @@ var {
     }
     // The request leaves hidden messages out, so the model would continue a text it cannot see.
     if (mode === 'continue' && last.hidden === true) {
-      toast('要继续的这条消息已隐藏，请先取消隐藏', 'info');
+      toast('要续写的这条消息已隐藏，请先取消隐藏', 'info');
       return false;
     }
     const target = replyMissing

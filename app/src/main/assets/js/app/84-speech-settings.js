@@ -306,7 +306,7 @@ function speechAdvancedFields(protocol, field) {
     advanced += field('mix', '混合音色', {
       type: 'textarea',
       placeholder: 'female-shaonv/70\nfemale-chengshu/30',
-      hint: '最多 4 行：音色ID/权重（1～100）。填写后替代上方单一音色。',
+      hint: '最多 4 行：音色 ID/权重（1～100），填写后替代上方单一音色。',
     });
   }
   return advanced;
@@ -317,7 +317,7 @@ function renderSpeechEditor(editor) {
     protocol = resolved.protocol,
     field = speechEditorField.bind(null, editor, resolved.voice),
     common =
-      field('apiUrl', '接口地址', { hint: '可填基础地址或完整语音端点。' }) +
+      field('apiUrl', '接口地址', { hint: '可填基础地址或完整接口地址。' }) +
       field('apiKey', 'API Key', { type: 'password' }) +
       field('model', '模型') +
       field('voice', '音色 ID'),
@@ -365,7 +365,7 @@ function renderSpeechEditor(editor) {
         'speech-override',
         '使用单独的声音',
         editor.override,
-        '关闭时用设置里的默认声音。',
+        '关闭时使用「设置 → 语音朗读」的默认声音。',
         'changeSpeechOverride(this.checked)'
       ) +
       '</div></section><div class="speech-fields"' +

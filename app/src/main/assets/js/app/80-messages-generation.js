@@ -22,13 +22,13 @@ function generationMetaHtml(meta) {
     };
   if (meta && meta.incomplete === true)
     rows.push(
-      '<span class="generation-meta warn interrupted" title="可点击聊天页顶部的“继续生成”接着写">' +
+      '<span class="generation-meta warn interrupted" title="点输入框上方的「续写」可以接着写">' +
         safe(generationInterruptionLabel(meta)) +
         '</span>'
     );
   if (meta && meta.outputLimitReached === true)
     rows.push(
-      '<span class="generation-meta limit" title="这次回复达到了输出上限，内容可能没有写完；可点击聊天页顶部的“继续生成”接着写">达到输出上限，可能未写完</span>'
+      '<span class="generation-meta limit" title="点输入框上方的「续写」可以接着写">到了长度上限，可能没写完</span>'
     );
   if (meta && meta.providerStopReason)
     rows.push(
@@ -58,7 +58,7 @@ function messageObservabilityHtml(message) {
         'regex-skipped': '匹配规则本轮未执行',
         'group-dropped': '同组已有其他条目入选',
         'unsupported-position': '注入位置暂不支持',
-        'budget-dropped': '超出本轮世界书容量',
+        'budget-dropped': '超出本轮世界书预算',
       },
       usedStatuses = { activated: true, sticky: true, recursive: true },
       latest = {},
@@ -211,7 +211,7 @@ function messageBranchAction(char, i) {
         i +
         ');closeMessageMore()" title="从这条消息创建独立支线">' +
         uiIcon('branch') +
-        ' 创建分支</button>';
+        ' 创建支线</button>';
 }
 function closeMessageMore(except) {
   document.querySelectorAll('.msg-more.open').forEach(function (el) {
@@ -1708,7 +1708,7 @@ function chatSearchReadableText(char, sess, msg, env, options) {
     cacheable = true;
   if (msg.role !== 'system') {
     if (isRisuCharacter(char)) {
-      if (evaluated === undefined) throw new Error('Risu 搜索正文尚未完成计算');
+      if (evaluated === undefined) throw new Error('卡片正文尚未加载完成，请稍后再搜');
       body = risuStripAssetMacros(evaluated);
     } else if (typeof regexScriptCachedDisplayText === 'function') {
       var cachedDisplay = regexScriptCachedDisplayText(body, msg.role, char, msg, depth);

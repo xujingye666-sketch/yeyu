@@ -126,7 +126,7 @@ let server;
   assert.deepStrictEqual(batches.sizes, [10, 10, 6], '每批不超过 10 条，重发同一问题不再请求');
   assert.deepStrictEqual([batches.stored, batches.queryStored], [25, false], '只有条目向量落库，查询向量不落库');
   assert.match(batches.refused, /HTTP 400 · batch size should not be larger than 10/, '检索状态须带供应商原文');
-  assert.deepStrictEqual(malformedRows.nullRow, {error: 'Error', message: '嵌入接口返回的数据不完整'}, '嵌入响应的空行必须按数据不完整报错，不得抛出 TypeError');
+  assert.deepStrictEqual(malformedRows.nullRow, {error: 'Error', message: '语义检索接口返回的数据不完整，请稍后重试'}, '嵌入响应的空行必须按数据不完整报错，不得抛出 TypeError');
   assert.deepStrictEqual(malformedRows.nullIndex, {value: [[1], [2]]}, '空 index 的行按出现顺序对应输入');
 
   assert.match(result.prompt, /港口的医生住在灯塔下/, '世界书语义命中必须进入发送 Prompt');

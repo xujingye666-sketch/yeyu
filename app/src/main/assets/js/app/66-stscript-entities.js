@@ -465,7 +465,7 @@ stscriptAddCommand({
   callback: async function (_, value) {
     var text = stscriptJoin(value).trim();
     if (!text) {
-      if (typeof toast === 'function') toast('轻触消息后可使用“删除”操作', 'info');
+      if (typeof toast === 'function') toast('轻触消息后可使用「删除」操作', 'info');
       return '';
     }
     return hostEntityStscriptDeleteMessages(text);

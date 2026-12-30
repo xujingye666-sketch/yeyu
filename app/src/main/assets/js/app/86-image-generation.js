@@ -27,7 +27,7 @@ function activeImageSource(settings) {
 function resolveImageSource(source) {
   if (source && typeof source === 'object') return normalizeImageSourceRecord(source, 0);
   var resolved = source ? imageSourceById(String(source)) : activeImageSource();
-  if (!resolved) throw new Error(source ? '找不到所选的图片来源，请在设置里重新选择。' : '请先在设置里添加图片来源。');
+  if (!resolved) throw new Error(source ? '找不到所选的图片来源，请到「设置 → 生图」重新选择。' : '请先到「设置 → 生图」添加图片来源。');
   return resolved;
 }
 function imageModerationError(source, code) {
@@ -37,7 +37,7 @@ function imageModerationError(source, code) {
       '」的内容审核拒绝，没有生成图片，这次请求可能仍会计费。' +
       (source.promptMode === 'desensitize'
         ? '可以调整去敏感化提示词，或换一个图片来源。'
-        : '可以把该来源的提示词处理方式改为“去敏感化”，或换一个图片来源。')
+        : '可以到「设置 → 生图」把「提示词处理方式」改为「去敏感化」，或换一个图片来源。')
   );
   error.moderated = true;
   error.code = code;
@@ -107,7 +107,7 @@ async function detectImageSourceModels(source, options) {
   if (source.type === 'grok-subscription')
     response = await fetchGrokSubscription('/image-generation-models', { signal: options.signal });
   else {
-    if (!source.apiUrl) throw new Error('请先填写图片来源的接口地址。');
+    if (!source.apiUrl) throw new Error('请先到「设置 → 生图」填写图片来源的接口地址。');
     response = await imageSourceFetch(
       (source.format === 'gemini' ? providerApiBase('gemini', source.apiUrl) : source.apiUrl) + '/models',
       {
@@ -215,8 +215,8 @@ async function requestImages(source, prompt, options) {
     count = Math.floor(Number(options.n || source.n)),
     imageCount = count >= 1 && count <= 4 ? count : 1;
   if (source.format === 'gemini' && source.type === 'openai') {
-    if (!source.apiUrl) throw new Error('请先填写图片来源「' + source.name + '」的接口地址。');
-    if (!model) throw new Error('请先为图片来源「' + source.name + '」选择模型。');
+    if (!source.apiUrl) throw new Error('请先到「设置 → 生图」填写图片来源「' + source.name + '」的接口地址。');
+    if (!model) throw new Error('请先到「设置 → 生图」为图片来源「' + source.name + '」选择模型。');
     var geminiAspect = String(options.aspectRatio || source.aspectRatio || '').trim();
     return collectImages(
       imageCount,
@@ -232,7 +232,7 @@ async function requestImages(source, prompt, options) {
     response;
   if (model) body = Object.assign({ model: model }, body);
   if (source.type === 'grok-subscription') {
-    if (!model) throw new Error('请先为图片来源「' + source.name + '」选择模型。');
+    if (!model) throw new Error('请先到「设置 → 生图」为图片来源「' + source.name + '」选择模型。');
     body.response_format = 'b64_json';
     var aspectRatio = String(options.aspectRatio || source.aspectRatio || '').trim();
     if (aspectRatio) body.aspect_ratio = aspectRatio;
@@ -241,7 +241,7 @@ async function requestImages(source, prompt, options) {
       signal: options.signal,
     });
   } else {
-    if (!source.apiUrl) throw new Error('请先填写图片来源「' + source.name + '」的接口地址。');
+    if (!source.apiUrl) throw new Error('请先到「设置 → 生图」填写图片来源「' + source.name + '」的接口地址。');
     if (!gptImage) body.response_format = 'b64_json';
     var size = String(options.size || source.size || '').trim();
     if (size) body.size = size;
@@ -425,9 +425,9 @@ async function writeImagePrompt(options) {
   var finishReason = String((result && result.finishReason) || '').toLowerCase(),
     intercepted = providerInterceptedFinishReason(finishReason);
   if (intercepted)
-    throw new Error('出图提示词被供应商拦截（' + intercepted + '），没有出图；可换用其他模型或改用去敏感化。');
+    throw new Error('出图提示词被供应商拦截（' + intercepted + '），没有出图；可到「设置 → 任务模型」换模型，或在「设置 → 生图」改用「去敏感化」。');
   if (finishReason === 'length')
-    throw new Error('出图提示词被截断，没有出图；请重试或调大「出图提示词」路由的输出上限。');
+    throw new Error('出图提示词没写完就到了长度上限，这次没有出图。可以再试一次，或在「设置 → 任务模型」给「出图提示词」换个模型。');
   var prompt = cleanImagePrompt(result && result.content);
   if (!prompt) throw new Error('模型没有返回出图提示词，没有出图。');
   return prompt;
@@ -1039,7 +1039,7 @@ async function generateMessageImage(idx) {
     if (run.controller.signal.aborted) return false;
     var target = messageImageTarget(run);
     if (!target) {
-      toast('消息或候选已变化，这次生成的图片没有保存。', 'info');
+      toast('消息已变化或已切换版本，这次生成的图片没有保存。', 'info');
       return false;
     }
     run.saving = true;
@@ -1580,7 +1580,7 @@ async function deleteImageSource() {
     id = source.id;
   if (
     !(await appConfirm(
-      '删除图片来源“' + source.name + '”？它的地址、模型和 Key 会从本地设置中移除，保存后生效。',
+      '删除图片来源“' + source.name + '”？它的地址、模型和密钥会从本地设置中移除，点底部「保存」后生效。',
       '删除图片来源',
       '删除'
     )) ||
@@ -1604,7 +1604,7 @@ function chooseImageSourceModel(button) {
   document.querySelectorAll('#image-source-model-results .api-model-option').forEach(function (row) {
     row.classList.toggle('selected', row === button);
   });
-  setImageSourceStatus('已选择 ' + id + '；保存设置后生效', 'ok');
+  setImageSourceStatus('已选择 ' + id + '；点底部「保存」后生效', 'ok');
 }
 // 切换或删除来源时直接调用，离开设置页与丢弃草稿时经 cancelProviderProbes 调用；迟到的结果不再写回。
 function cancelImageSourceDetection() {
@@ -1641,7 +1641,7 @@ async function detectImageSourceFormModels() {
     if (!current) return;
     current.models = ids;
     renderImageSourceModelOptions(current);
-    if (ids.length) setImageSourceStatus('已发现 ' + ids.length + ' 个模型，请选择；保存设置后生效', 'ok');
+    if (ids.length) setImageSourceStatus('已发现 ' + ids.length + ' 个模型，请选择后点底部「保存」生效', 'ok');
     else setImageSourceStatus('没有读到模型列表，请手动填写模型名', 'err');
   } catch (error) {
     if (!live()) return;

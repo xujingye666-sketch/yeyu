@@ -371,12 +371,12 @@ function mvuPrepareSchemaSource(char) {
     matched++;
     return '';
   });
-  if (!matched) throw new Error('MVU 结构脚本没有使用受支持的本地映射入口');
-  if (/\bimport\b/.test(mvuTypescriptCodeMask(source))) throw new Error('MVU 结构脚本还依赖其他远程模块');
+  if (!matched) throw new Error('这张卡片的 MVU 脚本使用了夜欲暂不支持的写法');
+  if (/\bimport\b/.test(mvuTypescriptCodeMask(source))) throw new Error('这张卡片的 MVU 脚本依赖外部网络模块，夜欲暂不支持');
   source = source
     .replace(/^\s*export\s+(?=(?:const|let|var|function|class|async\s+function)\b)/gm, '')
     .replace(/^\s*export\s*\{[^}]*\}\s*;?\s*$/gm, '');
-  if (/^\s*export\b/m.test(source)) throw new Error('MVU 结构脚本包含不支持的模块导出');
+  if (/^\s*export\b/m.test(source)) throw new Error('这张卡片的 MVU 脚本包含暂不支持的导出写法');
   source = mvuEraseSupportedTypescript(source);
   return { source: source, signature: mvuHash(scripts[0].content) };
 }
@@ -385,7 +385,7 @@ function mvuWorkerKey(char) {
 }
 function mvuSandboxWorker(source) {
   if (typeof document === 'undefined' || !document.body || typeof mvuSandboxFrameBody !== 'function')
-    throw new Error('MVU 隔离运行区不可用');
+    throw new Error('当前环境无法启动 MVU 变量运行区');
   var frame = document.createElement('iframe'),
     token = 'mvu_' + ++_mvuWorkerSeq + '_' + mvuHash(Date.now() + ':' + Math.random()),
     ready = false,
@@ -413,7 +413,7 @@ function mvuSandboxWorker(source) {
     if (String(message.token || '') !== token) return;
     if (message.kind === 'message' && typeof proxy.onmessage === 'function') proxy.onmessage({ data: message.payload });
     else if (message.kind === 'error' && typeof proxy.onerror === 'function')
-      proxy.onerror({ message: String(message.message || 'MVU Worker 异常') });
+      proxy.onerror({ message: String(message.message || 'MVU 运行异常') });
     else if (message.kind === 'messageerror' && typeof proxy.onmessageerror === 'function') proxy.onmessageerror();
   }
   window.addEventListener('message', receive);
@@ -455,11 +455,11 @@ function mvuWorkerHandle(char) {
     worker,
     url = '',
     vendorSource = String(self.__yeyuMvuWorkerVendorSource || '');
-  if (!vendorSource || typeof mvuWorkerBody !== 'function') throw new Error('MVU Worker 本地组件未加载');
+  if (!vendorSource || typeof mvuWorkerBody !== 'function') throw new Error('MVU 运行组件未加载，请重新打开应用');
   try {
     worker = mvuSandboxWorker(vendorSource + '\n(' + mvuWorkerBody.toString() + ')();');
   } catch (error) {
-    throw new Error('MVU Worker 启动失败：' + String((error && error.message) || error));
+    throw new Error('MVU 启动失败：' + String((error && error.message) || error));
   }
   handle.worker = worker;
   handle.url = url;
@@ -481,18 +481,18 @@ function mvuWorkerHandle(char) {
       var detail =
           message.error && typeof message.error === 'object'
             ? message.error
-            : { message: String(message.error || 'MVU Worker 失败') },
-        failure = new Error(String(detail.message || 'MVU Worker 失败'));
+            : { message: String(message.error || 'MVU 运行失败') },
+        failure = new Error(String(detail.message || 'MVU 运行失败'));
       failure.mvuIssues = Array.isArray(detail.issues) ? detail.issues : [];
       pending.reject(failure);
     }
   };
   worker.onerror = function (event) {
-    var error = new Error('MVU Worker 异常：' + String((event && event.message) || '未知错误'));
+    var error = new Error('MVU 运行异常：' + String((event && event.message) || '未知错误'));
     mvuInvalidateWorker(handle, error);
   };
   worker.onmessageerror = function () {
-    mvuInvalidateWorker(handle, new Error('MVU Worker 返回了无法读取的数据'));
+    mvuInvalidateWorker(handle, new Error('MVU 返回了无法识别的数据'));
   };
   _mvuWorkers[key] = handle;
   return handle;
@@ -593,7 +593,7 @@ async function mvuEnsureSchema(char, options) {
 }
 function mvuYamlValue(source) {
   var vendor = typeof self !== 'undefined' && self.YeyuMvuVendor;
-  if (!vendor || typeof vendor.parseYaml !== 'function') throw new Error('YAML 解析组件未加载');
+  if (!vendor || typeof vendor.parseYaml !== 'function') throw new Error('变量读取组件未加载，请重新打开应用');
   var parsed = vendor.parseYaml(String(source || ''));
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('变量初始值必须是 YAML 对象');
   return Object.prototype.hasOwnProperty.call(parsed, 'stat_data') ? parsed.stat_data : parsed;
@@ -682,7 +682,7 @@ function mvuPatchBlock(body) {
     if (!Array.isArray(operations)) throw new Error('JSONPatch 必须是数组');
     return { operations: operations };
   } catch (error) {
-    return { error: 'JSONPatch 无法解析：' + String((error && error.message) || error) };
+    return { error: '变量更新指令格式有误：' + String((error && error.message) || error) };
   }
 }
 function mvuCandidateTexts(message) {
@@ -843,7 +843,7 @@ function mvuRuntimeStatus(char, session) {
   if (!char || !mvuHasSchema(char)) return { kind: 'none', label: '这张卡片没有 MVU 变量协议' };
   if (char.scriptsEnabled === false) return { kind: 'disabled', label: 'MVU 已关闭' };
   if (mvuRuntimeOwner(char) === 'bundle')
-    return { kind: 'external', label: 'MVU 由卡片 bundle 运行', state: mvuSelectedStoredState(session) || {} };
+    return { kind: 'external', label: 'MVU 由卡片自带脚本运行', state: mvuSelectedStoredState(session) || {} };
   var runtime = _mvuRuntime[mvuRuntimeKey(char, session)];
   if (!runtime) return { kind: 'idle', label: '尚未构建变量状态', state: mvuSelectedStoredState(session) || {} };
   return runtime;

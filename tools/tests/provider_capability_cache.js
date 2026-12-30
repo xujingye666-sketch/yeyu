@@ -57,7 +57,7 @@ runStreamPage(async scenario => {
       return new Response(JSON.stringify({error: {message: 'Unknown parameter: ' + dialect(sent)}}), {status: 400});
     };
     const route = {providerId: 'p', apiUrl: 'https://api.example/v1', apiKey: 'secret', protocol: 'openai', model: 'gemini-4-argon', capabilities: {}};
-    await assert.rejects(() => fetchCompatibleCompletion(route, disabledBody(route.model)), /不支持关闭思考/);
+    await assert.rejects(() => fetchCompatibleCompletion(route, disabledBody(route.model)), /关不掉思考/);
     assert.deepStrictEqual(bodies.map(dialect), ['thinking', 'thinking', 'reasoning_effort', 'enable_thinking', 'reasoning'], '补 user 之后仍须逐种协商关闭写法，全被拒时显式失败');
     assert.ok(bodies.slice(1).every(sent => sent.messages.at(-1).role === 'user'));
 
@@ -139,7 +139,7 @@ runStreamPage(async scenario => {
     const disableBody = {model: disableRoute.model, messages: [{role: 'user', content: 'test'}]};
     setProviderThinkingMode(disableBody, 'disabled');
     applyDisabledThinkingDialect(disableBody, disableRoute);
-    await assert.rejects(() => fetchCompatibleCompletion(disableRoute, disableBody), /不支持关闭思考/);
+    await assert.rejects(() => fetchCompatibleCompletion(disableRoute, disableBody), /关不掉思考/);
     assert.strictEqual(bodies.length, 4, '关闭思考必须轮完四种兼容写法后才判定失败');
     assert.deepStrictEqual(bodies.map(rejectedName), ['thinking', 'reasoning_effort', 'enable_thinking', 'reasoning']);
     assert.ok(bodies.every(sent => sent.__yeyuThinkingMode === undefined), '内部协商标记不得发给供应商');
@@ -226,7 +226,7 @@ runStreamPage(async scenario => {
       const name = sent.thinking ? 'thinking' : sent.reasoning_effort ? 'reasoning_effort' : 'enable_thinking' in sent ? 'enable_thinking' : 'reasoning';
       return new Response('{"error":{"message":"unsupported parameter ' + name + '"}}', {status: 400});
     };
-    await assert.rejects(() => callDeepSeek([{role: 'user', content: 'test'}], target, mainChatOptions({route: 'chat'})), /不支持关闭思考/);
+    await assert.rejects(() => callDeepSeek([{role: 'user', content: 'test'}], target, mainChatOptions({route: 'chat'})), /关不掉思考/);
     assert.strictEqual(bodies.length, 4, '对话主循环必须轮完四种关闭写法并显式失败');
   `);
   console.log(JSON.stringify({requestScoped: true, noPersistentRecord: true, noProbeRequest: true, thinkingDisableDialects: true, chatDisableFailureVisible: true, jsonSchemaDowngrade: true}));

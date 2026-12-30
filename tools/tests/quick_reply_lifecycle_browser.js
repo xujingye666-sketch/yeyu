@@ -431,7 +431,7 @@ let server;
           }
           return originalSetItem.apply(this, arguments);
         };
-        await check.rejects(work, /本地存储写入失败/);
+        await check.rejects(work, /没能写入本机存储/);
       } finally {
         library.commit = commit;
         Storage.prototype.setItem = originalSetItem;

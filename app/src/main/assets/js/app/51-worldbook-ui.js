@@ -527,7 +527,7 @@ async function bindCategory(catId) {
     nextMode = scope.mode,
     selectedIds = scope.ids;
   if (nextMode === 'selected' && !selectedIds.length) {
-    toast('请至少选择一个角色，或改为“暂不生效”', 'info');
+    toast('请至少选择一个角色，或改为「暂不生效」', 'info');
     return bindCategory(catId);
   }
   var journal = createMutationJournal(),
@@ -675,7 +675,7 @@ function wbCategorySettingsHtml(cat, settings, scriptNames) {
         ['true', '运行'],
       ],
       worldBookScriptsAllowed(cat) ? 'true' : '',
-      esc(scriptNames.join('、')) + '。运行后可以读取和修改夜欲的页面、对话、变量与世界书，也能联网，请只运行你信任的。'
+      esc(scriptNames.join('、')) + '。运行后可以读写页面、对话、变量与世界书，也能联网，请只运行你信任的。'
     );
   }
   return (
@@ -1476,11 +1476,11 @@ var commitWBEntryEditor = (function () {
       return null;
     }
     if (!form.keys && form.triggerMode === 'keyword') {
-      toast('请填写关键词，或把触发策略改为常驻或按含义', 'err');
+      toast('请填写关键词，或把触发策略改为「常驻」或「按含义」', 'err');
       return null;
     }
     if (form.position === 'outlet' && !form.outletName) {
-      toast('加入位置选为命名出口时必须填写出口名称', 'err');
+      toast('加入位置选为「命名出口」时，必须填写出口名称', 'err');
       return null;
     }
     return form;
@@ -1793,7 +1793,7 @@ var renderWBAll = (function () {
             'btn text sm danger',
             'clean',
             '清理空白 ' + view.cleanableBlank,
-            '仅清理由角色卡导入且语义全空的旧条目'
+            '只清理随角色卡导入且内容全空的旧条目'
           )
         : '') +
       button('btn text sm danger', 'delete-category', '删除分类') +
@@ -2051,7 +2051,7 @@ function renderWBSidebar() {
   const cats = D.worldBook.categories || [];
   if (!cats.length) {
     ct.innerHTML =
-      '<div class="ui-empty"><strong>还没有世界书</strong><p>在世界书管理里新建或导入，再设为全局或绑定到角色。</p></div>';
+      '<div class="ui-empty"><strong>还没有世界书</strong><p>在「管理世界书」里新建或导入，再设为全局或绑定角色。</p></div>';
     return;
   }
   const used = getChar() ? getEffectiveWBCategories(D.currentCharId) : [];

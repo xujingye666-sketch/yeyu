@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const path = require('node:path');
 const fs = require('node:fs');
-const {loadPlaywright} = require('./source');
+const {listenOnBrowserSafePort, loadPlaywright} = require('./source');
 const {openTavernService} = require('./tavern_server');
 const assets = path.resolve(__dirname,'../../app/src/main/assets');
 async function test(browser,scenario) {
@@ -19,10 +19,10 @@ async function test(browser,scenario) {
       res.end(fs.readFileSync(path.join(assets,req.url)));
     } else res.writeHead(404).end();
   });
-  await new Promise(resolve=>host.listen(0,'127.0.0.1',resolve));
+  await listenOnBrowserSafePort(host);
   const origin='http://127.0.0.1:'+host.address().port;
   const oldHost=http.createServer((req,res)=>res.end('<!doctype html>'));
-  await new Promise(resolve=>oldHost.listen(0,'127.0.0.1',resolve));
+  await listenOnBrowserSafePort(oldHost);
   const oldOrigin='http://127.0.0.1:'+oldHost.address().port;
   const page=await browser.newPage();
   try {

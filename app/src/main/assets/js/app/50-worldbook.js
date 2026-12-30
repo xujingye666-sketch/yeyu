@@ -1174,7 +1174,7 @@ function wbRegexKeyLookup(parsed, text, regexGuard, entryId) {
   }
   if (_wbRegexKeyResults.has(cacheKey)) return _wbRegexKeyResults.get(cacheKey) === true;
   _wbRegexKeyMisses.set(cacheKey, { cacheKey: cacheKey, pattern: parsed.pattern, flags: parsed.flags, input: text });
-  wbRegexGuardSkip(regexGuard, entryId, '正则关键词尚未在隔离环境中算完，本次按未命中处理');
+  wbRegexGuardSkip(regexGuard, entryId, '正则关键词还没有算完，本轮按未命中处理');
   return false;
 }
 var prepareWorldBookRegexKeys = (function () {
@@ -1208,7 +1208,7 @@ var prepareWorldBookRegexKeys = (function () {
       typeof scriptWorkerHandle !== 'function' ||
       typeof cardRegexWorkerName !== 'function'
     )
-      throw new Error('正则关键词需要隔离 Worker，当前环境不可用，本次生成已停止');
+      throw new Error('当前环境无法安全运行正则关键词，本次生成已停止');
     options = options || {};
     var signal = options.signal || (options.controller && options.controller.signal) || null,
       workerName = cardRegexWorkerName(char),
@@ -2502,7 +2502,7 @@ var resolveWorldBook = (function () {
         return row.status === 'budget-dropped';
       })
     )
-      toast('世界书已超出预算，部分条目未加入本次提示词', 'info');
+      toast('世界书已达到预算上限，部分条目没有带入本轮。可在「管理世界书 → 设置」调高预算', 'info');
     return buildResult(run, selection, budgets, slots);
   };
 })();

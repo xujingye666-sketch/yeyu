@@ -1310,7 +1310,7 @@ function risuPrepareFrameHtml(source, role, onboarding) {
   // block HTML stays opaque, matching markdown-it's raw block semantics.
   var rendered = onboarding ? source : risuRenderMixedMarkdown(source, role);
   if (typeof DOMPurify === 'undefined' || typeof DOMPurify.sanitize !== 'function')
-    throw new Error('Risu 显示需要 DOMPurify');
+    throw new Error('卡片界面组件未加载，请重新打开应用');
   // DOMPurify drops field names such as "name" and "submit" as DOM-clobbering keys. Keep them
   // inert through sanitization, then restore only form controls inside the scriptless frame.
   var template = document.createElement('template');
@@ -1649,7 +1649,7 @@ async function deleteRisuInlayImage(target) {
       span = target.history && risuInlaySourceSpan(target.history.text, target.displaySource, chosen, target.id),
       edited = risuInlaySourceEdit(target.history, span, sources, target.id);
     if (!edited) {
-      toast('这张图片由卡片显示脚本重新构建，无法定位可删除的原始引用', 'info');
+      toast('这张图片由卡片界面动态生成，无法直接删除', 'info');
       return false;
     }
     if (!risuInlayDeleteTargetCurrent(target)) return false;
@@ -1842,7 +1842,7 @@ function risuMountFrame(host, body, role, logicalKey, markdownEnvironment) {
     try {
       if (frame.contentDocument && frame.contentDocument.URL === 'about:blank') return;
       if (!frame.contentDocument || !frame.contentDocument.getElementById('risu-root'))
-        throw new Error('Risu 消息帧未装载');
+        throw new Error('卡片界面尚未加载完成');
       var state = _risuMessageFrameStates.get(host._risuMessageStateKey);
       if (state && state.key === logicalKey) risuRestoreFrameState(frame, state);
       // The frame stays 1px tall behind the readable fallback until ready, so text never shows unshared.
@@ -1855,7 +1855,7 @@ function risuMountFrame(host, body, role, logicalKey, markdownEnvironment) {
     }
   });
   frame.addEventListener('error', function () {
-    risuShowDisplayFallback(host, new Error('Risu 消息帧加载失败'));
+    risuShowDisplayFallback(host, new Error('卡片界面加载失败，可重新打开对话再试'));
   });
   _risuDisplayFrames.add(frame);
   host.appendChild(frame);

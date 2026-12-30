@@ -458,7 +458,7 @@ async function deleteMessage(idx) {
   const msgs = getMsgs(D.currentCharId);
   if (idx < 0 || idx >= msgs.length) return;
   if (isBranchReturnMessage(msgs[idx]) || isBranchReturnRevertMessage(msgs[idx])) {
-    toast('这条消息是支线带回的记录，请使用“撤销本次回归”', 'info');
+    toast('这条消息是支线带回的记录，请使用「撤销本次回归」', 'info');
     return;
   }
   var target = messageTransactionTarget(idx),
@@ -1275,9 +1275,9 @@ var translateMessage = (function () {
     var choice = (json && json.choices && json.choices[0]) || {},
       raw = cleanTranslationResult(getChatCompletionContent(json));
     if (!raw) throw new Error('翻译结果为空');
-    if (choice.finish_reason === 'length') throw new Error('翻译结果被输出上限截断，已保留原文');
+    if (choice.finish_reason === 'length') throw new Error('没写完就到了长度上限。可以再试一次，或在「设置 → 任务模型」给「消息与作者注记翻译」换个模型。');
     var parts = YeyuPure.splitTranslationParts(raw, sendable.length);
-    if (!parts) throw new Error('译文缺少完整的分段标记，无法对回条件分支，已保留原文');
+    if (!parts) throw new Error('译文分段不完整，无法还原卡片内容，已保留原文');
     var lostRequired = 0;
     sendable.forEach(function (run, index) {
       var restored = YeyuPure.restoreTranslationMarkup(String(parts[index]).trim(), run.slots),
@@ -1294,7 +1294,7 @@ var translateMessage = (function () {
     // A dropped media tag or URL can still be appended at the end of the span. Structural slots
     // cannot: moving a hidden trigger or losing one half of a natural-language fence changes what
     // the reader sees just as surely as losing a card macro.
-    if (lostRequired) throw new Error('译文丢失了 ' + lostRequired + ' 个格式占位符，已保留原文');
+    if (lostRequired) throw new Error('译文丢失了 ' + lostRequired + ' 处排版标记，已保留原文');
     var srcCount = comparableCount(sendable, 'source'),
       outCount = comparableCount(sendable, 'output');
     if (srcCount > 300 && outCount < srcCount * 0.16) throw new Error('翻译结果明显不完整，已保留原文');
@@ -1308,7 +1308,7 @@ var translateMessage = (function () {
       next = next.slice(0, target.start) + target.lead + target.output + target.tail + next.slice(target.end);
     }
     if (YeyuPure.translationPlaceholderResidue(next, plan.base))
-      throw new Error('译文里残留了格式占位符，无法安全写回，已保留原文');
+      throw new Error('译文排版标记异常，无法安全替换，已保留原文');
     return next;
   }
   return async function translateMessage(idx) {
@@ -1319,7 +1319,7 @@ var translateMessage = (function () {
     const s = D.settings,
       route = resolveApiRoute('translation');
     if ((!route.apiKey && route.protocol !== 'grok-subscription') || !route.apiUrl || !route.model) {
-      toast('请先配置翻译模型路由', 'err');
+      toast('请先在「设置 → 供应商与连接」配置模型，或在「设置 → 任务模型」为「消息与作者注记翻译」指定模型', 'err');
       return;
     }
     const m = msgs[idx];

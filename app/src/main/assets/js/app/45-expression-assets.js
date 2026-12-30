@@ -24,7 +24,7 @@
   }
 
   function assertAvailable(char) {
-    if (!available(char)) throw new Error('Risu 卡片的立绘由 Risu 运行体系管理');
+    if (!available(char)) throw new Error('Risu 卡片的立绘由卡片自己控制，不用在这里设置');
   }
 
   function config(char, write) {
@@ -225,8 +225,8 @@
     id = String(id || '').trim();
     label = String(label || '').trim();
     group = group == null ? settings.group : String(group);
-    if (!asset) throw new Error('找不到要绑定的卡内图片：' + (id || '未提供资产 ID'));
-    if (!isImageAsset(asset)) throw new Error('卡内资产“' + imageName(asset) + '”不是可绑定的图片');
+    if (!asset) throw new Error('找不到要绑定的卡内图片：' + (id || '未选择图片'));
+    if (!isImageAsset(asset)) throw new Error('卡内文件「' + imageName(asset) + '」不是图片，无法绑定');
     if (!label) throw new Error('表情标签不能为空');
     var stored = settings.bindings.find(function (row) {
       return (
@@ -301,7 +301,7 @@
     try {
       validated = await validateCardImageBlob(blob);
     } catch (error) {
-      throw new Error('图片“' + filename + '”无法导入：' + String((error && error.message) || error));
+      throw new Error('图片「' + filename + '」无法导入：' + String((error && error.message) || error));
     }
     return {
       filename: String(filename || '未命名图片'),
@@ -313,7 +313,7 @@
 
   async function readZip(file, bytes) {
     if (!root.YeyuCharx || typeof root.YeyuCharx.openArchive !== 'function')
-      throw new Error('当前版本缺少表情 ZIP 解压能力');
+      throw new Error('当前版本暂不支持解压 ZIP 表情包，请先解压后再导入图片');
     var archive = await root.YeyuCharx.openArchive(bytes, '表情 ZIP'),
       entries = archive.entries.filter(function (entry) {
         return (
@@ -323,7 +323,7 @@
           IMAGE_EXTENSION.test(entry.path.split('/').pop() || '')
         );
       });
-    if (!entries.length) throw new Error('表情 ZIP“' + String(file.name || '') + '”内没有可导入的图片');
+    if (!entries.length) throw new Error('表情包「' + String(file.name || '') + '」里没有可导入的图片');
     var result = [];
     for (var entry of entries) {
       var entryBytes = await archive.read(entry);
@@ -335,13 +335,13 @@
   async function prepareFiles(files) {
     var result = [];
     for (var file of Array.from(files || [])) {
-      if (!file || typeof file.arrayBuffer !== 'function') throw new Error('选择的文件无法读取');
+      if (!file || typeof file.arrayBuffer !== 'function') throw new Error('无法读取所选文件，请重新选择');
       var bytes = new Uint8Array(await file.arrayBuffer()),
         zip = /\.zip$/i.test(String(file.name || '')) || String(file.type || '').toLowerCase() === 'application/zip';
       if (zip) result.push.apply(result, await readZip(file, bytes));
       else result.push(await validateImage(bytes, String(file.name || '未命名图片'), false));
     }
-    if (!result.length) throw new Error('请选择要导入的图片或表情 ZIP');
+    if (!result.length) throw new Error('请选择要导入的图片或 ZIP 表情包');
     return result;
   }
 
@@ -483,7 +483,7 @@
       var response = await fetch(sourceValue);
       if (response.ok) blob = await response.blob();
     }
-    if (!blob) throw sourceError('图片字节缺失或无法读取', false);
+    if (!blob) throw sourceError('图片文件不完整或无法读取', false);
     if (typeof validateCardImageBlob === 'function') {
       var validated = await validateCardImageBlob(blob);
       if (asset.blob instanceof Blob) asset.blob = validated;
@@ -491,7 +491,7 @@
     } else {
       var bytes = new Uint8Array(await blob.arrayBuffer());
       var type = typeof cardImageContentType === 'function' ? cardImageContentType(bytes) : '';
-      if (!type) throw sourceError('图片内容无法识别', false);
+      if (!type) throw sourceError('图片格式无法识别或已损坏', false);
       asset.mime = type;
     }
     validatedImageSources.set(
@@ -510,7 +510,7 @@
       rememberSourceFailure(
         asset,
         'save_failed',
-        '图片已加载，但保存到媒体仓储失败：' + String(error.message || error),
+        '图片已读取，但保存到本地失败：' + String(error.message || error),
         true
       );
       throw sourceError(asset.error + '。请重试保存', true, error);
@@ -526,7 +526,7 @@
       try {
         await validateExpressionAsset(asset);
         var localDisplay = typeof cardAssetDisplaySrc === 'function' ? cardAssetDisplaySrc(asset, char) : '';
-        if (!localDisplay) throw sourceError('图片字节缺失或无法读取', false);
+        if (!localDisplay) throw sourceError('图片文件不完整或无法读取', false);
         if (asset.status === 'save_failed') {
           if (!retry) throw sourceError(asset.error || '图片尚未保存，请重试', true);
           await persistExpressionAsset(asset);
@@ -537,13 +537,13 @@
       } catch (error) {
         if (asset.status === 'save_failed' || error.retryable) throw error;
         if (!remoteSource(asset))
-          throw sourceError('表情图片“' + imageName(asset) + '”无法解码，请从原文件补入', false, error);
+          throw sourceError('表情图片「' + imageName(asset) + '」无法识别，请从原文件重新导入', false, error);
         delete asset.blob;
         delete asset.bytes;
         delete asset.data_url;
         delete asset.dataUrl;
         asset.status = 'remote';
-        asset.error = '本地图片无法解码，将重新加载远程来源：' + String(error.message || error);
+        asset.error = '本地图片无法识别，正在尝试重新下载：' + String(error.message || error);
         asset.errorRetryable = true;
       }
     }
@@ -556,7 +556,7 @@
           if (/^(?:audio|video)\//i.test(blob.type)) {
             asset.mime = blob.type;
             delete asset.blob;
-            rememberSourceFailure(asset, 'failed', '媒体仓储中的资产不是图片', false);
+            rememberSourceFailure(asset, 'failed', '本地保存的这项文件不是图片', false);
             throw sourceError(asset.error, false);
           }
           try {
@@ -566,7 +566,7 @@
             rememberSourceFailure(
               asset,
               'failed',
-              '媒体仓储中的图片无法解码：' + String(validationError.message || validationError),
+              '本地保存的图片已损坏或无法识别：' + String(validationError.message || validationError),
               false
             );
             throw sourceError(asset.error, false, validationError);
@@ -579,14 +579,14 @@
         }
         delete asset.blob;
         if (!remoteSource(asset)) {
-          rememberSourceFailure(asset, 'failed', '媒体仓储中没有这张图片的原始字节', true);
+          rememberSourceFailure(asset, 'failed', '本地缺少这张图片的文件', true);
           throw sourceError(asset.error + '，请重试读取', true);
         }
       } catch (error) {
         delete asset.blob;
         if (!remoteSource(asset)) {
           if (typeof error.retryable === 'boolean') throw error;
-          else rememberSourceFailure(asset, 'failed', '媒体仓储读取失败：' + String(error.message || error), true);
+          else rememberSourceFailure(asset, 'failed', '本地图片读取失败：' + String(error.message || error), true);
           throw sourceError(asset.error + '，请重试读取', true, error);
         }
         asset.status = 'remote';
@@ -597,19 +597,19 @@
     var remote = remoteSource(asset);
     if (remote) {
       if (asset.status === 'failed' && !retry)
-        throw sourceError(asset.error || '远程图片加载失败，请重试', asset.errorRetryable !== false);
+        throw sourceError(asset.error || '网络图片加载失败，请检查网络后再试', asset.errorRetryable !== false);
       asset.sourceUrl = remote;
       asset.status = 'loading';
       asset.error = '';
       asset.errorRetryable = false;
       if (typeof downloadCardAsset !== 'function') {
-        rememberSourceFailure(asset, 'failed', '当前环境无法下载远程图片', true);
+        rememberSourceFailure(asset, 'failed', '无法下载这张图片', true);
         throw sourceError(asset.error + '，请重试', true);
       }
       await downloadCardAsset(char, asset);
       if (!asset.data_url) {
-        rememberSourceFailure(asset, 'failed', asset.error || '远程图片加载失败', true);
-        throw sourceError('表情图片“' + imageName(asset) + '”加载失败：' + asset.error + '。请重试', true);
+        rememberSourceFailure(asset, 'failed', asset.error || '网络图片加载失败', true);
+        throw sourceError('表情图片「' + imageName(asset) + '」加载失败：' + asset.error + '。请重试', true);
       }
       try {
         await validateExpressionAsset(asset);
@@ -619,7 +619,7 @@
         rememberSourceFailure(
           asset,
           'failed',
-          '远程图片无法解码：' + String(validationError.message || validationError),
+          '下载的图片无法识别：' + String(validationError.message || validationError),
           true
         );
         throw sourceError(asset.error + '。请重试下载', true, validationError);
@@ -627,20 +627,20 @@
       await persistExpressionAsset(asset);
       var remoteDisplay = typeof cardAssetDisplaySrc === 'function' ? cardAssetDisplaySrc(asset, char) : '';
       if (remoteDisplay) return remoteDisplay;
-      rememberSourceFailure(asset, 'failed', '远程图片加载后无法显示', true);
+      rememberSourceFailure(asset, 'failed', '网络图片已下载，但无法正常显示', true);
       throw sourceError(asset.error + '，请重试', true);
     }
 
     asset.status = 'unavailable';
     asset.error = 'missing_blob';
     asset.errorRetryable = false;
-    throw sourceError('表情图片“' + imageName(asset) + '”缺少原始字节，请从原角色卡或图片重新补入', false);
+    throw sourceError('表情图片「' + imageName(asset) + '」文件缺失，请从原角色卡或原图重新导入', false);
   }
 
   async function source(char, id, options) {
     var asset = assetForId(char, id);
-    if (!asset) throw sourceError('找不到卡内图片：' + String(id || '未提供资产 ID'), false);
-    if (isExplicitNonImage(asset)) throw sourceError('卡内资产“' + imageName(asset) + '”不是可显示图片', false);
+    if (!asset) throw sourceError('找不到卡内图片：' + String(id || '未选择图片'), false);
+    if (isExplicitNonImage(asset)) throw sourceError('卡内文件「' + imageName(asset) + '」不是可显示的图片', false);
     var shared = sourceLoads.get(asset);
     if (shared) return await shared;
     options = object(options) || {};

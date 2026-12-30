@@ -803,19 +803,21 @@ function closeWheelSchemeGame() {
   return true;
 }
 function wheelSchemeBiographyLengthMessage(specialMaxTokens, state) {
-  if (String((state && state.content) || '').trim())
-    return Number(specialMaxTokens) > 0
-      ? '人物志达到输出上限被截断。请在侧边栏“转盘 → 人物志设置”调大输出上限后重试。'
-      : '人物志达到模型自身的输出上限被截断。人物志输出上限当前为不限，请换用其他模型后重试。';
-  var hasReasoning = !!String((state && state.reasoning) || '').trim();
-  // 0 means no cap was sent, so the limit that was hit is the provider's own and there is nothing to raise.
-  if (!(Number(specialMaxTokens) > 0))
-    return hasReasoning
-      ? '人物志达到模型自身的输出上限时仍在思考，正文尚未开始。人物志输出上限当前为不限，请降低此任务的思考档位或换用其他模型后重试。'
-      : '人物志达到模型自身的输出上限，但没有返回正文。人物志输出上限当前为不限，请降低此任务的思考档位或换用其他模型后重试。';
-  return hasReasoning
-    ? '人物志达到输出上限时仍在思考，正文尚未开始。请在侧边栏“转盘 → 人物志设置”调大输出上限，或降低此任务的思考档位后重试。'
-    : '人物志达到输出上限，但没有返回正文。请在侧边栏“转盘 → 人物志设置”调大输出上限或换用其他模型后重试。';
+  var happened = String((state && state.content) || '').trim()
+    ? '人物志没写完就到了长度上限。'
+    : String((state && state.reasoning) || '').trim()
+      ? '长度上限被思考用完了，人物志还没开始写。'
+      : '到了长度上限，人物志还没开始写。';
+  var model = '在「设置 → 任务模型」给「转盘方案人物志」调低思考强度或换个模型。';
+  if (Number(specialMaxTokens) >= TASK_MAX_TOKENS_MAX) return happened + '「人物志长度上限」已经是最大，可以' + model;
+  // 0 means no cap was sent, so the limit that was hit is a default; naming a number raises it.
+  return (
+    happened +
+    '到侧栏「转盘 → 转盘设置」' +
+    (Number(specialMaxTokens) > 0 ? '调大「人物志长度上限」' : '把「人物志长度上限」填成 32768') +
+    '再重新生成；还不行，就' +
+    model
+  );
 }
 async function wheelSchemeBiographyRequest(input, onProgress) {
   var specialMaxTokens = taskMaxTokens('wheelSchemeMaxTokens'),
@@ -840,7 +842,7 @@ async function wheelSchemeBiographyRequest(input, onProgress) {
   var text = String((result && result.content) || '').trim();
   if (structuredOutputTruncated(result)) throw new Error(wheelSchemeBiographyLengthMessage(specialMaxTokens, result));
   if (providerInterceptedFinishReason(result && result.finishReason))
-    throw new Error('模型拒绝或拦截了人物志生成，请调整内容后重试。');
+    throw new Error('模型拒绝生成人物志，可以重试，或在「设置 → 任务模型」给「转盘方案人物志」换个模型。');
   if (!text) throw new Error('模型没有返回人物志');
   return text;
 }
@@ -947,7 +949,7 @@ async function finishWheelSchemeWithoutOption() {
     await saveData('wheels', { urgent: true });
   } catch {
     item.progress = before;
-    toast('结束状态保存失败，请重试', 'err');
+    toast('本局结束状态未能保存，请再试一次', 'err');
     return false;
   } finally {
     _wheelSchemeBusy = false;

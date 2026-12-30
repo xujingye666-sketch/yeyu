@@ -181,7 +181,9 @@ async function openTavernService({ page, library = new Library(), relays = 2 } =
     if (request.headers['x-yeyu-key'] !== key) return response.writeHead(403).end();
     return serve(request, response);
   });
-  const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve('http://127.0.0.1:' + server.address().port)));
+  // source.js loads this file, so its helper is looked up only when a service is stood up.
+  const { listenOnBrowserSafePort } = require('./source');
+  const listen = async (server) => 'http://127.0.0.1:' + (await listenOnBrowserSafePort(server));
   const shelf = guarded((request, response) => serveLibrary(library, request, response, () => seat));
   const ownPorts = () => [shelf, ...lines].map((server) => String(server.address().port));
   const lines = Array.from({ length: relays }, () => guarded((request, response) => serveRelay(request, response, ownPorts)));

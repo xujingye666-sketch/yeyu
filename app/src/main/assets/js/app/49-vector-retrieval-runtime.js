@@ -4,7 +4,7 @@ var _vectorRetrievalRunBySession = new WeakMap(),
   _vectorRetrievalRunSerial = 0,
   _vectorRetrievalLatestRun = 0,
   _vectorRetrievalActiveController = null;
-var _lastVectorRetrievalStatus = { state: 'idle', message: '保存嵌入设置后，在下一次发送时检查连接。', at: 0 };
+var _lastVectorRetrievalStatus = { state: 'idle', message: '保存语义检索设置后，会在下次发送消息时自动测试连接。', at: 0 };
 function normalizeEmbeddingSettings(settings) {
   settings = settings && typeof settings === 'object' ? settings : {};
   return Object.assign(
@@ -81,7 +81,7 @@ function renderVectorRetrievalStatus() {
   node.textContent = !config.enabled
     ? '已关闭'
     : !config.apiKey || !config.apiUrl || !config.model
-      ? '尚未配齐地址、Key 和模型'
+      ? '尚未填全接口地址、API Key 和模型'
       : status.message || '等待下一次发送时检查';
 }
 function rememberVectorRetrieval(sess, state) {
@@ -96,13 +96,13 @@ function vectorRetrievalStateForSession(sess, query, worldBookQuery) {
       state.worldBookQuery === String(worldBookQuery || '').trim();
   return fresh
     ? state
-    : vectorRetrievalEmpty(query, worldBookQuery, 'unprepared', '本轮尚未准备向量命中', 'vector_unprepared');
+    : vectorRetrievalEmpty(query, worldBookQuery, 'unprepared', '本轮尚未完成语义检索', 'vector_unprepared');
 }
 // The status line tells why in the provider's own words, so a wrong key, model or limit can be put right.
 function vectorRetrievalFailureStatus(error) {
   error = error || {};
   var said = error.responseText ? providerErrorText(error.responseText) : error.status ? '' : error.message;
-  return '最近一次向量请求失败：' + providerFailureText(error.status, said) + '。对话已使用普通检索继续';
+  return '最近一次语义检索失败：' + providerFailureText(error.status, said) + '。对话已自动改用普通检索';
 }
 function vectorRetrievalAbortError() {
   var error = new Error('已取消');
@@ -154,7 +154,7 @@ async function prepareVectorRetrievalForPrompt(char, sess, messages, options) {
   try {
     if (!config.enabled) return settleEmpty('disabled', '已关闭', '已关闭');
     if (!config.apiUrl || !config.apiKey || !config.model)
-      return settleEmpty('unconfigured', '尚未配置', '尚未配齐地址、Key 和模型');
+      return settleEmpty('unconfigured', '尚未配置', '尚未填全接口地址、API Key 和模型');
     if (!query && !worldBookQuery) return settleEmpty('empty', '当前没有可检索消息');
     var worldBookEntries = wbSettings.vectorEnabled ? getAllWBEntries(char && char.id) : [],
       store = options.preview ? (sess && sess.memoryStore) || {} : ensureSessionMemoryStore(sess),
@@ -173,7 +173,7 @@ async function prepareVectorRetrievalForPrompt(char, sess, messages, options) {
       if (id && text) candidates.push({ id: id, group: 'memory', text: text });
     });
     if (!candidates.length)
-      return settleEmpty('ready', '当前没有向量候选', '已开启；当前没有需要建立向量的内容', 'vector_no_candidates');
+      return settleEmpty('ready', '当前没有可检索的内容', '已开启，当前没有需要建立索引的内容', 'vector_no_candidates');
     var groups = {};
     if (wbSettings.vectorEnabled)
       groups.worldbook = {
@@ -249,7 +249,7 @@ async function prepareVectorRetrievalForPrompt(char, sess, messages, options) {
         options.previewNotes.push('语义检索请求失败，预览按普通检索显示；发送时会重新检索。');
       return rememberVectorRetrieval(
         sess,
-        vectorRetrievalEmpty(query, worldBookQuery, 'error', '向量请求失败，已使用普通检索', 'vector_error')
+        vectorRetrievalEmpty(query, worldBookQuery, 'error', '语义检索失败，已改用普通检索', 'vector_error')
       );
     }
   } finally {

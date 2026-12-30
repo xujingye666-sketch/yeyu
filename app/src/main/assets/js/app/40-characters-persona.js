@@ -273,13 +273,13 @@ function handleBgUpload(e) {
   }
   const reader = new FileReader();
   reader.onerror = function () {
-    toast('图片读取失败', 'err');
+    toast('无法读取这张图片，请换一张再试', 'err');
   };
   reader.onload = function (ev) {
     const source = ev.target.result,
       img = new Image();
     img.onerror = function () {
-      toast('图片解码失败', 'err');
+      toast('图片格式无法识别或已损坏，请换一张图片', 'err');
     };
     img.onload = function () {
       const max = 1920,
@@ -305,7 +305,7 @@ function handleBgUpload(e) {
       }
       tempEl.value = dataUrl;
       _characterBackgroundClearRequested = false;
-      if (scale < 1) toast('背景图已压缩到最大边 1920px', 'info');
+      if (scale < 1) toast('背景图已压缩到最长边 1920 px', 'info');
     };
     img.src = source;
   };
@@ -615,9 +615,9 @@ async function deleteCharacter(id) {
     $('app-prompt-title').textContent = '删除角色';
     $('app-prompt-message').classList.add('app-prompt-rich');
     $('app-prompt-message').innerHTML =
-      '<p>删除“' +
+      '<p>删除「' +
       esc(canonicalCharacterName(ch)) +
-      '”及其所有对话？' +
+      '」及其所有对话？' +
       RECYCLE_BIN_NOTE +
       '</p><p>以下世界书分类随这张角色卡导入，共 ' +
       totalEntries +
@@ -969,7 +969,7 @@ async function toggleFavorite(id) {
     await saveData('characters');
   } catch {
     ch.favorite = !ch.favorite;
-    toast('收藏状态保存失败', 'err');
+    toast('收藏状态没有保存成功，原状态未改变，可再试一次', 'err');
     return;
   }
   toast(ch.favorite ? '已收藏' : '已取消收藏', 'info');

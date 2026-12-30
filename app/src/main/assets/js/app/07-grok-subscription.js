@@ -99,7 +99,7 @@ function grokTokenRecord(json, previous) {
   if (!json.access_token || !Number.isFinite(Number(json.expires_in)) || Number(json.expires_in) <= 0)
     throw new Error('Grok 返回的登录信息不完整，请重新登录。');
   var refresh = json.refresh_token || (previous && previous.refreshToken);
-  if (!refresh) throw new Error('Grok 未提供续期凭据，请重新登录。');
+  if (!refresh) throw new Error('Grok 未返回续期登录信息，请重新登录。');
   return {
     accessToken: String(json.access_token),
     refreshToken: String(refresh),
@@ -116,7 +116,7 @@ async function saveGrokSubscriptionAuth(auth, epoch) {
     await saveData(['meta'], { urgent: true });
   } catch {
     // A rotated refresh token must not be replaced with the invalid old token after a disk failure.
-    throw new Error('Grok 登录状态未能保存到本机，请恢复存储后重试。');
+    throw new Error('Grok 登录状态没能保存到本机，请清理手机空间后重新登录。');
   }
   if (epoch !== _grokAuthEpoch) throw grokAbortError();
   renderGrokSubscription();
@@ -177,7 +177,7 @@ async function loginGrokSubscription() {
         );
         if (signal.aborted || _grokLogin !== login) throw grokAbortError();
         await saveGrokSubscriptionAuth(grokTokenRecord(json), login.epoch);
-        _grokAuthStatus = '登录成功；供应商与模型设置需点击底部保存。';
+        _grokAuthStatus = '登录成功；供应商和模型的修改还要点底部「保存」。';
         return;
       } catch (error) {
         if (error.oauthCode === 'slow_down') interval += 5000;
@@ -205,7 +205,7 @@ async function logoutGrokSubscription() {
   });
   try {
     await saveGrokSubscriptionAuth(null, _grokAuthEpoch);
-    _grokAuthStatus = '已退出登录，本机凭据已清除。';
+    _grokAuthStatus = '已退出登录，本机登录信息已清除。';
   } catch (error) {
     _grokAuthStatus = error.message;
   }
@@ -214,7 +214,7 @@ async function logoutGrokSubscription() {
 async function grokAccessToken(signal, rejectedToken) {
   if (signal && signal.aborted) throw grokAbortError();
   var auth = grokSubscriptionAuth();
-  if (!auth || !auth.refreshToken) throw new Error('请先在设置 → 接口 → Grok 订阅中登录。');
+  if (!auth || !auth.refreshToken) throw new Error('请先到「设置 → 供应商与连接」登录 Grok。');
   if (auth.accessToken && auth.expiresAt > Date.now() + 60000 && auth.accessToken !== rejectedToken)
     return auth.accessToken;
   if (!_grokRefresh) {
@@ -280,17 +280,17 @@ async function grokSubscriptionFailure(response) {
   );
   var message =
       response.status === 401
-        ? 'Grok 登录已失效，请重新登录。'
+        ? 'Grok 登录已失效，请到「设置 → 供应商与连接」重新登录。'
         : exhausted || response.status === 402 || response.status === 429
-          ? 'Grok 订阅额度已用尽或请求过于频繁，请等待恢复后重试。'
+          ? 'Grok 订阅额度已用完或请求过于频繁，请等额度恢复后再试。'
           : response.status === 403
-            ? '当前 Grok 订阅暂不能调用此模型，请检查订阅状态或换一个模型。'
+            ? '当前 Grok 订阅暂不支持这个模型，请检查订阅状态，或到「设置 → 供应商与连接」换一个模型。'
             : response.status === 404
-              ? 'Grok 未找到此模型，请重新检测模型后选择。'
+              ? 'Grok 未找到这个模型，请到「设置 → 供应商与连接」点「检测模型」重选。'
               : 'Grok 请求失败（HTTP ' +
                 response.status +
                 '）' +
-                (providerErrorText(text) ? '：' + providerErrorText(text) : '，请检查所选模型与参数后重试。'),
+                (providerErrorText(text) ? '：' + providerErrorText(text) : '，请到「设置 → 供应商与连接」和「设置 → 参数」核对模型与参数后重试。'),
     reset =
       response.headers.get('retry-after') ||
       response.headers.get('x-ratelimit-reset') ||
@@ -416,7 +416,7 @@ async function fetchGrokSubscription(path, options) {
 function applyGrokThinking(body, effort, options) {
   clearProviderThinkingParameters(body);
   if (effort === 'off' && !options.disableThinking)
-    throw new Error('Grok 订阅模型不能关闭思考，请选择“自动”或其他思考档位。');
+    throw new Error('Grok 订阅模型不能关闭思考，请把「思考强度」改成「自动」或其他强度后再试。');
   if (options.disableThinking) effort = 'low';
   if (effort !== 'auto')
     body.reasoning_effort = effort === 'max' ? (/^grok-4\.5(?:-|$)/.test(body.model) ? 'high' : 'xhigh') : effort;

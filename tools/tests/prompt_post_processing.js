@@ -131,7 +131,7 @@ runStreamPage(async scenario => {
     for (const effort of ['off', 'high', 'auto']) {
       D.settings.reasoningEffort = effort;
       await send(prefillSource, 'new');
-      assert.deepStrictEqual(take().messages, prefillSource.concat([{role: 'assistant', content: '预填结尾'}]), effort + ' 思考档位下预填必须照常追加到请求末尾');
+      assert.deepStrictEqual(take().messages, prefillSource.concat([{role: 'assistant', content: '预填结尾'}]), effort + ' 思考强度下预填必须照常追加到请求末尾');
     }
     assert.strictEqual(JSON.stringify(prefillSource), prefillSourceBytes, '预填不得写回来源消息');
     D.settings.reasoningEffort = 'off';

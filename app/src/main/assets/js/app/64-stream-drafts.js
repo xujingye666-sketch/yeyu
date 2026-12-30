@@ -364,7 +364,7 @@ function streamDraftWritesBlocked() {
 async function persistStreamDraftRecord(draft) {
   var safe = sanitizeStoredStreamDraft(streamDraftPersistenceRecord(draft));
   if (!safe) throw new Error('草稿内容无效或超过安全上限');
-  if (streamDraftWritesBlocked()) throw new Error('数据库上次读取失败，草稿暂不写入');
+  if (streamDraftWritesBlocked()) throw new Error('本地数据上次读取失败，未完成回复暂不自动保存');
   return window.YeyuRepository.saveStreamDraft(safe);
 }
 function noteStreamDraftPersistenceFailure(reason) {
@@ -781,7 +781,7 @@ async function clearUnreadableStreamDrafts(keys) {
   if (!(await appConfirm('清除 ' + keys.length + ' 份无法读取的未完成草稿？清除后无法恢复。', '清除草稿', '清除')))
     return false;
   if (streamDraftWritesBlocked()) {
-    toast('数据库上次读取失败，暂不能清除草稿', 'err');
+    toast('本地数据上次读取失败，暂不能清除未完成草稿', 'err');
     return false;
   }
   try {
@@ -1072,7 +1072,7 @@ async function autoSaveInterruptedStreamDraft(target, error, reply, streamTokens
     };
   if (interruption) commitOptions.interruption = interruption;
   var result = await commitStreamDraftAsIncomplete(draft.draftId, commitOptions);
-  if (result.saved) toast('未完成回复已自动保存，可点击“继续生成”接着写。', 'info');
+  if (result.saved) toast('未完成回复已自动保存，可点输入框上方的「续写」接着写。', 'info');
   return result;
 }
 async function retrySaveStreamDraft(draftId) {
@@ -1125,7 +1125,7 @@ async function discardStreamDraft(draftId) {
   var draft = findStreamDraft(draftId);
   if (!draft) return false;
   if (!(await clearStoredStreamDraft(draft.draftId))) {
-    toast('未完成草稿丢弃失败，请重试', 'err');
+    toast('未完成草稿没有清除成功，可以再试一次', 'err');
     return false;
   }
   renderChat();

@@ -2755,7 +2755,7 @@ function promptTemplateSyntaxErrorInfo(content, count) {
 // The main page has no YAML global; the MVU vendor loaded at startup carries the YAML implementation.
 function promptTemplateYaml() {
   if (typeof YeyuMvuVendor !== 'object' || !YeyuMvuVendor || typeof YeyuMvuVendor.parseYaml !== 'function')
-    throw new Error('YAML 解析组件未加载');
+    throw new Error('变量读取组件未加载，请重新打开应用');
   return YeyuMvuVendor;
 }
 function promptTemplateInitialVariablesError(entry, reason, error) {
@@ -3329,7 +3329,7 @@ function promptTemplateRenderFailed(error) {
   var notice = String((error && error.message) || error);
   if (_promptTemplateRenderNotice.has(notice)) return;
   _promptTemplateRenderNotice.add(notice);
-  if (typeof toast === 'function') toast('EJS 模板求值失败：' + notice, 'err');
+  if (typeof toast === 'function') toast('EJS 模板运行失败：' + notice, 'err');
 }
 // Display rendering is asynchronous: the first call starts the evaluation and shows nothing, and the finished
 // value appears on the re-render that completion requests.
@@ -3449,7 +3449,7 @@ async function promptTemplateAwaitRender(message, render, options) {
       });
       if (!pending.length) return value;
       if (Date.now() - started >= timeoutMs) {
-        var timeout = new Error('EJS 显示渲染等待超时（' + timeoutMs + 'ms）');
+        var timeout = new Error('EJS 界面加载超时（' + timeoutMs + ' ms）');
         timeout.name = 'TimeoutError';
         throw timeout;
       }

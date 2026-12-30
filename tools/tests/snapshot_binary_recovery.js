@@ -262,7 +262,7 @@ async function openCleanPage() {
         writes,
         fallbackKept: fallbackKeptAfterEdit,
         bannerVisible,
-        bannerMentionsReadFailure: bannerText.includes('数据库未能读取'),
+        bannerMentionsReadFailure: bannerText.includes('本地数据没能读取'),
         editRejected,
         writesAfterEdit,
         writesAfterDecline,
@@ -273,7 +273,7 @@ async function openCleanPage() {
         readOnlyCleared: _storageHealth.readOnlyFallback === false,
       };
     });
-    assert.match(proof.editRejected, /数据库上次读取失败/);
+    assert.match(proof.editRejected, /只能查看恢复快照/);
     assert.deepStrictEqual(proof, {
       loadedTheme: 'snapshot-only',
       source: '本地恢复快照',

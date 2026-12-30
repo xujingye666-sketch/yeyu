@@ -30,6 +30,23 @@ function risuToggleItems(template) {
     });
   return items;
 }
+function risuCardToggleItems(char) {
+  var card = risuCardSources(char).card;
+  return risuToggleItems(card.toggles || card.customModuleToggle);
+}
+// chatVar.svelte.ts getToggleDefaults: an option the reader never touched reads as off, the first choice or empty
+// text. Names the card does not declare still read 'null'.
+function risuToggleDefaults(char) {
+  var values = {};
+  (function collect(rows) {
+    rows.forEach(function (item) {
+      if (item.type === 'group') collect(item.children);
+      else if (item.type === 'check' || item.type === 'select') values['toggle_' + item.key] = '0';
+      else if (item.type === 'text' || item.type === 'textarea') values['toggle_' + item.key] = '';
+    });
+  })(risuCardToggleItems(char));
+  return values;
+}
 function syncRisuOptionsUI() {
   var char = getChar(),
     button = $('risu-options-btn'),
@@ -71,8 +88,8 @@ function openRisuOptions() {
   var host = $('risu-options-body'),
     modal = $('risu-options-modal'),
     sources = risuCardSources(char),
-    values = (session.risu && session.risu.globalVariables) || {},
-    items = risuToggleItems(sources.card.toggles || sources.card.customModuleToggle || '');
+    values = Object.assign(risuToggleDefaults(char), session.risu && session.risu.globalVariables),
+    items = risuCardToggleItems(char);
   host.replaceChildren();
   modal.dataset.owner = char.id + ':' + session.id;
   function appendItems(parent, rows) {
@@ -116,7 +133,7 @@ function openRisuOptions() {
       input.dataset.risuToggle = item.key;
       input.setAttribute('aria-label', item.value);
       if (item.type === 'check') input.checked = values['toggle_' + item.key] === '1';
-      else input.value = values['toggle_' + item.key] || '';
+      else input.value = values['toggle_' + item.key];
       input.addEventListener('change', async function () {
         var previous = values['toggle_' + item.key],
           value = item.type === 'check' ? (input.checked ? '1' : '0') : input.value;
@@ -126,7 +143,7 @@ function openRisuOptions() {
           values['toggle_' + item.key] = value;
         } catch (error) {
           if (item.type === 'check') input.checked = previous === '1';
-          else input.value = previous || '';
+          else input.value = previous;
           risuScriptError(error);
         } finally {
           input.disabled = false;

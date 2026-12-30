@@ -4,7 +4,7 @@
   const core = document.createElement('script');
   const ready = new Promise((resolve,reject) => {
     core.onload = resolve;
-    core.onerror = () => reject(new Error('无法打开本机馆藏'));
+    core.onerror = () => reject(new Error('无法打开本地存储'));
   });
   core.src = 'js/core/tavern.js';
   document.head.append(core);

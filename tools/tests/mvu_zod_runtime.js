@@ -51,7 +51,7 @@ function serve(req,res){
       for(const unsupported of ['import("./other.js");','import thing from "./other.js";','const dynamic=`value ${import("./other.js")}`;']){
         const script=__char.extensions.tavern_helper.scripts[0].scripts[0].scripts[0],before=script.content;
         script.content=before+'\n'+unsupported;
-        try{mvuPrepareSchemaSource(__char);throw new Error('unsupported import accepted');}catch(error){if(!/依赖其他远程模块/.test(error.message))throw error;}finally{script.content=before;}
+        try{mvuPrepareSchemaSource(__char);throw new Error('unsupported import accepted');}catch(error){if(!/依赖外部网络模块/.test(error.message))throw error;}finally{script.content=before;}
       }
       const nestedScript=__char.extensions.tavern_helper.scripts[0].scripts[0].scripts[0],fakeImport=`\nimport { registerMvuSchema } from '${url}';\n`;
       nestedScript.content=schema+'\nconst quotedImport=`'+fakeImport+'`;\n/*'+fakeImport+'*/';

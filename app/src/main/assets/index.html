@@ -104,7 +104,7 @@
     <img id="user_avatar_image" alt="" aria-hidden="true" hidden>
     <div id="storage-health-banner" class="storage-health-banner" role="status" aria-live="assertive" hidden>
       <svg class="ui-icon" aria-hidden="true"><use href="#i-alert" xlink:href="#i-alert"></use></svg>
-      <div><strong>修改暂未保存成功</strong><span>内容已临时保留在本机。请点击“重新尝试保存”，成功前不要清除应用数据。</span></div>
+      <div><strong>修改暂未保存成功</strong><span>内容已临时保留在本机，请点「重新尝试保存」，成功前不要清除应用数据。</span></div>
       <button type="button" class="btn sm" onclick="retryPendingPrimarySave()">重新尝试保存</button>
     </div>
     <div class="session-manager-panel chat-popover" id="session-manager-panel" aria-hidden="true" aria-label="全部对话" tabindex="-1">
@@ -308,7 +308,7 @@
             <small class="lead-meta" id="settings-provider-name"></small>
             <div class="page-card-label">思考强度</div>
             <select data-control="segment" aria-label="思考强度" id="s-reasoning-effort"><option value="auto">自动</option><option value="off">关闭</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="max">最大</option></select>
-            <div class="hint" id="s-reasoning-off-hint" hidden>会尽力停用思考；模型名自带思考模式（如 <code>-thinking</code>）时关不掉，请换用不带思考的模型。</div>
+            <div class="hint" id="s-reasoning-off-hint" hidden>尽量关闭思考；名称带思考标记（如 <code>-thinking</code>）的模型关不掉，需要换一个模型。</div>
           </section>
           <div class="ui-group field-group">
             <div class="fg switch-field"><label class="switch-row" for="s-stream-output"><span class="switch-copy"><strong>流式输出</strong></span><input type="checkbox" id="s-stream-output"><span class="switch-control" aria-hidden="true"></span></label></div>
@@ -363,14 +363,14 @@
           <div class="ui-group field-group">
             <details class="fg field-row"><summary><span class="field-row-name">当前供应商</span><span class="field-row-value" data-value-of="s-provider-select"></span></summary><div class="field-row-body"><select data-control="options" id="s-provider-select" onchange="selectProviderForEditing()" aria-label="当前供应商"></select><div class="hint">主对话使用这里选中的供应商，对所有角色生效；其他任务可在「任务模型」里另选。</div></div></details>
             <details class="fg field-row"><summary><span class="field-row-name">名称</span><span class="field-row-value" data-value-of="s-provider-name"></span></summary><div class="field-row-body"><input aria-label="名称" type="text" id="s-provider-name" placeholder="例如：主力 API"></div></details>
-            <details class="fg field-row"><summary><span class="field-row-name">供应商类型</span><span class="field-row-value" data-value-of="s-provider-protocol"></span></summary><div class="field-row-body"><select data-control="options" aria-label="供应商类型" id="s-provider-protocol" onchange="changeProviderProtocol()"></select><div class="hint">Gemini 不支持回复开头预填、Claude 开思考时不支持</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">供应商类型</span><span class="field-row-value" data-value-of="s-provider-protocol"></span></summary><div class="field-row-body"><select data-control="options" aria-label="供应商类型" id="s-provider-protocol" onchange="changeProviderProtocol()"></select><div class="hint">Gemini 以及开启思考的 Claude 不支持「回复开头」和「AI 回复强制开头」。</div></div></details>
           </div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">连接</h3>
           <div id="grok-subscription-panel" hidden>
             <div class="grok-login" data-grok-login></div>
-            <div class="hint">与 Grok 网页共用订阅额度；账号登录和退出立即生效。Grok 4.7 不能关闭思考，“最大”对应最高档。</div>
+            <div class="hint">与 Grok 网页共用订阅额度，登录和退出立即生效。Grok 4.7 不能关闭思考，「最大」是最高档。</div>
           </div>
           <div class="ui-group field-group" id="s-connection-fields">
             <details class="fg field-row"><summary><span class="field-row-name">API 地址</span><span class="field-row-value" data-value-of="s-api-url"></span></summary><div class="field-row-body"><input aria-label="API 地址" type="text" id="s-api-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1"><div class="hint" id="s-api-url-hint">填到版本路径为止，例如 https://api.example.com/v1。</div></div></details>
@@ -381,7 +381,7 @@
         <section class="ui-section">
           <h3 class="ui-group-title">模型</h3>
           <div class="ui-group field-group">
-            <details class="fg field-row"><summary><span class="field-row-name">默认模型</span><span class="field-row-value" data-value-of="s-model"></span></summary><div class="field-row-body"><input aria-label="默认模型" type="text" id="s-model" autocomplete="off" spellcheck="false" placeholder="例如：deepseek-v4-flash"><div id="api-test-status" class="api-test-status" aria-live="polite">尚未检测</div><div id="api-model-results" class="api-model-results" style="display:none"></div><div class="hint">检测后可直接点选；供应商不提供模型列表时手动填写。「测试」按当前填写的地址、Key、模型和思考强度发一条最短请求。</div><div class="ui-actions"><button type="button" class="btn text sm accent" id="api-detect-btn" data-probe-slot="provider" onclick="detectApiModels()">检测模型</button><button type="button" class="btn text sm accent" id="api-connectivity-btn" data-probe-slot="provider" onclick="testProviderFormConnectivity()">测试</button></div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">默认模型</span><span class="field-row-value" data-value-of="s-model"></span></summary><div class="field-row-body"><input aria-label="默认模型" type="text" id="s-model" autocomplete="off" spellcheck="false" placeholder="例如：deepseek-v4-flash"><div id="api-test-status" class="api-test-status" aria-live="polite">尚未检测</div><div id="api-model-results" class="api-model-results" style="display:none"></div><div class="hint">检测后可直接点选，无列表时手动填写。「测试」会按当前配置发一条最短请求。</div><div class="ui-actions"><button type="button" class="btn text sm accent" id="api-detect-btn" data-probe-slot="provider" onclick="detectApiModels()">检测模型</button><button type="button" class="btn text sm accent" id="api-connectivity-btn" data-probe-slot="provider" onclick="testProviderFormConnectivity()">测试</button></div></div></details>
             <details class="fg field-row"><summary><span class="field-row-name">提示后处理</span><span class="field-row-value" data-value-of="s-prompt-post-processing"></span></summary><div class="field-row-body"><select data-control="options" aria-label="提示后处理" id="s-prompt-post-processing"><option value="none">不处理（默认）</option><option value="merge">合并相邻同角色消息</option><option value="semi">半严格：中途系统消息改为用户</option><option value="strict">严格：再补上开头的用户消息</option><option value="single">单条用户消息：末条必须是用户</option></select><div class="hint">默认原样发送；接口报消息格式错误时再改选。</div></div></details>
           </div>
           <div class="ui-group field-group" id="s-provider-antifilter-panel">
@@ -392,8 +392,8 @@
         <section class="ui-section">
           <h3 class="ui-group-title">回复</h3>
           <div class="ui-group field-group">
-            <div class="fg switch-field"><label class="switch-row" for="s-auto-continue-truncation"><span class="switch-copy"><strong>截断后自动补写一次</strong><small>回复因过滤、长度上限或流中断截断时自动续写一次。</small></span><input type="checkbox" id="s-auto-continue-truncation"><span class="switch-control" aria-hidden="true"></span></label></div>
-            <details class="fg field-row" id="s-reasoning-template-panel"><summary><span class="field-row-name">思考标签模板</span><span class="field-row-value" data-value-of="s-reasoning-template-select"></span></summary><div class="field-row-body"><select data-control="options" aria-label="思考标签模板" id="s-reasoning-template-select" onchange="stscriptSelectReasoningTemplate()"></select><div class="hint">用来识别正文里的思考块，脚本格式化思考与正文时也用它。</div><div class="ui-actions"><button type="button" class="btn text sm accent" id="s-reasoning-template-manage" onclick="stscriptOpenPromptProfileManager('reasoning')">管理</button></div></div></details>
+            <div class="fg switch-field"><label class="switch-row" for="s-auto-continue-truncation"><span class="switch-copy"><strong>截断后自动补写一次</strong><small>回复因过滤、长度上限或连接中断截断时自动续写一次。</small></span><input type="checkbox" id="s-auto-continue-truncation"><span class="switch-control" aria-hidden="true"></span></label></div>
+            <details class="fg field-row" id="s-reasoning-template-panel"><summary><span class="field-row-name">思考标签模板</span><span class="field-row-value" data-value-of="s-reasoning-template-select"></span></summary><div class="field-row-body"><select data-control="options" aria-label="思考标签模板" id="s-reasoning-template-select" onchange="stscriptSelectReasoningTemplate()"></select><div class="hint">用来识别正文里的思考内容，脚本处理思考与正文时也用它。</div><div class="ui-actions"><button type="button" class="btn text sm accent" id="s-reasoning-template-manage" onclick="stscriptOpenPromptProfileManager('reasoning')">管理</button></div></div></details>
           </div>
         </section>
       </div>
@@ -411,10 +411,10 @@
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">采样</h3>
-          <p class="hint ui-group-hint">只在关闭思考时发送，清空数字就不发送；供应商不接受的项会自动停发。</p>
+          <p class="hint ui-group-hint">只在关闭思考时发送，清空即不发送；不支持的项自动停发。</p>
           <div class="ui-group field-group">
             <div class="fg slider-field"><div class="slider-hd"><span>随机程度 <span class="ui-meta">temperature</span></span><input class="slider-number" aria-label="随机程度" placeholder="不发送" type="number" id="s-temperature" step="0.05"></div><div class="slider" data-slider-for="s-temperature" data-step="0.05" data-rest="1"></div><div class="slider-ends" aria-hidden="true"><span>稳定</span><span>多变</span></div></div>
-            <div class="fg slider-field"><div class="slider-hd"><span>候选范围 <span class="ui-meta">top_p</span></span><input class="slider-number" aria-label="候选范围" placeholder="不发送" type="number" id="s-top-p" step="0.05"></div><div class="slider" data-slider-for="s-top-p" data-step="0.01" data-min="0.01" data-rest="1"></div><div class="slider-ends" aria-hidden="true"><span>集中</span><span>宽广</span></div><div class="hint">与随机程度通常只调其一。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>候选范围 <span class="ui-meta">top_p</span></span><input class="slider-number" aria-label="候选范围" placeholder="不发送" type="number" id="s-top-p" step="0.05"></div><div class="slider" data-slider-for="s-top-p" data-step="0.01" data-min="0.01" data-rest="1"></div><div class="slider-ends" aria-hidden="true"><span>集中</span><span>宽广</span></div><div class="hint">与「随机程度」通常只调其一。</div></div>
             <div class="fg slider-field"><div class="slider-hd"><span>减少重复用词 <span class="ui-meta">frequency</span></span><input class="slider-number" aria-label="减少重复用词" placeholder="不发送" type="number" id="s-frequency-penalty" step="0.1"></div><div class="slider" data-slider-for="s-frequency-penalty" data-step="0.1" data-rest="0" data-center></div><div class="slider-ends" aria-hidden="true"><span>允许重复</span><span>避免重复</span></div></div>
             <div class="fg slider-field"><div class="slider-hd"><span>鼓励新内容 <span class="ui-meta">presence</span></span><input class="slider-number" aria-label="鼓励新内容" placeholder="不发送" type="number" id="s-presence-penalty" step="0.1"></div><div class="slider" data-slider-for="s-presence-penalty" data-step="0.1" data-rest="0" data-center></div><div class="slider-ends" aria-hidden="true"><span>守住话题</span><span>引入新内容</span></div></div>
           </div>
@@ -444,7 +444,7 @@
       <div class="modal-hd" tabindex="-1"><button type="button" class="settings-back" onclick="closeSettingsSection()" aria-label="返回设置"><svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-left" xlink:href="#i-chevron-left"></use></svg></button><h3 id="st-retrieval-title">语义检索</h3></div>
       <div class="modal-body">
         <section class="ui-section">
-          <p class="hint ui-group-hint">用嵌入接口按意思查找相关的世界书条目和辅助记忆；接口不可用时照常按关键词和记忆规则对话。</p>
+          <p class="hint ui-group-hint">按意思查找相关的世界书条目和辅助记忆；接口不可用时，仍按关键词和记忆规则查找。</p>
           <div class="ui-group field-group">
             <div class="fg switch-field"><label class="switch-row" for="s-embedding-enabled"><span class="switch-copy"><strong>启用语义检索</strong><small>从下一次发送起生效。</small></span><input type="checkbox" id="s-embedding-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
             <div class="fg switch-field"><label class="switch-row" for="s-vector-chats-enabled"><span class="switch-copy"><strong>检索长记忆</strong><small>按当前对话含义查找相关的辅助记忆。</small></span><input type="checkbox" id="s-vector-chats-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
@@ -470,7 +470,7 @@
         <section class="ui-section">
           <h3 class="ui-group-title">翻译</h3>
           <div class="ui-group field-group">
-            <details class="fg field-row"><summary><span class="field-row-name">消息翻译提示词</span><span class="field-row-value" data-value-of="s-translation-prompt"></span></summary><div class="field-row-body"><textarea aria-label="消息翻译提示词" id="s-translation-prompt" rows="9"></textarea><div class="hint">用于消息的「翻译」。只改变语言，不改写或续写剧情。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">消息翻译提示词</span><span class="field-row-value" data-value-of="s-translation-prompt"></span></summary><div class="field-row-body"><textarea aria-label="消息翻译提示词" id="s-translation-prompt" rows="9"></textarea><div class="hint">用于消息的「翻译」，只改变语言，不改写或续写剧情。</div></div></details>
             <details class="fg field-row"><summary><span class="field-row-name">开场白中文概览提示词</span><span class="field-row-value" data-value-of="s-greeting-overview-prompt"></span></summary><div class="field-row-body"><textarea aria-label="开场白中文概览提示词" id="s-greeting-overview-prompt" rows="5"></textarea><div class="hint">用于选择开场白时的「中文概览」，不加入对话。</div></div></details>
             <details class="fg field-row"><summary><span class="field-row-name">作者注记翻译提示词</span><span class="field-row-value" data-value-of="s-creator-notes-translation-prompt"></span></summary><div class="field-row-body"><textarea aria-label="作者注记翻译提示词" id="s-creator-notes-translation-prompt" rows="6"></textarea><div class="hint">用于作者注记的「翻译为中文」，译文只给你看，不发给角色。</div></div></details>
           </div>
@@ -494,7 +494,7 @@
           <div class="ui-group field-group" id="image-source-picker">
             <details class="fg field-row"><summary><span class="field-row-name">当前来源</span><span class="field-row-value" data-value-of="image-source-select"></span></summary><div class="field-row-body"><select data-control="options" id="image-source-select" onchange="selectImageSourceForEditing()" aria-label="当前图片来源"></select><div class="hint">手动生图使用这里选中的来源。</div></div></details>
           </div>
-          <p class="hint ui-group-hint" id="image-source-empty">还没有图片来源。可以添加 Grok 订阅，或自定义图片接口（OpenAI 图片接口或 Gemini 原生）。</p>
+          <p class="hint ui-group-hint" id="image-source-empty">还没有图片来源，可添加 Grok 订阅或自定义图片接口。</p>
         </section>
         <section class="ui-section" id="image-source-connection" hidden>
           <h3 class="ui-group-title">连接</h3>
@@ -511,9 +511,9 @@
           <div class="ui-group field-group">
             <details class="fg field-row"><summary><span class="field-row-name">模型</span><span class="field-row-value" data-value-of="image-source-model"></span></summary><div class="field-row-body"><input aria-label="模型" type="text" id="image-source-model" autocomplete="off" spellcheck="false" placeholder="例如：grok-imagine-image"><div id="image-source-status" class="api-test-status" aria-live="polite" hidden></div><div id="image-source-model-results" class="api-model-results" style="display:none"></div><div class="hint">检测后可直接点选；读不到模型列表时手动填写。</div><div class="ui-actions"><button type="button" class="btn text sm accent" id="image-source-detect-btn" onclick="detectImageSourceFormModels()">检测模型</button></div></div></details>
             <details class="fg field-row" id="image-source-aspect-field"><summary><span class="field-row-name">画幅</span><span class="field-row-value" data-value-of="image-source-aspect"></span></summary><div class="field-row-body"><select data-control="options" aria-label="画幅" id="image-source-aspect"></select></div></details>
-            <details class="fg field-row" id="image-source-size-field"><summary><span class="field-row-name">尺寸 <span class="ui-meta">可选</span></span><span class="field-row-value" data-value-of="image-source-size"></span></summary><div class="field-row-body"><input aria-label="尺寸" type="text" id="image-source-size" autocomplete="off" spellcheck="false" placeholder="例如 1024x1024"></div></details>
+            <details class="fg field-row" id="image-source-size-field"><summary><span class="field-row-name">尺寸 <span class="ui-meta">可选</span></span><span class="field-row-value" data-value-of="image-source-size"></span></summary><div class="field-row-body"><input aria-label="尺寸" type="text" id="image-source-size" autocomplete="off" spellcheck="false" placeholder="例如：1024x1024"></div></details>
             <details class="fg field-row"><summary><span class="field-row-name">每次张数</span><span class="field-row-value" data-value-of="image-source-count"></span></summary><div class="field-row-body"><select data-control="options" aria-label="每次张数" id="image-source-count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></div></details>
-            <details class="fg field-row"><summary><span class="field-row-name">提示词处理方式</span><span class="field-row-value" data-value-of="image-source-prompt-mode"></span></summary><div class="field-row-body"><select data-control="options" aria-label="提示词处理方式" id="image-source-prompt-mode"><option value="summary">直接总结</option><option value="desensitize">去敏感化</option></select><div class="hint">出图前由聊天模型读消息写提示词。去敏感化把露骨内容改写成含蓄画面，适合审核严格的来源。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">提示词处理方式</span><span class="field-row-value" data-value-of="image-source-prompt-mode"></span></summary><div class="field-row-body"><select data-control="options" aria-label="提示词处理方式" id="image-source-prompt-mode"><option value="summary">直接总结</option><option value="desensitize">去敏感化</option></select><div class="hint">出图前先由模型写提示词。「去敏感化」会改写露骨内容，适合审核严格的来源。</div></div></details>
           </div>
         </section>
         <div id="image-assistant-prompts" class="assistant-prompt-settings"></div>
@@ -532,12 +532,12 @@
         <section class="ui-section">
           <div class="ui-group-hd"><h3 class="ui-group-title">正则预设</h3><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="createRegexPresetFromCurrent()">另存为</button><button type="button" class="btn text sm accent" onclick="updateRegexPresetFromCurrent()">保存当前</button><button type="button" class="btn text sm danger" onclick="deleteRegexPresetSelection()">删除</button></div></div>
           <div class="ui-group field-group">
-            <details class="fg field-row"><summary><span class="field-row-name">当前预设</span><span class="field-row-value" data-value-of="regex-preset-select"></span></summary><div class="field-row-body"><select data-control="options" id="regex-preset-select" aria-label="正则预设" onchange="applyRegexPresetSelection(this.value)"></select><div class="hint">记录全局、当前聊天补全预设和当前角色里哪些脚本启用及其顺序；选中预设即恢复。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">当前预设</span><span class="field-row-value" data-value-of="regex-preset-select"></span></summary><div class="field-row-body"><select data-control="options" id="regex-preset-select" aria-label="正则预设" onchange="applyRegexPresetSelection(this.value)"></select><div class="hint">记下各处脚本的开关和顺序，选中即恢复。</div></div></details>
           </div>
         </section>
         <section class="ui-section">
           <div class="ui-group-hd"><h3 class="ui-group-title">脚本</h3><button type="button" class="btn sm" onclick="openRegexScriptEditor()">新建脚本</button></div>
-          <p class="hint ui-group-hint">查找可填裸表达式或 <code>/pattern/flags</code>；无法执行的规则会跳过并注明原因。这里的修改立即保存。</p>
+          <p class="hint ui-group-hint">「查找」可以直接写正则，也可以写成 <code>/pattern/flags</code>；无法执行的规则会跳过并注明原因。修改立即保存。</p>
           <div id="regex-script-runtime-status" class="regex-script-runtime" hidden></div>
           <div id="regex-script-list" class="regex-script-list"></div>
         </section>
@@ -582,10 +582,10 @@
     <div class="modal-body">
       <div class="fg"><label for="regex-script-name">名称</label><input type="text" id="regex-script-name" maxlength="120" placeholder="例如：清理残留标记"></div>
       <div class="fg"><label for="regex-script-owner">归属</label><select id="regex-script-owner"></select><div class="hint">全局脚本用于所有角色；角色脚本只用于该角色的聊天。</div></div>
-      <div class="fg"><label for="regex-script-find">查找</label><input type="text" id="regex-script-find" class="code-input" spellcheck="false" autocomplete="off" oninput="updateRegexScriptEditorSafety()" placeholder="/\[旁白\]：?/g"><div id="regex-script-safety" class="regex-script-editor-safety" aria-live="polite"></div><div class="hint">可填裸表达式；忽略大小写或替换全部匹配时写成 <code>/pattern/i</code>、<code>/pattern/g</code>。</div></div>
+      <div class="fg"><label for="regex-script-find">查找</label><input type="text" id="regex-script-find" class="code-input" spellcheck="false" autocomplete="off" oninput="updateRegexScriptEditorSafety()" placeholder="/\[旁白\]：?/g"><div id="regex-script-safety" class="regex-script-editor-safety" aria-live="polite"></div><div class="hint">可以直接写正则；忽略大小写或全部替换时写成 <code>/pattern/i</code>、<code>/pattern/g</code>。</div></div>
       <div class="fg"><label for="regex-script-replace">替换为</label><textarea id="regex-script-replace" class="code-input" rows="3" spellcheck="false" placeholder="留空即删除匹配内容"></textarea><div class="hint">支持 <code>$1</code>、<code>$&amp;</code>，以及换成当前名称的 <code>{{user}}</code>、<code>{{char}}</code>。</div></div>
-      <fieldset class="fg regex-script-choice"><legend>作用对象</legend><div class="ui-group"><label class="check-row"><input type="checkbox" id="regex-script-target-user"><span class="check-row-copy"><strong>用户消息</strong><small>你发送的聊天内容</small></span></label><label class="check-row"><input type="checkbox" id="regex-script-target-assistant"><span class="check-row-copy"><strong>AI 回复</strong><small>角色返回的聊天内容</small></span></label><label class="check-row"><input type="checkbox" id="regex-script-target-worldbook"><span class="check-row-copy"><strong>世界书</strong><small>本轮实际注入的正文，原文不变</small></span></label></div></fieldset>
-      <fieldset class="fg regex-script-choice"><legend>作用环节</legend><div class="ui-group"><label class="check-row"><input type="checkbox" id="regex-script-phase-display"><span class="check-row-copy"><strong>聊天显示</strong><small>只改变界面上看到的文字</small></span></label><label class="check-row"><input type="checkbox" id="regex-script-phase-send"><span class="check-row-copy"><strong>发送给 AI</strong><small>构建下一次请求时替换</small></span></label></div></fieldset>
+      <fieldset class="fg regex-script-choice"><legend>作用对象</legend><div class="ui-group"><label class="check-row"><input type="checkbox" id="regex-script-target-user"><span class="check-row-copy"><strong>用户消息</strong><small>你发送的聊天内容</small></span></label><label class="check-row"><input type="checkbox" id="regex-script-target-assistant"><span class="check-row-copy"><strong>AI 回复</strong><small>角色返回的聊天内容</small></span></label><label class="check-row"><input type="checkbox" id="regex-script-target-worldbook"><span class="check-row-copy"><strong>世界书</strong><small>本轮实际带入的正文，原文不变</small></span></label></div></fieldset>
+      <fieldset class="fg regex-script-choice"><legend>作用环节</legend><div class="ui-group"><label class="check-row"><input type="checkbox" id="regex-script-phase-display"><span class="check-row-copy"><strong>聊天显示</strong><small>只改变界面上看到的文字</small></span></label><label class="check-row"><input type="checkbox" id="regex-script-phase-send"><span class="check-row-copy"><strong>发送给 AI</strong><small>下次发送给 AI 时替换</small></span></label></div></fieldset>
       <div class="fg switch-field"><label class="switch-row" for="regex-script-enabled"><span class="switch-copy"><strong>启用脚本</strong><small>关闭后保留设置，但不执行。</small></span><input type="checkbox" id="regex-script-enabled"><span class="switch-control" aria-hidden="true"></span></label></div>
     </div>
     <div class="modal-ft"><button type="button" class="btn text" onclick="closeModal('regex-script-editor-modal')">取消</button><button type="button" class="btn primary" onclick="saveRegexScriptEditor()">保存脚本</button></div>
@@ -668,23 +668,23 @@
         <section class="ui-section" id="pm-system-prompt-panel">
           <h3 class="ui-group-title">附加内容</h3>
           <div class="ui-group field-group">
-            <details class="fg field-row"><summary><span class="field-row-name">命名系统提示词</span><span class="field-row-value" data-value-of="pm-system-prompt-select"></span></summary><div class="field-row-body"><select data-control="options" aria-label="命名系统提示词" id="pm-system-prompt-select" aria-label="命名系统提示词" onchange="stscriptSelectSystemPrompt()"><option value="">关闭</option></select><div class="hint">给所有角色附加的要求。正文放在预设主提示词之后、角色卡系统提示词之前；后置内容放在最靠近你最新消息的位置。</div><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="stscriptOpenPromptProfileManager('system')">管理</button></div></div></details>
-            <details class="fg field-row"><summary><span class="field-row-name">回复开头</span><span class="field-row-value" data-value-of="pm-start-reply-with"></span></summary><div class="field-row-body"><textarea aria-label="回复开头" id="pm-start-reply-with" rows="3"></textarea><div class="hint">仅在 AI 回复强制开头为空时使用。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">命名系统提示词</span><span class="field-row-value" data-value-of="pm-system-prompt-select"></span></summary><div class="field-row-body"><select data-control="options" aria-label="命名系统提示词" id="pm-system-prompt-select" aria-label="命名系统提示词" onchange="stscriptSelectSystemPrompt()"><option value="">关闭</option></select><div class="hint">对所有角色生效。正文接在预设主提示词后，后置内容紧靠你最新的消息。</div><div class="ui-actions"><button type="button" class="btn text sm accent" onclick="stscriptOpenPromptProfileManager('system')">管理</button></div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">回复开头</span><span class="field-row-value" data-value-of="pm-start-reply-with"></span></summary><div class="field-row-body"><textarea aria-label="回复开头" id="pm-start-reply-with" rows="3"></textarea><div class="hint">仅在「AI 回复强制开头」为空时使用。</div></div></details>
           </div>
         </section>
         <section class="ui-section">
           <h3 class="ui-group-title">当前预设的辅助提示</h3>
           <p class="hint ui-group-hint">随预设导出；留空即关闭对应行为。</p>
           <div class="ui-group field-group">
-              <details class="fg field-row"><summary><span class="field-row-name">新对话提示</span><span class="field-row-value" data-value-of="pm-new-chat-prompt"></span></summary><div class="field-row-body"><textarea aria-label="新对话提示" data-empty="已关闭" id="pm-new-chat-prompt" rows="3"></textarea><div class="hint">预设字段 new_chat_prompt</div></div></details>
-              <details class="fg field-row"><summary><span class="field-row-name">新示例分隔提示</span><span class="field-row-value" data-value-of="pm-new-example-chat-prompt"></span></summary><div class="field-row-body"><textarea aria-label="新示例分隔提示" data-empty="已关闭" id="pm-new-example-chat-prompt" rows="3"></textarea><div class="hint">预设字段 new_example_chat_prompt</div></div></details>
-              <details class="fg field-row"><summary><span class="field-row-name">世界书格式</span><span class="field-row-value" data-value-of="pm-wi-format"></span></summary><div class="field-row-body"><textarea aria-label="世界书格式" data-empty="已关闭" id="pm-wi-format" rows="3"></textarea><div class="hint">用 {0} 表示世界书内容。 预设字段 wi_format</div></div></details>
-              <details class="fg field-row"><summary><span class="field-row-name">性格格式</span><span class="field-row-value" data-value-of="pm-personality-format"></span></summary><div class="field-row-body"><textarea aria-label="性格格式" data-empty="已关闭" id="pm-personality-format" rows="3"></textarea><div class="hint">用 {{personality}} 表示角色性格。 预设字段 personality_format</div></div></details>
-              <details class="fg field-row"><summary><span class="field-row-name">场景格式</span><span class="field-row-value" data-value-of="pm-scenario-format"></span></summary><div class="field-row-body"><textarea aria-label="场景格式" data-empty="已关闭" id="pm-scenario-format" rows="3"></textarea><div class="hint">用 {{scenario}} 表示场景。 预设字段 scenario_format</div></div></details>
-              <details class="fg field-row"><summary><span class="field-row-name">续写提示</span><span class="field-row-value" data-value-of="pm-continue-nudge-prompt"></span></summary><div class="field-row-body"><textarea aria-label="续写提示" data-empty="已关闭" id="pm-continue-nudge-prompt" rows="3"></textarea><div class="hint">预设字段 continue_nudge_prompt</div></div></details>
-              <details class="fg field-row"><summary><span class="field-row-name">空轮次补发</span><span class="field-row-value" data-value-of="pm-send-if-empty"></span></summary><div class="field-row-body"><textarea aria-label="空轮次补发" data-empty="已关闭" id="pm-send-if-empty" rows="3"></textarea><div class="hint">预设字段 send_if_empty</div></div></details>
-              <details class="fg field-row"><summary><span class="field-row-name">扮演用户提示</span><span class="field-row-value" data-value-of="pm-impersonation-prompt"></span></summary><div class="field-row-body"><textarea aria-label="扮演用户提示" data-empty="已关闭" id="pm-impersonation-prompt" rows="3"></textarea><div class="hint">预设字段 impersonation_prompt</div></div></details>
-              <details class="fg field-row"><summary><span class="field-row-name">AI 回复强制开头</span><span class="field-row-value" data-value-of="pm-assistant-prefill"></span></summary><div class="field-row-body"><textarea aria-label="AI 回复强制开头" data-empty="已关闭" id="pm-assistant-prefill" rows="3"></textarea><div class="hint">预设字段 assistant_prefill</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">新对话提示</span><span class="field-row-value" data-value-of="pm-new-chat-prompt"></span></summary><div class="field-row-body"><textarea aria-label="新对话提示" data-empty="已关闭" id="pm-new-chat-prompt" rows="3"></textarea><div class="hint">发送时放在聊天记录最前面的提示。</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">新示例分隔提示</span><span class="field-row-value" data-value-of="pm-new-example-chat-prompt"></span></summary><div class="field-row-body"><textarea aria-label="新示例分隔提示" data-empty="已关闭" id="pm-new-example-chat-prompt" rows="3"></textarea><div class="hint">放在每组对话示例之前的提示。</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">世界书格式</span><span class="field-row-value" data-value-of="pm-wi-format"></span></summary><div class="field-row-body"><textarea aria-label="世界书格式" data-empty="已关闭" id="pm-wi-format" rows="3"></textarea><div class="hint">世界书内容的格式，用 {0} 代表正文。</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">性格格式</span><span class="field-row-value" data-value-of="pm-personality-format"></span></summary><div class="field-row-body"><textarea aria-label="性格格式" data-empty="已关闭" id="pm-personality-format" rows="3"></textarea><div class="hint">角色性格的格式，用 {{personality}} 代表内容。</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">场景格式</span><span class="field-row-value" data-value-of="pm-scenario-format"></span></summary><div class="field-row-body"><textarea aria-label="场景格式" data-empty="已关闭" id="pm-scenario-format" rows="3"></textarea><div class="hint">场景的格式，用 {{scenario}} 代表内容。</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">续写提示</span><span class="field-row-value" data-value-of="pm-continue-nudge-prompt"></span></summary><div class="field-row-body"><textarea aria-label="续写提示" data-empty="已关闭" id="pm-continue-nudge-prompt" rows="3"></textarea><div class="hint">点击「续写」时附带的提示。</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">空轮次补发</span><span class="field-row-value" data-value-of="pm-send-if-empty"></span></summary><div class="field-row-body"><textarea aria-label="空轮次补发" data-empty="已关闭" id="pm-send-if-empty" rows="3"></textarea><div class="hint">最后一条是角色回复时，替你补发的消息。</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">扮演用户提示</span><span class="field-row-value" data-value-of="pm-impersonation-prompt"></span></summary><div class="field-row-body"><textarea aria-label="扮演用户提示" data-empty="已关闭" id="pm-impersonation-prompt" rows="3"></textarea><div class="hint">点击「替我写一条」时使用的提示。</div></div></details>
+              <details class="fg field-row"><summary><span class="field-row-name">AI 回复强制开头</span><span class="field-row-value" data-value-of="pm-assistant-prefill"></span></summary><div class="field-row-body"><textarea aria-label="AI 回复强制开头" data-empty="已关闭" id="pm-assistant-prefill" rows="3"></textarea><div class="hint">固定加在角色回复开头的文字，优先于「回复开头」。</div></div></details>
           </div>
         </section>
       </div>
@@ -782,7 +782,7 @@
         <section class="ui-section">
           <h3 class="ui-group-title">提示词</h3>
           <div class="ui-group field-group">
-            <details class="fg field-row"><summary><span class="field-row-name">较早对话整理</span><span class="field-row-value" data-value-of="mm-summary-prompt"></span></summary><div class="field-row-body"><textarea aria-label="较早对话整理" id="mm-summary-prompt" rows="8"></textarea><div class="prompt-constraint-warning" data-prompt-constraint-warning="memorySummary" hidden>缺少整理结果必需的 JSON 字段，整理可能失败。仍可保存。</div><div class="hint">把已有摘要和新对话整理成一份当前摘要，保留关系、决定、承诺和待办。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">较早对话整理</span><span class="field-row-value" data-value-of="mm-summary-prompt"></span></summary><div class="field-row-body"><textarea aria-label="较早对话整理" id="mm-summary-prompt" rows="8"></textarea><div class="prompt-constraint-warning" data-prompt-constraint-warning="memorySummary" hidden>缺少默认的返回格式要求，整理可能失败。仍可保存。</div><div class="hint">把已有摘要和新对话整理成一份当前摘要，保留关系、决定、承诺和待办。</div></div></details>
             <details class="fg field-row"><summary><span class="field-row-name">辅助记忆参考</span><span class="field-row-value" data-value-of="mm-inject-prompt"></span></summary><div class="field-row-body"><textarea aria-label="辅助记忆参考" id="mm-inject-prompt" rows="5"></textarea><div class="hint">随辅助记忆一起发送，说明它只作补充参考，不覆盖角色设定、世界书和最近原文。</div></div></details>
           </div>
         </section>
@@ -811,7 +811,7 @@
 <!-- Current History Summary Editor -->
 <div class="modal-overlay" id="memory-summary-modal">
   <div class="modal memory-entry-dialog">
-    <div class="modal-hd"><h2>编辑历史摘要</h2><button class="modal-close" aria-label="关闭" onclick="closeModal('memory-summary-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
+    <div class="modal-hd"><h2>编辑较早对话摘要</h2><button class="modal-close" aria-label="关闭" onclick="closeModal('memory-summary-modal')"><svg class="ui-icon" aria-hidden="true"><use href="#i-close" xlink:href="#i-close"></use></svg></button></div>
     <div class="modal-body">
       <div class="fg"><label for="ms-summary-text">摘要正文</label><textarea id="ms-summary-text" data-autogrow="long" rows="9"></textarea><div class="hint">每次回复前作为「较早对话摘要」发送，多余空白会合并；下次整理在它的基础上继续。<span id="ms-summary-limit"></span></div></div>
     </div>
@@ -963,7 +963,7 @@
     <div class="modal-body">
       <div id="wheel-assistant-prompts" class="assistant-prompt-settings"></div>
       <div class="ui-group field-group">
-        <div class="fg slider-field"><div class="slider-hd"><span>人物志长度上限</span><input class="slider-number" type="number" id="wheel-scheme-max-tokens" aria-label="人物志长度上限" min="0" max="393216" step="1024" inputmode="numeric" placeholder="供应商决定"></div><div class="slider" data-slider-for="wheel-scheme-max-tokens" data-stops="2048,4096,8192,16384,32768,65536,131072,262144,0"></div><div class="slider-ends" aria-hidden="true"><span>2048</span><span>供应商决定</span></div><div class="hint">按 Token 计，与聊天回复上限分开，思考过程也算在内。人物志没写完整时调大。</div></div>
+        <div class="fg slider-field"><div class="slider-hd"><span>人物志长度上限</span><input class="slider-number" type="number" id="wheel-scheme-max-tokens" aria-label="人物志长度上限" min="0" max="393216" step="1024" inputmode="numeric" placeholder="供应商决定"></div><div class="slider" data-slider-for="wheel-scheme-max-tokens" data-stops="2048,4096,8192,16384,32768,65536,131072,262144,0"></div><div class="slider-ends" aria-hidden="true"><span>2048</span><span>供应商决定</span></div><div class="hint">按 Token 计，与「回复长度上限」分开，思考也计入。人物志不完整时调大。</div></div>
       </div>
     </div>
     <div class="modal-ft">
@@ -1029,7 +1029,7 @@
             <details class="fg field-row"><summary><span class="field-row-name">加入位置</span><span class="field-row-value" data-value-of="wb-position"></span></summary><div class="field-row-body"><select id="wb-position" data-control="options" aria-label="加入位置"><option value="before_char">角色设定之前</option><option value="after_char" selected>角色设定之后</option><option value="em_top">示例对话之前</option><option value="em_bottom">示例对话之后</option><option value="an_top">作者注记之前</option><option value="an_bottom">作者注记之后</option><option value="at_depth">聊天记录中的指定位置</option><option value="before_user">当前用户消息之前</option><option value="outlet">命名出口</option></select></div></details>
             <details class="fg field-row" data-wb-when="depth"><summary><span class="field-row-name">距最新消息</span><span class="field-row-value" data-value-of="wb-depth"></span></summary><div class="field-row-body"><input type="number" id="wb-depth" aria-label="距最新消息" inputmode="numeric" value="4" min="0" max="999"><div class="hint">隔几条消息；0 最接近最新消息。</div></div></details>
             <div class="fg segment-field" data-wb-when="depth"><div class="segment-field-label">显示为</div><select id="wb-role" data-control="segment" aria-label="显示为"><option value="system">背景设定</option><option value="user">用户补充</option><option value="assistant">角色补充</option></select><div class="hint">后两项会被当作对应一方的发言。</div></div>
-            <details class="fg field-row" data-wb-when="outlet"><summary><span class="field-row-name">出口名称</span><span class="field-row-value" data-value-of="wb-outlet-name"></span></summary><div class="field-row-body"><input type="text" id="wb-outlet-name" aria-label="出口名称" data-empty="未填写" placeholder="例如：Lore"><div class="hint">在提示词里写 {{outlet::出口名称}}，内容就出现在那里；未填或未被引用则不加入。</div></div></details>
+            <details class="fg field-row" data-wb-when="outlet"><summary><span class="field-row-name">出口名称</span><span class="field-row-value" data-value-of="wb-outlet-name"></span></summary><div class="field-row-body"><input type="text" id="wb-outlet-name" aria-label="出口名称" data-empty="未填写" placeholder="例如：Lore"><div class="hint">在提示词里写 {{outlet::出口名称}}，内容就出现在那里；没填或没引用时不加入。</div></div></details>
             <details class="fg field-row"><summary><span class="field-row-name">排列顺序</span><span class="field-row-value" data-value-of="wb-order"></span></summary><div class="field-row-body"><input type="number" id="wb-order" aria-label="排列顺序" inputmode="numeric" value="100" min="0" max="1000"><div class="hint">越大越靠后、越早占用预算；预算不足时数值小的先被挤掉。</div></div></details>
             <div class="fg switch-field"><label class="switch-row" for="wb-ignore-budget"><span class="switch-copy"><strong>忽略预算</strong><small>预算用完时这条仍会加入，只给必须出现的内容开启。</small></span><input type="checkbox" id="wb-ignore-budget"><span class="switch-control" aria-hidden="true"></span></label></div>
           </div>
@@ -1038,7 +1038,7 @@
           <div class="ui-group field-group">
             <div class="fg switch-field"><label class="switch-row" for="wb-use-probability"><span class="switch-copy"><strong>使用触发概率</strong><small>关闭时每次触发都生效。</small></span><input type="checkbox" id="wb-use-probability" checked><span class="switch-control" aria-hidden="true"></span></label></div>
             <div class="fg slider-field" data-wb-when="probability"><div class="slider-hd"><span>触发概率 <span class="ui-meta">%</span></span><input class="slider-number" aria-label="触发概率" type="number" id="wb-probability" value="100" min="0" max="100" inputmode="numeric"></div><div class="slider" data-slider-for="wb-probability" data-step="5"></div><div class="slider-ends" aria-hidden="true"><span>从不</span><span>每次</span></div></div>
-            <details class="fg field-row"><summary><span class="field-row-name">互斥组</span><span class="field-row-value" data-value-of="wb-group"></span></summary><div class="field-row-body"><input type="text" id="wb-group" aria-label="互斥组" data-empty="不分组"><div class="hint">同名组里触发的条目每轮通常只选一条；逗号分隔多个组，不同世界书的同名组算同一组。</div></div></details>
+            <details class="fg field-row"><summary><span class="field-row-name">互斥组</span><span class="field-row-value" data-value-of="wb-group"></span></summary><div class="field-row-body"><input type="text" id="wb-group" aria-label="互斥组" data-empty="不分组"><div class="hint">同名组每轮通常只选一条；多组用逗号隔开，跨世界书同名算同一组。</div></div></details>
             <details class="fg field-row" data-wb-when="group"><summary><span class="field-row-name">组内权重</span><span class="field-row-value" data-value-of="wb-group-weight"></span></summary><div class="field-row-body"><input type="number" id="wb-group-weight" aria-label="组内权重" inputmode="numeric" value="100" min="1" max="100000"><div class="hint">越大越容易被抽中。</div></div></details>
             <div class="fg segment-field" data-wb-when="group"><div class="segment-field-label">组内比较</div><select id="wb-use-group-scoring" data-control="segment" aria-label="组内比较"><option value="">跟随</option><option value="true">命中数量</option><option value="false">按权重</option></select><div class="hint">按命中数量时，关键词命中最多的条目胜出。</div></div>
             <div class="fg switch-field" data-wb-when="group"><label class="switch-row" for="wb-group-override"><span class="switch-copy"><strong>触发时直接采用</strong><small>这条触发即成为该组赢家；多条开启时取排列顺序最大的。</small></span><input type="checkbox" id="wb-group-override"><span class="switch-control" aria-hidden="true"></span></label></div>
@@ -1074,7 +1074,7 @@
           <h3 class="ui-group-title">预算</h3>
           <p class="hint ui-group-hint">某条装不下时，它和后面的普通条目都不再加入；可调高预算，或给关键条目开「忽略预算」。</p>
           <div class="ui-group field-group">
-            <div class="fg slider-field"><div class="slider-hd"><span>占上下文比例 <span class="ui-meta">%</span></span><input class="slider-number" aria-label="占上下文比例" type="number" id="wb-budget-percent" min="0" max="100" inputmode="numeric" placeholder="不限"></div><div class="slider" data-slider-for="wb-budget-percent" data-stops="5,10,20,30,40,50,60,70,80,90,100,0"></div><div class="slider-ends" aria-hidden="true"><span>5%</span><span>不限</span></div><div class="hint">「设置 → 参数」的上下文内容上限大于 0 时才起作用。</div></div>
+            <div class="fg slider-field"><div class="slider-hd"><span>占上下文比例 <span class="ui-meta">%</span></span><input class="slider-number" aria-label="占上下文比例" type="number" id="wb-budget-percent" min="0" max="100" inputmode="numeric" placeholder="不限"></div><div class="slider" data-slider-for="wb-budget-percent" data-stops="5,10,20,30,40,50,60,70,80,90,100,0"></div><div class="slider-ends" aria-hidden="true"><span>5%</span><span>不限</span></div><div class="hint">「设置 → 参数」的「上下文上限」大于 0 时才生效。</div></div>
             <div class="fg slider-field"><div class="slider-hd"><span>Token 上限</span><input class="slider-number" aria-label="Token 上限" type="number" id="wb-token-budget" min="0" max="262144" step="256" inputmode="numeric" placeholder="不限"></div><div class="slider" data-slider-for="wb-token-budget" data-stops="512,1024,2048,4096,8192,16384,32768,65536,131072,262144,0"></div><div class="slider-ends" aria-hidden="true"><span>512</span><span>不限</span></div></div>
             <div class="fg segment-field"><div class="segment-field-label">先后顺序</div><select id="wb-insertion-strategy" data-control="segment" aria-label="先后顺序"><option value="character_first">角色优先</option><option value="global_first">全局优先</option><option value="evenly">统一排列</option></select><div class="hint">同一位置里角色和全局世界书的先后，也决定预算不足时谁先被挤掉。</div></div>
           </div>
@@ -1168,7 +1168,7 @@
           <div class="story-direction-queue"></div>
           <button type="button" class="story-direction-add">添加阶段目标</button>
         </div>
-        <p class="hint">按顺序推进：当前目标每次回复消耗 1 次，用完自动进入下一项；重新生成和继续生成不消耗。</p>
+        <p class="hint">按顺序推进：每次回复消耗当前目标 1 次，用完自动进入下一项；「重新生成」和「续写」不消耗。</p>
       </section>
     </div>
     <div class="modal-ft"><button type="button" class="btn text" onclick="closeModal('story-objective-modal')">取消</button><button type="button" class="btn primary story-direction-save">保存</button></div>
@@ -1283,12 +1283,12 @@
         <div id="expression-bindings" class="expression-grid"></div>
       </section>
       <section class="ui-section expression-more">
-        <details><summary>绑定卡内图片</summary><div class="expression-details-body"><p class="hint">填写标签后点图片完成绑定。通用插图、地图和附属头像不会自动识别为表情；删除绑定会保留原图片。</p>
+        <details><summary>绑定卡内图片</summary><div class="expression-details-body"><p class="hint">填好标签再点图片就能绑定。插图、地图和附属头像不会自动识别；解绑后原图仍保留。</p>
           <div class="fg-row"><div class="fg"><label for="expression-bind-label">表情标签</label><input id="expression-bind-label" placeholder="自定义标签"></div><div class="fg"><label for="expression-bind-group">素材组名称</label><input id="expression-bind-group" placeholder="留空用默认素材组"></div></div>
           <div id="expression-assets" class="expression-grid"></div>
         </div></details>
         <details><summary>自动表情</summary><div class="expression-details-body">
-          <div class="ui-group expression-switches"><label class="switch-row" for="expression-auto"><span class="switch-copy"><strong>回复后自动判断表情</strong><small>每次角色回复完成后额外调用一次当前聊天模型，只发送这条正文和当前素材组的标签；可能产生额外费用，失败时保留当前立绘。</small></span><input type="checkbox" id="expression-auto" onchange="expressionUpdateSettings(this.id)"><span class="switch-control" aria-hidden="true"></span></label></div>
+          <div class="ui-group expression-switches"><label class="switch-row" for="expression-auto"><span class="switch-copy"><strong>回复后自动判断表情</strong><small>每次回复后额外调用当前模型判断情绪，可能产生费用；失败时保留当前立绘。</small></span><input type="checkbox" id="expression-auto" onchange="expressionUpdateSettings(this.id)"><span class="switch-control" aria-hidden="true"></span></label></div>
           <p class="hint">分类提示词在「预设 → 辅助 → 立绘表情分类」中编辑。</p>
           <div class="expression-actions"><button type="button" class="btn sm" onclick="expressionClassifyLatest()">判断最新回复</button><button type="button" class="btn sm danger" id="expression-stop" onclick="cancelExpressionClassification()" hidden>停止分类</button></div>
         </div></details>

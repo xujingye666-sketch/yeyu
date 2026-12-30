@@ -214,7 +214,7 @@ async function bindPersonaScope(personaId) {
     mode = persona.id === D.activePersonaId ? 'global' : bound.length ? 'selected' : 'none',
     charOptions = chars.length
       ? characterBindingOptions(chars, bound)
-      : '<div class="hint">还没有可绑定的角色。可以先保存为“不绑定”，创建角色后再回来设置。</div>';
+      : '<div class="hint">还没有可绑定的角色。可以先保存为「不绑定」，创建角色后再回来设置。</div>';
   appPromptMode = 'confirm';
   $('app-prompt-title').textContent = '设置人格作用范围';
   $('app-prompt-message').classList.add('app-prompt-rich');
@@ -257,7 +257,7 @@ async function bindPersonaScope(personaId) {
           })
         : [];
   if (nextMode === 'selected' && !selectedIds.length) {
-    toast('请至少选择一个角色，或改为“不绑定”', 'info');
+    toast('请至少选择一个角色，或改为「不绑定」', 'info');
     return bindPersonaScope(personaId);
   }
   await persistPersonaScope(personaId, nextMode, selectedIds);
@@ -359,7 +359,7 @@ function beginPersonaCrop(dataUrl, target) {
     openModal('persona-crop-modal');
   };
   img.onerror = function () {
-    toast('图片读取失败', 'err');
+    toast('无法读取这张图片，请换一张再试', 'err');
   };
   img.src = dataUrl;
 }
@@ -437,7 +437,7 @@ function handleAvatarUpload(e, target) {
   }
   const r = new FileReader();
   r.onerror = function () {
-    toast('头像读取失败', 'err');
+    toast('无法读取这张头像图片，请换一张再试', 'err');
   };
   r.onload = function (ev) {
     beginPersonaCrop(ev.target.result, target);

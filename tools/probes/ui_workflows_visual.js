@@ -232,7 +232,7 @@ async function captureWheelGameStates() {
     await page.evaluate(() => { _wheelSchemeBusy = false; resetWheelSchemeBiographyDraft(); });
     await openVisualWheelGame(ending,2,{biography:opening + '，手里只剩一枚写着陌生名字的护符。\n\n此后的每一转，都把他推向更深的夜。',status:'finished'});
     await capture(theme + '-wheel-finished');
-    await openVisualWheelGame(ending,2,{pendingBiography:true,biographyError:'人物志达到输出上限，但没有返回正文。'}); await capture(theme + '-wheel-failed');
+    await openVisualWheelGame(ending,2,{pendingBiography:true,biographyError:'到了长度上限，人物志还没开始写。到侧栏「转盘 → 转盘设置」调大「人物志长度上限」再重新生成；还不行，就在「设置 → 任务模型」给「转盘方案人物志」换个模型。'}); await capture(theme + '-wheel-failed');
     await openVisualWheelGame(many,3,{currentWheelId:'',automaticError:'loop'}); await capture(theme + '-wheel-automatic-error');
     await openVisualWheelGame(many,7); await page.evaluate(() => { WHEEL_SCHEME_REST_MS = 6000; spinWheelScheme(); }); await page.locator('.wheel-game-stage-card.is-settled').waitFor(); await capture(theme + '-wheel-spin-result');
   }

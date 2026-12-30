@@ -112,7 +112,7 @@
     'special-preset': '专用预设',
     'external-worldbook': '外部世界书',
     'external-regex': '外部正则',
-    'third-party-host-macro': '第三方宿主宏',
+    'third-party-host-macro': '第三方宏',
     'unknown-extension': '未知扩展',
   };
   /** @type {Record<string, string>} */
@@ -123,18 +123,18 @@
     'mvu-zod': '依赖 MVU 变量系统与数据校验。',
     'mvu-legacy': '依赖旧版 MVU 的 `_.set` 命令变量。',
     'card-frontend':
-      '卡片自带的网页前端会在同源 iframe 里运行，可直接访问夜欲页面与浏览器存储，也可联网加载作者指定的素材与脚本。',
-    'tavern-helper': '依赖 TavernHelper 提供的宿主函数和事件。',
+      '卡片自带的网页界面可以直接访问夜欲的页面和本机存储的数据，也可联网加载作者指定的素材与脚本。',
+    'tavern-helper': '依赖酒馆助手（TavernHelper）提供的接口和事件。',
     'prompt-template':
-      '卡内的 <% %> 模板会在生成和显示时于夜欲主页面内执行，可读写宿主数据与浏览器存储，也可联网；它不受“仅基础内容”或本卡脚本开关控制。',
+      '卡内的 <% %> 模板会在生成和显示时运行，可读写夜欲的数据，也可联网；它不受「仅基础内容」或本卡脚本开关控制。',
     'remote-script': '依赖外部 JavaScript；启用的常驻脚本按浏览器原生模块规则加载，其他位置仅报告真实引用。',
     'remote-frontend': '依赖 iframe 或外部页面；已识别的消息、卡片和脚本前端按浏览器规则加载，其他位置仅报告真实引用。',
-    'second-model': '作品需要额外模型或第二套 API 路由。',
+    'second-model': '作品需要额外模型或第二套接口。',
     'special-preset': '作品要求搭配特定预设或提示配置。',
     'external-worldbook': '卡片引用了没有随卡提供的世界书。',
     'external-regex': '卡片引用了没有随卡提供的正则文件。',
     'third-party-host-macro': '使用了夜欲无法计算的第三方变量宏。',
-    'unknown-extension': '扩展材料会随原卡保留，但无法证明其运行方式。',
+    'unknown-extension': '扩展材料会随原卡保留，但当前无法识别其运行方式。',
   };
   // `<%%` is EJS's escaped literal, not a tag.
   var EJS_TEMPLATE = /<%(?!%)[\s\S]*?%>/;
@@ -629,7 +629,7 @@
         helperSource,
         bundleRows.length + ' 个卡片 MVU bundle，' + mvuRunNote,
         '',
-        mvuOn ? '卡片 bundle 已接管宿主 API；夜欲本地引擎已退出' : '开启卡片脚本后由卡片 bundle 接管',
+        mvuOn ? '已由卡片自带的 MVU 脚本运行' : '开启卡片脚本后由卡片自带的 MVU 脚本运行',
         bundleRows.length
       );
     } else {
@@ -642,7 +642,7 @@
           helperSource,
           mvuRows.length + ' 个 Zod 结构脚本，' + mvuRunNote,
           '',
-          mvuOn ? '无卡片 bundle，夜欲执行本地 JSONPatch 回放' : '开启卡片脚本后可执行',
+          mvuOn ? '由夜欲内置 MVU 引擎运行' : '开启卡片脚本后可执行',
           mvuRows.length
         );
       else if (mvuUnavailable)
@@ -654,7 +654,7 @@
           helperSource,
           mvuRows.length + ' 个 Zod 结构脚本',
           '',
-          '夜欲本地回放不可用：' + mvuUnavailable,
+          '夜欲内置 MVU 引擎暂不支持：' + mvuUnavailable,
           mvuRows.length
         );
       else
@@ -709,9 +709,9 @@
           'embedded-preserved',
           'unsupported',
           script.source,
-          '脚本库「' + script.name + '」还调用了未提供的宿主函数：' + script.missing.join('、'),
+          '脚本库「' + script.name + '」还调用了暂未支持的接口：' + script.missing.join('、'),
           '',
-          '这些调用会明确报错，对应功能当前无效',
+          '对应功能当前无法使用',
           1
         );
     });
@@ -763,7 +763,7 @@
         'embedded-preserved',
         'unsupported',
         script.source,
-        '条目「' + script.name + '」类型为 ' + script.type + '，不是常驻 script',
+        '条目「' + script.name + '」类型为 ' + script.type + '，不是常驻脚本',
         '',
         '非脚本类型会原样保留但不执行',
         1
@@ -788,9 +788,9 @@
         '正则替换内容 / 开场白',
         '检测到 ' +
           frontends.count +
-          ' 段带脚本的卡片前端，' +
+          ' 段带脚本的卡片界面，' +
           frontendNote +
-          '；前端与夜欲同源，可直接访问真实宿主页面与浏览器存储',
+          '；可直接访问夜欲的页面和本机存储的数据',
         '',
         '',
         frontends.count
@@ -828,9 +828,9 @@
           'embedded-preserved',
           'unsupported',
           '卡片前端',
-          '前端还调用了本期未提供的宿主函数：' + frontends.missing.join('、'),
+          '卡片界面还调用了暂未支持的接口：' + frontends.missing.join('、'),
           '',
-          '这些调用会明确报错，对应功能当前无效',
+          '对应功能当前无法使用',
           1
         );
       if (frontends.usesHostInput)
@@ -840,9 +840,9 @@
           'embedded-preserved',
           frontendStatus,
           '卡片前端',
-          '前端会通过真实宿主的 textarea / send_textarea / send_but 操作输入区',
+          '卡片界面会直接操作聊天输入框和发送按钮',
           '',
-          '与酒馆助手相同，脚本可直接操作宿主 DOM',
+          '与酒馆助手相同，脚本可直接操作聊天页面',
           1
         );
       if (frontends.usesParent)
@@ -852,9 +852,9 @@
           'embedded-preserved',
           frontendStatus,
           '卡片前端',
-          '前端会通过 window.parent 直接访问宿主页面',
+          '卡片界面可直接访问主页面',
           '',
-          '与酒馆助手相同，脚本获得完整同源父窗口',
+          '与酒馆助手相同，脚本可访问主页面内容',
           1
         );
     }
@@ -873,7 +873,7 @@
           '扩展键或脚本容器',
           (helperByKey ? '检测到随卡结构材料，' : '检测到脚本容器内的调用特征，') + runNote,
           '',
-          '夜欲提供 TavernHelper 宿主函数；仅已识别的卡片前端和常驻脚本会启动，未提供的函数会明确报错',
+          '夜欲已支持常用酒馆助手接口；已识别的卡片界面和常驻脚本会启动，暂未支持的接口会报错',
           1
         );
     }
@@ -881,7 +881,7 @@
       'second-model',
       /second[_.\- ]?(?:api|model)|\bsubmodel\b|\botherax\b|\baxllm\b/i,
       /(?:\bsecond[_.]?(?:Api|API|Model)\b|\bsubmodel\b|\botherax\b|\baxllm\b)/,
-      '夜欲尚无第二模型路由'
+      '夜欲暂不支持卡片自带的第二模型接口'
     );
     Object.keys(rawExt).forEach(function (key) {
       var lower = String(key).toLowerCase();
@@ -1100,7 +1100,7 @@
         'regexScripts.replaceString',
         Object.keys(macroNames).join('、'),
         '',
-        '夜欲缺少这些第三方宿主变量',
+        '夜欲暂不支持这些第三方变量',
         1
       );
     var knownTop = new Set([
@@ -1139,7 +1139,7 @@
         'extensions.' + key,
         '未知扩展 “' + key + '” 已保留',
         '',
-        '无法证明其所需宿主或运行方式',
+        '无法识别其运行方式',
         1
       );
     });

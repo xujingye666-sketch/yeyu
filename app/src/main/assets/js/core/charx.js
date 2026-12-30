@@ -89,7 +89,7 @@
      */
     function check(offset, size) {
       if (!Number.isSafeInteger(offset) || offset < 0 || offset + size > bytes.length)
-        throw new Error(format + ' ZIP 数据不完整');
+        throw new Error(format + ' 文件不完整，请重新获取后导入');
     }
     /** @param {number} offset */
     function u16(offset) {
@@ -104,7 +104,7 @@
     /** @param {number} offset */
     function u64(offset) {
       var result = u32(offset) + u32(offset + 4) * 4294967296;
-      if (!Number.isSafeInteger(result)) throw new Error(format + ' ZIP 长度超出可读取范围');
+      if (!Number.isSafeInteger(result)) throw new Error(format + ' 文件过大或已损坏，无法读取');
       return result;
     }
     var end = bytes.length - 22;
@@ -112,7 +112,7 @@
       if (u32(end) === 0x06054b50 && end + 22 + u16(end + 20) === bytes.length) break;
       end--;
     }
-    if (end < Math.max(0, bytes.length - 65557)) throw new Error(format + ' ZIP 目录缺失或损坏');
+    if (end < Math.max(0, bytes.length - 65557)) throw new Error(format + ' 文件已损坏，请重新获取后导入');
     if (u16(end + 4) || u16(end + 6)) throw new Error(format + ' 不支持分卷 ZIP，请合并后重新导入');
     var count = u16(end + 10),
       directorySize = u32(end + 12),
@@ -120,7 +120,7 @@
       directoryEnd = end;
     if (count === 65535 || directorySize === 0xffffffff || directoryOffset === 0xffffffff) {
       if (u32(end - 20) !== 0x07064b50 || u32(end - 16) || u32(end - 4) !== 1)
-        throw new Error(format + ' ZIP64 目录缺失或分卷');
+        throw new Error(format + ' 文件已损坏或为分卷压缩，请重新获取完整文件后导入');
       var zip64 = end - 76;
       while (zip64 >= 0) {
         if (
@@ -136,7 +136,7 @@
         zip64--;
       }
       if (zip64 < 0 || u32(zip64 + 16) || u32(zip64 + 20) || u64(zip64 + 24) !== u64(zip64 + 32))
-        throw new Error(format + ' ZIP64 目录无效');
+        throw new Error(format + ' 文件已损坏，请重新获取后导入');
       count = u64(zip64 + 32);
       directorySize = u64(zip64 + 40);
       directoryOffset = u64(zip64 + 48);
@@ -148,7 +148,7 @@
       entries = [];
     check(cursor, directorySize);
     for (var i = 0; i < count; i++) {
-      if (u32(cursor) !== 0x02014b50) throw new Error(format + ' ZIP 文件目录损坏');
+      if (u32(cursor) !== 0x02014b50) throw new Error(format + ' 文件已损坏，请重新获取后导入');
       var nameSize = u16(cursor + 28),
         extraSize = u16(cursor + 30),
         commentSize = u16(cursor + 32);
@@ -182,11 +182,11 @@
         var tag = u16(extra),
           length = u16(extra + 2),
           position = extra + 4;
-        if (position + length > extraEnd) throw new Error(format + ' ZIP 扩展目录损坏');
+        if (position + length > extraEnd) throw new Error(format + ' 文件已损坏，请重新获取后导入');
         if (tag === 1) {
           for (var key of /** @type {const} */ (['size', 'compressedSize', 'offset'])) {
             if (entry[key] === 0xffffffff) {
-              if (position + 8 > extra + 4 + length) throw new Error(format + ' ZIP64 文件长度缺失');
+              if (position + 8 > extra + 4 + length) throw new Error(format + ' 文件已损坏，请重新获取后导入');
               entry[key] = u64(position);
               position += 8;
             }
@@ -198,18 +198,18 @@
       entries.push(entry);
       cursor += 46 + nameSize + extraSize + commentSize;
     }
-    if (cursor !== directoryEnd || base < 0) throw new Error(format + ' ZIP 目录长度不符');
+    if (cursor !== directoryEnd || base < 0) throw new Error(format + ' 文件已损坏，请重新获取后导入');
     /** @type {CharxArchive['read']} */
     async function read(entry) {
       if (!entry) return null;
       if (entry.flags & 1) throw new Error(format + ' 文件已加密，请解密后重新导入');
       var local = base + entry.offset;
-      if (u32(local) !== 0x04034b50) throw new Error(format + ' ZIP 文件头损坏');
+      if (u32(local) !== 0x04034b50) throw new Error(format + ' 文件已损坏，请重新获取后导入');
       if (u16(local + 6) & 1) throw new Error(format + ' 文件已加密，请解密后重新导入');
-      if (u16(local + 8) !== entry.method) throw new Error(format + ' ZIP 压缩方式不一致');
+      if (u16(local + 8) !== entry.method) throw new Error(format + ' 文件已损坏，请重新获取后导入');
       var start = local + 30 + u16(local + 26) + u16(local + 28);
       check(start, entry.compressedSize);
-      if (start + entry.compressedSize > base + directoryOffset) throw new Error(format + ' ZIP 文件内容越界');
+      if (start + entry.compressedSize > base + directoryOffset) throw new Error(format + ' 文件已损坏，请重新获取后导入');
       var content = bytes.subarray(start, start + entry.compressedSize);
       if (entry.method === 8) {
         /** @type {DecompressionStream} */
@@ -217,7 +217,7 @@
         try {
           decompressor = new DecompressionStream('deflate-raw');
         } catch {
-          throw new Error('当前 WebView 不支持 ' + format + ' 解压，请更新 WebView 后重试');
+          throw new Error('当前系统不支持解压 ' + format + ' 文件，请更新手机系统 WebView 后重试');
         }
         var reader = new Blob([content]).stream().pipeThrough(decompressor).getReader(),
           length = 0,
@@ -227,23 +227,23 @@
           while (true) {
             var chunk = await reader.read();
             if (chunk.done) break;
-            if (length + chunk.value.length > entry.size) throw new Error(format + ' ZIP 解压长度超出声明大小');
+            if (length + chunk.value.length > entry.size) throw new Error(format + ' 文件已损坏，请重新获取后导入');
             chunks.push(chunk.value);
             length += chunk.value.length;
           }
         } finally {
           await reader.cancel();
         }
-        if (length !== entry.size) throw new Error(format + ' ZIP 文件长度不符');
+        if (length !== entry.size) throw new Error(format + ' 文件已损坏，请重新获取后导入');
         content = new Uint8Array(length);
         var offset = 0;
         chunks.forEach(function (chunk) {
           content.set(chunk, offset);
           offset += chunk.length;
         });
-      } else if (entry.method !== 0) throw new Error(format + ' ZIP 压缩方式不受支持，请使用 Store 或 Deflate');
-      if (content.length !== entry.size) throw new Error(format + ' ZIP 文件长度不符');
-      if (crc32(content) !== entry.crc) throw new Error(format + ' ZIP CRC 校验失败，请重新获取文件');
+      } else if (entry.method !== 0) throw new Error(format + ' 文件压缩方式暂不支持，请用标准 ZIP 重新打包后导入');
+      if (content.length !== entry.size) throw new Error(format + ' 文件已损坏，请重新获取后导入');
+      if (crc32(content) !== entry.crc) throw new Error(format + ' 文件校验失败，可能已损坏，请重新获取后导入');
       return content;
     }
     return { entries: entries, read: read };
@@ -264,11 +264,11 @@
         .sort(function (a, b) {
           return /** @type {string} */ (a.path).split('/').length - /** @type {string} */ (b.path).split('/').length;
         })[0];
-    if (!cardEntry) throw new Error('CHARX 内没有 card.json');
+    if (!cardEntry) throw new Error('CHARX 文件里缺少角色卡数据，请确认文件是否正确');
     // read returns null only without an entry.
     /** @type {OpenRecord | null} */
     var card = JSON.parse(new TextDecoder().decode(/** @type {Uint8Array} */ (await archive.read(cardEntry))));
-    if (!card || card.spec === undefined) throw new Error('CHARX card.json 缺少 spec 字段');
+    if (!card || card.spec === undefined) throw new Error('CHARX 里的角色卡格式无法识别，请确认文件是否正确');
     // A folder compressed as a whole puts card.json under that folder. Declared paths are looked up at
     // the archive root first (the CHARX layout ST also reads), then beside card.json.
     var cardDirectory = /** @type {string} */ (cardEntry.path).split('/').slice(0, -1).join('/');

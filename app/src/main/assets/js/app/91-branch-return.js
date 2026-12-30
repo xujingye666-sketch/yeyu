@@ -118,7 +118,7 @@ function branchReturnValidateAnchors(branch, parent) {
     !branch.branchPointHash ||
     !branch.parentOrdinaryStateHashAtFork
   )
-    throw new Error('该支线创建于旧版本，缺少创建锚点，无法自动回归。请保留支线或手动复制需要的内容。');
+    throw new Error('这条支线由旧版本创建，缺少分叉位置记录，无法自动回归。可保留支线或手动复制需要的内容。');
   var blocked = branchReturnReturnBlockedReason(branch, parent);
   if (blocked) throw new Error(blocked);
   var point = branchReturnFindOrdinary(parent, branch.branchPointSeq),
@@ -201,7 +201,7 @@ var createBranchAtMessage = (function () {
   // The message at `idx` of the active session when a branch can start there; false after telling the user why not.
   function forkPoint(parent, idx) {
     if (!parent || !Number.isInteger(idx) || idx < 0 || idx >= parent.msgs.length) {
-      toast('分支点消息不存在', 'err');
+      toast('分叉位置的消息已不存在', 'err');
       return false;
     }
     ensureMessageSequences(parent);
@@ -414,7 +414,7 @@ async function requestBranchReturnPackage(request) {
         controller: controller,
         route: 'memorySummary',
         schema: 'branchReturn',
-        maxTokens: memoryV5SummaryMaxTokens(0),
+        maxTokens: memoryV5SummaryMaxTokens(),
         ignoreUserMaxTokens: true,
       }
     );
@@ -472,7 +472,7 @@ function branchReturnModeChoiceHtml(branch, selected) {
       '延续剧情',
       canContinue
         ? '带回此前经历的摘要，并以支线最后一条消息接续父对话。'
-        : '这条支线从父对话中途分出，无法直接接续；建议改用“已完结支线”。',
+        : '这条支线从父对话中途分出，无法直接接续；建议改用「已完结支线」。',
       selected,
       !canContinue
     ) +
@@ -679,7 +679,7 @@ var chooseBranchReturnMode = (function () {
     var target = choiceTarget(_pendingBranchMergeChoice);
     if (!target) return;
     if (mode === 'continue_story' && !branchReturnCanContinueStory(target.branch)) {
-      toast('这条支线从父对话中途分出，无法直接接续；请改用“已完结支线”。', 'info');
+      toast('这条支线从父对话中途分出，无法直接接续；请改用「已完结支线」。', 'info');
       return;
     }
     var delta = choiceDelta(target);
@@ -833,12 +833,12 @@ var commitBranchReturn = (function () {
         String(pending.mergeSourceHash || pending.sourceHash)
     )
       return { message: existingCard, copy: existingCopy || null, idempotent: true };
-    if (existingCard || existingCopy) throw new Error('该回归编号已被不完整数据占用，请重新分析');
+    if (existingCard || existingCopy) throw new Error('这次回归状态异常，请重新生成预览');
     if (!branchReturnPendingFresh(pending, branch, parent))
       throw new Error(
         branchReturnOrdinaryStateHash(parent) !== pending.parentStateHash
           ? BRANCH_RETURN_DIVERGED_MESSAGE
-          : '支线在预览后发生变化，请重新分析'
+          : '支线内容已变化，请重新生成预览'
       );
     return null;
   }

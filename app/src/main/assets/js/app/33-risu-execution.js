@@ -656,7 +656,7 @@ var risuExecuteTransaction = (function () {
       if (options.preview) return context.previewSkipped('脚本模型调用');
       settings = settings || {};
       if (settings.model && settings.model !== 'model')
-        throw new Error('此卡片需要 Risu submodel；夜欲尚未配置该卡外模型');
+        throw new Error('这张卡片需要额外的辅助模型，夜欲暂不支持此功能');
       var rows = Array.isArray(prompt) ? prompt : await risuParseChatML(prompt, context.render);
       var requestController = new AbortController(),
         unfollow = risuFollowSignals(requestController, [controller.signal, signal]);
@@ -789,7 +789,7 @@ var risuExecuteTransaction = (function () {
     var char = tx.char,
       session = tx.session,
       sourceMessages = tx.sourceMessages;
-    if (!ownedStateMatches(session, tx.sourceRevision)) throw new Error('Risu 执行期间对话已改变，请重试');
+    if (!ownedStateMatches(session, tx.sourceRevision)) throw new Error('卡片脚本运行期间对话已变化，请重新操作');
     var changedIndex = sourceMessages.findIndex(function (message, index) {
       var row = context.messages[index];
       return (
@@ -862,7 +862,7 @@ var risuExecuteTransaction = (function () {
       state = tx.state,
       options = tx.options;
     if (!window.YeyuRepository.matchesValueSnapshot(session.risu || null, tx.variableRevision))
-      throw new Error('Risu 显示期间对话已改变，请重试');
+      throw new Error('卡片界面加载期间对话已变化，请重新操作');
     var displayMutation = createMutationJournal();
     displayMutation.capture(session, ['risu'], true);
     session.risu = session.risu || {};
@@ -2629,7 +2629,7 @@ var { risuLuaRpc, risuExecuteLua } = (function () {
       return false;
     }
     var method = hostMethods.get(call.method);
-    if (!method) throw new Error('Risu 宿主能力尚未接入：' + call.method);
+    if (!method) throw new Error('这张卡片使用了夜欲暂不支持的功能：' + call.method);
     var result = await method(context, call.args, call);
     context.assertLive();
     if (call.signal && call.signal.aborted) throw risuAbortError();
@@ -2673,7 +2673,7 @@ var { risuLuaRpc, risuExecuteLua } = (function () {
         parts = [{ type: 'text', text: text }];
       for (var id of ids) {
         var inlay = inlayMap[id];
-        if (!inlay) throw new Error('卡片引用的 inlay 图片不存在：' + id);
+        if (!inlay) throw new Error('卡片引用的卡内图片不存在：' + id);
         var response = await fetch(inlay.url, { signal: signal || context.signal }),
           blob = await response.blob();
         var dataUrl = await new Promise(function (resolve, reject) {

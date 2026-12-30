@@ -15,6 +15,7 @@ var MEMORY_RETRIEVAL_THRESHOLD = 0.2,
   MEMORY_RELATED_THRESHOLD = 0.34,
   MEMORY_RELATED_LIMIT = 3,
   MEMORY_DIRECT_SCAN_LIMIT = 96;
+var MEMORY_SUMMARY_TOKEN_LIMIT_MAX = 65536;
 var MEMORY_SUMMARY_LIFECYCLE_VERSION = 2,
   MEMORY_SUMMARY_DETAIL_ROUNDS = 3;
 // Message text one summary request may carry, and the room each message is always given.
@@ -88,9 +89,14 @@ function memoryV5OptionalLimit(value, min, max) {
   if (!Number.isFinite(number) || number <= 0) return 0;
   return Math.max(min, Math.min(max, number));
 }
-function memoryV5SummaryMaxTokens(cap, settings) {
-  var limit = memoryV5OptionalLimit((settings || D.settings).summaryTokenLimit, 1024, 65536);
-  return limit > 0 && cap > 0 ? Math.min(limit, cap) : limit;
+function memoryV5SummaryMaxTokens(settings) {
+  return memoryV5OptionalLimit((settings || D.settings).summaryTokenLimit, 1024, MEMORY_SUMMARY_TOKEN_LIMIT_MAX);
+}
+// The model answered, but not with a summary that can be kept; which part was wrong is nothing the user can act on.
+function memoryV5UnusableReply() {
+  return new Error(
+    '模型返回的整理结果不完整。可以再试一次；反复出现，就在「设置 → 任务模型」给「长记忆整理」换个模型。'
+  );
 }
 function memoryV5Decimal(value, min, max, fallback) {
   var number = Number(value);
@@ -244,7 +250,7 @@ function memoryV5EditedSummary(summary, input, sessionId, noun, verb) {
     return null;
   }
   var next = memoryV5HistorySummaryWithText(summary, text, sessionId);
-  if (!next) toast('历史摘要正文无法保存', 'err');
+  if (!next) toast('较早对话摘要无法保存', 'err');
   return next;
 }
 function memoryV5VolatileLongTerm(row) {
@@ -821,7 +827,7 @@ function memoryV5NormalizationUnchanged(value, saved) {
 function ensureSessionMemoryStore(sess) {
   if (!sess) return makeEmptyMemoryStore();
   var store = sess.memoryStore;
-  if (!memoryV5IsRollingStore(store)) throw new Error('对话长期记忆不是当前格式，无法继续使用');
+  if (!memoryV5IsRollingStore(store)) throw new Error('这段对话的旧版记忆格式已不兼容，无法读取');
   delete sess.memoryCompressedUntil;
   delete sess.lastMemorySummaryAt;
   delete store.migratedFromVersion;
@@ -1277,13 +1283,13 @@ async function memoryV5ResolveLifecycleOperations(store, entries, controller, se
         controller: controller,
         route: 'memorySummary',
         schema: memoryV5LifecyclePayloadValid,
-        maxTokens: memoryV5SummaryMaxTokens(4096, settings),
+        maxTokens: memoryV5SummaryMaxTokens(settings),
         ignoreUserMaxTokens: true,
       }
     );
   if (controller && controller.signal && controller.signal.aborted) throw new Error('已取消');
   if (!memoryV5LifecyclePayloadValid(payload) || payload.operations.length !== ambiguous.length)
-    throw new Error('辅助记忆更新判定返回不完整');
+    throw memoryV5UnusableReply();
   var expected = Object.create(null);
   ambiguous.forEach(function (item) {
     expected[item.candidateIndex] = 1;
@@ -1293,17 +1299,17 @@ async function memoryV5ResolveLifecycleOperations(store, entries, controller, se
     var candidateIndex = Number(operation.candidate_index),
       action = String(operation.action || ''),
       targetId = memoryV5SafeId(operation.target_id);
-    if (!expected[candidateIndex]) throw new Error('辅助记忆更新判定引用未知候选');
+    if (!expected[candidateIndex]) throw memoryV5UnusableReply();
     delete expected[candidateIndex];
-    if (!['add', 'confirm', 'update', 'supersede'].includes(action)) throw new Error('辅助记忆更新判定包含未知操作');
+    if (!['add', 'confirm', 'update', 'supersede'].includes(action)) throw memoryV5UnusableReply();
     if (
       (action === 'add' && targetId) ||
       (action !== 'add' && !(allowedByCandidate[candidateIndex] && allowedByCandidate[candidateIndex][targetId]))
     )
-      throw new Error('辅助记忆更新判定引用未知条目');
+      throw memoryV5UnusableReply();
     return { candidateIndex: candidateIndex, action: action, targetId: targetId };
   });
-  if (Object.keys(expected).length) throw new Error('辅助记忆更新判定遗漏候选');
+  if (Object.keys(expected).length) throw memoryV5UnusableReply();
   return direct.concat(resolved).sort(function (a, b) {
     return a.candidateIndex - b.candidateIndex;
   });
@@ -1419,7 +1425,7 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
             )
           : null;
     if ((previousOutline || rotate) && acceptedOutline !== null && !acceptedOutline)
-      throw new Error('历史摘要结果缺少应保留的久远剧情概览');
+      throw memoryV5UnusableReply();
     var outline = acceptedOutline === null ? previousOutline : acceptedOutline,
       hasRecentSummary = typeof payload.recent_history_summary === 'string',
       detail = memoryV5SummaryLayerText(
@@ -1430,7 +1436,7 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
         '近期较早剧情',
         truncatedLayers
       );
-    if (!detail) throw new Error('历史摘要结果缺少有效 recent_history_summary');
+    if (!detail) throw memoryV5UnusableReply();
     if (rotate && typeof payload.history_outline !== 'string')
       outline = memoryV5SummaryLayerText(
         [previous && previous.outlineText, previous && previous.detailText].filter(Boolean).join(' '),
@@ -1475,7 +1481,7 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
     controller: controller,
     route: 'memorySummary',
     schema: memoryV5SummaryPayloadValid,
-    maxTokens: memoryV5SummaryMaxTokens(0, requestOptions.settings),
+    maxTokens: memoryV5SummaryMaxTokens(requestOptions.settings),
     ignoreUserMaxTokens: true,
   });
   if (
@@ -1486,7 +1492,7 @@ async function requestMemoryBatchForSession(char, targetSession, source, sourceN
   var truncatedLayers = [],
     layers = memoryV5AcceptedSummaryLayers(payload, previous, request.rotate, truncatedLayers),
     summary = memoryV5NextHistorySummary(request, layers, targetSession);
-  if (!summary) throw new Error('历史摘要结果缺少有效分层内容');
+  if (!summary) throw memoryV5UnusableReply();
   var entries = (payload.long_term_entries || [])
       .map(function (row) {
         row = Object.assign({}, row, { origin: 'summary', userMaintained: false });
@@ -1764,7 +1770,7 @@ function memoryReviewBodyHtml(review, store) {
     : '';
   return (
     truncationNotice +
-    '<section class="memory-review-block"><div class="fg"><label for="memory-review-text">历史摘要正文</label><textarea id="memory-review-text" data-autogrow="long" rows="7">' +
+    '<section class="memory-review-block"><div class="fg"><label for="memory-review-text">较早对话摘要</label><textarea id="memory-review-text" data-autogrow="long" rows="7">' +
     esc(summary.text || '') +
     '</textarea><div class="hint">确认后在每次回复前作为「较早对话摘要」发送，可以直接修改，多余空白会合并。' +
     memoryV5EditedSummaryLimitHint() +
@@ -1780,7 +1786,7 @@ function memoryReviewBodyHtml(review, store) {
           })
           .join('') +
         '</div>'
-      : '<div class="ui-group">' + memoryV5EmptyHtml('没有辅助记忆变更', '这次整理只更新历史摘要。') + '</div>') +
+      : '<div class="ui-group">' + memoryV5EmptyHtml('没有辅助记忆变更', '这次整理只更新较早对话摘要。') + '</div>') +
     '</section>'
   );
 }
@@ -1858,7 +1864,7 @@ async function confirmMemoryReview() {
           review.batch.historySummary,
           field ? field.value : review.batch.historySummary.text,
           sess.id,
-          '历史摘要正文',
+          '较早对话摘要',
           '确认'
         );
       if (!summary) return null;
@@ -1878,7 +1884,7 @@ async function confirmMemoryReview() {
     { setConfirming: setMemoryReviewConfirming }
   );
   if (outcome.stale) {
-    dropMemoryReview('这段对话在确认前已改变，本次整理结果已丢弃；之后会按阈值重新整理');
+    dropMemoryReview('这段对话在确认前已改变，本次整理结果已丢弃；之后会按「整理频率」重新整理');
     return false;
   }
   if (outcome.invalid) return false;
@@ -2002,7 +2008,7 @@ async function runAutoMemorySummary(char, sessionId, options) {
     if (!_memoryV5TokenBlockNotices[noticeKey]) {
       _memoryV5TokenBlockNotices[noticeKey] = true;
       toast(
-        '当前上限低于必须保留的设定等内容，继续整理也无法降到上限内；已停止重复整理，仍会按消息条数整理。请调高上下文上限。',
+        '「上下文上限」装不下必须保留的设定，整理也降不下来，已改为只按条数整理。请到「设置 → 参数」调大「上下文上限」。',
         'info'
       );
     }
@@ -2272,7 +2278,7 @@ function fillMemoryManagerForm() {
   $('mm-auto-summary-every').value = frequency;
   $('mm-recent-msg-limit').value = memoryV5RecentMessageLimit(s.recentMsgLimit, frequency);
   syncMemoryRecentLimit(true);
-  $('mm-summary-token-limit').value = memoryV5OptionalLimit(s.summaryTokenLimit, 1024, 65536) || '';
+  $('mm-summary-token-limit').value = memoryV5OptionalLimit(s.summaryTokenLimit, 1024, MEMORY_SUMMARY_TOKEN_LIMIT_MAX) || '';
   $('mm-memory-query-limit').value = memoryV5Number(s.memoryQueryMessageLimit, 4, 8, 6);
   $('mm-memory-token-budget').value = memoryV5OptionalLimit(s.memoryRetrievalTokenBudget, 256, 8192) || '';
   $('mm-use-memory').checked = s.useMemory !== false;
@@ -2285,7 +2291,7 @@ function applyMemoryManagerSettings(s) {
   s.autoSummaryEvery = frequency;
   s.recentMsgLimit = memoryV5RecentMessageLimit($('mm-recent-msg-limit').value, frequency);
   syncMemoryRecentLimit(true);
-  s.summaryTokenLimit = memoryV5OptionalLimit($('mm-summary-token-limit').value, 1024, 65536);
+  s.summaryTokenLimit = memoryV5OptionalLimit($('mm-summary-token-limit').value, 1024, MEMORY_SUMMARY_TOKEN_LIMIT_MAX);
   s.memoryQueryMessageLimit = memoryV5Number($('mm-memory-query-limit').value, 4, 8, 6);
   s.memoryRetrievalTokenBudget = memoryV5OptionalLimit($('mm-memory-token-budget').value, 256, 8192);
   s.useMemory = $('mm-use-memory').checked;
@@ -2627,7 +2633,7 @@ async function saveMemoryV5Summary() {
     toast('这段对话已没有较早对话摘要', 'err');
     return false;
   }
-  var next = memoryV5EditedSummary(summary, $('ms-summary-text').value, sess.id, '历史摘要', '保存');
+  var next = memoryV5EditedSummary(summary, $('ms-summary-text').value, sess.id, '较早对话摘要', '保存');
   if (!next) return false;
   if (next === summary) {
     closeModal('memory-summary-modal');
@@ -2638,7 +2644,7 @@ async function saveMemoryV5Summary() {
     await saveData('sessions', { urgent: true });
     closeModal('memory-summary-modal');
     refreshMemoryViewsForSession(getChar(), sess);
-    toast('历史摘要已保存', 'ok');
+    toast('较早对话摘要已保存', 'ok');
     return true;
   } catch (error) {
     store.historySummary = summary;

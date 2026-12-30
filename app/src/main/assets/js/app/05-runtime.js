@@ -106,7 +106,7 @@ function normalizePromptPostProcessing(value) {
 function makeDefaultProvider() {
   return {
     id: 'provider_default',
-    name: '默认服务商',
+    name: '默认供应商',
     protocol: 'openai',
     apiUrl: 'https://api.deepseek.com/v1',
     apiKey: '',
@@ -188,7 +188,7 @@ function normalizeProviderRecord(value, index) {
   var p = Object.assign({}, value || {}),
     id = String(p.id || 'provider_' + index + '_' + uid()).trim();
   p.id = id || 'provider_' + index + '_' + uid();
-  p.name = String(p.name || '服务商 ' + (index + 1)).trim() || '服务商 ' + (index + 1);
+  p.name = String(p.name || '供应商 ' + (index + 1)).trim() || '供应商 ' + (index + 1);
   var protocol = normalizeProviderProtocol(p.protocol);
   p.apiUrl = providerProtocolFixedApiUrl(protocol) || normalizeApiBase(p.apiUrl);
   p.protocol = protocol;
@@ -382,13 +382,13 @@ function ensureProviderSettings(settings) {
   function ensureModelPresets() {
     var changed = false;
     if (!Array.isArray(settings.modelPresets) || !settings.modelPresets.length) {
-      settings.modelPresets = [{ id: 'preset_default', name: '默认路由', routes: {} }];
+      settings.modelPresets = [{ id: 'preset_default', name: '默认方案', routes: {} }];
       changed = true;
     }
     settings.modelPresets = settings.modelPresets.map(function (p, index) {
       var row = Object.assign({}, p || {});
       row.id = String(row.id || 'preset_' + index + '_' + uid());
-      row.name = String(row.name || '路由预设 ' + (index + 1)).trim() || '路由预设 ' + (index + 1);
+      row.name = String(row.name || '方案 ' + (index + 1)).trim() || '方案 ' + (index + 1);
       row.routes = row.routes && typeof row.routes === 'object' && !Array.isArray(row.routes) ? row.routes : {};
       delete row.routes.cardScriptAux;
       return row;
@@ -454,7 +454,7 @@ function activeModelPresetForSettings(settings) {
     (settings.modelPresets || []).find(function (p) {
       return p.id === settings.activeModelPresetId;
     }) ||
-    settings.modelPresets[0] || { id: 'preset_default', name: '默认路由', routes: {} }
+    settings.modelPresets[0] || { id: 'preset_default', name: '默认方案', routes: {} }
   );
 }
 function normalizeRouteReasoningEffort(value) {
@@ -635,6 +635,18 @@ function providerThinkingDisableDialect(body) {
     });
   return dialect ? dialect.capability : '';
 }
+function thinkingLockedError(route) {
+  var task = MODEL_ROUTE_DEFINITIONS.find(function (def) {
+      return def.key === (route && route.task);
+    }),
+    error = new Error(
+      task
+        ? '当前模型关不掉思考。到「设置 → 任务模型」给「' + task.label + '」换一个能关闭思考的模型再试。'
+        : '当前模型关不掉思考。在「设置」里把「思考强度」改成「自动」，或换一个能关闭思考的模型再试。'
+    );
+  error.thinkingLocked = true;
+  return error;
+}
 function applyDisabledThinkingDialect(body, route) {
   var caps = (route && route.capabilities) || {},
     dialect = THINKING_DISABLE_DIALECTS.find(function (row) {
@@ -642,7 +654,7 @@ function applyDisabledThinkingDialect(body, route) {
     });
   clearProviderThinkingParameters(body);
   if (!dialect)
-    throw new Error('当前供应商或模型不支持关闭思考。请改用支持关闭思考的模型，或把“思考强度”改为“自动”后重试。');
+    throw thinkingLockedError(route);
   body[dialect.key] = dialect.value();
   return body;
 }
@@ -765,16 +777,16 @@ function rejectProviderCapability(route, key) {
 function providerHttpErrorText(status, raw) {
   var code = Number(status) || 0,
     map = {
-      400: '请求参数被供应商拒绝，请检查模型与参数设置',
-      401: 'API Key 无效，请在设置中检查',
+      400: '供应商不接受这次请求，请到「设置 → 供应商与连接」核对模型，或到「设置 → 参数」核对参数',
+      401: 'API Key 无效，请到「设置 → 供应商与连接」核对已存密钥',
       402: '账户余额不足，请前往供应商充值',
-      403: '当前 Key 没有访问该模型的权限',
-      404: '接口地址或模型不存在，请检查设置',
+      403: '当前 API Key 无权使用该模型，请到「设置 → 供应商与连接」更换密钥或模型',
+      404: 'API 地址或模型不存在，请到「设置 → 供应商与连接」核对地址，或点「检测模型」重选',
       408: '供应商响应超时，请稍后重试',
-      413: '请求内容过长，超过供应商限制',
-      422: '请求参数被供应商拒绝，请检查模型与参数设置',
+      413: '发送内容超过供应商限制，请到「设置 → 参数」调小「上下文上限」，或在「记忆」整理较早对话',
+      422: '供应商不接受这次请求，请到「设置 → 供应商与连接」核对模型，或到「设置 → 参数」核对参数',
       429: '请求过于频繁，请稍后再试',
-      500: '服务器错误，请稍后重试',
+      500: '供应商服务器出错，请稍后重试',
       502: '供应商网关错误，请稍后重试',
       503: '服务暂时不可用，请稍后重试',
       504: '供应商网关超时，请稍后重试',
@@ -783,7 +795,7 @@ function providerHttpErrorText(status, raw) {
   if (map[code]) return map[code];
   if (code >= 500) return '供应商服务异常（HTTP ' + code + '），请稍后重试';
   if (code >= 400) return '供应商拒绝了请求（HTTP ' + code + '）';
-  return String(raw || 'API错误 ' + code);
+  return String(raw || 'API 错误 ' + code);
 }
 // 供应商错误体格式各异：{error:{message}}、{error:"…"}、顶层 message、FastAPI 的 {detail:"…"} 与 422 常见的
 // {detail:[{loc,msg}]}。只取供应商写给人看的文字；数组逐项取 msg 并带上 loc，说明是哪个参数出错。
@@ -925,7 +937,7 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
     lastStatus = 0,
     promptCache = promptCacheAttempts(route, options.promptCache);
   function providerMessage() {
-    return providerErrorText(lastText) || 'API错误 ' + lastStatus;
+    return providerErrorText(lastText) || 'API 错误 ' + lastStatus;
   }
   // The capability the provider's refusal blames, if retries may drop one.
   function rejectedCapability(resp) {
@@ -993,7 +1005,7 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
     }
     throw providerFailure(providerMessage());
   }
-  throw providerFailure('API错误 ' + lastStatus);
+  throw providerFailure('API 错误 ' + lastStatus);
 }
 // 设置页的供应商与路由表单只编辑这份草稿：保存前不碰 D.settings，
 // 所以在设置页停留期间由别处触发的保存、以及请求取路由，看到的都是已保存的连接配置。
@@ -1365,7 +1377,7 @@ function renderModelPresetForm() {
           def.key +
           '-thinking" class="model-route-thinking" onchange="captureModelPresetForm()" aria-label="' +
           escAttr(def.label) +
-          '思考档位">' +
+          '思考强度">' +
           routeReasoningEffortOptions(route.reasoningEffort) +
           '</select>'
         : '<span class="model-route-thinking-fixed">思考固定关闭</span>';
@@ -1547,7 +1559,7 @@ function changeProviderProtocol() {
 async function addApiProvider() {
   if (blockDuringGeneration('新增供应商')) return;
   captureProviderForm();
-  var name = await appInput('', '新供应商', '新增 API 供应商', '供应商名称', {
+  var name = await appInput('', '新供应商', '新增供应商', '供应商名称', {
     okText: '添加供应商',
   });
   if (!name) return;
@@ -1597,7 +1609,7 @@ async function deleteApiProvider() {
   if (
     !(await appConfirm(
       '删除供应商“' + provider.name + '”？已保存的地址、模型和本机密钥都会从本地设置中移除。',
-      '删除 API 供应商',
+      '删除供应商',
       '删除'
     ))
   )
@@ -1613,7 +1625,7 @@ async function deleteApiProvider() {
   renderModelPresetForm();
 }
 async function addModelPreset() {
-  if (blockDuringGeneration('新增模型路由预设')) return;
+  if (blockDuringGeneration('新增任务模型方案')) return;
   captureProviderForm();
   captureModelPresetForm();
   var name = await appInput('', '新方案', '新增任务模型方案', '方案名称', { okText: '添加方案' });
@@ -1625,11 +1637,11 @@ async function addModelPreset() {
   renderModelPresetForm();
 }
 async function deleteModelPreset() {
-  if (blockDuringGeneration('删除模型路由预设')) return;
+  if (blockDuringGeneration('删除任务模型方案')) return;
   captureModelPresetForm();
   var settings = providerFormSettings();
   if (settings.modelPresets.length <= 1) {
-    toast('至少保留一个模型路由预设', 'info');
+    toast('至少保留一个任务模型方案', 'info');
     return;
   }
   var preset = activeModelPresetForSettings(settings);
@@ -1673,7 +1685,7 @@ function defaults() {
       embeddingDimensions: 0,
       providers: [makeDefaultProvider()],
       activeProviderId: 'provider_default',
-      modelPresets: [{ id: 'preset_default', name: '默认路由', routes: {} }],
+      modelPresets: [{ id: 'preset_default', name: '默认方案', routes: {} }],
       activeModelPresetId: 'preset_default',
       activeConnectionProfileId: '',
       imageSources: [],
@@ -1778,12 +1790,17 @@ function parseStyleAuditResult(result) {
   return { valid: true, hint: text };
 }
 function styleAuditFailureReason(error) {
-  var message = String((error && error.message) || '');
-  if (/额度已用完|空响应|没有返回/.test(message)) return '模型没有返回可用内容';
+  var message = String((error && error.message) || ''),
+    status = Number(error && error.status) || 0;
+  if (status === 429) return '请求过于频繁';
+  if (status === 408 || status === 504) return '等待模型超时';
+  if (status >= 500) return '供应商服务异常';
+  if (status) return '供应商没有接受请求，可到「设置 → 供应商与连接」点「测试」看原因';
+  if (/长度上限/.test(message)) return '写到长度上限就断了，可在「设置 → 参数」把「文风检查上限」设大一些';
+  if (/没有返回/.test(message)) return '模型没有返回可用内容';
   if (/超时|太久/.test(message)) return '等待模型超时';
-  if (/网络|连接|offline/i.test(message)) return '网络连接异常';
-  if (/401|API Key/.test(message)) return '接口配置未通过';
-  if (/429|频繁/.test(message)) return '请求过于频繁';
+  if (/网络/.test(message)) return '网络连接异常';
+  if (/API Key|API 地址|选择模型/.test(message)) return '接口还没有配置好，可到「设置 → 供应商与连接」补全';
   return '模型检查失败';
 }
 function formatStyleAuditStatusAge(savedAt) {
@@ -1928,11 +1945,11 @@ function renderStorageHealthStatus() {
   var title = banner.querySelector('strong'),
     detail = banner.querySelector('span');
   if (title)
-    title.textContent = _storageHealth.readOnlyFallback ? '数据库未能读取，当前显示本地恢复快照' : '修改暂未保存成功';
+    title.textContent = _storageHealth.readOnlyFallback ? '本地数据没能读取，当前显示恢复快照' : '修改暂未保存成功';
   if (detail)
     detail.textContent = _storageHealth.readOnlyFallback
-      ? '为避免覆盖数据库里可能更完整的数据，现在不写入任何修改。点击“重新尝试保存”并确认后，才会用这份快照覆盖数据库。'
-      : '内容已临时保留在本机。请点击“重新尝试保存”，成功前不要清除应用数据。';
+      ? '为免覆盖原有数据，现在不写入修改。点「重新尝试保存」并确认后，才会用这份快照覆盖原数据。'
+      : '内容已临时保留在本机。请点「重新尝试保存」，成功前不要清除应用数据。';
 }
 async function retryPendingPrimarySave() {
   var button = document.querySelector('#storage-health-banner button'),
@@ -1942,9 +1959,9 @@ async function retryPendingPrimarySave() {
     var confirmed =
       typeof appConfirm === 'function'
         ? await appConfirm(
-            '数据库上次读取失败，现在显示的是本地恢复快照；确认后将用快照覆盖数据库。',
+            '上次没能读取本地数据，现在显示的是恢复快照；确认后将用这份快照覆盖原数据。',
             '恢复写入',
-            '覆盖数据库'
+            '覆盖原数据'
           )
         : true;
     if (!confirmed) {
@@ -2216,7 +2233,7 @@ async function loadDataAsync() {
     fallbackCandidate = fallback.candidate,
     loaded;
   try {
-    if (!window.YeyuRepository) throw new Error('结构化仓库模块未加载，无法确认本地数据');
+    if (!window.YeyuRepository) throw new Error('本地存储模块没有加载，无法读取数据，请重新打开应用');
     loaded = await window.YeyuRepository.load({ normalizeSession: sanitizeLoadedSession });
     if (
       loaded &&
@@ -2272,7 +2289,7 @@ function takePendingRecycle() {
   return taken.put.length || taken.remove.length ? taken : null;
 }
 function saveRefusedError() {
-  return new Error('本地存储写入失败，可能是存储空间不足');
+  return new Error('没能写入本机存储，可能是手机空间不足，请清理后再试');
 }
 // Everything asked for so far, as one save.
 function takeSaveBatch() {
@@ -2315,10 +2332,10 @@ async function refusePendingRecycle() {
 // Saves the library: `take` gives the batch the save belongs to, once the library is read. False when only a recovery
 // snapshot could be written.
 async function writeSnapshot(take, onFallbackSaved) {
-  if (_persistenceBlocked) throw new Error('当前处于只读恢复模式，未写入任何数据');
+  if (_persistenceBlocked) throw new Error('现在只能查看恢复快照，修改没有写入。请先点顶部的「重新尝试保存」');
   try {
     if (!window.YeyuRepository || typeof window.YeyuRepository.save !== 'function')
-      throw new Error('结构化仓库模块未加载，无法安全保存');
+      throw new Error('本地存储模块没有加载，未能保存，请重新打开应用');
     await window.YeyuRepository.save(D, { take: take });
     removeFallbackSnapshot();
     _storageHealth.lastSaveAt = Date.now();
@@ -2412,7 +2429,7 @@ function triggerSaveDrain() {
     _saveReject = null;
     _saveFlushRequested = false;
     if (typeof renderStorageHealthStatus === 'function') renderStorageHealthStatus();
-    if (blockedReject) blockedReject(new Error('数据库上次读取失败，当前只读展示本地恢复快照，未写入任何数据'));
+    if (blockedReject) blockedReject(new Error('现在只能查看恢复快照，修改没有写入。请先点顶部的「重新尝试保存」'));
     return;
   }
   _saveRunning = true;
@@ -2497,7 +2514,7 @@ function scheduleSaveDrain() {
   }, 120);
 }
 function saveData(sections, options) {
-  if (_persistenceBlocked) return Promise.reject(new Error('当前处于只读恢复模式，未写入任何数据'));
+  if (_persistenceBlocked) return Promise.reject(new Error('现在只能查看恢复快照，修改没有写入。请先点顶部的「重新尝试保存」'));
   options = options || {};
   _saveDirty = true;
   _saveMutationRevision++;
@@ -2538,7 +2555,7 @@ function saveData(sections, options) {
 }
 function flushPendingSave() {
   if (_persistenceBlocked) {
-    var blocked = Promise.reject(new Error('当前处于只读恢复模式，未写入任何数据'));
+    var blocked = Promise.reject(new Error('现在只能查看恢复快照，修改没有写入。请先点顶部的「重新尝试保存」'));
     blocked.catch(function () {});
     return blocked;
   }

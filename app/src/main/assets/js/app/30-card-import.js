@@ -122,7 +122,7 @@ function cardBackgroundPresentation(data) {
 function characterCardJsonProblem(json) {
   if (!isObjectRecord(json)) return '不是角色卡 JSON 对象';
   if (json.lorebookVersion !== undefined || json.kind === 'memory' || json.type === 'risu')
-    return '这是世界书文件，不是角色卡，请到「世界书管理 → 导入」里导入';
+    return '这是世界书文件，不是角色卡，请到侧栏「世界书 → 管理世界书」里导入';
   if (
     json.spec !== undefined ||
     json.name !== undefined ||
@@ -133,10 +133,10 @@ function characterCardJsonProblem(json) {
   )
     return '';
   if (json.entries !== undefined || isObjectRecord(json.character_book) || isObjectRecord(json.world_info))
-    return '这是世界书文件，不是角色卡，请到「世界书管理 → 导入」里导入';
+    return '这是世界书文件，不是角色卡，请到侧栏「世界书 → 管理世界书」里导入';
   if (Array.isArray(json.prompts) || json.prompt_order !== undefined || json.chat_completion_source !== undefined)
-    return '这是聊天补全预设，不是角色卡，请到「提示词预设 → 导入 JSON」里导入';
-  return '无法识别为角色卡：缺少 spec、data、name 或 char_name';
+    return '这是预设文件，不是角色卡。请到「预设」页点当前预设的名字，再点「导入 JSON」';
+  return '无法识别为角色卡文件，请确认选择的是正确的角色卡';
 }
 // Parses every card of a JSON file or paste; a bad item names its position in the list.
 function parseCardList(items) {
@@ -638,9 +638,9 @@ function pngTextChunk(type, chunk) {
         }
       : null;
   var langEnd = chunk.indexOf(0, zero + 3);
-  if (langEnd < 0) throw new Error('iTXt 语言字段不完整');
+  if (langEnd < 0) throw new Error('PNG 图片里的角色卡数据损坏，请重新获取原图');
   var translatedEnd = chunk.indexOf(0, langEnd + 1);
-  if (translatedEnd < 0) throw new Error('iTXt 翻译字段不完整');
+  if (translatedEnd < 0) throw new Error('PNG 图片里的角色卡数据损坏，请重新获取原图');
   var payload = chunk.slice(translatedEnd + 1);
   return {
     keyword: keyword,
@@ -663,7 +663,7 @@ async function readPNGCardChunks(bytes) {
       type = String.fromCharCode(bytes[idx + 4], bytes[idx + 5], bytes[idx + 6], bytes[idx + 7]),
       start = idx + 8;
     if (type === 'IEND') break;
-    if (start + len + 4 > bytes.length) throw new Error('PNG chunk 长度越界');
+    if (start + len + 4 > bytes.length) throw new Error('PNG 文件损坏或不完整，请重新获取原图');
     var text = pngTextChunk(type, bytes.subarray(start, start + len)),
       keyword = text ? text.keyword : '',
       cardKeyword = keyword.toLowerCase(),
@@ -708,18 +708,18 @@ async function readPNG(file) {
         return bytes[index] !== byte;
       })
     )
-      throw new Error('PNG 文件签名无效');
+      throw new Error('PNG 文件格式无效，可能不是原图或已被压缩，请重新获取原图');
     imgUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
     var chunks = await readPNGCardChunks(bytes),
       selected = chunks.payloads.ccv3 || chunks.payloads.chara;
     if (selected) return parseEmbeddedCharacterText(selected, imgUrl, chunks.embeddedAssets);
-    throw new Error('未找到角色卡数据');
+    throw new Error('这张 PNG 图片里没有角色卡数据，可能已被压缩，请使用原图');
   } catch (error) {
     if (imgUrl) URL.revokeObjectURL(imgUrl);
     throw new Error(
       /^PNG/.test(String((error && error.message) || ''))
         ? String(error.message)
-        : 'PNG 角色数据解析失败：' + String((error && error.message) || error)
+        : 'PNG 角色卡读取失败：' + String((error && error.message) || error)
     );
   }
 }
@@ -1585,7 +1585,7 @@ function importLocalizationRoute() {
 }
 async function requestImportLocalization(payload, controller, ownerType, state) {
   var route = importLocalizationRoute();
-  if (!route) throw new Error('未配置角色卡 AI 汉化供应商和模型');
+  if (!route) throw new Error('尚未配置汉化模型，请到「设置 → 供应商与连接」或「设置 → 任务模型」配置');
   state = state || { requests: 0 };
   var system = settingsPromptText(ownerType === 'card' ? 'cardLocalizationPrompt' : 'worldBookLocalizationPrompt'),
     nativeSchema = (route.capabilities || {}).native_json_schema === true,
@@ -1635,7 +1635,7 @@ async function requestImportLocalization(payload, controller, ownerType, state) 
         parsed = parseStructuredCompletion(json, 'importLocalization');
       if (!parsed) {
         var debug = getCompletionDebug(json);
-        throw new Error('AI 汉化未返回完整 JSON' + (debug ? '（' + debug + '）' : ''));
+        throw new Error('AI 汉化返回的内容不完整' + (debug ? '（' + debug + '）' : ''));
       }
       collected = mergeImportLocalizationResults(
         payload.kind,
@@ -1645,7 +1645,7 @@ async function requestImportLocalization(payload, controller, ownerType, state) 
       var missing = importLocalizationMissingIds(payload, collected);
       if (!missing.length) return collected;
       remaining = subsetImportLocalizationPayload(payload, missing);
-      last = new Error('AI 汉化结果仍有 ' + missing.length + ' 个术语缺少有效中文字段');
+      last = new Error('AI 汉化结果仍有 ' + missing.length + ' 个名称或触发词缺少有效中文结果');
     } catch (error) {
       stopIfCancelled();
       last = error;
@@ -1924,7 +1924,7 @@ function assertLocalizationReadyForCommit(report, label, subject) {
         details +
         ' 未导入任何' +
         subject +
-        '，原文件与待导入内容未改变；请检查汉化模型和网络后重试。'
+        '，原文件与待导入内容未改变；请检查网络，或到「设置 → 任务模型」换个模型后重试。'
     );
   error.localizationIncomplete = true;
   error.unresolvedItems = unresolvedItems;
@@ -2177,8 +2177,8 @@ async function handleFileImport(e) {
   if (!f) return;
 
   discardPendingImports();
-  $('import-preview').innerHTML = '<p class="ui-empty">正在解析…</p>';
-  showImportProgress('正在解析角色卡', '正在读取 ' + f.name + '…', 1);
+  $('import-preview').innerHTML = '<p class="ui-empty">正在读取…</p>';
+  showImportProgress('正在读取角色卡', '正在读取 ' + f.name + '…', 1);
   try {
     var chars = [],
       fname = (f.name || '').toLowerCase();
@@ -2391,7 +2391,7 @@ function renderImportPreview() {
       )}
       <section class="import-card-section"><h4>运行依赖</h4>${cardDependencyReportHtml(dependencyReport, { context: 'import' })}</section>
       ${importContentModeHtml(contentGroup, '为名称和触发词补充中文，结果全部准备好后才保存；不改写开场白和正文', '不调用 AI，名称、关键词、正文和别名保持原样')}
-      ${risu ? '' : `<div class="import-choice-group"><h4>卡片脚本</h4><div class="import-mode-options">${importModeOptionHtml(componentGroup, 'full', '完整保留（推荐）', '保留全部材料；夜欲支持的组件按本卡开关运行，其余只保存不执行')}${importModeOptionHtml(componentGroup, 'basic', '仅基础内容', '角色、素材和世界书照常导入；关闭随卡正则和本卡脚本，以后可在卡片设置开启。提示词模板（EJS）不受此项控制，照常执行')}</div></div>`}
+      ${risu ? '' : `<div class="import-choice-group"><h4>卡片脚本</h4><div class="import-mode-options">${importModeOptionHtml(componentGroup, 'full', '完整保留（推荐）', '保留全部材料；夜欲支持的组件按本卡开关运行，其余只保存不执行')}${importModeOptionHtml(componentGroup, 'basic', '仅基础内容', '角色、素材和世界书照常导入；关闭随卡正则和本卡脚本，以后可在「对话工具 → 卡片设置」开启。提示词模板（EJS）不受此项控制，照常执行')}</div></div>`}
       </article>`;
   });
   h += `<button type="button" class="btn primary import-confirm" onclick="confirmImport()"><span data-import-confirm-label>${importConfirmLabel()}</span></button>`;
@@ -2477,7 +2477,7 @@ function worldBookImportUnsupportedItems(book, bookLabel) {
       !wbBool(constant, false) &&
       !vectorRetrievalConfigured(D && D.settings)
     )
-      add(label, '只设置了语义匹配且没有普通关键词；请先在“设置 > 语义检索”开启并配好语义检索，否则这条不会触发。');
+      add(label, '只设置了按含义匹配，没有普通关键词；请先到「设置 → 语义检索」开启并配置，否则这条不会触发。');
     if (wbEntryForcesRegex(entry)) {
       var safety = wbRegexSafetyForKeys(
         keys,
@@ -2561,7 +2561,7 @@ function cardImportMediaItems(c, declaredAssets) {
       });
   });
   if (declaredAssetCount && !availableAsset)
-    items.push('「随卡资产」：声明了 ' + declaredAssetCount + ' 项资产，但 0 项可解析；相关图片可能无法显示。');
+    items.push('「随卡资产」：声明了 ' + declaredAssetCount + ' 项资产，但没有可用的素材；相关图片可能无法显示。');
   var unavailableMedia = mediaAssets.filter(function (asset) {
     return asset && asset.kind === 'ccv3_asset' && asset.status === 'unavailable';
   });
@@ -2660,7 +2660,7 @@ function cardImportAuditItems(c) {
     unavailableNames = Object.keys(unavailable).sort();
   if (unavailableNames.length)
     add(
-      '「ST 官方宏缺少宿主能力」：' +
+      '「暂不支持的 ST 宏」：' +
         unavailableNames
           .map(function (name) {
             var reason = CHARACTER_OFFICIAL_UNAVAILABLE_MACROS[name]
@@ -2695,7 +2695,7 @@ function cardImportAuditItems(c) {
     addNote(
       '「随卡脚本自带的宏」：' +
         macroList(scripted, leftover) +
-        '。本卡已启用的随卡脚本自己处理这些标记，保持“完整保留”导入即可照常展开。'
+        '。本卡已启用的随卡脚本会自行处理这些标记，保持「完整保留」导入即可照常生效。'
     );
   if (leftoverNames.length)
     add(
@@ -3053,7 +3053,7 @@ function setPreparedComponentMode(card, mode) {
 }
 function assertPendingImportUnchanged(items, snapshots) {
   (items || []).forEach(function (item, index) {
-    if (pendingImportSnapshot(item) !== snapshots[index]) throw new Error('待导入源数据发生意外变化，已阻止保存');
+    if (pendingImportSnapshot(item) !== snapshots[index]) throw new Error('待导入的数据在保存前发生了变化，已停止导入，请重新选择文件');
   });
   return true;
 }
@@ -3072,7 +3072,7 @@ function confirmDirectImportRisks(cards, modes) {
               return '「' + canonicalCharacterName(risk.subject) + '」：' + risk.count + ' 个触发词缺少中文别名';
             })
             .join('\n') +
-          '\n\n直接导入不调用 AI、不修改原内容；也可以返回预览改选“AI 汉化后导入”。',
+          '\n\n直接导入不调用 AI、不修改原内容；也可以返回预览改选「AI 汉化后导入」。',
         title: '直接导入风险',
         ok: '仍然直接导入',
       };
@@ -3447,7 +3447,7 @@ async function savePendingCharacterCards(originals, modes, componentModes, updat
     return _pendingComponentModes.has(card);
   });
   var snapshots = pendingImportSnapshots(originals);
-  showImportProgress('正在导入角色卡', '正在创建不可变的本次工作副本…', Math.max(4, originals.length + 4));
+  showImportProgress('正在导入角色卡', '正在准备导入数据…', Math.max(4, originals.length + 4));
   try {
     var result = await preparePendingCharacterCards(originals, modes, componentModes);
     assertPendingImportUnchanged(originals, snapshots);
@@ -4054,6 +4054,6 @@ async function importPaste() {
   try {
     loadCharacterCardJsonIntoImportPreview(raw, '粘贴 JSON');
   } catch (err) {
-    $('paste-result').innerHTML = `<p class="status-line err">${uiIcon('alert')} 解析失败：${esc(err.message)}</p>`;
+    $('paste-result').innerHTML = `<p class="status-line err">${uiIcon('alert')} 读取失败：${esc(err.message)}</p>`;
   }
 }

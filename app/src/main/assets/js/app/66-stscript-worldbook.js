@@ -315,7 +315,7 @@ stscriptAddCommand({
     if (!result && !stscriptIsTrue(args.quiet) && typeof toast === 'function') toast('找不到正则脚本：' + name, 'err');
     else if (result && !stscriptIsTrue(args.quiet) && typeof toast === 'function')
       toast(
-        '正则脚本“' + result + '”已' + (hostWriteStscriptRegexState(result, stscriptChar()) ? '启用' : '停用'),
+        '正则脚本「' + result + '」已' + (hostWriteStscriptRegexState(result, stscriptChar()) ? '启用' : '停用'),
         'ok'
       );
     return result;

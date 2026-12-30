@@ -10,7 +10,7 @@ function dataBankLoadLibrary(path) {
       script.onload = resolve;
       script.onerror = function () {
         script.remove();
-        reject(new Error('附件解析器加载失败，请重试'));
+        reject(new Error('附件读取组件加载失败，请再试一次'));
       };
       document.head.appendChild(script);
     }).catch(function (error) {
@@ -45,7 +45,7 @@ function dataBankProcessText(text, collapse) {
 }
 function dataBankXML(text) {
   var doc = new DOMParser().parseFromString(text, 'application/xml');
-  if (doc.querySelector('parsererror')) throw new Error('附件 XML 无法解析');
+  if (doc.querySelector('parsererror')) throw new Error('附件内容格式异常，无法读取');
   return doc;
 }
 function dataBankMarkupText(root) {
@@ -141,7 +141,7 @@ async function dataBankExtractFile(file) {
     var doc = new DOMParser().parseFromString(DOMPurify.sanitize(await file.text()), 'text/html');
     if (isProbablyReaderable(doc)) {
       var article = new Readability(doc).parse();
-      if (!article) throw new Error('无法解析 HTML 正文，请另存为文本后导入');
+      if (!article) throw new Error('无法提取网页正文，请另存为纯文本后再导入');
       doc = new DOMParser().parseFromString(article.content, 'text/html');
     }
     return dataBankMarkupText(doc.body);

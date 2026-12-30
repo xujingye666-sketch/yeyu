@@ -261,7 +261,7 @@ function cardFrontendAwaitWithTimeout(promise, options) {
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     if (Number.isFinite(timeoutMs) && timeoutMs >= 0)
       timer = setTimeout(function () {
-        var error = new Error(label + '等待超时（' + timeoutMs + 'ms）');
+        var error = new Error(label + '等待超时（' + timeoutMs + ' ms）');
         error.name = 'TimeoutError';
         finish(error);
       }, timeoutMs);
@@ -1638,10 +1638,10 @@ function cardFrontendStaleError(message) {
 }
 function cardFrontendRequireCurrent(live) {
   if (live && live.cancelled) throw cardFrontendAbortError('卡片脚本');
-  if (!cardFrontendLiveIsCurrent(live)) throw cardFrontendStaleError('卡片运行实例所属的角色或对话已经切换');
+  if (!cardFrontendLiveIsCurrent(live)) throw cardFrontendStaleError('角色或对话已切换，卡片操作已取消');
   var char = cardFrontendCharacter(live),
     session = cardFrontendOwnedSession(live);
-  if (!char || !session) throw cardFrontendStaleError('卡片运行实例已经失效');
+  if (!char || !session) throw cardFrontendStaleError('卡片界面已失效，请重新打开对话');
   if (live.kind !== 'library' && live.owner.messageSeq) {
     var index = session.msgs.findIndex(function (message) {
       return message.seq === live.owner.messageSeq;
@@ -1651,7 +1651,7 @@ function cardFrontendRequireCurrent(live) {
     // instance down on every repaint, so the draft keeps the slot its owner already names; the commit
     // puts the sequence number in place and the ordinary check takes over from there.
     if (index < 0) {
-      if (live.owner.pendingCommit !== true) throw cardFrontendStaleError('卡片运行实例所属消息已经删除');
+      if (live.owner.pendingCommit !== true) throw cardFrontendStaleError('这条消息已删除，卡片操作已取消');
       // Messages added while the reply is written go before it.
       live.owner.messageIndex = session.msgs.length;
     } else {
@@ -1913,7 +1913,7 @@ function cardFrontendDirectCall(token, source, name, args, eventSource) {
 // The active, still current instance behind a frame's host call; throws for a stale or foreign caller.
 function cardFrontendDirectLive(token, source, eventSource) {
   var live = cardFrontendActiveLive(token, source);
-  if (!live) throw new Error('卡片运行实例已经失效');
+  if (!live) throw new Error('卡片界面已失效，请重新打开对话');
   if (live.kind === 'library' && !cardFrontendLiveIsCurrent(live)) live.refused = true;
   cardFrontendRequireCurrent(live);
   cardFrontendEventSourceOptions(live, eventSource);
@@ -3402,7 +3402,7 @@ function openCardFrontendFullscreen(key, mode) {
         : cardFrontendFullscreenElement()
           ? '请先退出当前全屏'
           : typeof request !== 'function'
-            ? '当前系统网页组件不支持卡片全屏'
+            ? '当前手机系统不支持卡片全屏显示'
             : '';
   if (refusal) {
     toast(refusal, 'err');
@@ -5326,7 +5326,7 @@ function cardFrontendMount(char, node, key, held) {
   }
   if (!cardFrontendReady(char)) {
     slot.replaceChildren();
-    cardFrontendNote(node, '卡片前端未运行：请在「卡片」设置里开启这张卡的脚本。', 'info');
+    cardFrontendNote(node, '卡片前端未运行：请在「对话工具 → 卡片设置」里开启这张卡的脚本。', 'info');
     cardFrontendToggleButtons(node, false);
     return;
   }

@@ -920,7 +920,7 @@ runStreamPage(async scenario => {
           assert.ok(error && /已取消/.test(error.message), kind);
         } else {
           assert.strictEqual(calls, 1, kind + ' 明确空回复不得误判为断流重试');
-          assert.ok(error && /API 返回空响应/.test(error.message), kind + ': ' + (error && error.message));
+          assert.ok(error && /模型没有返回内容/.test(error.message), kind + ': ' + (error && error.message));
         }
       }
     } finally {

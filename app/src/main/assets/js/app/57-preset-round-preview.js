@@ -171,7 +171,7 @@ async function buildPresetRoundPreviewForController(controller) {
     stats:
       '本轮预计总量约 ' +
       total +
-      ' Token；按服务商转换后的角色和内容显示。' +
+      ' Token；按供应商格式转换后的角色和内容显示。' +
       (notes.length ? '\n预览限制：' + notes.join('\n') : ''),
     messages: wire,
     text: presetRoundPreviewRows(wire)

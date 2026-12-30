@@ -80,7 +80,7 @@ function speechRequest(config, text) {
     };
     if (String(voice.instructions || '').trim()) body.instructions = voice.instructions.trim();
   } else {
-    if (text.length >= 10000) throw new Error('MiniMax 单条朗读需少于 10000 字符，请缩短消息或切到只读对白');
+    if (text.length >= 10000) throw new Error('MiniMax 一次朗读要少于 10000 字，可以缩短消息，或在「设置 → 内容」把「朗读范围」改成「只读对白」');
     body = {
       model: voice.model.trim(),
       text: text,
@@ -124,7 +124,7 @@ function speechRequest(config, text) {
         .map(function (line) {
           var match = /^(.+)\s*\/\s*(\d+)\s*$/.exec(line.trim());
           if (!match || Number(match[2]) < 1 || Number(match[2]) > 100)
-            throw new Error('混合音色每行填写 音色ID/权重，权重为 1～100');
+            throw new Error('混合音色每行填写 音色 ID/权重，权重为 1～100');
           return { voice_id: match[1].trim(), weight: Number(match[2]) };
         });
       if (body.timbre_weights.length > 4) throw new Error('最多混合 4 个音色');
@@ -153,9 +153,9 @@ async function speechFetchAudio(request, signal) {
     try {
       result = await response.json();
     } catch {
-      throw new Error('语音服务返回的内容不是有效 JSON');
+      throw new Error('语音接口返回的内容格式有误，请检查「设置 → 语音朗读」里的接口地址和模型');
     }
-    if (!result || typeof result !== 'object') throw new Error('语音服务未返回音频对象');
+    if (!result || typeof result !== 'object') throw new Error('语音接口没有返回音频，请检查「设置 → 语音朗读」里的接口地址和模型');
     var code = result.base_resp && result.base_resp.status_code;
     if (code != null && Number(code) !== 0) throw new Error('MiniMax 语音合成失败（错误码 ' + Number(code) + '）');
     var hex = result.data && result.data.audio;
@@ -166,7 +166,7 @@ async function speechFetchAudio(request, signal) {
     blob = new Blob([bytes], { type: 'audio/mpeg' });
   } else {
     if (/json|text\//i.test(response.headers.get('Content-Type') || ''))
-      throw new Error('语音服务返回了文本，未返回音频');
+      throw new Error('语音接口返回了文字，没有返回音频，请检查「设置 → 语音朗读」里的接口地址');
     blob = new Blob([await response.arrayBuffer()], { type: 'audio/mpeg' });
   }
   if (!blob.size) throw new Error('语音服务返回的音频为空');
@@ -239,7 +239,7 @@ async function toggleAutoSpeech() {
   } catch {
     settings.auto = before;
     refreshSpeechUi();
-    toast('自动朗读开关保存失败', 'err');
+    toast('自动朗读开关没有保存成功，原设置未改变，可再试一次', 'err');
   }
 }
 
@@ -390,7 +390,7 @@ async function speechPlay(text, char, message, config, expectedEpoch) {
     run.audio.onerror = function () {
       if (_speechRun === run) {
         stopSpeech();
-        toast('语音音频无法播放', 'err');
+        toast('这段语音无法播放，可以再试一次', 'err');
       }
     };
     await run.audio.play();
@@ -399,7 +399,7 @@ async function speechPlay(text, char, message, config, expectedEpoch) {
     if (_speechRun === run) {
       stopSpeech();
       if (error.name !== 'AbortError')
-        toast(error instanceof TypeError ? '语音连接失败，请检查地址和网络' : error.message, 'err');
+        toast(error instanceof TypeError ? '无法连接语音接口，请检查网络和「设置 → 语音朗读」里的接口地址' : error.message, 'err');
     }
     return false;
   }
@@ -428,7 +428,7 @@ async function speakMessage(index) {
   var text = speechReadMessage(index);
   if (!text) {
     toast(
-      speechSettings().readFull ? '当前显示没有可朗读文字' : '当前显示没有对白，可在语音设置中切换为读全文',
+      speechSettings().readFull ? '当前显示没有可朗读文字' : '这条消息没有对白。想听旁白，可在「设置 → 内容」把「朗读范围」改成「读全文」',
       'info'
     );
     return;

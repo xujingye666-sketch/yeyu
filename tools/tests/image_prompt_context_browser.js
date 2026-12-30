@@ -85,7 +85,7 @@ let browser, server;
   assert.strictEqual(imageRequests, imagesBefore + 4, 'refusal-looking prompts still reach the image service');
   response = {choices: [{message: {content: ''}, finish_reason: 'stop'}]};
   const emptyError = await page.evaluate(async () => { const char = getChar(), session = getActiveSession(char.id); try { await runImageGeneration({char, session, message: session.msgs[1]}); return ''; } catch (error) { return error.message; } });
-  assert(/没有返回出图提示词|空响应/.test(emptyError), 'empty output fails before image service: ' + emptyError);
+  assert(/没有返回/.test(emptyError), 'empty output fails before image service: ' + emptyError);
   assert.strictEqual(imageRequests, imagesBefore + 4, 'empty output never reaches the image service');
   response = {choices: [{message: {content: 'A quiet harbor', refusal: 'Request refused'}, finish_reason: 'stop'}]};
   let error = await page.evaluate(async () => { const char = getChar(), session = getActiveSession(char.id); try { await runImageGeneration({char, session, message: session.msgs[1]}); return ''; } catch (error) { return error.message; } });

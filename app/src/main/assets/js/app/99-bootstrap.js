@@ -503,7 +503,7 @@ function showStorageRecoveryScreen(error) {
       if (!confirmed) {
         confirmed = true;
         overlay.querySelector('p').textContent =
-          '主数据库已确认是空的，剩余恢复快照无法解析。重新开始会删除这份损坏快照，无法从中恢复角色和对话。确定放弃快照并重新开始吗？';
+          '本地数据库是空的，恢复快照也已损坏、无法读取。重新开始会删除这份快照，里面的角色和对话找不回来。确定放弃快照并重新开始吗？';
         restart.textContent = '确认放弃快照并重新开始';
         return;
       }

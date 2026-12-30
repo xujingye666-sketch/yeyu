@@ -92,7 +92,7 @@ function returnToParentSession(sessionId) {
         return sess.id === branch.parentSessionId;
       });
   if (!branch || !branch.parentSessionId) {
-    toast('这不是分支对话', 'info');
+    toast('这不是支线对话', 'info');
     return;
   }
   if (!parent) {
@@ -194,7 +194,7 @@ function renderSessionManager() {
               (active ? ' · 当前对话' : '') +
               (sess.parentSessionId
                 ? ' · ' +
-                  (sess.checkpoint ? '检查点' : '分支') +
+                  (sess.checkpoint ? '检查点' : '支线') +
                   (parent ? '，父对话：' + parent.name : '，父对话已删除')
                 : '') +
               (children ? ' · ' + children + ' 条支线' : '');

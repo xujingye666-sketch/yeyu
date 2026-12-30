@@ -157,7 +157,7 @@ let server;
       const run = async () => requestStructuredJson('系统', '用户', {
         route: 'memorySummary',
         schema: value => !!(value && value.probe === true),
-        maxTokens: memoryV5SummaryMaxTokens(0),
+        maxTokens: memoryV5SummaryMaxTokens(),
         ignoreUserMaxTokens: true,
       });
       D.settings.summaryTokenLimit = 0;
@@ -170,6 +170,62 @@ let server;
     }
   });
   assert.deepStrictEqual(structured, [null, 16384], '整理输出上限为 0 时请求不得带 max_tokens，正数时必须按该值发送');
+
+  // 5. 摘要写到上限被截断时，提示要说出真实的入口和设置名；核对新旧辅助记忆的那次请求用同一个上限，调大才有用。
+  const truncated = await page.evaluate(async () => {
+    const realFetch = window.fetch;
+    const bodies = [];
+    const reply = (content, finish) =>
+      new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: finish }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    try {
+      window.fetch = async () => reply('{"history_outline":"', 'length');
+      const messages = [];
+      for (const limit of [0, 4096, 65536]) {
+        D.settings.summaryTokenLimit = limit;
+        await requestStructuredJson('系统', '用户', {
+          route: 'memorySummary',
+          schema: () => true,
+          maxTokens: memoryV5SummaryMaxTokens(),
+          ignoreUserMaxTokens: true,
+        }).catch(error => messages.push(error.message));
+      }
+      window.fetch = async (_url, options) => {
+        bodies.push(JSON.parse(options.body));
+        return reply('{"operations":[{"candidate_index":0,"action":"add","target_id":""}]}', 'stop');
+      };
+      D.settings.summaryTokenLimit = 16384;
+      const entry = content =>
+        memoryV5NormalizeLongTerm(
+          { type: 'relationship_change', subject: '林舟', object: '沈月', content, importance: 4, origin: 'summary' },
+          'probe',
+          { start: 1, end: 2, hash: 'probe' }
+        );
+      const store = { longTermEntries: [entry('林舟与沈月在灯塔下争吵后和解')] };
+      await memoryV5ResolveLifecycleOperations(store, [entry('林舟与沈月在灯塔下再次争吵后分开')], new AbortController(), D.settings);
+      return { messages, limits: bodies.map(body => body.max_tokens) };
+    } finally {
+      window.fetch = realFetch;
+    }
+  });
+  assert.strictEqual(truncated.messages.length, 3, '摘要被截断必须报错');
+  truncated.messages.slice(0, 2).forEach(message => {
+    assert.ok(message.includes('「记忆 → 整理设置」') && message.includes('「摘要长度上限」'), '截断提示必须写明去哪里调哪一项：' + message);
+  });
+  assert.ok(truncated.messages[0].includes('32768') && truncated.messages[1].includes('4096'), '没设上限与设了上限要分开说明');
+  assert.ok(!truncated.messages[2].includes('调大') && truncated.messages[2].includes('「设置 → 任务模型」'), '已经是最大时不能再叫人调大');
+  assert.deepStrictEqual(
+    await page.evaluate(() =>
+      [401, 404, 429, 503].map(status =>
+        styleAuditFailureReason(Object.assign(new Error(providerHttpErrorText(status)), { status }))
+      )
+    ).then(reasons => reasons.map(reason => reason.includes('网络'))),
+    [false, false, false, false],
+    '接口报错不能说成网络异常'
+  );
+  assert.deepStrictEqual(truncated.limits, [16384], '核对辅助记忆的请求必须沿用用户设的上限');
 
   // The settings page takes every default from defaults(): a missing value shows it, and the
   // parameter page's reset restores it. Rows that show the stored value as is stay out of the missing case.

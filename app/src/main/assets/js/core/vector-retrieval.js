@@ -145,8 +145,8 @@
     config = normalizedConfig(config);
     options = options || {};
     var fetcher = options.fetch || g.fetch;
-    if (!config.apiUrl || !config.apiKey || !config.model) throw new Error('嵌入设置不完整');
-    if (typeof fetcher !== 'function') throw new Error('当前环境无法请求嵌入接口');
+    if (!config.apiUrl || !config.apiKey || !config.model) throw new Error('语义检索设置不完整，请到「设置 → 语义检索」补全地址、API Key 和模型');
+    if (typeof fetcher !== 'function') throw new Error('当前无法连接语义检索接口');
     var controller = options.controller || (typeof g.AbortController === 'function' ? new g.AbortController() : null),
       timer = 0,
       timeoutMs = Math.max(0, Number(options.timeoutMs) || 0),
@@ -173,7 +173,7 @@
         }
         /** @type {Error & {status?: number, responseText?: string}} */
         var error = new Error(
-          '嵌入接口返回错误' +
+          '语义检索接口返回错误' +
             (response && response.status ? ' ' + response.status : '') +
             (detail ? ': ' + detail.slice(0, 300) : '')
         );
@@ -211,7 +211,7 @@
           return !value;
         })
       )
-        throw new Error('嵌入接口返回的数据不完整');
+        throw new Error('语义检索接口返回的数据不完整，请稍后重试');
       var size = ordered[0] && ordered[0].length;
       if (
         !size ||
@@ -219,7 +219,7 @@
           return vector.length !== size;
         })
       )
-        throw new Error('嵌入接口返回的向量维度不一致');
+        throw new Error('语义检索接口返回的数据格式不一致，请核对「设置 → 语义检索」里的模型与维度');
       return ordered;
     } finally {
       if (timer && typeof g.clearTimeout === 'function') g.clearTimeout(timer);

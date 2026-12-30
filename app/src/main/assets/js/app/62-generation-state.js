@@ -146,7 +146,7 @@ function generationTargetMessageIndex(target, session) {
 function resolveGenerationTargetMessage(target, session) {
   var index = generationTargetMessageIndex(target, session);
   if (index < 0)
-    throw new Error(target && target.mode === 'continue' ? '待继续的回复已不存在' : '待生成候选的回复已不存在');
+    throw new Error(target && target.mode === 'continue' ? '要续写的回复已不存在' : '要重新生成的回复已不存在');
   return session.msgs[index];
 }
 // 数据库读取失败时界面只是只读展示本地快照，任何写入都会在排空时被拒绝；生成必须在开始前挡住，
@@ -154,7 +154,7 @@ function resolveGenerationTargetMessage(target, session) {
 /** @returns {boolean} */
 function blockGenerationDuringStorageReadOnly() {
   if (!_storageHealth.readOnlyFallback) return false;
-  toast('数据库未能读取，当前只读展示本地恢复快照；请先在顶部横幅确认恢复写入', 'err');
+  toast('本地数据没能读取，现在只能查看恢复快照，不能写入。请先点顶部的「重新尝试保存」', 'err');
   return true;
 }
 /**

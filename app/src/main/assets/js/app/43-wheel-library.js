@@ -233,7 +233,7 @@ function parseWheelSchemePalette(content) {
   try {
     data = JSON.parse(String(content || '').trim());
   } catch {
-    throw new Error('模型没有返回可用的配色 JSON');
+    throw new Error('模型没有返回可用的配色');
   }
   if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.colors))
     throw new Error('模型配色格式不正确');
@@ -245,7 +245,7 @@ function parseWheelSchemePalette(content) {
       return typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color);
     })
   )
-    throw new Error('模型配色需要 3 到 4 个六位色值');
+    throw new Error('模型返回的配色数量或颜色值不对');
   colors = colors.map(function (color) {
     return color.toUpperCase();
   });
@@ -493,7 +493,7 @@ async function saveWheelSchemeManager() {
   var raw = String($('wheel-scheme-max-tokens').value || '').trim(),
     limit = raw === '' ? 0 : Number(raw);
   if (!Number.isInteger(limit) || limit < 0 || limit > TASK_MAX_TOKENS_MAX) {
-    toast('输出上限请填写 0—' + TASK_MAX_TOKENS_MAX + ' 之间的整数，0 或留空为不限', 'err');
+    toast('「人物志长度上限」请填 0～' + TASK_MAX_TOKENS_MAX + ' 的整数，留空由供应商决定', 'err');
     return false;
   }
   var before = { limit: D.settings.wheelSchemeMaxTokens, overrides: D.settings.assistantPromptOverrides },
@@ -507,7 +507,7 @@ async function saveWheelSchemeManager() {
   } catch {
     D.settings.wheelSchemeMaxTokens = before.limit;
     D.settings.assistantPromptOverrides = before.overrides;
-    toast('转盘设置保存失败，请重试', 'err');
+    toast('转盘设置没有保存成功，刚才的修改还在，可以再点一次「保存」', 'err');
     return false;
   }
   closeModal('wheel-manager-modal');

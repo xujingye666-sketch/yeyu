@@ -228,7 +228,7 @@ let server;
   assert.doesNotMatch(JSON.stringify(audit.creatorBody), /示例优先标记|性格次选标记|描述末选标记|角色卡背景参照/, '作者注记翻译不得注入角色卡背景');
   assert.strictEqual(audit.creatorNotesManualTranslation.requestsOnOpen, 0, '进入聊天前展示作者注记不得自行调用翻译接口');
   assert.strictEqual(audit.creatorNotesManualTranslation.shownOnOpen, 'Creator notes source', '刚打开时必须显示清洗后的原文');
-  assert.match(audit.creatorNotesManualTranslation.statusOnOpen, /点「翻译为中文」后才会调用翻译接口/, '状态行必须说明翻译需要用户主动点按钮');
+  assert.match(audit.creatorNotesManualTranslation.statusOnOpen, /点「翻译为中文」后才会调用模型翻译/, '状态行必须说明翻译需要用户主动点按钮');
   assert.strictEqual(audit.creatorNotesManualTranslation.requestsAfterButton, 1, '点击“翻译为中文”后才允许发出一次翻译请求');
   assert.strictEqual(audit.creatorNotesManualTranslation.shownAfterButton, '译文正文', '点击后必须把译文显示出来');
   assert.strictEqual(audit.creatorNotesManualTranslation.confirmed, true, '确认作者注记后必须放行进入聊天');

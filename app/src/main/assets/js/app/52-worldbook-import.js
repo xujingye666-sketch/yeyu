@@ -68,7 +68,7 @@ async function retryWorldBookLocalization(catId) {
     return;
   }
   if (!importLocalizationRoute()) {
-    toast('请先在设置中配置导入汉化使用的供应商和模型', 'err');
+    toast('请先在「设置 → 供应商与连接」配置模型，或在「设置 → 任务模型」为「角色卡与世界书名称汉化」指定模型', 'err');
     return;
   }
   var ownerType = cat.sourceType === 'character_card' ? 'card' : 'group',
@@ -703,7 +703,7 @@ async function importWBFile(e) {
     stageWBImportText(raw, file.name, status);
   } catch (error) {
     showWBImportError(status, error);
-    toast('世界书解析失败：' + error.message, 'err');
+    toast('世界书读取失败：' + error.message, 'err');
   } finally {
     e.target.value = '';
   }
@@ -721,7 +721,7 @@ function parseWBJSONText(raw) {
 }
 function stageWBImportText(raw, source, status) {
   var staged = importWBJSON(parseWBJSONText(raw), source);
-  if (!staged) throw new Error('JSON 可解析，但没有找到可分析的世界书分类或条目');
+  if (!staged) throw new Error('文件是有效 JSON，但里面没有找到世界书分类或条目');
   if (status)
     status.innerHTML =
       '<p class="status-line ok">' + uiIcon('check') + ' 已分析 ' + staged + ' 个分类，请选择导入方式</p>';

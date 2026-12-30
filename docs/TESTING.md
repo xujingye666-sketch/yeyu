@@ -103,7 +103,7 @@ node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-
 
 **`run_android_tavern.ps1`** — [酒馆服务](TAVERN_SERVICE.md)在手机上的样子，改动存取、联网、页面应答或打包裁剪时跑
 
-- `-Previous <旧安装包>` 必填：先装旧包造数据，再覆盖安装 `-Apk`（缺省是刚编出的 Release 包），逐条核对；其间让页面崩溃一次、写到一半强杀一次，再核对。与 `tavern_service_contract.js` 跑同一份约定。
+- `-Previous <旧安装包>` 必填，须是 1.2.5 及更早的包（造数据用的是那时的存放方式）：先装旧包造数据，再覆盖安装 `-Apk`（缺省是刚编出的 Release 包），逐条核对；其间让页面崩溃一次、写到一半强杀一次，再核对。与 `tavern_service_contract.js` 跑同一份约定。
 - 用独立的只读 AVD，已有模拟器在运行时不启动。`-Space` 改编一个注入「空间不足」的调试包，只测这一项。
 
 **`android_background_reply_probe.js`** — 应用在后台时回复能否写完、通知是否如实

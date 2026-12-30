@@ -24,7 +24,7 @@ function expressionMacroValue(name, target, char, session) {
 function expressionCurrent() {
   var char = getChar();
   if (!char) throw new Error('请先选择角色，再使用立绘表情');
-  if (!expressionAvailable(char)) throw new Error('Risu 卡片的立绘由 Risu 运行体系管理');
+  if (!expressionAvailable(char)) throw new Error('Risu 卡片的立绘由卡片自己控制，不用在这里设置');
   var session = getActiveSession(char.id);
   if (!session) throw new Error('请先打开对话，再使用立绘表情');
   return { char: char, session: session, config: YeyuExpressionAssets.config(char) };
@@ -121,7 +121,7 @@ async function setExpression(name, options) {
     );
     return '#reset';
   }
-  if (!rows.length) throw new Error('当前素材组没有表情，请在“立绘表情”中添加图片或绑定卡内图片');
+  if (!rows.length) throw new Error('当前素材组还没有表情，请在「对话工具 → 立绘表情」中添加图片或绑定卡内图片');
   var matches = rows.filter(function (row) {
     if (options.type === 'sprite') {
       var asset = context.char.media_assets.find(function (asset) {
@@ -157,7 +157,7 @@ async function setExpression(name, options) {
   }
   if (!matches.length) {
     if (options.mode === 'command') return '';
-    throw new Error('没有表情“' + requested + '”，请从当前素材组的标签中选择');
+    throw new Error('没有找到表情「' + requested + '」，请从当前素材组的标签中选择');
   }
   cancelExpressionClassification();
   var epoch = _expressionEpoch,
@@ -197,7 +197,7 @@ async function classifyExpression(text, options) {
       .trim()
       .replace(/{{labels}}/gi, labels.join(', '));
   if (!labels.length) throw new Error('当前素材组没有可分类的表情，请先添加表情');
-  if (!prompt) throw new Error('请先在“预设 → 辅助”中填写表情分类提示词');
+  if (!prompt) throw new Error('请先在「预设 → 辅助」中填写「立绘表情分类」提示词');
   if (!String(text || '').trim()) throw new Error('没有可分类的消息正文');
   if (options.api && !['llm', 'current'].includes(String(options.api).toLowerCase()))
     throw new Error('立绘分类支持当前聊天模型；请使用 api=llm');
@@ -250,7 +250,7 @@ async function classifyExpression(text, options) {
         labels.find(function (value) {
           return value.toLowerCase() === answer.toLowerCase();
         });
-    if (!label) throw new Error('模型未返回当前素材组的标签，立绘保持不变；请调整分类提示词后重试');
+    if (!label) throw new Error('模型没有返回当前素材组里的标签，立绘保持不变。可在「预设 → 辅助」调整分类提示词后再试');
     return label;
   } catch (error) {
     if (
@@ -305,7 +305,7 @@ function autoClassifyExpression(char, session, message, options) {
       return setExpression(label, Object.assign({}, options, { preserveVisibility: true }));
     })
     .catch(function (error) {
-      if (error.name !== 'AbortError') toast('表情判定失败，保留当前立绘；可在“立绘表情”中重试', 'err');
+      if (error.name !== 'AbortError') toast('表情判定失败，已保留当前立绘，可在「对话工具 → 立绘表情」里手动切换或重试', 'err');
     });
 }
 async function expressionFolder(name, options) {
@@ -322,7 +322,7 @@ async function expressionFolder(name, options) {
       return row.group === group;
     })
   )
-    throw new Error('没有素材组“' + group + '”，请先在立绘表情中添加该组图片');
+    throw new Error('没有找到素材组「' + group + '」，请先在「对话工具 → 立绘表情」中添加该组图片');
   cancelExpressionClassification();
   await expressionChange(context, function () {
     context.config.group = group;
@@ -589,7 +589,7 @@ function expressionUiFolder(value) {
 }
 function expressionManagerContext() {
   var context = expressionCurrent();
-  if (context.char !== _expressionManagerChar) throw new Error('角色已切换，请重新打开立绘表情');
+  if (context.char !== _expressionManagerChar) throw new Error('角色已切换，请重新打开「立绘表情」');
   return context;
 }
 function openExpressionManager() {
@@ -742,7 +742,7 @@ function expressionPreviewSource(char, id, image, retry) {
           text = document.createElement('small');
         note.className = 'expression-help';
         note.dataset.expressionAsset = id;
-        text.textContent = error.message || '图片无法读取，请从原文件补入';
+        text.textContent = error.message || '图片无法读取，请从原文件重新导入';
         note.appendChild(text);
         if (error.retryable) {
           var button = document.createElement('button');

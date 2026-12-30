@@ -51,7 +51,7 @@ function renderCardDependencyStatus(char, report) {
     host.hidden = false;
     host.innerHTML =
       '<h3 class="ui-group-title">Risu 卡片能力</h3>' +
-      '<p class="card-dependency-mode">选项和卡片操作位于聊天页的「演出选项」。</p>' +
+      '<p class="card-dependency-mode">选项和卡片操作位于「对话工具 → 演出选项」。</p>' +
       cardDependencyReportHtml(report, { context: 'settings' });
     return;
   }
@@ -227,7 +227,7 @@ function stopCurrentMvuRuntime() {
   if (!char) return;
   var session = typeof getActiveSession === 'function' ? getActiveSession(char.id) : null,
     stopped = typeof stopMvuRuntime === 'function' && stopMvuRuntime(char, session);
-  if (stopped) toast('已停止 MVU 运行区', 'ok');
+  if (stopped) toast('已停止 MVU 变量运行', 'ok');
   renderMvuRuntimeStatus(char);
   renderCardScriptStatus(char);
 }

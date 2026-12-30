@@ -75,7 +75,7 @@ function risuDependencyReport(char) {
     true,
     1,
     'extensions.risuai',
-    '独立解析角色宏、聊天变量与条件；完整宏范围见兼容清单。'
+    '独立处理角色宏、聊天变量与条件。'
   );
   add(
     'risu-module',
@@ -99,7 +99,7 @@ function risuDependencyReport(char) {
     true,
     sources.triggers.length,
     'Risu.triggerscript',
-    '独立触发器与 Lua Worker 已接通；仅执行已接入的宿主能力，缺少能力时明确报告。'
+    '已支持 Risu 触发器与 Lua 脚本；用到暂未支持的能力时会提示。'
   );
   var unfinishedEffects = new Set(),
     deferredEffects = /^(?:checkSimilarity|v2CheckSimilarity|v2Tokenize)$/,
@@ -133,7 +133,7 @@ function risuDependencyReport(char) {
     false,
     unfinishedEffects.size,
     'Risu.trigger / Lua',
-    '这张卡使用了当前尚未接入的触发器或 Lua 宿主能力。',
+    '这张卡用到了当前尚未支持的触发器或 Lua 能力。',
     '尚未接入：' + Array.from(unfinishedEffects).join('、')
   );
   add(
@@ -142,7 +142,7 @@ function risuDependencyReport(char) {
     true,
     card.toggles || card.customModuleToggle ? 1 : 0,
     'extensions.risuai.toggles',
-    '聊天页演出选项按当前对话保存，与剧情条件联动。'
+    '「对话工具 → 演出选项」按当前对话保存，与剧情条件联动。'
   );
   add(
     'risu-lorebook',
@@ -169,7 +169,7 @@ function risuDependencyReport(char) {
       ? 1
       : 0,
     'extensions.risuai / assets',
-    '卡片背景与消息 HTML 独立显示，资产按卡片名称解析。'
+    '卡片背景与消息样式独立显示，随卡素材按名称加载。'
   );
   add(
     'risu-voice',
@@ -198,7 +198,9 @@ function createRisuMacroState(char, session, options) {
     random: options.random || Math.random,
     messages: (session && session.msgs) || [],
     vars: owner ? owner.vars : Object.assign(Object.create(null), saved.scriptstate || {}),
-    globalVars: owner ? owner.globalVars : Object.assign(Object.create(null), saved.globalVariables || {}),
+    globalVars: owner
+      ? owner.globalVars
+      : Object.assign(Object.create(null), risuToggleDefaults(char), saved.globalVariables),
     changedVars: owner ? owner.changedVars : new Set(),
     changedGlobals: owner ? owner.changedGlobals : new Set(),
     diagnostics: [],
@@ -228,7 +230,7 @@ function finalizeRisuMacroState(state) {
   return saveData('sessions');
 }
 // Card options (`toggle_*`) belong to a conversation, not to the app, so a new conversation would
-// otherwise start with every option unset and a card whose whole opening lives inside
+// otherwise start with every option at its default and a card whose whole opening lives inside
 // `{{#when::keep::…}}` would open blank. Opening a new conversation from this one carries the
 // option values over; no other conversation variable travels, because script state and counters
 // describe a story that is not being continued.
@@ -361,7 +363,7 @@ function createRisuCBSContext(char, session, options) {
         risutype: 'web',
       },
       maxContext: Number(runtimeSettings.maxContextTokens) || 0,
-      risuCompatibilityVersion: '2026.12.242',
+      risuCompatibilityVersion: '2026.12.244',
       screenWidth: typeof window === 'object' ? window.innerWidth : undefined,
       screenHeight: typeof window === 'object' ? window.innerHeight : undefined,
       language: 'zh-CN',

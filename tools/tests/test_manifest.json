@@ -407,6 +407,7 @@
     {"id": "behavior.card-replace-import-pairing-browser", "path": "tools/tests/card_replace_import_pairing_browser.js", "profile": "browser", "domain": "import"},
     {"id": "behavior.card-update-import-browser", "path": "tools/tests/card_update_import_browser.js", "profile": "browser", "domain": "import", "gate": "fast", "timeoutMs": 60000},
     {"id": "behavior.import-direct-risk-confirm-browser", "path": "tools/tests/import_direct_risk_confirm_browser.js", "profile": "browser", "domain": "import"},
-    {"id": "behavior.memory-branch-return-rewrite-browser", "path": "tools/tests/memory_branch_return_rewrite_browser.js", "profile": "browser", "domain": "memory"}
+    {"id": "behavior.memory-branch-return-rewrite-browser", "path": "tools/tests/memory_branch_return_rewrite_browser.js", "profile": "browser", "domain": "memory"},
+    {"id": "behavior.notice-paths", "path": "tools/tests/notice_paths.js", "profile": "node-parallel", "domain": "ui", "gate": "fast"}
   ]
 }

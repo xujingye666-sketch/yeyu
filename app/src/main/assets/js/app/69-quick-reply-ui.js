@@ -224,7 +224,7 @@ function qrEntryRowHtml(set, item) {
     '" data-qr-entry="' +
     escAttr(String(item.id)) +
     '"><div class="qr-entry-copy"><strong>' +
-    esc(item.label || '(无名称)') +
+    esc(item.label || '（未命名）') +
     '</strong><small>' +
     meta +
     (item.isHidden ? ' · 横栏隐藏' : '') +

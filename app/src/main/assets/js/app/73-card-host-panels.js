@@ -233,7 +233,7 @@ function cardHostLower(row) {
 }
 function cardHostOpenPanelFullscreen(panel, mode) {
   if (typeof panel.showPopover !== 'function') {
-    toast('当前系统网页组件不支持卡片全屏', 'err');
+    toast('当前手机系统不支持卡片全屏显示', 'err');
     return;
   }
   var state = { panel: panel, owner: cardHostNodeOwner(panel), lifted: null };

@@ -68,7 +68,7 @@ async function readTransientCompletionResponse(resp, options) {
     result = result || {};
     var intercepted = providerInterceptedFinishReason(result.finishReason);
     if (intercepted) return '供应商拦截了这次请求（' + intercepted + '），没有生成正文';
-    if (String(result.finishReason || '').toLowerCase() !== 'length') return 'API 返回空响应';
+    if (String(result.finishReason || '').toLowerCase() !== 'length') return '模型没有返回内容，请重试';
     var custom = options.emptyContentLengthMessage;
     if (typeof custom === 'function') {
       try {
@@ -77,7 +77,7 @@ async function readTransientCompletionResponse(resp, options) {
         custom = '';
       }
     }
-    return String(custom || '本次额度已用完，未生成可用正文');
+    return String(custom || '还没写出正文就到了长度上限。可以在「设置」里调低「思考强度」，或换个模型再试');
   }
   // Reading incrementally whenever a body stream exists is what guarantees settling: a relay that
   // labels an SSE body as application/json, or that never closes a keep-alive connection after the
@@ -273,12 +273,23 @@ function structuredOutputResultValid(result, output) {
   }
   return false;
 }
-// 结构化结果达到输出上限时是被截断，不是格式问题：同样的输出预算下修复请求也会被截断，所以直接如实说明。
+// 结构化结果达到长度上限时是被截断，不是格式问题：同样的长度下修复请求也会被截断，所以直接说明去哪里调。
 function structuredOutputTruncated(result) {
   return String((result && result.finishReason) || '').toLowerCase() === 'length';
 }
-function structuredOutputTruncatedError() {
-  return new Error('结构化结果达到输出上限被截断，请调大该任务的输出上限后重试。');
+// maxTokens 是这次请求带上的上限；0 表示没带，碰到的是供应商或本机给这种接口补的默认值（最大 24576）。
+function structuredOutputTruncatedError(task, maxTokens) {
+  if (task !== 'memorySummary')
+    return new Error('没写完就到了长度上限。到「设置 → 参数」把「回复长度上限」设大一些，保存后再试。');
+  var field = '到「记忆 → 整理设置」',
+    model = '在「设置 → 任务模型」给「长记忆整理」换个模型。';
+  if (maxTokens >= MEMORY_SUMMARY_TOKEN_LIMIT_MAX)
+    return new Error('没写完就到了长度上限，「摘要长度上限」已经是最大。可以' + model);
+  return new Error(
+    maxTokens > 0
+      ? '没写完就到了长度上限。' + field + '调大「摘要长度上限」（现在是 ' + maxTokens + '），保存后再试。'
+      : '没写完就到了默认的长度上限。' + field + '把「摘要长度上限」填成 32768，保存后再试；还不行，就' + model
+  );
 }
 function structuredRepairRequestMessages(messages, result) {
   var previous =
@@ -997,20 +1008,20 @@ async function callDeepSeek(messages, target, options) {
     options.settingsOverride && typeof options.settingsOverride === 'object'
       ? options.settingsOverride
       : presetRequestSettings(route);
-  if (!route.apiUrl) throw new Error('当前生成请求没有可用的 API 地址');
+  if (!route.apiUrl) throw new Error('请先到「设置 → 供应商与连接」填写 API 地址');
   if (route.protocol === 'grok-subscription' && !grokSubscriptionAuth())
-    throw new Error('请先在设置 → 接口 → Grok 订阅中登录。');
+    throw new Error('请先到「设置 → 供应商与连接」登录 Grok。');
   if (!route.apiKey && route.protocol !== 'grok-subscription' && !options.allowEmptyApiKey)
-    throw new Error('请先在设置中填入当前供应商或任务路由的 API Key');
+    throw new Error('请先到「设置 → 供应商与连接」填写 API Key，或到「设置 → 任务模型」更换供应商');
   if (!String(route.model || '').trim())
-    throw new Error('请先在设置中为当前供应商或任务路由选择模型，可点「检测模型」获取列表');
-  if (!Array.isArray(messages) || !messages.length) throw new Error('请求消息构建失败，请重新选择角色后再试');
+    throw new Error('请先到「设置 → 供应商与连接」或「设置 → 任务模型」选择模型，可点「检测模型」获取');
+  if (!Array.isArray(messages) || !messages.length) throw new Error('发送内容准备失败，请重新选择角色后再试');
   if (
     messages.some(function (m) {
       return !m || !['system', 'user', 'assistant'].includes(m.role) || !contentValid(m.content);
     })
   )
-    throw new Error('请求消息格式无效，请重新选择角色后再试');
+    throw new Error('发送内容格式异常，请重新选择角色后再试');
   // 绑定会话的主对话类请求（发送、重生成、续写、代拟、卡片 helper 生成）以会话 id 作 Grok 缓存路由；
   // 辅助任务的前缀与对话不同，不带。
   var conversationTask = String(options.route || 'chat'),
@@ -1107,10 +1118,13 @@ async function callDeepSeek(messages, target, options) {
           promptCache: promptCacheRequest(target, options, mainChatRequest),
         });
       } catch (e) {
-        if (e && /当前供应商或模型不支持关闭思考/.test(String(e.message || ''))) throw e;
+        if (e && e.thinkingLocked) throw e;
         if (e && (e.name === 'AbortError' || requestController.signal.aborted)) throw new Error('已取消');
         if (e && e.status) {
-          var providerError = new Error(providerHttpErrorText(e.status, e.message));
+          // A Grok subscription's own notice already says whether to sign in again, wait or change the model.
+          var providerError = new Error(
+            route.protocol === 'grok-subscription' ? e.message : providerHttpErrorText(e.status, e.message)
+          );
           markGenerationInterruption(providerError, 'provider_error');
           providerError.status = e.status;
           providerError.responseText = e.responseText || '';
@@ -1136,16 +1150,16 @@ async function callDeepSeek(messages, target, options) {
         )
       );
       if (options.structured || options.jsonSchema) {
-        if (structuredOutputTruncated(result)) throw structuredOutputTruncatedError();
+        if (structuredOutputTruncated(result)) throw structuredOutputTruncatedError(options.route, maxTokens);
         var intercepted = providerInterceptedFinishReason(result.finishReason);
-        if (intercepted) throw new Error('供应商拦截了这次结构化请求（' + intercepted + '），未返回完整结果');
+        if (intercepted) throw new Error('供应商拦截了这次请求（' + intercepted + '），未返回完整结果');
       }
       if (!options.structured || !output || structuredOutputResultValid(result, output)) return result;
       if (formatAttempt === 0) {
         attemptMessages = structuredRepairRequestMessages(requestMessages, result);
         continue;
       }
-      throw new Error('结构化结果格式不完整，唯一一次格式修复仍未成功，请重试。');
+      throw new Error('模型返回的内容格式不对，自动修复也没成功。可以再试一次，或换个模型。');
     }
     if (transient) return result;
     setGenerationState('streaming');

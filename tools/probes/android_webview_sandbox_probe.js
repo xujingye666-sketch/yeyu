@@ -191,7 +191,7 @@ async function probeNativeImageDownload(client) {
     requests.push({path:request.url,userAgent:request.headers['user-agent']||''});
     response.writeHead(200,{'Content-Type':'image/png'}).end(request.url==='/valid.png'?bytes:bytes.subarray(0,64));
   });
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  await require('../tests/source').listenOnBrowserSafePort(server);
   const fixturePort = server.address().port;
   const adbPath = process.argv[3], serial = process.argv[4];
   const adb = (...args) => require('child_process').execFileSync(adbPath, ['-s', serial, ...args], {encoding:'utf8', timeout:20000, stdio:'pipe'});

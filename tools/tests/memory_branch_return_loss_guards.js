@@ -203,7 +203,7 @@ let server;
   assert(audit.fullScene.summaryText.includes('救下琥珀'), '覆盖回归卡时摘要必须来自含卡片正文的送审源');
 
   assert.strictEqual(audit.afterReject.result.processed, false);
-  assert.match(audit.afterReject.result.error, /缺少应保留的久远剧情概览/);
+  assert.match(audit.afterReject.result.error, /返回的整理结果不完整/);
   assert.strictEqual(audit.afterReject.storeUnchanged, true, '坏摘要轮必须保留原摘要');
   assert.strictEqual(audit.afterReject.sourceEndSeq, 20, '坏摘要轮不得推进覆盖边界');
   assert.strictEqual(audit.afterReject.saveCalls, 0, '坏摘要轮不得保存派生状态');

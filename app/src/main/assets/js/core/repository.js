@@ -176,7 +176,7 @@
         await tx.commit();
         return copy;
       },
-      '流式草稿保存失败'
+      '未完成草稿保存失败'
     );
   }
   // A record that cannot be copied, or that the app's readable check rejects, stays stored untouched
@@ -202,7 +202,7 @@
         });
         return { drafts: drafts, unreadable: unreadable };
       },
-      '流式草稿读取失败'
+      '未完成草稿读取失败'
     );
   }
   /** @type {RepoApi['deleteStreamDraft']} */
@@ -225,7 +225,7 @@
         await tx.commit();
         return true;
       },
-      '流式草稿删除失败'
+      '未完成草稿删除失败'
     );
   }
   /** @param {unknown[]} values */

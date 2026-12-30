@@ -939,7 +939,7 @@ function removeStreamRow() {
 // happen only in streamResponse and its two read helpers, readResponseText and yieldBetweenReads.
 var streamResponse = (function () {
   var THINKING_LIMIT_MESSAGE =
-    '本次回复的额度在思考阶段就用完了，正文没有生成。请调大“单次回复长度上限”，或关闭思考后重试。';
+    '长度上限被思考用完了，正文还没开始写。到「设置 → 参数」把「回复长度上限」设大一些，或在「设置」里调低「思考强度」再试。';
   // 蹦字上限。两次重绘之间至少隔这么久，渠道再细也只在到点时把攒下的字一次画完；自适应间隔比它
   // 长时以自适应为准，所以这里只是下限。
   var MIN_PAINT_INTERVAL_MS = 120;
@@ -975,13 +975,13 @@ var streamResponse = (function () {
     if (response && typeof response.text === 'function') return await awaitStreamSignal(run, response.text());
     if (response && typeof response.json === 'function')
       return JSON.stringify(await awaitStreamSignal(run, response.json()));
-    throw new Error('API 响应无法读取');
+    throw new Error('模型返回的数据无法读取，请重试');
   }
   // 没有正文时按结束原因说明：额度在思考阶段用完、供应商拦截，其余才是空响应。
   function emptyReplyError(finishReason, sawToolCall) {
     finishReason = String(finishReason || '').toLowerCase();
     var intercepted = providerInterceptedFinishReason(finishReason),
-      message = 'API 返回空响应';
+      message = '模型没有返回内容，请重试';
     if (finishReason === 'length') message = THINKING_LIMIT_MESSAGE;
     else if (intercepted) message = '供应商拦截了这次回复（' + intercepted + '），没有生成正文';
     var err = Object.assign(new Error(message), { finishReason: finishReason });
@@ -1809,7 +1809,7 @@ var streamResponse = (function () {
       !run.finishReason &&
       looksLikeSSETransport(resp, run.rawResponse, run.sawSSEEvents)
     )
-      throw Object.assign(markGenerationInterruption(new Error('流在协议结束前关闭'), 'network_interrupted'), {
+      throw Object.assign(markGenerationInterruption(new Error('回复传到一半断开了'), 'network_interrupted'), {
         streamClosed: true,
       });
   }
@@ -1888,7 +1888,7 @@ var streamResponse = (function () {
   // A read the transport broke off; a reply that had started is not retried, so it is not sent twice.
   function streamTransportError(run, e, interruption, partialResult) {
     var streamError = new Error(
-      (navigator.onLine === false ? '流式响应期间网络已断开' : '流式响应期间网络传输中断') +
+      (navigator.onLine === false ? '回复途中网络已断开' : '回复途中网络连接中断') +
         (run.full || run.reasoningFull ? '（已收到部分内容，为避免重复回复不会自动重试）' : '')
     );
     streamError.noRetry = !!(run.full || run.reasoningFull);

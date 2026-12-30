@@ -1599,7 +1599,7 @@ async function commitGeneratedResponse(target, full, meta) {
       refreshManualImageEntrypoints(char, sess);
       if (!meta.allowCancelledCommit && !messageIsIncomplete(reply))
         speechGenerated(target, char, sess, reply).catch(function () {
-          toast('无法准备朗读文本', 'err');
+          toast('自动朗读准备失败，可点消息上的「朗读」再试', 'err');
         });
     }
     var showReceived = null;

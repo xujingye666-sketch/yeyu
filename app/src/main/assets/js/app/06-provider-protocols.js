@@ -721,7 +721,7 @@ function geminiBlockError(feedback) {
 /** @param {OpenRecord} json */
 function geminiNoCandidateError(json) {
   return {
-    message: 'Gemini 未返回候选' + (json && json.modelVersion ? '（' + json.modelVersion + '）' : ''),
+    message: 'Gemini 没有返回内容' + (json && json.modelVersion ? '（' + json.modelVersion + '）' : ''),
     response: json,
   };
 }
@@ -739,7 +739,7 @@ function nativeProviderStopError(protocol, stop, hasContent) {
   if (protocol === 'anthropic') {
     if (stop.stop_reason !== 'refusal') return null;
     var details = stop.stop_details || {},
-      message = 'Claude 拒绝回复（refusal）';
+      message = 'Claude 拒绝了这次回复';
     if (details.category) message += '：' + details.category;
     if (details.explanation) message += '：' + details.explanation;
     return { message: message, stop_reason: stop.stop_reason, stop_details: stop.stop_details };
@@ -1189,7 +1189,7 @@ function nativeProviderResponse(route, response, streaming, signal, reportUsage)
       }
       if (!finished) {
         emit(controller, {
-          error: { message: '原生流在协议结束前关闭' },
+          error: { message: '回复传到一半断开了' },
           interruptionReason: 'network_interrupted',
         });
         end(controller);
@@ -1300,7 +1300,7 @@ async function testProviderConnectivity(route, options) {
       result = completionFromJsonResponse(json);
     if (controller.signal.aborted) throw new DOMException('已取消', 'AbortError');
     if (!result.content.trim()) {
-      var empty = /** @type {Error & { status?: number, responseText?: string }} */ (new Error('API 返回空响应'));
+      var empty = /** @type {Error & { status?: number, responseText?: string }} */ (new Error('模型没有返回内容，请重试'));
       empty.status = resp.status;
       empty.responseText = JSON.stringify(json);
       throw empty;
@@ -1313,7 +1313,7 @@ async function testProviderConnectivity(route, options) {
     };
   } catch (error) {
     if (timedOut) {
-      var timeoutError = new Error('连通性测试超时（' + timeoutMs / 1000 + ' 秒）');
+      var timeoutError = new Error('连接测试超时（' + timeoutMs / 1000 + ' 秒）');
       markGenerationInterruption(timeoutError, 'connection_timeout');
       throw timeoutError;
     }

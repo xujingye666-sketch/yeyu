@@ -353,8 +353,8 @@ runStreamPage(async scenario => {
       const notices = Array.from(document.querySelectorAll('#toasts .toast'), row => row.textContent);
       assert.strictEqual(fetches, 0, '数据库只读回退期间不得发出任何请求');
       assert.strictEqual(notices.length, 1, '拒绝发送必须给出一次提示：' + JSON.stringify(notices));
-      assert.ok(/只读展示本地恢复快照/.test(notices[0]), '提示必须说明当前是只读快照：' + notices[0]);
-      assert.ok(/顶部横幅|重新尝试保存/.test(notices[0]), '提示必须指向恢复写入的入口：' + notices[0]);
+      assert.ok(/只能查看恢复快照/.test(notices[0]), '提示必须说明当前是只读快照：' + notices[0]);
+      assert.ok(/重新尝试保存/.test(notices[0]), '提示必须指向恢复写入的入口：' + notices[0]);
     } finally {
       _storageHealth.readOnlyFallback = false;
     }

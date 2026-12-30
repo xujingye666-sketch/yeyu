@@ -20,9 +20,9 @@ runStreamPage(async scenario => {
     assert.strictEqual(result.content, '拒绝前正文');
   `);
 
-  await scenario('中断与输出上限徽标', `
+  await scenario('中断与长度上限徽标', `
     const separate = generationMetaHtml({incomplete: true, interruptionReason: 'network_interrupted', outputLimitReached: true});
-    assert.ok(separate.includes('网络连接中断') && separate.includes('达到输出上限，可能未写完'), '流式中断与输出上限必须使用两个独立提示');
+    assert.ok(separate.includes('网络连接中断') && separate.includes('到了长度上限，可能没写完'), '流式中断与长度上限必须使用两个独立提示');
     assert.strictEqual(generationMetaHtml({sourceDraftId: 'cancelled-draft'}), '', '用户主动停止保留的正文不得显示错误提示');
     assert.ok(generationMetaHtml({incomplete: true, interruptionReason: 'connection_timeout'}).includes('连接模型超时'));
     assert.ok(generationMetaHtml({incomplete: true, interruptionReason: 'network_offline'}).includes('网络连接中断'));
@@ -46,7 +46,7 @@ runStreamPage(async scenario => {
       {generationMeta: {incomplete: true, sourceDraftId: 'draft-persist', interruptionReason: 'provider_error', interruptionStatus: 502, interruptionDetail: '上游服务暂不可用', untrustedField: 'drop-me'}, deferMemorySummary: true});
     const reloaded = await stored();
     assert.strictEqual(reloaded.msgs[1].generationMeta.outputLimitReached, true, '保存后重新加载必须保留输出上限状态');
-    assert.ok(generationMetaHtml(reloaded.msgs[1].generationMeta).includes('达到输出上限，可能未写完'), '重新加载后必须继续显示输出上限徽标');
+    assert.ok(generationMetaHtml(reloaded.msgs[1].generationMeta).includes('到了长度上限，可能没写完'), '重新加载后必须继续显示输出上限徽标');
     assert.deepStrictEqual(reloaded.msgs[3].generationMeta, {incomplete: true, interruptionReason: 'provider_error', interruptionStatus: 502, interruptionDetail: '上游服务暂不可用', sourceDraftId: 'draft-persist'},
       '保存后重新加载必须保留中断原因、状态码和供应商说明，并剥离未知字段');
     assert.ok(generationMetaHtml(reloaded.msgs[3].generationMeta).includes('上游服务暂不可用'), '重新加载后必须继续显示具体中断原因');
@@ -105,7 +105,7 @@ runStreamPage(async scenario => {
     fetches = 0;
     window.fetch = async () => { fetches += 1; return body([chunk('已收到的正文'), new TypeError('socket closed')]); };
     setGenerationState('preparing');
-    await assert.rejects(() => doAPICall({target}), /流式响应期间网络传输中断/);
+    await assert.rejects(() => doAPICall({target}), /回复途中网络连接中断/);
     assert.strictEqual(fetches, 1, '已收到正文后的中断不得自动发起第二次内容生成');
 
     ({session, target} = await reset({visible: true}));

@@ -398,7 +398,7 @@ async function generationPromptBuild(char, sess, sourceRows, requestTarget, opti
       promptIndex = rows.indexOf(baseMessage);
     if (promptIndex < 0 && rows[requestTarget.messageIndex] && rows[requestTarget.messageIndex].role === 'assistant')
       promptIndex = requestTarget.messageIndex;
-    if (promptIndex < 0) throw new Error('待继续的回复不在当前对话历史中');
+    if (promptIndex < 0) throw new Error('要续写的回复不在当前对话中');
     baseText = messageUntranslatedContent(baseMessage);
     promptRows[promptIndex] = Object.assign({}, promptRows[promptIndex], { content: baseText });
     buildOptions.anchorMessages = rows;

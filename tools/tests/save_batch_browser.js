@@ -35,7 +35,7 @@ runStreamPage(async scenario => {
       delete D.settings.batchFailure;
     }
     assert.strictEqual(firstError, null, '已提交的第一批不得被后批双重失败连带拒绝');
-    assert.ok(secondError && /本地存储写入失败/.test(secondError.message));
+    assert.ok(secondError && /没能写入本机存储/.test(secondError.message));
     const persisted = (await YeyuRepository.readAll()).data;
     assert.strictEqual(persisted.chats.c1.sessions[0].msgs[1].content, '已成功的第一批');
     assert.ok(!persisted.settings.batchFailure, '失败第二批不能落盘');

@@ -193,6 +193,21 @@ let server, browser;
   await page.locator('#risu-options-btn').click();
   const group = page.locator('#risu-options-body details');
   await group.locator('summary').click();
+  const untouched = await page.evaluate(async () => {
+    const char = getChar(), session = getActiveSession(char.id);
+    const read = '{{getglobalvar::toggle_route}}|{{getglobalvar::toggle_flag}}|{{getglobalvar::toggle_text}}|{{getglobalvar::toggle_other}}';
+    return {
+      macros: await risuRenderCBSInWorker(read, char, session),
+      condition: await risuRenderCBSInWorker('{{#when::route::tis::0}}FIRST{{/}}{{#when::toggle::flag}}ON{{/}}', char, session),
+      script: await risuWithExecution(char, session, { readOnly: true }, (context) =>
+        ['route', 'flag', 'text', 'other'].map((key) => context.state.globalVars['toggle_' + key])),
+      panel: document.querySelector('[data-risu-toggle="route"]').value,
+      saved: Object.keys(session.risu?.globalVariables || {}),
+    };
+  });
+  assert.deepEqual(untouched, {
+    macros: '0|0||null', condition: 'FIRST', script: ['0', '0', '', undefined], panel: '0', saved: [],
+  }, '没动过的选项按默认值读取，且不写进对话');
   await page.locator('label', { has: page.locator('[data-risu-toggle="flag"]') }).click();
   await page.waitForFunction(() => getActiveSession(getChar().id).risu?.globalVariables?.toggle_flag === '1');
   await page.locator('[data-risu-toggle="text"]').fill('旅人');
@@ -416,7 +431,7 @@ let server, browser;
   async function pickGreetingPreview() {
     await page.waitForFunction(() => document.getElementById('greeting-modal').classList.contains('open'));
     await page.waitForFunction(
-      () => !document.getElementById('greeting-list').innerHTML.includes('正在按当前卡片选项生成预览')
+      () => !document.getElementById('greeting-list').innerHTML.includes('正在按当前演出选项生成预览')
     );
     const preview = (await page.locator('#greeting-list .greeting-preview').first().innerText()).trim();
     await page.locator('#greeting-modal .modal-ft button.primary').click();

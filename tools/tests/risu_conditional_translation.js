@@ -198,7 +198,7 @@ function translateEachPart(input) {
     assert.strictEqual(message.content, original, '分隔标记不完整时消息必须原样不动');
     assert.strictEqual(message.original_content, undefined, '失败的翻译不得留下原文副本');
     assert.ok(
-      app.toasts.some((row) => row.kind === 'err' && row.text.includes('分段标记')),
+      app.toasts.some((row) => row.kind === 'err' && row.text.includes('译文分段不完整')),
       '分隔标记不完整必须给出中文失败提示'
     );
   }
@@ -308,7 +308,7 @@ function translateEachPart(input) {
       assert.strictEqual(message.content, original, row.name + '：消息必须原样不动');
       assert.strictEqual(message.original_content, undefined, row.name + '：失败的翻译不得留下原文副本');
       assert.ok(
-        app.toasts.some((entry) => entry.kind === 'err' && /占位符/.test(entry.text)),
+        app.toasts.some((entry) => entry.kind === 'err' && /排版标记/.test(entry.text)),
         row.name + '：必须给出中文失败提示'
       );
     }
@@ -334,7 +334,7 @@ function translateEachPart(input) {
     await translateMessage(0);
     assert.strictEqual(message.content, original, '自然语言围栏丢失' + edge + '半边时必须保留原文');
     assert.strictEqual(message.original_content, undefined, '围栏失败不得留下原文副本');
-    assert.ok(app.toasts.some((entry) => entry.kind === 'err' && /占位符/.test(entry.text)), '围栏缺失必须报错');
+    assert.ok(app.toasts.some((entry) => entry.kind === 'err' && /排版标记/.test(entry.text)), '围栏缺失必须报错');
   }
 
   // 15. Placeholder-looking text that belongs to the source is data. It must survive nested
@@ -388,7 +388,7 @@ function translateEachPart(input) {
     assert.strictEqual(message.content, 'Good morning, {{user}}.', '自行插入分隔标记时消息必须原样不动');
     assert.strictEqual(message.original_content, undefined, '失败的翻译不得留下原文副本');
     assert.ok(
-      app.toasts.some((entry) => entry.kind === 'err' && /占位符/.test(entry.text)),
+      app.toasts.some((entry) => entry.kind === 'err' && /排版标记/.test(entry.text)),
       '自行插入分隔标记必须给出中文失败提示'
     );
   }

@@ -102,7 +102,7 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 | 块内未配对 `{{` | 夜欲保留原文、后续结束标签照常关闭；上游导致块不闭合，末尾以 `<` 加已求值块体拼回、块头丢失，此怪癖不复制。 |
 | 开场引导（onboarding） | 问卷、卡片自带页面、提示条、菜单项和悬浮按钮按上游 `onboarding.ts`、`OnboardingModal.svelte`，实现为 `37-risu-onboarding.js`。与上游不同：新对话选完开场白后自动打开一次，上游只等用户点提示条；问卷中途关掉，已选答案留到应用退出；没有自定义外观的悬浮按钮收进聊天顶栏；卡片页面放在无脚本隔离帧，选中的元素类名就是 `selected`，不加上游的 `x-risu-` 前缀。 |
 | 语音/TTS/VITS | 固定上游 `process/command.ts` 的 `/speak` 接夜欲当前角色云端声音（包括 V1/V2 触发器调用命令）；卡内 VITS 模型保真但不播放，默认空 vits 不是实际依赖。 |
-| 演出 toggle | 上游默认数据库全局（只有 locally 模式改聊天），夜欲只属会话。新建/清空/newchat 从当前会话只继承 toggle_；分支/检查点复制全部 Risu 状态，导入不继承，保存规则见[消息会话](DATA_MODEL.md#4-消息会话与派生显示)。两边无默认初始化，未设置读的是字符串 null，所以 tis::键::null 成立、tis::N 不成立；初次全由这些条件构成的开场可为空。 |
+| 演出 toggle | 上游默认数据库全局（只有 locally 模式改聊天），夜欲只属会话。新建/清空/newchat 从当前会话只继承 toggle_；分支/检查点复制全部 Risu 状态，导入不继承，保存规则见[消息会话](DATA_MODEL.md#4-消息会话与派生显示)。卡片声明过而没设置的选项两边都读默认值（开关与单选 `0`、文字为空），不写入会话；没声明的读字符串 null。 |
 | 触发器局部变量层级 | 只认非负整数层（或其规范数字文本），其他 indent 不建层；层表和变量表都没有原型。上游任何 indent 都直接当对象键，`__proto__`、`constructor` 会写进 JS 原型，这个缺陷不复制。 |
 | 世界书 tokenBudget 0/缺省 | 夜欲不限，上游全部丢弃；0 在上游无实际用途且让整书静默失效，故与上游不同。卡里 `recursive_scanning`、`scan_depth`、`token_budget` 三项都在才用卡内设置，否则用默认设置（`34-risu-lorebook.js` 的 `risuLorebookDefaultSettings`）；预算怎么算见 `core/risu-lorebook.js` 的 `normalizeSettings` 与 `withinBudget`。 |
 

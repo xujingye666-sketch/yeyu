@@ -208,7 +208,7 @@ function dataBankManagerHtml() {
     '<input data-bank-filter type="text" aria-label="搜索附件名称" placeholder="搜索附件名称">' +
     '<div data-bank-list></div><p class="hint" data-bank-status role="status"></p>' +
     '<section class="ui-section"><h3 class="ui-group-title">检索</h3><div class="ui-group field-group">' +
-    speechSwitchField('data-bank-enabled', '生成时检索附件', false, '用设置里的嵌入接口，只发送命中的片段。') +
+    speechSwitchField('data-bank-enabled', '生成时检索附件', false, '附件内容会发给语义检索接口建立索引，聊天模型只收到命中的片段。') +
     fieldRowHtml(
       '试一次检索',
       '',
@@ -236,7 +236,7 @@ function dataBankManagerHtml() {
       'template',
       '片段模板',
       '<textarea id="data-bank-template" data-bank-setting="template" aria-label="片段模板" rows="3"></textarea>',
-      '{{text}} 替换为命中片段；相似度阈值使用世界书的向量检索设置。'
+      '{{text}} 替换为命中片段；相似度门槛沿用「管理世界书 → 设置」里的数值。'
     ) +
     speechSwitchField('data-bank-shouldScan', '片段参与世界书扫描', false) +
     '</div><div class="data-bank-tools" data-bank-unsaved><button type="button" class="btn primary" data-bank-save>保存检索设置</button></div></section>'

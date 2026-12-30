@@ -920,7 +920,7 @@ async function qrImportJson(text, bind, fileName, confirmReplace) {
       throw new Error('文件不是有效的 JSON，可能不是快捷栏文件');
     }
   }
-  if (!data || typeof data !== 'object') throw new Error('快捷栏文件无效');
+  if (!data || typeof data !== 'object') throw new Error('这不是有效的快捷栏文件，请确认后重新导入');
   var set = qrNormalizeSet(data);
   if (!set.name) throw new Error('快捷栏集合缺少名称');
   set.yeyuSource = { type: 'file', fileName: String(fileName || '') };

@@ -585,7 +585,8 @@ function toast(msg, type = 'info', action) {
     if (action.signal) action.signal.addEventListener('abort', () => e.remove(), { once: true });
   }
   c.appendChild(e);
-  const lifetime = action ? 8000 : 2800;
+  // Long enough to read: a notice that says what to do next runs to two or three lines.
+  const lifetime = Math.max(action ? 8000 : 2800, Math.min(12000, 1600 + String(msg).length * 100));
   setTimeout(() => {
     e.style.transition = 'opacity var(--motion-fast) var(--motion-ease)';
     e.style.opacity = '0';
@@ -797,8 +798,8 @@ async function translateCreatorNoteChunks(route, chunks, signal) {
       json = await resp.json(),
       choice = (json && json.choices && json.choices[0]) || {},
       raw = cleanTranslationResult(getChatCompletionContent(json));
-    if (choice.finish_reason === 'length') throw new Error('第 ' + (i + 1) + ' 个片段被输出上限截断');
-    if (!raw.trim()) throw new Error('第 ' + (i + 1) + ' 个片段没有返回译文');
+    if (choice.finish_reason === 'length') throw new Error('第 ' + (i + 1) + ' 段没写完就到了长度上限。可以再试一次，或在「设置 → 任务模型」给「消息与作者注记翻译」换个模型。');
+    if (!raw.trim()) throw new Error('第 ' + (i + 1) + ' 段没有返回译文');
     parts.push(raw.trim());
   }
   return parts;
@@ -869,7 +870,7 @@ async function translateCreatorNotesForDisplay() {
     return;
   }
   if (!apiRouteConfigured(resolveApiRoute('translation'))) {
-    setCreatorNotesStatus('未配置翻译接口，仍显示原文。');
+    setCreatorNotesStatus('尚未配置翻译模型，仍显示原文；请到「设置 → 供应商与连接」或「设置 → 任务模型」配置。');
     return;
   }
   $('creator-notes-translate-btn').disabled = true;
@@ -926,7 +927,7 @@ async function showCreatorNotesBeforeChat(char) {
   $('creator-notes-translate-btn').disabled = false;
   $('creator-notes-confirm').disabled = false;
   renderCreatorNotesText(note);
-  setCreatorNotesStatus('只给你看，不发给角色；点「翻译为中文」后才会调用翻译接口。');
+  setCreatorNotesStatus('只给你看，不发给角色；点「翻译为中文」后才会调用模型翻译。');
   updateCreatorNotesTranslationButton();
   registerModalClose('creator-notes-modal', CREATOR_NOTES_MODAL_CLOSE);
   openModal('creator-notes-modal');
@@ -1297,9 +1298,9 @@ function greetingPreviewHtml(char, displayText) {
 function renderGreetingChoices(all) {
   var char = getChar(),
     risu = isRisuCharacter(char),
-    waiting = risu ? '正在按当前卡片选项生成预览…' : '正在生成预览…',
+    waiting = risu ? '正在按当前演出选项生成预览…' : '正在生成预览…',
     empty = risu
-      ? '按当前卡片选项，这条开场白没有可显示的内容；可先在聊天页的卡片选项里选好场景。'
+      ? '按当前演出选项，这条开场白没有可显示的内容；可先到「对话工具 → 演出选项」选好场景。'
       : '这条开场白经卡片的显示脚本处理后没有可显示的内容。';
   $('greeting-list').innerHTML = all
     .map(function (text, i) {
@@ -1357,7 +1358,7 @@ async function translateGreetingOverview(i) {
   }
   var route = resolveApiRoute('greetingOverview');
   if (!apiRouteConfigured(route)) {
-    toast('请先配置开场白概览的模型路由', 'err');
+    toast('请先到「设置 → 供应商与连接」配置模型，或在「设置 → 任务模型」给「开场白中文概览」选一个模型', 'err');
     return;
   }
   var previous = greetingOverviewRequests.get(i),
@@ -1399,7 +1400,7 @@ async function translateGreetingOverview(i) {
       var resp = await fetchCompatibleCompletion(route, body, request.controller.signal),
         out = cleanGreetingOverviewResult(getChatCompletionContent(await resp.json()));
       if (!active()) return;
-      if (!out) throw new Error('结果为空');
+      if (!out) throw new Error('模型没有返回内容');
       greetingOverviewCache[i] = out;
       renderGreetingChoices(all);
     } catch (e) {
