@@ -149,9 +149,9 @@ async function openCleanPage() {
       storedAudioType: 'audio/ogg',
       existingReferenceAfterRetry: true,
       fallbackCleared: true,
-      pendingAfterSnapshotLoad: ['characters', 'meta', 'personas', 'sessions', 'wheels', 'worldbook'],
+      pendingAfterSnapshotLoad: ['characters', 'meta', 'personas', 'risuModules', 'sessions', 'wheels', 'worldbook'],
       failedRetry: {
-        pending: ['characters', 'meta', 'personas', 'sessions', 'wheels', 'worldbook'],
+        pending: ['characters', 'meta', 'personas', 'risuModules', 'sessions', 'wheels', 'worldbook'],
         bannerVisible: true,
         toast: {message: '仍未保存成功：内容继续临时保留在本机', type: 'err'},
       },

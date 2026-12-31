@@ -7,6 +7,303 @@ const {runStreamPage} = require('./helpers/stream-page');
 
 runStreamPage(async scenario => {
 
+  await scenario('HTTP 成功但首帧或整份文档拒绝采样，只在尚无输出时重发', `
+    const {target} = await reset();
+    const preset = {temperature: 0.8, top_p: 0.6, frequency_penalty: -0.3, presence_penalty: 0.2};
+    D.settings.chatCompletionPresetInUse = structuredClone(preset);
+    const messages = [{role: 'user', content: 'test'}];
+    const refusal = {error: {code: 400, message: 'temperature and top_p are not supported'}};
+    const named = {error: {code: 'unsupported_parameter', message: 'Unsupported parameter: top_p'}};
+    const sibling = {status: 422, error: 'Invalid value', param: 'top_p'};
+    for (const transient of [false, true]) {
+      for (const stream of [false, true]) {
+        for (const failure of [refusal, named, sibling]) {
+          const sent = [];
+          let prepared = 0;
+          _refusedSampling.clear();
+          window.fetch = async (_url, options) => {
+            sent.push(JSON.parse(options.body));
+            if (sent.length === 1) return stream ? body([sse(failure), done]) : Response.json(failure);
+            return stream ? body([chunk('好'), done]) : Response.json({choices: [{message: {content: '好'}, finish_reason: 'stop'}]});
+          };
+          const opts = {nonStream: !stream, beforeRequest() { prepared++; }};
+          const reply = await callDeepSeek(messages, target, transient ? {...opts, transient} : mainChatOptions(opts));
+          assert.strictEqual(reply.content, '好');
+          assert.strictEqual(prepared, 1, '卡片的发送前回调不重复触发');
+          const expected = {...sent[0]};
+          delete expected.top_p;
+          if (failure === refusal) delete expected.temperature;
+          assert.deepStrictEqual(sent, [sent[0], expected]);
+        }
+      }
+      for (const first of [chunk('已输出'), sse({choices: [{delta: {reasoning_content: '推理'}}]})]) {
+        let count = 0;
+        window.fetch = async () => { count++; return body([first, sse(refusal), done]); };
+        const error = await callDeepSeek(messages, target, transient ? {transient} : mainChatOptions()).catch(e => e);
+        assert.strictEqual(error.noRetry, true);
+        assert.strictEqual(count, 1, '已有输出时不重放请求');
+      }
+      for (const error of [{code: 429, message: 'quota exceeded (temperature)'}, {message: 'invalid messages'}]) {
+        let count = 0;
+        window.fetch = async () => { count++; return body([sse({error}), done]); };
+        await assert.rejects(() => callDeepSeek(messages, target, transient ? {transient} : mainChatOptions()));
+        assert.strictEqual(count, 1);
+      }
+    }
+    assert.deepStrictEqual(D.settings.chatCompletionPresetInUse, preset);
+  `);
+
+  await scenario('只去掉被拒的采样参数，重发不动思考、格式和预设', `
+    const {target} = await reset();
+    const preset = {temperature: 0.8, top_p: 0.6, frequency_penalty: -0.3, presence_penalty: 0.2};
+    D.settings.chatCompletionPresetInUse = structuredClone(preset);
+    D.settings.reasoningEffort = 'high';
+    const messages = [{role: 'user', content: 'test'}], sent = [];
+    for (const stream of [false, true]) {
+      for (const multi of [false, true]) {
+        sent.length = 0;
+        _refusedSampling.clear();
+        window.fetch = async (_url, options) => {
+          const request = JSON.parse(options.body);
+          sent.push(request);
+          if (sent.length === 1) return multi
+            ? Response.json({error: {message: 'temperature and top_p are not supported while thinking'}}, {status: 400})
+            : Response.json({detail: [{loc: ['body', 'temperature'], msg: 'extra field', input: request}]}, {status: 422});
+          return stream ? body([chunk('好'), done]) : Response.json({choices: [{message: {content: '好'}, finish_reason: 'stop'}]});
+        };
+        const result = await callDeepSeek(messages, target, mainChatOptions({nonStream: !stream}));
+        assert.strictEqual(result.content, '好');
+        assert.strictEqual(sent.length, 2);
+        assert.strictEqual(sent[0].temperature, 0.8);
+        assert.strictEqual(sent[0].top_p, 0.6);
+        assert.strictEqual(sent[0].stream, stream);
+        assert.strictEqual(sent[0].reasoning_effort, 'high');
+        const expected = {...sent[0]};
+        delete expected.temperature;
+        if (multi) delete expected.top_p;
+        assert.deepStrictEqual(sent[1], expected);
+      }
+    }
+    sent.length = 0;
+    _refusedSampling.clear();
+    window.fetch = async (_url, options) => {
+      const request = JSON.parse(options.body);
+      sent.push(request);
+      if (sent.length === 1) return Response.json({error: 'invalid value', param: 'temperature'}, {status: 400});
+      return Response.json({choices: [{message: {content: '{}'}, finish_reason: 'stop'}]});
+    };
+    await callDeepSeek(messages, target, {nonStream: true, transient: true, noRetry: true, jsonSchema: {name: 'only', value: {type: 'object'}}});
+    assert.deepStrictEqual(sent[0].response_format, sent[1].response_format);
+    assert.strictEqual(sent[1].temperature, undefined);
+    assert.deepStrictEqual(D.settings.chatCompletionPresetInUse, preset);
+    for (const effort of ['off', 'high', 'auto']) {
+      D.settings.reasoningEffort = effort;
+      for (const nonStream of [true, false]) {
+        sent.length = 0;
+        window.fetch = async (_url, options) => {
+          sent.push(JSON.parse(options.body));
+          const wire = sent.at(-1);
+          const error = {message: 'invalid messages. Request body: ' + JSON.stringify(wire),
+            metadata: {payload: wire, parameters: wire, raw: JSON.stringify(wire)}};
+          return Response.json({error, body: nonStream ? JSON.stringify(wire) : wire}, {status: 400});
+        };
+        await assert.rejects(() => callDeepSeek(messages, target, mainChatOptions({nonStream})), /invalid messages/);
+        assert.strictEqual(sent.length, 1, '请求回显不是对采样、流式、思考或长度的拒绝');
+      }
+    }
+  `);
+
+  await scenario('嵌套字段错误和替代建议只移除真正被拒的项', `
+    await reset();
+    for (const [refusal, remove] of [
+      [{errors: {body: {top_p: ['Unknown field.']}}}, ['top_p']],
+      [{errors: {body: {top_p: ['Unknown field.'], model: 'Not supported'}}}, ['top_p']],
+      [{error: {body: {error: {message: 'unsupported', param: 'temperature'}}}}, ['temperature']],
+      [{error: {message: 'Unsupported parameter: top_p. Use temperature instead.'}}, ['top_p']],
+      [{error: {message: 'Unsupported parameter: top_p. Use temperature=0.5 instead.', param: 'top_p'}}, ['top_p']],
+      [{error: {message: 'Unsupported parameter. Supported parameters: temperature', param: 'top_p'}}, ['top_p']],
+      [{error: {message: 'Unsupported field: image; supported fields: temperature, top_p.'}}, []],
+      [{error: {message: 'Unsupported parameters', parameters: ['temperature', 'top_p']}}, ['temperature', 'top_p']],
+    ]) {
+      const sent = [], route = resolveApiRoute('chat');
+      window.fetch = async (_url, options) => {
+        sent.push(JSON.parse(options.body));
+        return sent.length === 1 ? Response.json(refusal, {status: 422}) : Response.json({});
+      };
+      const request = {model: route.model, messages: [{role: 'user', content: 'test'}], temperature: 0.8, top_p: 0.6};
+      const result = fetchCompatibleCompletion(route, request);
+      if (remove.length) {
+        await result;
+        const expected = {...sent[0]};
+        remove.forEach(key => { delete expected[key]; });
+        assert.deepStrictEqual(sent, [sent[0], expected]);
+      } else {
+        await assert.rejects(() => result, /Unsupported field: image/);
+        assert.strictEqual(sent.length, 1);
+      }
+    }
+  `);
+
+  await scenario('重发成功后同样条件的请求不再先被拒一次，条件一变就重新带上', `
+    const {target} = await reset();
+    const preset = {temperature: 0.8, top_p: 0.6};
+    D.settings.chatCompletionPresetInUse = structuredClone(preset);
+    const messages = [{role: 'user', content: 'test'}];
+    let sent = [], refuse = wire => 'temperature' in wire && 'top_p' in wire, answer = '好';
+    const respond = options => {
+      const wire = JSON.parse(options.body);
+      sent.push(wire);
+      return refuse(wire)
+        ? Response.json({error: {message: 'temperature and top_p cannot both be specified'}}, {status: 400})
+        : Response.json({choices: [{message: {content: answer}, finish_reason: 'stop'}]});
+    };
+    window.fetch = async (_url, options) => respond(options);
+    ensureProviderSettings(D.settings);
+    resolveApiRoute('chat');
+    const grok = fetchGrokSubscription, saved = () => JSON.stringify(D.settings.providers) + JSON.stringify(D.settings.chatCompletionPresetInUse), before = saved();
+    fetchGrokSubscription = async (_path, options) => respond(options);
+    const send = async (overrides) => {
+      sent = [];
+      await callDeepSeek(messages, target, mainChatOptions({nonStream: true, ...overrides})).catch(() => null);
+      return sent.map(wire => [wire.temperature, wire.top_p]);
+    };
+    const both = [0.8, 0.6], none = [undefined, undefined];
+    try {
+      assert.deepStrictEqual(await send(), [both, none]);
+      assert.deepStrictEqual(await send(), [none], '同样条件直接不带');
+      assert.strictEqual(saved(), before, '不写进设置和预设');
+      const route = resolveApiRoute('chat');
+      for (const change of [{model: 'another'}, {apiUrl: 'https://other.example/v1'}])
+        assert.deepStrictEqual(await send({routeOverride: {...route, ...change}}), [both, none]);
+      D.settings.reasoningEffort = 'high';
+      assert.deepStrictEqual(await send(), [both, none], '换思考强度后重新带上');
+      D.settings.reasoningEffort = 'auto';
+      D.settings.chatCompletionPresetInUse = {temperature: 0.7, top_p: 0.6};
+      assert.deepStrictEqual(await send(), [[0.7, 0.6], none], '换数值后重新带上');
+      D.settings.chatCompletionPresetInUse = {temperature: 0.8, top_p: 1};
+      assert.deepStrictEqual(await send(), [[0.8, undefined]], '清空其中一项后另一项照常发送');
+      D.settings.chatCompletionPresetInUse = structuredClone(preset);
+      _refusedSampling.clear();
+      const failing = answer;
+      answer = '';
+      assert.deepStrictEqual(await send(), [both, none]);
+      answer = failing;
+      assert.deepStrictEqual(await send(), [both, none], '去掉后仍没拿到回复就不记');
+      D.settings.providers[0].protocol = 'grok-subscription';
+      grokSubscriptionAuth = () => ({accessToken: 'token'});
+      assert.deepStrictEqual(await send(), [both, none]);
+      assert.deepStrictEqual(await send(), [none]);
+    } finally { fetchGrokSubscription = grok; }
+  `);
+
+  await scenario('Gemini 流式请求收到整份 JSON 错误时也能重发', `
+    const {target} = await reset();
+    const route = {...resolveApiRoute('chat'), model: 'gemini-2.5-flash', protocol: 'gemini'};
+    D.settings.chatCompletionPresetInUse = {...presetRawDefault(), temperature: 0.8, top_p: 0.6};
+    const sent = [];
+    window.fetch = async (_url, options) => {
+      sent.push(JSON.parse(options.body).generationConfig);
+      if (sent.length === 1)
+        return Response.json({error: {code: 400, message: 'Unsupported parameter: temperature and top_p'}});
+      return body([sse({candidates: [{content: {role: 'model', parts: [{text: '好'}]}, finishReason: 'STOP'}]})]);
+    };
+    const result = await callDeepSeek([{role: 'user', content: 'test'}], target, mainChatOptions({routeOverride: route}));
+    assert.strictEqual(result.content, '好');
+    assert.deepStrictEqual(sent.map(x => [x.temperature, x.topP]), [[0.8, 0.6], [undefined, undefined]]);
+  `);
+
+  await scenario('Gemini 原生和 Grok 订阅也按本次请求去掉被拒的采样', `
+    await reset();
+    const sent = [];
+    const respond = options => {
+      const wire = JSON.parse(options.body);
+      sent.push(wire.generationConfig || wire);
+      if (sent.length === 1) return Response.json({error: 'topP, frequencyPenalty not supported'}, {status: 400});
+      return Response.json({});
+    };
+    window.fetch = async (_url, options) => respond(options);
+    const grok = fetchGrokSubscription;
+    fetchGrokSubscription = async (_path, options) => respond(options);
+    try {
+      for (const protocol of ['gemini', 'grok-subscription']) {
+        sent.length = 0;
+        const route = {...resolveApiRoute('chat'), protocol};
+        const request = {model: 'test', messages: [{role: 'user', content: 'text'}], temperature: 0.4, top_p: 0.5, frequency_penalty: 0.7};
+        const response = await fetchCompatibleCompletion(route, request);
+        await response.text();
+        assert.strictEqual(sent.length, 2);
+        assert.strictEqual(sent[1].temperature, 0.4);
+        for (const key of ['top_p', 'topP', 'frequency_penalty', 'frequencyPenalty']) assert.ok(!(key in sent[1]));
+      }
+    } finally { fetchGrokSubscription = grok; }
+  `);
+
+  await scenario('供应商不接受强制调用工具时改由模型决定，重发一次', `
+    const {char, session} = await reset({visible: true});
+    setGenerationState('idle');
+    const tool = {type: 'function', function: {name: 'update', description: '更新变量', parameters: {type: 'object', properties: {}}}};
+    const named = {type: 'function', function: {name: 'update'}};
+    const called = {choices: [{message: {content: '', tool_calls: [{id: 'u', type: 'function', function: {name: 'update', arguments: '{}'}}]}, finish_reason: 'tool_calls'}]};
+    const claude = {error: 'tool_choice: type "tool" and "any" are not supported for this model.'};
+    let sent = [], answers = [];
+    const respond = options => { sent.push(JSON.parse(options.body)); return answers.shift()(); };
+    const refuse = (error, status = 400) => () => Response.json(error, {status}), accept = () => Response.json(called);
+    window.fetch = async (_url, options) => respond(options);
+    const grok = fetchGrokSubscription;
+    fetchGrokSubscription = async (_path, options) => respond(options);
+    const ask = async (choice, ...next) => {
+      sent = [];
+      answers = next;
+      const result = await executeCardFrontendGeneration({user_input: '更新', should_silence: true, tools: [tool], tool_choice: choice},
+        {charId: char.id, owner: {charId: char.id, sessionId: session.id}}, false).catch(error => error);
+      return [sent.map(wire => wire.tool_choice), result instanceof Error ? result.message : result.tool_calls[0].function.name];
+    };
+    try {
+      for (const protocol of ['openai', 'grok-subscription']) {
+        ensureProviderSettings(D.settings);
+        D.settings.providers[0].protocol = protocol;
+        if (protocol !== 'openai') D.settings.grokSubscriptionAuth = {accessToken: 'token', refreshToken: 'refresh', expiresAt: Date.now() + 3600000};
+        for (const choice of ['required', named]) {
+          assert.deepStrictEqual(await ask(choice, refuse(claude), accept), [[choice, 'auto'], 'update']);
+          const {tool_choice: first, ...before} = sent[0], {tool_choice: second, ...after} = sent[1];
+          assert.deepStrictEqual(after, before, '重发只改 tool_choice');
+        }
+      }
+      D.settings.providers[0].protocol = 'openai';
+      assert.deepStrictEqual(await ask('required', refuse(claude, 200), accept), [['required', 'auto'], 'update'], '错误写在正文里也能重发');
+      assert.deepStrictEqual(await ask('required', accept), [['required'], 'update'], '接受强制时照常发送');
+      for (const [choice, error] of [
+        ['auto', claude],
+        ['required', {error: 'Unknown parameter: tools. Supported parameters: messages, tool_choice'}],
+        ['required', {error: 'Unsupported parameter: seed. Supported parameters include: messages, tool_choice'}],
+        ['required', {error: 'context length exceeded'}],
+      ]) {
+        const [choices, message] = await ask(choice, refuse(error));
+        assert.deepStrictEqual([choices, message.includes(error.error)], [[choice], true], '没有强制、没点名时原样报错');
+      }
+      const [choices, message] = await ask('required', refuse(claude), refuse(claude));
+      assert.deepStrictEqual([choices, message.includes('tool_choice')], [['required', 'auto'], true], '仍被拒绝时报错，不再重发');
+      D.settings.chatCompletionPresetInUse = {...presetRawDefault(), temperature: 0.8};
+      assert.deepStrictEqual(await ask('required', refuse({error: 'Unsupported parameters: temperature, tool_choice'}), accept), [['required', 'auto'], 'update']);
+      assert.deepStrictEqual(sent.map(wire => wire.temperature), [0.8, undefined], '采样和强制一起被拒时一次改完');
+      // Claude's own API: these models are sent auto from the start, so a refusal leaves nothing to change.
+      Object.assign(D.settings.providers[0], {protocol: 'anthropic', model: 'claude-sonnet-5-6'});
+      const [native] = await ask('required', refuse({error: {message: 'tool_choice: Extra inputs are not permitted'}}));
+      assert.deepStrictEqual(native, [{type: 'auto'}]);
+      // A call that has begun to arrive is output: the request is not sent again.
+      Object.assign(D.settings.providers[0], {protocol: 'openai', model: 'test-model'});
+      const piece = {choices: [{delta: {tool_calls: [{index: 0, id: 'u', type: 'function', function: {name: 'update', arguments: '{'}}]}}]};
+      for (const transient of [true, false]) {
+        let count = 0;
+        window.fetch = async () => { count++; return body([sse(piece), sse({error: {code: 400, message: claude.error}}), done]); };
+        const options = {functionTools: {tools: [tool], choice: 'required'}};
+        const error = await callDeepSeek([{role: 'user', content: '更新'}], {charId: char.id, sessionId: session.id, mode: 'new'},
+          transient ? {...options, transient} : mainChatOptions(options)).catch(e => e);
+        assert.deepStrictEqual([count, error.noRetry], [1, true], '调用已开始到达时不重放');
+      }
+    } finally { fetchGrokSubscription = grok; }
+  `);
+
   await scenario('Gemini 仅在明确拒绝末尾 model 时补 user，旧模型续写不变', `
     await reset();
     for (const protocol of ['gemini', 'openai']) {

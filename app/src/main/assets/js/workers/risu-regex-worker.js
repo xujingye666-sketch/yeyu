@@ -14,7 +14,8 @@
  */
 /**
  * The lorebooks of a display render, normalized only once a macro reads them.
- * @typedef {{entries?: OpenRecord[], book?: OpenRecord | null, local?: RisuLorebookEntry[]}} RisuRegexWorkerLoreSource
+ * @typedef {{entries?: OpenRecord[], book?: OpenRecord | null, local?: RisuLorebookEntry[],
+ *   modules?: OpenRecord[]}} RisuRegexWorkerLoreSource
  */
 /** @typedef {{cbs?: string, regex?: string}} RisuRegexWorkerDependencies  Script URLs for a Worker built without them. */
 /** @typedef {{id: string, dependencies?: RisuRegexWorkerDependencies}} RisuRegexWorkerEnvelope */
@@ -422,7 +423,8 @@ function yeyuRisuRegexWorkerMain() {
             // Checked before this reader was installed.
             var source = /** @type {RisuRegexWorkerLoreSource} */ (displayContext.loreSource);
             var rows = source.entries || scope.YeyuRisuLorebook.normalizeCharacterBook(source.book).entries || [];
-            displayLore = rows.map(scope.YeyuRisuLorebook.normalizeEntry).concat(source.local || []);
+            displayLore = rows.map(scope.YeyuRisuLorebook.normalizeEntry).concat(source.local || [],
+              (source.modules || []).map(scope.YeyuRisuLorebook.normalizeEntry));
           }
           return displayLore;
         };

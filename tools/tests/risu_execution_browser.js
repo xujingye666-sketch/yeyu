@@ -281,6 +281,54 @@ let browser, server;
   const simpleVars=await page.evaluate(()=>getActiveSession(getChar().id).risu.scriptstate);
   assert.equal(simpleVars.$simpleOk,'true:MODEL_OK');
   assert.equal(simpleVars.$simpleBad,'false:Error:');
+  // The auxiliary model: the chat model while nothing is set, then its own provider and samplers for every upstream use.
+  await page.evaluate(()=>{
+    risuCardSources(getChar()).triggers.push({type:'manual',comment:'aux',conditions:[],effect:[{type:'triggerlua',code:`
+      askAux = async(function(id)
+        setChatVar(id, 'auxText', axLLM(id, {{role='system',content='AUX_SYS'},{role='user',content='AUX_LUA'}}).result)
+        setChatVar(id, 'auxMode', axLLM(id, {{role='user',content='AUX_MODE'}}, false, {mode='translate'}).result)
+        setChatVar(id, 'auxBad', axLLM(id, {{role='user',content='AUX_BAD'}}, false, {mode='nope'}).result)
+        setChatVar(id, 'auxFail', axLLM(id, {{role='user',content='SIMPLE_FAIL'}}).result)
+        setChatVar(id, 'mainText', LLM(id, {{role='user',content='MAIN_LUA'}}).result)
+      end)
+    `}]},{type:'manual',comment:'auxTrigger',conditions:[],effect:[
+      {type:'v2RunLLM',value:'AUX_TRIGGER',valueType:'value',model:'submodel',outputVar:'auxTrigger',indent:0},
+      {type:'v2SetVar',var:'auxName',value:'{{axmodel}}',valueType:'value',operator:'=',indent:0},
+    ]});
+  });
+  const askAux=async()=>{
+    const from=requests.length;
+    assert.equal(await page.evaluate(()=>runRisuManualTrigger('askAux')),true);
+    assert.equal(await page.evaluate(()=>runRisuManualTrigger('auxTrigger')),true);
+    const asked=requests.slice(from).map(body=>[body.messages.at(-1).content,body.model,body.temperature]);
+    const vars=await page.evaluate(()=>getActiveSession(getChar().id).risu.scriptstate);
+    assert.equal(vars.$auxBad,'Error: Invalid axLLM mode: nope');
+    assert(vars.$auxFail.startsWith('Error: ')&&vars.$auxFail.length>7,vars.$auxFail);
+    assert.deepStrictEqual([vars.$auxText,vars.$auxMode,vars.$mainText,vars.$auxTrigger],['MODEL_OK','MODEL_OK','MODEL_OK','MODEL_OK']);
+    return {asked,name:vars.$auxName};
+  };
+  const calls=(aux,main)=>[['AUX_LUA',...aux],['AUX_MODE',...aux],['SIMPLE_FAIL',...aux],['MAIN_LUA',...main],['AUX_TRIGGER',...aux]];
+  await page.evaluate(()=>{window.keptPreset=D.settings.chatCompletionPresetInUse;D.settings.chatCompletionPresetInUse={...activeCompletionPresetRaw(),temperature:0.6};});
+  assert.deepStrictEqual(await askAux(),{asked:calls(['synthetic-model',0.6],['synthetic-model',0.6]),name:'synthetic-model'});
+  await page.evaluate(()=>{
+    D.settings.providers.push(normalizeProviderRecord({id:'aux',name:'Aux',apiUrl:location.origin+'/risu-execution/aux',apiKey:'aux-key',model:'aux-default'},9));
+    activeModelPresetForSettings(D.settings).routes.risuAux={providerId:'aux',model:'aux-model'};
+  });
+  assert.deepStrictEqual(await askAux(),{asked:calls(['aux-model',0.6],['synthetic-model',0.6]),name:'aux-model'});
+  assert(!(await page.evaluate(()=>JSON.stringify(risuDependencyReport(getChar())))).includes('axLLM'));
+  // Stopping while the auxiliary model answers undoes the whole trigger.
+  const auxHeld=page.waitForRequest(request=>request.url().includes('/hold/'));
+  await page.route('**/risu-hold/hold/**',()=>{});
+  await page.evaluate(()=>{
+    D.settings.providers.at(-1).apiUrl=location.origin+'/risu-hold/hold';
+    getActiveSession(getChar().id).risu.scriptstate.$auxText='BEFORE';
+    window.auxRun=runRisuManualTrigger('askAux').catch(error=>error.name);
+  });
+  await auxHeld;
+  await page.evaluate(()=>stopGeneration());
+  await page.evaluate(()=>window.auxRun);
+  assert.equal(await page.evaluate(()=>getActiveSession(getChar().id).risu.scriptstate.$auxText),'BEFORE');
+  await page.evaluate(()=>{D.settings.providers.pop();delete activeModelPresetForSettings(D.settings).routes.risuAux;D.settings.chatCompletionPresetInUse=window.keptPreset;});
   // setFullChat with a copied getFullChat row keeps the original once and adds the copy as a new message.
   const beforeDuplicate=await page.evaluate(()=>{
     const session=getActiveSession(getChar().id),last=session.msgs.at(-1);

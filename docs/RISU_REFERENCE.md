@@ -67,9 +67,9 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 - 发送、输出、显示各阶段的触发器、Lua 监听和表单/按钮 Lua 自身出错时，只撤销出错那一个脚本的写入，提示一次，其余脚本和发送、回复入库照常；同一会话的显示错误在显示缓存清空前不重复提示。取消、归属变化、超时仍终止整个事务；手动触发器自身就是整个事务，出错即失败。提交时只核对消息与 `session.risu` 未被别处改动，会话其他字段的并发改动保留。
 - Lua 在 Wasmoon Worker 真运行，无 DOM 或主线程回退；`json` 是上游同一份 json.lua，引擎同样关闭代理，因此空表、null/nil 和非法表报错与上游一致。计算保护只算 Worker 活动时间，资源/排队/已让出事件循环的 RPC 不算；取消终止 Worker 与宿主请求，迟到结果不得续接。cbs 默认 runVar=false。同 mode/code 可复用引擎，跨 hook 持久状态归聊天变量。
 - editprocess 只跑正则、不跑 Lua，Lua editRequest 消费完整消息数组。流式不重复输出副作用，最终按官方 strong 模式处理；显示顺序为 Lua editDisplay → display trigger → CBS/Regex。流式显示只读，变量/情绪/刷新不离开求值。ImgGen 顺序见后表。
-- CHARX 模块按上游替代角色脚本列表、采用卡片 lowLevelAccess，不是卡外模块。Lua edit hook 始终低权限；editDisplay 可写聊天变量，不可改消息/角色或调用低级网络/模型。
+- CHARX 模块按上游替代角色脚本列表、采用卡片 lowLevelAccess，算卡片自己的内容，不算已启用模块。单独导入的模块（`38-risu-modules.js`）按模块库顺序排在卡片之后：正则、触发器接在卡片列表末尾，触发器和按钮/表单 Lua 用模块自己的 lowLevelAccess；世界书激活顺序 global→local→模块，脚本只读；同名素材卡片优先，`{{assetlist}}` 只列卡片素材；选项（customModuleToggle）排在卡片选项之前；`backgroundEmbedding` 接在 backgroundHTML 之后；任一模块 hideIcon 即隐藏头像。Lua edit hook 始终低权限；editDisplay 可写聊天变量，不可改消息/角色或调用低级网络/模型。
 - output/manual 的 sendAIprompt 不设本轮追加次数门槛，由停止按钮终止后续调用。GUI/reload 在提交后刷新，不复刻执行中间态即时绘制。
-- 世界书 global 来源优先 module.lorebook，否则 character_book；激活顺序 global→local，Lua 查询 local→global。改动写到哪里见[数据模型](DATA_MODEL.md#8-导入与未知字段)，不另开写盘入口。
+- 世界书 global 来源优先 module.lorebook，否则 character_book；激活顺序 global→local→模块，Lua 查询 local→global→模块。改动写到哪里见[数据模型](DATA_MODEL.md#8-导入与未知字段)，不另开写盘入口。
 - 世界书 regex 关键词按 `/pattern/flags` 解析，flags 可空；先编译全部关键词，任一无效则本次匹配为否，每条消息匹配前重置 lastIndex。keep/dont_activate_after_match 标志只作用所属条目，不跨条目串用。
 - depth=0 非 assistant 世界书在普通预设条目后保留激活顺序，再追加 assistant prefill；尾书不参与续写目标识别。inject_at main/globalNote 在角色卡覆盖后作用该槽，禁用槽不发送；预算用同一变换，不重跑脚本/写变量。
 - convertCharbook 保留主次键空白/空项，secondkey 不取决于 selective，name 空值合并；不把 CCv3 id/uid 注入 Risu 条目。原生 id 保留类型、child 严格相等，标志键为 id 或内容哈希；keep/dont_activate 同轮可读，最终随事务提交；卡片触发的嵌套发送写入所属事务，后续嵌套发送可读，随外层提交或撤销。matchLog 保留官方控制字符前缀。
@@ -82,7 +82,7 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 - backgroundHTML 先用当前角色/会话 CBS，不带 role（得到 null）、runVar=false，只在选中分支解析素材；背景显示不能写变量。开场白选择器只预览候选、不写任何会话，选定后在聊天正式显示时才照常写入。
 - 含 HTML 的卡片正文在无脚本 iframe，背景正文独立帧；共享 CSS 按背景→当前可见消息 DOM 顺序，仅同角色/会话，提供者离开即撤销。样式变化原位更新，不重载正文帧；主题从气泡继承但卡片显式样式优先。details/表单按消息逻辑身份恢复，混合消息的夜欲面板/目标仍归原宿主。
 - DOMPurify 必需，失败显示转义文本、恢复可重挂。style 仅保留 CSS 重建边界，CSP 限获准 HTTPS/媒体且禁脚本；帧不能导航/操作父页，HTTP(S) 点击转系统浏览器，Risu 按钮/trigger 优先。不能因保留 CSS 而绕过 HTML 净化。高度计入根节点顶部与折叠 margin，收起必须同步缩短。
-- Risu 表单保留 form/risu-form，所有提交先阻止导航；带 risu-form 时按 FormData（含提交按钮，同名字段合为数组）调用 Lua onFormSubmit(accessKey, triggerKey, metaJson)，metaJson 为 `{data: 表单字段}`。角色 triggerscript 与内嵌模块 trigger 按序运行并沿现有事务保存；不建立卡外模块管理器，也不接 ST/TavernHelper 表单。
+- Risu 表单保留 form/risu-form，所有提交先阻止导航；带 risu-form 时按 FormData（含提交按钮，同名字段合为数组）调用 Lua onFormSubmit(accessKey, triggerKey, metaJson)，metaJson 为 `{data: 表单字段}`。角色 triggerscript、内嵌模块与已启用模块的 trigger 按序运行并沿现有事务保存；不接 ST/TavernHelper 表单。
 - appendMessageDom/reloadChat/renderChat 复用缓存，v2UpdateGUI/reloadDisplay 只在所属事务成功提交后清缓存并重绘，事务失败、取消或预览时缓存与画面不变；真正重载重新求值，不把生成样式写入消息。一轮显示按序合并事务，失败单条撤销/保留画面/下次重算，其余继续；显示写变量只保存一次，不因此再算自身/先前结果。写会话事务只让出该会话排队中的显示事务，执行中的照常跑完，写完后重排输入未被改写的消息。
 
 本地 risu-logo.png 来自固定 `public/logo_512.png` 原字节，SHA-256 `9d77e1651beb706940d97c5a1896e2a0d8e74d0049636d521a10c4cc857ac827`；不要用重绘近似图替换品牌宏资产。
@@ -92,11 +92,13 @@ getTokens/Tokenize 的唯一规则见后表。情绪分类复用聊天路由，�
 | 未接或差异 | 真实行为与理由 |
 | --- | --- |
 | getTokens / Tokenize | 不引入精确分词器或模型资产。Lua getTokens 保持异步接口，用 YeyuPure.estTokens 字符估算，与世界书/Prompt/裁剪一致；Tokenize/v2Tokenize 要真实 token ID，明确不支持，不用字符序号冒充。 |
-| axmodel、submodel/axLLM | 无独立辅助模型配置，明确失败/诊断；主模型多模态另有真实能力。jbtoggled 无 jailbreak 配置为 0。 |
+| 辅助模型 | 上游的 submodel、otherAx、emotion、memory、translate 可以各设一个模型，夜欲共用「设置 → 任务模型 → Risu 辅助模型」一项，不设就整体跟随聊天。非内嵌出图视图整理提示词时，没设辅助模型就沿用任务模型里的「出图提示词」。 |
+| jbtoggled | 无 jailbreak 配置，恒为 0。 |
 | metadata 模型映射 | 读取 chat 实际路由，三名称键用 API 模型标识；普通兼容路由用固定未知模型 `OpenAICompatible/AsIs/Unknown=0/4/0`。仅官方 api.deepseek.com 四模型精确匹配：chat/reasoner 为 0/12/13，v4-pro/v4-flash 为 0/12/14，代理不凭模型名猜。编号不等于已装 tokenizer；mobile 按官方 UA，local/node 专指 Tauri/Node，均 0，risutype=web、version 为登记的上游版本。 |
 | mainPrompt/jailbreak/globalNote | 无卡外 Risu preset/plugin 来源时为空，不能据此声称支持配置；authorNote 取会话并回退全局。 |
 | 相似搜索 | 无等价现成宿主；embedding 依赖卡外配置且排序不同。需卡外服务时另行决定。 |
-| 卡外 module/plugin | 无全局模块管理器，moduleenabled/moduleassetlist 按无已启用模块；CHARX 内嵌 module 已展开为角色内容，不能混淆。 |
+| 模块管理 | 模块只有「对所有 Risu 卡」和「只给这张卡」两级开关，不做上游「只给某段对话」那一级；没有编辑、导出、并入角色（applyModule）、`moduleIntergration` 按名启用和随人格启用。只收模块文件，不把单独的世界书或正则 JSON 包成模块。`.risum` 与 JSON 的低层级访问被拒时都照样导入但不给权限（上游 JSON 直接放弃导入）；JSON 里的素材只有写成 data 或 http(s) 地址的可用，指向上游本机存储的标为缺失。CharX 转成模块时不保留卡片头像。 |
+| 卡外 plugin | 不支持 Risu 插件。 |
 | triggercode | 固定官方有类型但无执行分支，本地同样不执行任意 JS。 |
 | 旧 `{#if 条件 内容#}` | 官方仍支持 deprecated 语法，夜欲不实现、原样输出；上游把 `{#` 也算开栈，含此语法的双花括号配对可能不同。 |
 | 块内未配对 `{{` | 夜欲保留原文、后续结束标签照常关闭；上游导致块不闭合，末尾以 `<` 加已求值块体拼回、块头丢失，此怪癖不复制。 |

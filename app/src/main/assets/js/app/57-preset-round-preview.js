@@ -62,6 +62,13 @@ function presetRoundPreviewContent(content) {
     })
     .join('');
 }
+// A message of the request as text, the tools it called included.
+function presetRoundPreviewMessage(message) {
+  return [presetRoundPreviewContent(message.content)]
+    .concat((message.tool_calls || []).map((call) => call.function.name + ' ' + call.function.arguments))
+    .filter(Boolean)
+    .join('\n');
+}
 // What the tools of a request say, as text: material moved into a tool's description is listed entry by entry with who
 // said it, any other tool by its description.
 function presetRoundPreviewTools(content) {
@@ -160,9 +167,17 @@ async function buildPresetRoundPreviewForController(controller) {
       _completionPresetActive: !!raw,
       _completionPresetRaw: raw,
     }),
-    wire = completionWirePreview(result.messages, target, route, requestSettings, { route: 'chat' }),
+    wire = completionWirePreview(result.messages, target, route, requestSettings, {
+      route: 'chat',
+      functionTools: await functionToolsForRequest(
+        target.mode,
+        raw || activeCompletionPresetRaw(settings),
+        route,
+        controller.signal
+      ),
+    }),
     total = wire.reduce(function (sum, message) {
-      return sum + estTokens(presetRoundPreviewContent(message.content)) + 4;
+      return sum + estTokens(presetRoundPreviewMessage(message)) + 4;
     }, 0),
     notes = result.previewNotes || [];
   if (controller.signal.aborted || getChar() !== char || getActiveSession(char.id) !== sess) return null;
@@ -183,7 +198,7 @@ async function buildPresetRoundPreviewForController(controller) {
           message.role +
           (message.name ? ' · ' + message.name : '') +
           '】\n' +
-          presetRoundPreviewContent(message.content)
+          presetRoundPreviewMessage(message)
         );
       })
       .join('\n\n'),

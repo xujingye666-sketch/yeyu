@@ -81,9 +81,10 @@ let server;
 
   // 滑条与数字框是同一个值；固定档位的最后一档是不限。
   await openSettings(page, 'params');
-  await page.getByRole('slider', {name: '随机程度'}).fill('1.2');
+  assert.strictEqual(await page.locator('#st-params').getByText('采样', {exact: true}).count(), 0);
+  await page.getByRole('slider', {name: '回复长度上限'}).fill('3');
   await page.getByRole('slider', {name: '上下文上限'}).fill('3');
-  assert.deepStrictEqual([await value('s-temperature'), await value('s-max-context')], ['1.2', '64000']);
+  assert.deepStrictEqual([await value('s-max-tokens'), await value('s-max-context')], ['4096', '64000']);
   await page.locator('#s-max-context').fill('70000');
   assert.strictEqual(await page.getByRole('slider', {name: '上下文上限'}).inputValue(), '4');
   await settle();
@@ -96,9 +97,9 @@ let server;
   await page.evaluate(() => handleNativeBack());
   assert.strictEqual(await page.evaluate(() => currentAppPage()), 'chat');
   await page.locator('#bottom-nav [data-page=settings]').click();
-  assert.deepStrictEqual([await value('s-temperature'), await count()], ['1.2', '2 项未保存']);
+  assert.deepStrictEqual([await value('s-max-tokens'), await count()], ['4096', '2 项未保存']);
   await saveBar(page).locator('.primary').click();
-  await page.waitForFunction(() => D.settings.maxContextTokens === 70000 && D.settings.temperature === 1.2);
+  await page.waitForFunction(() => D.settings.maxContextTokens === 70000 && D.settings.maxTokens === 4096);
   await page.waitForFunction(() => !document.querySelector('#settings-modal .save-bar').classList.contains('is-open'));
 
   // 主题立刻能看到，离开或取消就回到已保存的。
@@ -163,6 +164,7 @@ let server;
   // 记忆页与预设页：有改动才出现保存栏，取消留在本页并还原，保存后收起。
   for (const [name, modal, field, tab, next, stored] of [
     ['memory', 'memory-manager-modal', 'mm-auto-summary-every', '整理设置', '45', () => D.settings.autoSummaryEvery],
+    ['presets', 'prompt-manager-modal', 'pm-temperature', '管理', '1.2', () => activeCompletionPresetRaw().temperature],
     ['presets', 'prompt-manager-modal', 'pm-an-freq', '注记', '7', () => D.settings.anFreq],
     ['presets', 'prompt-manager-modal', 'pm-start-reply-with', '辅助', '她说', () => D.settings.startReplyWith],
   ]) {

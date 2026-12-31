@@ -395,7 +395,9 @@ function displayImageSrc(item, field) {
 }
 function syncCardAssetObjectUrlLifecycle(char) {
   var nextId = char ? String(char.id || '') : '',
-    currentAssets = new Set(char && Array.isArray(char.media_assets) ? char.media_assets : []),
+    currentAssets = new Set(
+      ((char && Array.isArray(char.media_assets) && char.media_assets) || []).concat(risuModuleAssets(char))
+    ),
     portraitAssets = collectStoredMediaDisplayAssets(),
     liveUrls = cardAssetObjectUrlsInUse(),
     backgroundUrls = new Set(backgroundObjectUrlsInUse(char));
@@ -535,6 +537,7 @@ function mergeStoredMacroVariables(sess) {
 }
 function sanitizeLoadedData(data) {
   if (!Array.isArray(data.wheelSchemes)) data.wheelSchemes = [];
+  sanitizeRisuModules(data);
   (Array.isArray(data.characters) ? data.characters : []).forEach(function (c) {
     preserveRemoteImageField(c, 'avatar_image', 'sourceAvatar');
     preserveRemoteImageField(c, 'background_image', 'sourceBackground');
@@ -3190,6 +3193,65 @@ var RichDisplay = (function () {
     missingMediaStyle: missingMediaStyle,
   };
 })();
+// `_words_` as italics, by SillyTavern's rule (showdown-underscore.js): read on the finished markup, within one line and
+// across the inline elements in it, not in code or styles, and not inside an English word. `open` also slants what
+// follows an underscore whose partner has yet to arrive.
+var UNDERSCORE_EMPHASIS = /\b(?<![_\\])_(?!_)(.+?)(?<![_\\])_(?!_)\b/g,
+  UNDERSCORE_EMPHASIS_OPEN = /\b(?<![_\\])_(?![_\s])[^_]+$/,
+  UNDERSCORE_OPAQUE_TAGS = /^(?:CODE|KBD|PRE|SAMP|SCRIPT|STYLE|TEXTAREA)$/;
+function underscoreEmphasisHtml(html, open) {
+  if (html.indexOf('_') < 0) return html;
+  var tokens = html.split(/(<!--[\s\S]*?-->|<\/?[a-z](?:"[^"]*"|'[^']*'|[^'">])*>)/i),
+    opaque = '',
+    line = [];
+  function endLine(last) {
+    var text = line.map(function (index) { return tokens[index]; }).join('\0'),
+      ranges = text.indexOf('_') < 0 ? [] : Array.from(text.matchAll(UNDERSCORE_EMPHASIS), function (match) {
+        return [match.index, match.index + match[0].length - 1];
+      }),
+      after = ranges.length ? ranges[ranges.length - 1][1] + 1 : 0,
+      tail = open && last && UNDERSCORE_EMPHASIS_OPEN.exec(text.slice(after)),
+      from = 0;
+    if (tail) ranges.push([after + tail.index, text.length]);
+    // A match that spans elements is written as one <em> inside each of them.
+    if (ranges.length)
+      line.forEach(function (index) {
+        var part = tokens[index],
+          at = 0,
+          out = '';
+        ranges.forEach(function (range) {
+          var start = Math.max(range[0] - from, 0),
+            end = Math.min(range[1] - from, part.length);
+          if (range[0] - from >= part.length || range[1] < from) return;
+          var body = part.slice(range[0] >= from ? start + 1 : 0, end);
+          out += part.slice(at, start) + (body && '<em class="tone-slant">' + body + '</em>');
+          at = range[1] - from < part.length ? end + 1 : part.length;
+        });
+        tokens[index] = out + part.slice(at);
+        from += part.length + 1;
+      });
+    line = [];
+  }
+  for (var i = 0; i < tokens.length; i++) {
+    if (i % 2) {
+      var tag = /^<\/?([a-z][\w:-]*)/i.exec(tokens[i]),
+        name = tag ? tag[1].toUpperCase() : '';
+      if (opaque) opaque = tokens[i][1] === '/' && name === opaque ? '' : opaque;
+      else if (UNDERSCORE_OPAQUE_TAGS.test(name) && tokens[i][1] !== '/') opaque = name;
+      if (MARKDOWN_LINE_BREAKING_TAGS.test(name)) endLine();
+    } else if (!opaque && tokens[i]) {
+      var rows = tokens[i].split(/(\r?\n)/);
+      if (rows.length > 1) {
+        // Splitting the token keeps the tags at odd places: each line break becomes one of them.
+        tokens.splice.apply(tokens, [i, 1].concat(rows));
+        line.push(i);
+        endLine();
+      } else line.push(i);
+    }
+  }
+  endLine(true);
+  return tokens.join('');
+}
 // Every redraw renders the same message texts again. Sanitising, CSS scoping and semantic markup
 // depend only on the text (slot markers included), the role and the two flags in the key, so their
 // result is kept; image, frontend and thinking slots are still filled on every call.
@@ -3239,6 +3301,7 @@ function markdownBodyHtml(text, options) {
     writeSemanticBlocks(writer, source, role, options.closeOpenMarkers);
     html = writer.html();
   }
+  html = underscoreEmphasisHtml(html, options.closeOpenMarkers);
   // A streaming prefix never comes back, so keeping it would only push finished messages out.
   var size = key.length + html.length;
   if (options.closeOpenMarkers || size > MARKDOWN_BODY_CACHE_CHARS / 8) return html;

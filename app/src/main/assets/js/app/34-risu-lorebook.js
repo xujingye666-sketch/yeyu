@@ -55,6 +55,8 @@ function risuLorebookCreateTransaction(char, session) {
   var initial = risuLorebookInitialGlobal(char),
     globalLore = cloneJsonValue(initial.entries),
     localLore = cloneJsonValue((session && session.risu && session.risu.localLore) || []),
+    // Scripts read what imported modules bring but never write it.
+    moduleLore = risuModuleParts(char, 'lorebook').map(YeyuRisuLorebook.normalizeEntry),
     globalChanged = false,
     localChanged = false;
 
@@ -64,13 +66,13 @@ function risuLorebookCreateTransaction(char, session) {
   }
 
   function resolutionLorebooks() {
-    // loadLoreBookV3Prompt resolves character lore before chat-local lore.
-    return globalLore.concat(localLore);
+    // loadLoreBookV3Prompt resolves character lore before chat-local lore, and module lore last.
+    return globalLore.concat(localLore, moduleLore);
   }
 
   function luaSearchLorebooks() {
     // Lua getLoreBooksMain searches chat.localLore before character globalLore.
-    return localLore.concat(globalLore);
+    return localLore.concat(globalLore, moduleLore);
   }
 
   async function resolve(resolveOptions) {
@@ -138,6 +140,9 @@ function risuLorebookCreateTransaction(char, session) {
     setGlobalLorebooks: function (rows) {
       globalLore = normalizeRows(rows);
       globalChanged = true;
+    },
+    getModuleLorebooks: function () {
+      return cloneJsonValue(moduleLore);
     },
     getLocalLorebooks: function () {
       return cloneJsonValue(localLore);

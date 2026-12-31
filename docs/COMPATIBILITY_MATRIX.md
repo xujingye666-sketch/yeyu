@@ -26,7 +26,7 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 | 例外 | 边界与理由 |
 | --- | --- |
 | 卡片与聊天文件库 | 只提供本地卡片导入和消息主模型，不复刻 ST 服务端目录或文件管理 UI；未知扩展保留但只执行已声明消费者。格式、容器拒绝项及未知字段规则以[导入约定](DATA_MODEL.md#8-导入与未知字段)为准。 |
-| Markdown 与 showdown 的差异 | `#` 后须有空格；文字下的 `---` 只作分隔线，不作 setext 标题；行首 `- `/`* ` 须带空格。不支持四空格缩进代码、引用/列表懒续行、引用式链接、`<url>` 自动链接、emoji 短码和下划线强调。表格遇空行或无竖线行结束，分隔列至少两个 `-`，单元格 HTML 不解析；空行保持换行、不合并段落。只有 HTTP(S) 链接生成 `<a>`；与卡片 HTML 行内元素同行的文字不成块。HTML、卡片前端及围栏先保护，输出仍净化。 |
+| Markdown 与 showdown 的差异 | `#` 后须有空格；文字下的 `---` 只作分隔线，不作 setext 标题；行首 `- `/`* ` 须带空格。不支持四空格缩进代码、引用/列表懒续行、引用式链接、`<url>` 自动链接、emoji 短码和 `__下划线__`。`_斜体_` 按 ST 的规则，但不跨分段元素，转义的 `\_` 原样显示。表格遇空行或无竖线行结束，分隔列至少两个 `-`，单元格 HTML 不解析；空行保持换行、不合并段落。只有 HTTP(S) 链接生成 `<a>`；与卡片 HTML 行内元素同行的文字不成块。HTML、卡片前端及围栏先保护，输出仍净化。 |
 | 消息 HTML 的属性 | 同 ST 保留，按 id 的引用（`label for`、`list`、`popovertarget`/`commandfor`、页内链接）、图片热区、单选组和同名 `details` 跨消息生效。差异：按 id 的引用只找得到卡片内容里的元素，找不到应用自己的。聊天图片认宽度（百分比或像素）；只给高度时作最大高度，比例不变。 |
 | MVU 执行所有者 | 有 bundle 就由卡片 bundle 接管；没有 bundle 的单一 Zod Schema 才本地回放。bundle＋Zod 的原脚本仍执行，但本地引擎退出，共用既有候选而不双写或迁移。 |
 | 远程网页与裸 iframe | 完整 HTML/head/body 前端和启用脚本产生的元素保留浏览器网络行为；裸 iframe 文本不提升为卡片前端。卡片自己的远程字体也保留浏览器行为。宿主本地图标版本与加载约定见[发行依赖](THIRD_PARTY.md)。 |
@@ -42,8 +42,9 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 | 无产品入口的生成类型 | 不伪造对应入口或事件。官方 dry-run 零出站的 ARGO marker 原样保留并在 UI 明示；其他未知 marker 保留但不出站。 |
 | 角色卡覆盖的原文 | `/sysprompt` 选中的命名系统提示词档也属于 `{{original}}` 可替换的原文；其余覆盖和 `forbid_overrides` 规则见数据模型。 |
 | 续写末条角色 | `continueNudge` 在夜欲装配层直接为末条 user；ST 装配为 system，再由 Google/Claude 转换层改 user。此差异避免 Gemini 兼容层在 model turn 结尾报 400。 |
-| 预设参数与预填 | 参数保真，不覆盖设置；`stream_openai` 不控制主对话流式，只有全局开关生效。`assistant_prefill` 对 OpenAI 兼容/自定义协议也作为尾部 assistant（ST 只对 Claude），Gemini 和开启思考的 Anthropic 不发送。退役 `wrap_in_quotes` 只保真。 |
-| 工具消息转换 | 不增加 `MERGE_TOOLS/SEMI_TOOLS/STRICT_TOOLS` 第二套 ST 转换；不支持通用工具注册（ToolManager）、预设工具调用开关和多轮模型工具调用循环；脚本侧 `tools/tool_choice` 仍按未知配置拒绝；raw 的 `function_calling` 保真，旧工具消息按普通历史显示。OpenAI 兼容与 Google Gemini 主对话支持原生防过滤传输开关（将上下文搬入工具说明、借用工具参数作为正文输出通道并在流式与非流式回包中还原为正文），关闭时请求与普通纯文本一致。 |
+| 预设参数与预填 | 用户选择：上下文上限、回复长度、思考强度、流式输出留在「设置」，不随预设切换。<br>采样四项停在各自默认值时不发送；预设里的 `top_k`、`min_p`、`top_a`、`repetition_penalty`、`seed` 只保真。`assistant_prefill` 对 OpenAI 兼容/自定义协议也作为尾部 assistant（ST 只对 Claude），Gemini 和开启思考的 Anthropic 不发送。退役 `wrap_in_quotes` 只保真。 |
+| 工具调用 | 开关、上限和思考带回读当前预设的 `function_calling`、`tool_call_recurse_limit`、`tool_reasoning_mode`；登记、`shouldRegister`、stealth 和适用的生成类型同 ST。以下不同：<br>- 记录并入那条回复（ST 另起一条系统消息），跟着候选切换、删除和带进支线；脚本在 `extra.swipe_tool_calls` 里只读到它。<br>- 每轮重建提示词并重发 `CHAT_COMPLETION_PROMPT_READY`、`GENERATE_AFTER_DATA`、`CHAT_COMPLETION_SETTINGS_READY`，不重发 `GENERATION_STARTED` 和 `GENERATION_AFTER_COMMANDS`。<br>- 同一轮里既有 stealth 又有普通工具时留下普通工具的记录，ST 一并丢掉。<br>- Claude 官方接口在手动思考（`thinking.type` 为 `enabled`）时，以及 Fable、Mythos、Opus 5.5 起、Sonnet 5.5 起的模型上拒绝强制调用，这些情况下 `tool_choice` 的强制退为 `auto`；自适应思考和关掉思考时照常强制。其他接口（中转站、聚合站）照常发送强制，供应商点名拒绝 `tool_choice` 时改为 `auto` 重发一次，ST 直接报错。<br>- 提示词后处理设为 `single` 时放不下调用与结果，不提供工具，开关下说明原因；`merge/semi/strict` 等同 ST 的 `*_TOOLS` 变体。<br>带有 ST 旧工具记录字段的消息按普通历史显示。 |
+| 防过滤传输 | OpenAI 兼容与 Google Gemini 主对话支持原生防过滤传输开关（将上下文搬入工具说明、借用工具参数作为正文输出通道并在流式与非流式回包中还原为正文），关闭时请求与普通纯文本一致。 |
 
 ### 2.3 宏、世界书、Regex、STScript 与 Quick Reply
 
@@ -56,7 +57,7 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 | Regex 深度 | ST 正则的统一深度只数可见消息；隐藏、comment、imagine 图片消息不参与计数，自己的深度取其后的可见消息数；续写目标为 -1。未勾「仅显示/仅发送」的脚本在 ST 中于收发时改写原文，因此先于已勾的脚本执行且不看深度；夜欲按同样先后处理显示与发送副本，原文不变。EJS 模板正则保留其上游的 `chat.length - idx - 1`。不要把两者合并。世界书仅 promptOnly 改写（导入时两个 only 都勾的同样改写，与 ST 一致）；在编辑器里同时勾显示/发送的不改写，只有发送且无官方 only 标记的算 promptOnly；@D 缺深度按 4，其他位置不作深度过滤。 |
 | STScript 缺少产品能力 | 群聊、文本补全、图片描述扩展等明确报错；逐名及参数差异按固定 ST 参考和对应 `66-stscript-*` 注册核对。`/listvar` 无 `return=` 时静默返回 `{key,value,scope}` 列表、不弹窗，`scope=` 过滤列表。未赋值 `{{var::}}` 与 ST 一样中断整批并报告条目、行列。删除或改写目标的命令写了目标参数但展开为空时提示并不执行，ST 会退回当前目标。 |
 | ST 表情 | 单角色图片宿主，不提供 Extras/local/WebLLM 分类或 Emoji 立绘；Risu 退出该宿主。自动分类须主动启用，仅把当前正文与原始标签发给当前聊天模型；停止/切换/新请求作废旧结果，失败保留当前图。命令参数、匹配和目录差异以 `expression-*` 注册为准；持久化见[立绘与表情](DATA_MODEL.md#213-角色立绘与表情)。 |
-| 附件资料库 | 本地附件所有者，不部署 ST 服务端解析插件；Office 须先转 PDF/文本。查询消息默认 6、范围 4–8（ST 默认 2）。PDF fake worker 未配 CMap 可能缺 CJK。保留参考坑：注入按数组顺序、db-update 重置 disabled、fresh 不检测新增、purge 未串行。容器拒绝、附件引用回收与数据归属见[数据模型](DATA_MODEL.md#212-附件资料库)。 |
+| 附件资料库 | 本地附件所有者，不部署 ST 服务端解析插件；Office 须先转 PDF/文本。查询消息默认 6、范围 4–8（ST 默认 2）。保留参考坑：注入按数组顺序、db-update 重置 disabled、fresh 不检测新增、purge 未串行。容器拒绝、附件引用回收与数据归属见[数据模型](DATA_MODEL.md#212-附件资料库)。 |
 | 扩展存在宏、主题与图库 | `hasextension` 只对酒馆助手/提示词模板及其目录别名为真，不开放扩展安装。主题/图片库使用夜欲本地对象，不伪造 ST 内容来源。 |
 | Quick Reply context 与管理 | `contextList` 不属持久模型，`qr-contextadd/del/clear` 不可用；不另建 ST 的额外 scope、编辑管理、插件命令。按上游 disableSend 规则，只有 `/` 开头且允许发送的 QR 当脚本执行，其余填输入框，允许发送则发出。 |
 | Quick Reply 发送与报错 | 夜欲等待嵌套发送完成，期间不自动执行；生成前、用户消息后和世界书触发阶段拒绝嵌套发送并保留输入框文本（ST 不等待）。自动执行运行错误显示提示（ST 仅 console），各条隔离错误但 AbortError 上抛；`/run` 解析错只提示，运行错抛调用方。 |
@@ -107,7 +108,7 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 | `triggerSlash/triggerSlashWithResult` | 同一函数，跨 frame 沿既有 `_qrChain` 串行；不引入上游 per-frame mutex。宿主事务 owner/dirty/snapshot/nest 为单例，重叠会覆盖快照，因此串行是数据边界。 |
 | `generateRaw.preset_name` | 上游公开类型与真实运行矛盾，明确拒绝；generate 的命名预设仍读唯一 raw。 |
 | `custom_api` | 指定 URL 或 proxy preset 时传输仅 OpenAI-compatible，接受 openai/custom/deepseek/openrouter/xai；显式兼容 URL 独立于主聊天供应商，地址覆盖的凭据规则见[传输边界](ARCHITECTURE.md#35-请求路由)。proxy preset 对应启用供应商，命中由预设 URL/key 最终覆盖，model 仍显式或当前；指向原生协议或 Grok 订阅的预设明确拒绝。名称未命中回退显式 URL/key 或当前兼容路由，不能静默借用原生路线；两者都未指定时沿用当前路线（含原生），只覆盖 model、key 与采样参数。需要 ST Claude/Gemini 转换的 source 拒绝。 |
-| `json_schema` 与未知配置 | 仅公开 `{name,description?,value,strict?}`，value 转 schema、默认 strict；Anthropic 使用原生 `output_config.format` 并与 effort 共存，schema 原样发送，不删约束或改走其他路线。结构错/已知不支持/4xx 直接报错，不删除 schema 重试，只有供应商要求把 `max_tokens` 改名时原样重发一次；供应商拒绝或截断不作为完整结果返回。实际模型与 schema 特性限制由供应商判断，依据见[原生结构化输出文档](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)。非空 tools 与 tool_choice 按未知配置报错；未知 raw 占位符和非法注入 position/role 也拒绝。 |
+| `json_schema` 与未知配置 | 仅公开 `{name,description?,value,strict?}`，value 转 schema、默认 strict；Anthropic 使用原生 `output_config.format` 并与 effort 共存，schema 原样发送，不删约束或改走其他路线。结构错/已知不支持/4xx 直接报错，不删除 schema 重试，只有供应商要求把 `max_tokens` 改名时原样重发一次；供应商拒绝或截断不作为完整结果返回。实际模型与 schema 特性限制由供应商判断，依据见[原生结构化输出文档](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)。未知 raw 占位符和非法注入 position/role 也拒绝。 |
 | 模型/proxy 枚举 | getProxyPresetNames 为启用供应商设置顺序；getModelList 复用 OpenAI-compatible GET /models，不伪装 ST proxy/status 网络拓扑。 |
 | 生成并发与停止 | Prompt 暂态区（向量、Regex/世界书、续写）串行，网络可并行；id 注册/停止全局，不限发起 frame。should_silence 只控制绑定停止按钮，不限制显式停止。 |
 
@@ -121,13 +122,13 @@ JS-Slash-Runner 名称以固定 `src/function/index.ts` 的真实导出为准，
 
 临时 helper 不伪造 tavern started/ended；预览按 ST dryRun 派发并消费参数改写、跳过 QR 生成前脚本。`GENERATE_AFTER_DATA` 的附加 chat 是 prompt 的读写别名，原地改动与整体替换一致。不要从 UI 停止按钮推导事件来源。
 
-generate/generateRaw 在配置转换前发 GENERATION_REQUESTED，监听器可原地改写配置；should_return_reasoning 为真时返回仅含实际元数据的详情对象，否则保持字符串。工具调用仍按未知配置拒绝；世界书扫描过程事件（worldinfo_entries_loaded、worldinfo_scan_done）不派发，MVU 额外模型解析因此不能按阶段筛掉更新专用条目；上游的 reasoning token 事件及内部 js_generation_before_end 尚未接入，不把详情返回值等同于这些事件。
+generate/generateRaw 在配置转换前发 GENERATION_REQUESTED，监听器可原地改写配置；should_return_reasoning 为真时返回仅含实际元数据的详情对象，否则保持字符串。`tools`/`tool_choice` 与上游一样只把模型的调用交回脚本、不执行：有调用时返回 `{content, tool_calls}`，没有时照常返回字符串，不受预设里的开关影响；世界书扫描事件（worldinfo_entries_loaded、worldinfo_scan_done、world_info_activated）在发送、重新生成、右滑、续写和 generate/generateRaw 真正构建提示词时各按上游时机派发一次，等监听器完成并采用它对条目列表、已激活条目、扫描状态、预算的改动，改动只在这一次扫描里有效；提示词预览作为 dryRun 派发前两个，结果与随后的发送一致；上下文用量估算、配图和记忆整理的取材不派发。与上游不同：内容里的装饰器已先解析，条目 `content` 不含装饰器行；夜欲「不限预算」在 `budget.current` 里是 Infinity；`timedEffects` 只有 `isEffectActive`；上游的 reasoning token 事件及内部 js_generation_before_end 尚未接入，不把详情返回值等同于这些事件。
 
-人格的增删改和切换、角色正文、世界书、预设、对话删除、模型和设置，保存成功后才通知脚本，给的是那次保存写入的内容；没存成的、保存时没有变化的都不通知（`SETTINGS_UPDATED` 在 ST 是每次保存都发）。预设里的代理密码和认证头不随 `OAI_PRESET_SAVED` 给出。主题、背景、立绘、弹窗和朗读在当时通知。`APP_READY` 与 ST 一样，晚来的监听器立刻收到。以下不派发：对话和角色改名后标识不变，只改名字，不发 `CHAT_RENAMED`、`CHARACTER_RENAMED`（ST 的标识就是文件名，脚本据此搬迁数据）；群聊、密钥、自定义连接、服务器文件和工具调用，夜欲没有对应功能。
+人格的增删改和切换、角色正文、世界书、预设、对话删除、模型和设置，保存成功后才通知脚本，给的是那次保存写入的内容；没存成的、保存时没有变化的都不通知（`SETTINGS_UPDATED` 在 ST 是每次保存都发）。预设里的代理密码和认证头不随 `OAI_PRESET_SAVED` 给出。主题、背景、立绘、弹窗和朗读在当时通知。`APP_READY` 与 ST 一样，晚来的监听器立刻收到。以下不派发：对话和角色改名后标识不变，只改名字，不发 `CHAT_RENAMED`、`CHARACTER_RENAMED`（ST 的标识就是文件名，脚本据此搬迁数据）；群聊、密钥、自定义连接和服务器文件，夜欲没有对应功能。
 
 ### 3.3 其余公开入口
 
-`SillyTavern.getContext()` 可以随时调用，不复制任何角色卡：`characters` 每一项的正文字段直接给出，`data` 等卡片数据在脚本第一次读到时才复制那一张，复制出来的归脚本自己，改动不写回；`characterId`、`chatId`、`chat` 是调用当时的值。`callGenericPopup`、`POPUP_TYPE`、`POPUP_RESULT` 按参考支持文本、确认、输入与纯展示四类，含按钮文字、额外按钮、额外输入项和开关回调；裁剪图片类明确报错，`wide`、`large` 只在宽屏生效，图标、动画和透明样式不采用；`Popup` 类与它用同一套弹窗。脚本用 `SlashCommandParser` 登记的命令随脚本退出收回，正在运行的命令行里也不再执行；`executeSlashCommandsWithOptions` 与 `triggerSlash` 共用一条执行链，生成期间不执行。`generateRaw` 不处理 `trimNames`。`accountStorage` 存在本机。工具调用如实回答不支持。脚本改过的 `chat[].variables` 由 `saveChat` 写回对应候选；没调用 `saveChat` 的顶层改动随下一条消息一起保存。以下没有提供，读到的是 `undefined`：`addOneMessage`、`clearChat`、`saveReply`、`sendSystemMessage`（新增消息用 `createChatMessages`）、分词器表、扩展模板与安装服务、连接管理与请求服务类、DataBank、manifest、`timestampToMoment`；预设管理器仅 OpenAI-compatible。Mvu 有 bundle 时委托 parent.Mvu，parseMessage 始终返回克隆。音频的 STRING `play=false` 实际为真、`/audioenable` 空返回且不改状态，是上游真实行为，不能当成待修复 bug。
+`SillyTavern.getContext()` 可以随时调用，不复制任何角色卡：`characters` 每一项的正文字段直接给出，`data` 等卡片数据在脚本第一次读到时才复制那一张，复制出来的归脚本自己，改动不写回；`characterId`、`chatId`、`chat` 是调用当时的值。`callGenericPopup`、`POPUP_TYPE`、`POPUP_RESULT` 按参考支持文本、确认、输入与纯展示四类，含按钮文字、额外按钮、额外输入项和开关回调；裁剪图片类明确报错，`wide`、`large` 只在宽屏生效，图标、动画和透明样式不采用；`Popup` 类与它用同一套弹窗。脚本用 `SlashCommandParser` 登记的命令随脚本退出收回，正在运行的命令行里也不再执行；`executeSlashCommandsWithOptions` 与 `triggerSlash` 共用一条执行链，生成期间不执行。`generateRaw` 不处理 `trimNames`。`accountStorage` 存在本机。`isToolCallingSupported` 和 `canPerformToolCalls` 按当前预设与供应商如实回答。脚本改过的 `chat[].variables` 由 `saveChat` 写回对应候选；没调用 `saveChat` 的顶层改动随下一条消息一起保存。以下没有提供，读到的是 `undefined`：`addOneMessage`、`clearChat`、`saveReply`、`sendSystemMessage`（新增消息用 `createChatMessages`）、分词器表、扩展模板与安装服务、连接管理与请求服务类、DataBank、manifest、`timestampToMoment`；预设管理器仅 OpenAI-compatible。Mvu 有 bundle 时委托 parent.Mvu，parseMessage 始终返回克隆。音频的 STRING `play=false` 实际为真、`/audioenable` 空返回且不改状态，是上游真实行为，不能当成待修复 bug。
 
 ## 4. ST-Prompt-Template 公开能力例外
 
@@ -172,6 +173,6 @@ generate/generateRaw 在配置转换前发 GENERATION_REQUESTED，监听器可�
 
 ## 5. Risu 卡片运行体系
 
-Risu 的未接项、上游差异和复现证据只在 [RISU_REFERENCE.md](RISU_REFERENCE.md#未接项与上游差异)维护，不再重复已支持能力表。来源和数据保存以[数据模型](DATA_MODEL.md#8-导入与未知字段)为准：Risu 不混入 ST Regex/MVU/STScript/TavernHelper/EJS/预设自动任务；CHARX 内嵌模块不代表卡外模块管理器。
+Risu 的未接项、上游差异和复现证据只在 [RISU_REFERENCE.md](RISU_REFERENCE.md#未接项与上游差异)维护，不再重复已支持能力表。来源和数据保存以[数据模型](DATA_MODEL.md#8-导入与未知字段)为准：Risu 不混入 ST Regex/MVU/STScript/TavernHelper/EJS/预设自动任务；单独导入的 Risu 模块只作用于 Risu 卡片。
 
 未知元数据保真不能证明可执行；真实卡流程也不能替代合成脚本语义测试或 Android/真实模型验证。ST `/tts`、`/speak`、`/narrate` 与 Risu `/speak`（含 V1/V2 触发器命令调用）使用夜欲当前角色声音；ST `voice=` 不另选角色。Risu 卡内 VITS 模型保真但不播放，可用夜欲云端朗读，不阻断其他内容；缺失图片的占位与裸资源宏省略遵循 Risu 显示链，不用 ST 宿主补执行。

@@ -707,6 +707,8 @@ function assistantRowHtml(char, m, i, reasoning, assistantBody) {
     ',event)">' +
     '<div class="msg-live-text"><div class="stream-reasoning-slot">' +
     reasoningBlockHtml(reasoning, m) +
+    '</div><div class="mes_swipe_tool_calls">' +
+    functionToolCallsHtml(m.toolCalls) +
     '</div><div class="mes_text">' +
     assistantBody +
     '</div><div class="mes_media_wrapper">' +
@@ -1627,6 +1629,9 @@ function chatSearchEnvironment(char, sess) {
           char.character_book,
           risuLorebookModuleSource(char),
           risuLorebookStoredGlobal(char),
+          risuEnabledModules(char).map(function (row) {
+            return row.id;
+          }),
           risuPersonaDisplayState(char),
           risuDefaultVariables(char),
           [

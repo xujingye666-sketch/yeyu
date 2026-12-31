@@ -12,7 +12,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** SQLite publishes a whole batch at once. Immutable payloads exist before their references. */
 final class TavernLibrary {
     private static final Set<String> STORES = Set.of("app_meta","characters","personas","worldbook",
-        "sessions","wheel_schemes","media","vector_cache","recycle_bin");
+        "sessions","wheel_schemes","risu_modules","media","vector_cache","recycle_bin");
     // Keep CursorWindow rows small even for JSON. This is a placement threshold, not a value limit.
     private static final int INLINE = 65536;
     private final File root;

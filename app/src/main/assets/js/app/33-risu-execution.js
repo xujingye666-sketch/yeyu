@@ -655,13 +655,12 @@ var risuExecuteTransaction = (function () {
       assertLive();
       if (options.preview) return context.previewSkipped('脚本模型调用');
       settings = settings || {};
-      if (settings.model && settings.model !== 'model')
-        throw new Error('这张卡片需要额外的辅助模型，夜欲暂不支持此功能');
       var rows = Array.isArray(prompt) ? prompt : await risuParseChatML(prompt, context.render);
       var requestController = new AbortController(),
         unfollow = risuFollowSignals(requestController, [controller.signal, signal]);
       try {
         var result = await callDeepSeek(rows, null, {
+          route: settings.model && settings.model !== 'model' ? 'risuAux' : 'chat',
           transient: true,
           controller: requestController,
           nonStream: !settings.streaming,
@@ -1065,11 +1064,7 @@ async function risuHistoryRenderRows(context, consume) {
 }
 async function risuRunTriggerContext(context, mode, extra) {
   context.assertLive();
-  var sources = risuCardSources(context.char),
-    permission = !!sources.card.lowLevelAccess,
-    triggers = sources.triggers.map(function (trigger) {
-      return Object.assign({}, trigger, { lowLevelAccess: permission });
-    }),
+  var triggers = risuTriggersWithAccess(context.char),
     // A trigger run by hand is the whole transaction, so its error fails that; the others run beside a send, a
     // reply or a display that must go on without them.
     result = await YeyuRisuTrigger.run(
@@ -1960,11 +1955,12 @@ function runRisuFormTrigger(value, data) {
 function runRisuInteractionTrigger(mode, value, meta) {
   return runRisuCardAction(async function (context) {
     var result = {},
-      sources = risuCardSources(context.char),
-      triggers =
-        mode === 'onFormSubmit'
-          ? (sources.card.triggerscript || []).concat((sources.module && sources.module.trigger) || [])
-          : sources.triggers;
+      sources = risuOwnCardSources(context.char),
+      triggers = risuTriggersWithAccess(
+        context.char,
+        mode === 'onFormSubmit' &&
+          (sources.card.triggerscript || []).concat((sources.module && sources.module.trigger) || [])
+      );
     for (let entry of risuLuaEntries(context.char, triggers)) {
       result =
         (await risuRunCardScript(context, function () {
@@ -1972,7 +1968,7 @@ function runRisuInteractionTrigger(mode, value, meta) {
             scriptId: entry.id,
             data: value,
             meta: meta,
-            lowLevelAccess: context.lowLevelAccess,
+            lowLevelAccess: entry.lowLevelAccess,
           });
         })) || result;
     }
@@ -2198,7 +2194,7 @@ async function risuClassifyOutputEmotion(char, session, message, target, signal)
         ],
         null,
         {
-          route: 'chat',
+          route: 'risuAux',
           transient: true,
           nonStream: true,
           disableThinking: true,
@@ -2367,13 +2363,11 @@ async function risuCreateViewScreenImage(char, session, message, generation, con
     {
       transient: true,
       nonStream: true,
-      route: 'imagePrompt',
+      // The task model for image prompts keeps writing these until an auxiliary one is chosen.
+      route: resolveApiRoute('risuAux').followsChat ? 'imagePrompt' : 'risuAux',
       controller: controller,
       ignoreUserMaxTokens: true,
       maxTokens: 300,
-      beforeRequest: function (body) {
-        body.temperature = 0.2;
-      },
     }
   );
   if (controller.signal.aborted) throw risuAbortError();
@@ -2490,12 +2484,17 @@ async function risuParseChatML(value, render) {
   }
   return rows;
 }
+// Edit hooks run without low-level access whatever the card asks for; `triggers` come with their own.
 function risuLuaEntries(char, triggers) {
   return (triggers || risuCardSources(char).triggers)
     .map(function (trigger, index) {
       var effect = trigger.effect && trigger.effect[0];
       return effect && effect.type === 'triggerlua' && String(effect.code || '').trim()
-        ? { code: effect.code, id: String(trigger.id || index), lowLevelAccess: false }
+        ? {
+            code: effect.code,
+            id: String(trigger.id || index),
+            lowLevelAccess: !!triggers && trigger.lowLevelAccess === true,
+          }
         : null;
     })
     .filter(Boolean);
@@ -2539,21 +2538,24 @@ var { risuLuaRpc, risuExecuteLua } = (function () {
         content: String(row.content || ''),
       };
     });
+    var settings = args[2] ? JSON.parse(args[2]) : {},
+      auxiliary = call.method === 'axLLMMain',
+      mode = settings.mode ?? 'otherAx';
     try {
+      if (auxiliary && !['emotion', 'memory', 'otherAx', 'submodel', 'translate'].includes(mode))
+        throw new Error('Invalid axLLM mode: ' + mode);
       if (args[1]) rows = await multimodalRows(context, rows, call.signal);
       return JSON.stringify({
         success: true,
         result: await context.runLLM(
           rows,
-          Object.assign({}, args[2] ? JSON.parse(args[2]) : {}, {
-            model: call.method === 'axLLMMain' ? 'submodel' : 'model',
-          }),
+          Object.assign({}, settings, { model: auxiliary ? 'submodel' : 'model' }),
           call.signal
         ),
       });
     } catch (error) {
       if (error.name === 'AbortError') throw error;
-      return JSON.stringify({ success: false, result: String(error.message) });
+      return JSON.stringify({ success: false, result: 'Error: ' + String(error.message) });
     }
   }
   async function generateImage(context, args, call) {
@@ -2725,7 +2727,7 @@ var { risuLuaRpc, risuExecuteLua } = (function () {
       chat: { message: extra.messages || context.messages, note: context.getAuthorNote() },
       loreAvailable: true,
       lore: context.lore.getLocalLorebooks(),
-      globalLore: context.lore.getGlobalLorebooks(),
+      globalLore: context.lore.getGlobalLorebooks().concat(context.lore.getModuleLorebooks()),
       backgroundWritable: true,
       vars: input.vars,
       globalVars: context.state.globalVars,

@@ -37,6 +37,32 @@ runStreamPage(async scenario => {
     assert.strictEqual(result.display, '你好，{{user}}。', '最终显示文本应与流式累计结果一致');
   `);
 
+  await scenario('下划线斜体', `
+    const {session} = await reset({visible: true});
+    Object.assign(D.settings, {useMemory: false, embeddingEnabled: false});
+    session.msgs.push({role: 'assistant', content: '原回复', swipes: ['原回复'], swipeId: 0, time: 2, seq: 2});
+    session.nextMessageSeq = 3;
+    renderChat();
+    const text = '他_看着_你说“_真的_吗”，_走\\n了。\\nsnake_case_name \`_码_\` _他说“好”然后_';
+    const shown = () => document.querySelector('#chat [data-msg-seq="2"] .mes_text');
+    const slant = () => [...shown().querySelectorAll('em')].map(node => {
+      assert.strictEqual(getComputedStyle(node).fontStyle, 'italic');
+      return node.textContent;
+    });
+    let open = null;
+    window.fetch = async () => body([chunk('他_看着'), {delay: 200}, () => { open = slant(); }, chunk(text.slice(4)), done]);
+    setGenerationState('idle');
+    assert.strictEqual(await regenerateLast(), true);
+    const expected = ['看着', '真的', '他说', '“好”', '然后'], written = shown().innerHTML;
+    assert.deepStrictEqual(open, ['看着'], '还没收尾的斜体先按斜体显示');
+    assert.deepStrictEqual(slant(), expected);
+    assert.ok(shown().textContent.includes('snake_case_name _码_') && shown().textContent.includes('_走了。'), '词中间、代码里和跨行的下划线原样显示');
+    _markdownBodyCache.clear();
+    document.getElementById('chat').replaceChildren();
+    renderChat();
+    assert.strictEqual(shown().innerHTML, written, '重绘后一致');
+  `);
+
   await scenario('回复开头', `
     const {target} = await reset({visible: true});
     const result = await streamResponse(body([chunk('流式正文'), done]), {...target}, mainChatOptions({responsePrefix: '固定开头：'}));

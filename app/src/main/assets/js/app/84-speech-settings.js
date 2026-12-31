@@ -160,7 +160,7 @@ function speechEditorField(editor, voice, key, label, options) {
       (options.min != null
         ? ' min="' + options.min + '" max="' + options.max + '" step="' + (options.step || 1) + '"'
         : '') +
-      (options.type === 'password' ? ' autocomplete="off"' : '') +
+      (options.type === 'password' ? ' data-control="secret" autocomplete="off"' : '') +
       '>';
   }
   return fieldRowHtml(

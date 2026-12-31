@@ -476,6 +476,7 @@ function presetTaskTokenizeSlash(text) {
         };
       // Slash commands in this task reach `args._abortController` as this controller, so hanging the
       // tail on it is what lets a guarded entry tell an after-AI task apart from a user action.
+      controller.presetTask = true;
       if (cancelOptions && cancelOptions.postCommitRun) controller.postCommitRun = cancelOptions.postCommitRun;
       var parentSignal = (cancelOptions && cancelOptions.signal) || (extra && extra.signal),
         cancelRun = function () {
@@ -1015,6 +1016,7 @@ async function presetTaskGenerateRaw(commandOrConfig, context) {
   presetTaskRawSessions.set(sessionId, state);
   var request = callDeepSeek(messages, target, {
     transient: true,
+    presetTask: !!(context && context.taskContext),
     route: 'chat',
     routeOverride: route,
     allowEmptyApiKey: !!args.apiurl,

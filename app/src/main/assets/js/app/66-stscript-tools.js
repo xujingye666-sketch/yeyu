@@ -319,3 +319,128 @@ stscriptAddCommand({
     return String(sess.pickRerollSeed);
   },
 });
+
+// ===== Tools for the model (71) =====
+// A closure as a function, stopped by `signal`: what it is given becomes `arg`, and each field of an object `arg.<field>`, as in SillyTavern.
+function stscriptToolFunction(closure, convert) {
+  return async function (value, signal) {
+    var run = closure.getCopy(),
+      stopper = new StscriptAbortController();
+    run.abortController = stopper;
+    run.breakController = new StscriptBreakController();
+    (function assign(prefix, item) {
+      if (item === undefined) return;
+      if (item && typeof item === 'object')
+        Object.keys(item).forEach(function (key) {
+          assign(prefix + '.' + key, item[key]);
+        });
+      if (prefix !== 'arg' || !item || typeof item !== 'object')
+        run.scope.letVariable(prefix, item && typeof item === 'object' ? JSON.stringify(item) : item);
+    })('arg', value);
+    function stop() {
+      stopper.abort('已停止');
+    }
+    if (signal) signal.addEventListener('abort', stop);
+    try {
+      return convert((await run.execute()).pipe);
+    } finally {
+      if (signal) signal.removeEventListener('abort', stop);
+    }
+  };
+}
+function stscriptToolParameters(value) {
+  try {
+    var parsed = JSON.parse(String(value));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {
+    // Reported below, like any other value that is no object.
+  }
+  throw new Error('/tools-register 的 parameters 必须是 JSON 对象');
+}
+stscriptAddCommand({
+  name: 'tools-list',
+  aliases: ['tool-list'],
+  dryRun: 'run',
+  namedArgumentList: [{ name: 'return' }],
+  callback: async function (args) {
+    var tools = Array.from(_functionTools.values(), functionToolOpenAI),
+      returnType = String(args.return || 'popup-html')
+        .trim()
+        .toLowerCase();
+    if (stscriptDryRunning(args) && returnType !== 'object' && returnType !== 'pipe') return '';
+    return await stscriptPromptReturn(returnType, tools, {
+      title: '已登记的工具',
+      text: tools.map((tool) => tool.function.name + '\n' + tool.function.description).join('\n\n'),
+      html: tools.length
+        ? tools
+            .map(function (tool) {
+              return (
+                '<h3>' +
+                esc(tool.function.name) +
+                '</h3><p>' +
+                esc(tool.function.description) +
+                '</p><pre>' +
+                esc(JSON.stringify(tool.function.parameters, null, 2)) +
+                '</pre>'
+              );
+            })
+            .join('')
+        : '<p>还没有登记的工具</p>',
+    });
+  },
+});
+stscriptAddCommand({
+  name: 'tools-invoke',
+  aliases: ['tool-invoke'],
+  namedArgumentList: [{ name: 'parameters' }],
+  callback: async function (args, value) {
+    var result = await functionToolInvoke(String(stscriptJoin(value) || '').trim(), args.parameters);
+    if (result instanceof Error) throw result;
+    return result;
+  },
+});
+stscriptAddCommand({
+  name: 'tools-register',
+  aliases: ['tool-register'],
+  namedArgumentList: [
+    'name',
+    'description',
+    'parameters',
+    'displayName',
+    'formatMessage',
+    'shouldRegister',
+    'stealth',
+  ].map((name) => ({ name: name })),
+  callback: function (args, value) {
+    var action = Array.isArray(value) ? value[0] : value,
+      closures = ['formatMessage', 'shouldRegister'].filter((name) => args[name]);
+    if (!(action instanceof StscriptClosure)) throw new Error('/tools-register 需要脚本块');
+    ['name', 'description'].forEach(function (name) {
+      if (!String(args[name] || '')) throw new Error('/tools-register 需要 ' + name);
+    });
+    closures.forEach(function (name) {
+      if (!(args[name] instanceof StscriptClosure)) throw new Error('/tools-register 的 ' + name + ' 需要脚本块');
+    });
+    functionToolRegister({
+      name: String(args.name),
+      displayName: args.displayName,
+      description: String(args.description),
+      parameters: stscriptToolParameters(args.parameters),
+      action: stscriptToolFunction(action, (result) => result),
+      formatMessage: args.formatMessage ? stscriptToolFunction(args.formatMessage, String) : null,
+      shouldRegister: args.shouldRegister ? stscriptToolFunction(args.shouldRegister, stscriptIsTrue) : null,
+      stealth: stscriptIsTrue(args.stealth),
+    });
+    return '';
+  },
+});
+stscriptAddCommand({
+  name: 'tools-unregister',
+  aliases: ['tool-unregister'],
+  callback: function (args, value) {
+    var name = String(stscriptJoin(value) || '').trim();
+    if (!name) throw new Error('/tools-unregister 需要工具名称');
+    functionToolUnregister(name);
+    return '';
+  },
+});

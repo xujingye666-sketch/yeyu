@@ -208,13 +208,17 @@ function hostWriteWithoutImageMedia(extra, previousExtra) {
 function hostWriteMessageInfo(message, swipeIndex) {
   var rows = message && Array.isArray(message.tavernHelperSwipeInfo) ? message.tavernHelperSwipeInfo : [],
     index = Math.max(0, Math.floor(Number(swipeIndex) || 0));
-  return hostWriteImageExtraView(
-    message,
+  return functionToolExtraView(
+    message || {},
     index,
-    cloneData(
-      objectRecord(rows[index]) ||
-        (index === messageActiveSwipeIndex(message || {}) && objectRecord(message && message.extra)) ||
-        {}
+    hostWriteImageExtraView(
+      message,
+      index,
+      cloneData(
+        objectRecord(rows[index]) ||
+          (index === messageActiveSwipeIndex(message || {}) && objectRecord(message && message.extra)) ||
+          {}
+      )
     )
   );
 }
@@ -346,6 +350,8 @@ function hostWriteGetChatMessages(char, session, args) {
 }
 function hostWriteMessageExtra(message, value) {
   var extra = hostWriteWithoutImageMedia(cloneData(objectRecord(value) || {}), message.extra);
+  // The app's own records (71 functionToolExtraView), shown to scripts and kept apart from what they write.
+  delete extra.swipe_tool_calls;
   if (!hostWriteOwn(extra, 'media') && message.extra && Array.isArray(message.extra.media))
     extra.media = cloneData(message.extra.media);
   return extra;
@@ -435,6 +441,7 @@ function hostWriteApplySwipePatch(message, patch, char, current) {
   if (Array.isArray(message.swipeGenerationMeta)) message.swipeGenerationMeta.length = max;
   message.swipeReasoning.length = max;
   if (Array.isArray(message.swipeImages)) message.swipeImages.length = max;
+  if (Array.isArray(message.swipeToolCalls)) message.swipeToolCalls.length = max;
   messageSwipeRestoreActive(message);
 }
 async function hostWriteMessageTransaction(live, start, refresh, mutate, lifecycle) {

@@ -82,6 +82,7 @@
 | `62-generation-state.js` | 维护交互生成身份、暂态请求控制器表、停止入口与聊天生成态 DOM；主控制器与 70/82 协作，不拥有 helper generation id。 |
 | `63-reply-notice.js` | 向原生如实报告主对话回复的状态与所属对话，拥有「回复写好时通知」开关的真实状态与点开通知后的切换；状态只驻内存。 |
 | `70-api.js` | 统筹路由思考意图、预填、请求后处理、聊天/辅助传输读取与结构化校验；单请求覆盖不改供应商设置。 |
+| `71-function-tools.js` | 拥有模型可用工具的登记表：判断当前预设与路由能否使用，执行调用，生成记录、记录卡片和提示词里的调用与结果。登记归脚本实例，随它收回；一轮接一轮的循环在 82。 |
 | `72-stream-response.js` | 读取主聊天 JSON/SSE 并绘制流式消息行与 checkpoint，结果原样交 82 提交；拥有两个读取器共用的单帧解释和[消息行](#消息行结构)的原位更新；不负责正式落库与气泡转正。 |
 | `64-stream-drafts.js` | 管理流式 checkpoint、恢复与暂停 flush，独自拥有草稿转正交接（来源登记、冻结、带草稿删除的保存与失败解冻）；通过草稿仓储写入。 |
 | `68-generation-commit.js` | 拥有视口任务与正式回复提交（含流式气泡原位转正并保留同身份前端与消息媒体），草稿交接经 64，串行安排提交后事件；只撤销未成功保存的本轮改动。 |
@@ -101,6 +102,7 @@
 | `57-preset-round-preview.js` | 拥有本轮预览与过期结果取消；只读完整草稿，经共享生成链构建。 |
 | `95-chat-io-mobile.js` | 拥有预设导出状态；调用受限原生保存或浏览器下载，不改聊天数据。 |
 | `50-worldbook.js` | 规范化绑定并执行世界书触发与注入位置解析；模板视图不改主世界书。 |
+| `50-worldbook-events.js` | 世界书扫描的三个酒馆事件：条目与酒馆形状互转、等监听器并把改动带回扫描；没有监听器时不参与。 |
 | `51-worldbook-ui.js` | 拥有世界书分类、条目及编辑 DOM；保存 worldBook。 |
 | `52-worldbook-import.js` | 转换外来世界书、预览并执行显示名汉化与补全重试；确认后原子保存 worldBook。 |
 | `75-prompt-template.js` | 拥有 EJS 阶段、上下文、动态正则与同轮状态；持久写入委托 74，无第二套设置。 |
@@ -137,7 +139,7 @@ iframe 内的卡片网页、常驻脚本与它们可调用的宿主接口。
 | `74-host-variable-ui.js` | 拥有变量编辑控件；schema 只驻内存，写入走统一变量入口。 |
 | `74-host-mvu.js` | 分派 MVU 解析、设置及初始化；调用实际 bundle 或既有 Zod Worker。 |
 | `74-host-facade.js` | 映射 SillyTavern 上下文状态与操作；脚本会反复取上下文，体量大的字段用 `deferProperty` 等读到时才取；写入交给既有唯一所有者。 |
-| `74-host-context.js` | 补齐脚本 `SillyTavern` 对象上的命令登记、弹窗类、静默生成与小工具；登记的命令归所属实例，随它收回。 |
+| `74-host-context.js` | 补齐脚本 `SillyTavern` 对象上的命令登记、弹窗类、静默生成、工具管理器与小工具；登记的命令归所属实例，随它收回。 |
 | `74-host-changes.js` | 在保存成功后比较前后状态，按 ST 事件告诉脚本应用里改了什么；只比较有脚本监听的部分。新增会被脚本关心的数据时在 `HOST_CHANGE_KINDS` 登记，不在各保存处单独通知。 |
 | `52-mvu-runtime.js` | 裁决 bundle 与本地回放的唯一所有者，维护消息候选状态；不改卡片源文本。 |
 | `52-mvu-body.js` | 在断网 Worker 校验 Schema 并回放 MVU 操作；仅供无 bundle 的单一 Zod Schema。 |
@@ -151,7 +153,7 @@ iframe 内的卡片网页、常驻脚本与它们可调用的宿主接口。
 | --- | --- |
 | `48-stscript-parser.js` | 解析执行 STScript 管道、闭包与取消，声明干跑分类；无 DOM 或持久化。 |
 | `66-stscript-commands.js` | 注册核心 STScript 宿主命令；副作用绑定启动角色/会话，脚本自己打开别的对话后随之改绑，打开的是 Risu 角色则到此结束；写入委托既有所有者。 |
-| `66-stscript-tools.js` | 注册数组、闭包、Token、剪贴板及重抽工具；变量交给 STScript。 |
+| `66-stscript-tools.js` | 注册数组、闭包、Token、剪贴板、重抽工具与 `/tools-*`；变量交给 STScript。 |
 | `66-stscript-ui.js` | 注册弹窗、遮罩、样式与背景命令；委托模态栈和主题所有者。 |
 | `66-stscript-entities.js` | 注册角色、人格、聊天与消息命令；委托宿主实体及会话所有者。 |
 | `66-stscript-worldbook.js` | 注册世界书、绑定、向量与正则命令；写入复用各领域所有者。 |
@@ -172,6 +174,7 @@ iframe 内的卡片网页、常驻脚本与它们可调用的宿主接口。
 | `35-risu-display.js` | 拥有 Risu 消息、背景与情绪帧和按需资产；隔离样式与控件状态，不跨会话泄漏。 |
 | `36-risu-options.js` | 拥有 Risu 选项与手动操作 UI；通过 Risu 事务保存，不写 ST 变量。 |
 | `37-risu-onboarding.js` | 拥有 Risu 卡片的开场引导：问卷、卡片自带页面，以及提示条、菜单项和悬浮按钮三种入口；答案经 Risu 事务写入聊天变量。 |
+| `38-risu-modules.js` | 拥有单独导入的 Risu 模块：读取三种文件、导入与低层级访问确认、两级开关、删除和设置里的列表；模块内容怎样并进卡片在 32 的取数函数里。 |
 | `core/risu-module.js` | 解码 RPack/module.risum 并提取资产；不执行脚本。 |
 | `core/risu-cbs.js` | CBS 条件与宏求值；变量写入由宿主回调承接。 |
 | `core/risu-regex.js` | 执行 Risu 四阶段正则及 CBS 替换；不访问 DOM 或主数据。 |

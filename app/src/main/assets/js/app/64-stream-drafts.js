@@ -128,10 +128,20 @@ function streamDraftState(value) {
     ? String(value)
     : 'streaming';
 }
+// A reply can have called tools before it says anything (target.toolCalls, 71): that is worth keeping as well.
+function streamDraftHolds(draft) {
+  return !!draft && (!!draft.text || (Array.isArray(draft.toolCalls) && draft.toolCalls.length > 0));
+}
+function sanitizeStreamDraftToolCalls(value) {
+  return (Array.isArray(value) ? value : []).filter(function (call) {
+    return call && typeof call === 'object' && Array.isArray(call.tool_invocations);
+  });
+}
 function makeStreamDraftCheckpoint(target, session, options) {
   options = options || {};
-  var text = String(options.text || '');
-  if (!text.trim()) throw new Error('草稿正文为空');
+  var text = String(options.text || ''),
+    toolCalls = sanitizeStreamDraftToolCalls(target && target.toolCalls);
+  if (!text.trim() && !toolCalls.length) throw new Error('草稿正文为空');
   if (text.length > STREAM_DRAFT_MAX_TEXT_CHARS) throw new Error('草稿正文超过安全上限');
   var identity = options.identity || streamDraftTargetIdentity(target, session),
     seq = Number(identity && identity.targetMessageSeq) || 0;
@@ -149,6 +159,7 @@ function makeStreamDraftCheckpoint(target, session, options) {
     targetMessageSeq: seq,
     committedBaseHash: String(options.committedBaseHash || identity.baseHash),
     text: text,
+    toolCalls: toolCalls,
     receivedChars: count,
     state: streamDraftState(options.state),
     stopReason: String(options.stopReason || ''),
@@ -190,6 +201,7 @@ function streamDraftPersistenceRecord(draft) {
     targetMessageSeq: draft.targetMessageSeq,
     committedBaseHash: draft.committedBaseHash,
     text: draft.text,
+    toolCalls: draft.toolCalls || [],
     receivedChars: draft.receivedChars,
     state: draft.state,
     stopReason: draft.stopReason,
@@ -215,6 +227,7 @@ function sanitizeStoredStreamDraft(value) {
     // 旧版草稿带有的续写分段号，读取时忽略。
     segmentIndex: 1,
     text: 1,
+    toolCalls: 1,
     receivedChars: 1,
     state: 1,
     stopReason: 1,
@@ -233,8 +246,10 @@ function sanitizeStoredStreamDraft(value) {
   for (var i = 0; i < keys.length; i++) {
     if (!allowed[keys[i]]) return null;
   }
-  var text = typeof value.text === 'string' ? value.text : null;
-  if (!text || text.length > STREAM_DRAFT_MAX_TEXT_CHARS) return null;
+  var text = typeof value.text === 'string' ? value.text : null,
+    toolCalls = sanitizeStreamDraftToolCalls(value.toolCalls);
+  if (text === null || !streamDraftHolds({ text: text, toolCalls: toolCalls })) return null;
+  if (text.length > STREAM_DRAFT_MAX_TEXT_CHARS) return null;
   var draftId = String(value.draftId || '').trim(),
     charId = String(value.charId || '').trim(),
     sessionId = String(value.sessionId || '').trim(),
@@ -265,6 +280,7 @@ function sanitizeStoredStreamDraft(value) {
     targetMessageSeq: seq,
     committedBaseHash: baseHash,
     text: text,
+    toolCalls: toolCalls,
     receivedChars: Math.max(0, Math.floor(Number(value.receivedChars) || streamDraftVisibleCount(text))),
     state: streamDraftState(value.state),
     stopReason: String(value.stopReason || '').slice(0, 240),
@@ -398,8 +414,9 @@ function queueStreamDraftWrite(draft) {
 }
 function checkpointStreamDraft(target, session, text, options) {
   options = options || {};
-  var next = String(text || '');
-  if (!next.trim()) return null;
+  var next = String(text || ''),
+    toolCalls = sanitizeStreamDraftToolCalls(target && target.toolCalls);
+  if (!next.trim() && !toolCalls.length) return null;
   if (next.length > STREAM_DRAFT_MAX_TEXT_CHARS) {
     noteStreamDraftPersistenceFailure();
     return null;
@@ -439,6 +456,7 @@ function checkpointStreamDraft(target, session, text, options) {
   }
   _activeStreamDraft = draft;
   draft.text = next;
+  draft.toolCalls = toolCalls;
   draft.state = streamDraftState(options.state || 'streaming');
   draft.stopReason = String(options.stopReason || '');
   draft.updatedAt = Number(options.now) || Date.now();
@@ -462,7 +480,7 @@ function streamDraftStateForReason(reason) {
 }
 async function flushActiveStreamDraft(reason) {
   var draft = _activeStreamDraft;
-  if (!draft || !draft.text) return null;
+  if (!streamDraftHolds(draft)) return null;
   if (draft._committing) return draft._writePromise;
   var state = streamDraftStateForReason(reason),
     target = draft._target || {
@@ -1037,6 +1055,7 @@ async function commitStreamDraftAsIncomplete(draftId, options) {
   try {
     await commitGeneratedResponse(target, text, {
       generationMeta: streamDraftIncompleteMeta(draft, options.interruption),
+      toolCalls: draft.toolCalls,
       streamDraftId: draft.draftId,
       streamed: true,
       streamClosed: options.streamClosed,
@@ -1060,7 +1079,7 @@ async function commitStreamDraftAsIncomplete(draftId, options) {
 async function autoSaveInterruptedStreamDraft(target, error, reply, streamTokensDelivered) {
   var draft = _activeStreamDraft,
     session = draft && findSession(draft.charId, draft.sessionId);
-  if (!draft || !draft.text || !session || !streamDraftOwnedByGeneration(draft, target))
+  if (!streamDraftHolds(draft) || !session || !streamDraftOwnedByGeneration(draft, target))
     return { saved: false, skipped: true, target: null };
   var interruption = generationInterruption(error, 'error') || generationInterruption(draft, 'draft'),
     commitOptions = {
@@ -1099,7 +1118,7 @@ async function autoSaveRecoveredStreamDrafts() {
   if (_generationState !== 'idle') return 0;
   var ids = _streamDrafts
       .filter(function (draft) {
-        return draft && draft.text && streamDraftOwnerHeld(draft);
+        return streamDraftHolds(draft) && streamDraftOwnerHeld(draft);
       })
       .sort(function (a, b) {
         return (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0);

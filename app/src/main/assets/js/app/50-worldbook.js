@@ -1716,6 +1716,11 @@ var resolveWorldBook = (function () {
         renderedContentByKey.set(key, content);
         return content;
       },
+      forget: function (entry) {
+        var key = wbEntryRuntimeKey(entry);
+        scanContentByKey.delete(key);
+        renderedContentByKey.delete(key);
+      },
     };
   }
   // Fills a run with everything a non-empty book needs, reading options and settings in the order the
@@ -2194,14 +2199,42 @@ var resolveWorldBook = (function () {
     }
     return 0;
   }
-  function scan(run) {
+  // With listeners to the scan, what it asks the regex Worker for is answered before it goes on.
+  function* activateAnswered(run, scanState) {
+    if (!run.events) return activateRound(run, scanState);
+    worldBookRegexKeyMisses();
+    while (true) {
+      var details = run.details.length,
+        skipped = Object.assign(Object.create(null), run.regexGuard.skipped),
+        activated = activateRound(run, scanState),
+        misses = worldBookRegexKeyMisses();
+      if (!misses.length) return activated;
+      run.details.length = details;
+      run.regexGuard.skipped = skipped;
+      yield run.events.answerKeys(misses);
+    }
+  }
+  function* renderAnswered(run, entries) {
+    if (!run.events) return;
+    regexScriptDrainSendMisses();
+    while (true) {
+      entries.forEach(run.content.rendered);
+      var misses = regexScriptDrainSendMisses();
+      if (!misses.length) return;
+      entries.forEach(run.content.forget);
+      yield run.events.answerTexts(misses);
+    }
+  }
+  function* scan(run) {
     var scanState = 1,
       loopCount = 0;
     while (scanState) {
       if (run.settings.maxRecursionSteps && run.settings.maxRecursionSteps <= loopCount) break;
       loopCount++;
-      var newEntries = activateRound(run, scanState);
+      var currentState = scanState,
+        newEntries = yield* activateAnswered(run, scanState);
       filterInclusionGroups(run, newEntries, scanState);
+      yield* renderAnswered(run, newEntries);
       admitActivated(run, newEntries, loopCount);
       var forRecursion = newEntries.filter(function (e) {
         return (
@@ -2211,17 +2244,29 @@ var resolveWorldBook = (function () {
         );
       });
       scanState = nextScanState(run, scanState, forRecursion);
-      if (!scanState) continue;
-      var recursionText = forRecursion
-        .map(function (e) {
-          return recursiveScanText(run.content.scan(e));
-        })
-        .join('\n');
+      var recursionText = !scanState
+        ? ''
+        : forRecursion
+            .map(function (e) {
+              return recursiveScanText(run.content.scan(e));
+            })
+            .join('\n');
       if (recursionText) {
         run.scanBuffer.addRecurse(recursionText);
         run.activatedText = recursionText + '\n' + run.activatedText;
       }
+      if (run.events)
+        scanState = yield run.events.scanDone(run, {
+          current: currentState,
+          next: scanState,
+          loopCount: loopCount,
+          newEntries: newEntries,
+          successful: newEntries.filter(function (e) {
+            return !run.failedProbability.has(e);
+          }),
+        });
     }
+    yield* renderAnswered(run, Array.from(run.activatedMap.values()));
   }
 
   // ---- Selection and placement ----
@@ -2388,7 +2433,7 @@ var resolveWorldBook = (function () {
   function pruneRuntime(run) {
     var sourceRuntime = run.sourceRuntime;
     if (!run.commitRuntime || !sourceRuntime) return;
-    var validIds = new Set(run.allEntries.map(wbEntryRuntimeKey));
+    var validIds = new Set(run.knownEntries.concat(run.allEntries).map(wbEntryRuntimeKey));
     Object.keys(sourceRuntime).forEach(function (name) {
       if (RUNTIME_GROUPS.indexOf(name) < 0) {
         delete sourceRuntime[name];
@@ -2467,8 +2512,7 @@ var resolveWorldBook = (function () {
     run.activatedText = '';
   }
 
-  return function resolveWorldBook(recentText, charId, session, options) {
-    options = options || {};
+  function* resolve(recentText, charId, session, options) {
     var rawEntries = getAllWBEntries(charId),
       forcedPromptEntries =
         typeof promptTemplateForcedWorldInfoEntries === 'function'
@@ -2476,17 +2520,21 @@ var resolveWorldBook = (function () {
           : [],
       run = {
         options: options,
+        events: worldBookScanEvents(options.events, characterById(charId)),
         charId: charId,
         commitRuntime: options.commitRuntime === true,
         vectorHitKeys:
           options.vectorHitKeys && typeof options.vectorHitKeys.has === 'function' ? options.vectorHitKeys : new Set(),
       };
-    if (!rawEntries.length && !forcedPromptEntries.length) return emptyResult();
+    if (!run.events && !rawEntries.length && !forcedPromptEntries.length) return emptyResult();
     startRun(run, recentText, session);
     run.allEntries = environmentEntries(run, rawEntries.concat(forcedPromptEntries));
+    // An entry a listener leaves out of this scan is still in the library and keeps its timers.
+    run.knownEntries = run.allEntries;
+    if (run.events) run.allEntries = yield run.events.entriesLoaded(run.allEntries);
     run.sortedEntries = sortedLore(run.allEntries, run.settings.insertionStrategy);
     prepareScan(run);
-    scan(run);
+    yield* scan(run);
     run.timed.commitActivated(Array.from(run.activatedMap.values()));
     var selection = selectActivated(run),
       budgets = applyCategoryBudgets(run, selection),
@@ -2503,6 +2551,11 @@ var resolveWorldBook = (function () {
       })
     )
       toast('世界书已达到预算上限，部分条目没有带入本轮。可在「管理世界书 → 设置」调高预算', 'info');
+    if (run.events) yield run.events.activated(run);
     return buildResult(run, selection, budgets, slots);
+  }
+  // Answers at once unless a card script listens to the scan (`options.events`); then it answers with a promise.
+  return function resolveWorldBook(recentText, charId, session, options) {
+    return runStages(resolve(recentText, charId, session, options || {}));
   };
 })();

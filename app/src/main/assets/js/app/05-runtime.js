@@ -1,3 +1,4 @@
+// A route with followsChat is the chat route, connection profile included, until something is set for it.
 // A route with thinkingConfigurable false stores no effort: its thinking-relevant request options
 // (structured JSON, or thinking off) are fixed here as requestOptions, the single source that both its
 // real requests and the settings page's connectivity test read through modelRouteRequestOptions.
@@ -41,8 +42,9 @@ const MODEL_ROUTE_DEFINITIONS = [
     thinkingConfigurable: false,
     requestOptions: { disableThinking: true },
   },
-  { key: 'impersonate', label: '代替用户回复', translation: false, thinkingConfigurable: true },
+  { key: 'impersonate', label: '代替用户回复', translation: false, thinkingConfigurable: true, followsChat: true },
   { key: 'imagePrompt', label: '出图提示词', translation: false, thinkingConfigurable: true },
+  { key: 'risuAux', label: 'Risu 辅助模型', translation: false, thinkingConfigurable: true, followsChat: true },
 ];
 // The fixed request options a route's definition records, as a fresh copy callers may extend.
 function modelRouteRequestOptions(key) {
@@ -475,10 +477,11 @@ function resolveApiRoute(task, options) {
           : activeModelPresetForSettings(settings);
     return (preset.routes && preset.routes[routeTask]) || {};
   }
-  // 代拟路由一项都没配置时整体沿用主对话，包括连接档覆盖；配了任一项才按任务路由解析其余项。
   function followsChat(routeTask, route, routeProvider) {
     return (
-      routeTask === 'impersonate' &&
+      MODEL_ROUTE_DEFINITIONS.some(function (def) {
+        return def.key === routeTask && def.followsChat;
+      }) &&
       !routeProvider &&
       !String(route.model || '').trim() &&
       normalizeRouteReasoningEffort(route.reasoningEffort) === 'inherit'
@@ -494,7 +497,7 @@ function resolveApiRoute(task, options) {
       return p.id === route.providerId && p.enabled !== false;
     });
   if (followsChat(routeTask, route, routeProvider))
-    return Object.assign(resolveApiRoute('chat', options), { task: routeTask, routeTask: routeTask });
+    return Object.assign(resolveApiRoute('chat', options), { task: routeTask, routeTask: routeTask, followsChat: true });
   var provider = routeProvider || current,
     model = String(route.model || '').trim() || String(provider.model || '').trim();
   var apiUrl = normalizeApiBase(provider.apiUrl);
@@ -550,38 +553,30 @@ function clearProviderThinkingParameters(body) {
   delete body.reasoning;
   return body;
 }
-var OPTIONAL_SAMPLING_PARAMETER_RANGES = {
-  temperature: [0, 2],
-  top_p: [0, 1],
-  frequency_penalty: [-2, 2],
-  presence_penalty: [-2, 2],
-  repetition_penalty: [0, 2],
-  min_p: [0, 1],
-  top_k: [0, 1000000],
-  top_a: [0, 1],
-  seed: [-1, 2147483647],
+// ST stores the short keys in a preset and exposes their aliases on the live OpenAI settings.
+var PRESET_SAMPLING_FIELDS = {
+  temperature: { id: 'pm-temperature', live: 'temp_openai', min: 0, max: 2 },
+  top_p: { id: 'pm-top-p', live: 'top_p_openai', min: 0, max: 1 },
+  frequency_penalty: { id: 'pm-frequency-penalty', live: 'freq_pen_openai', min: -2, max: 2 },
+  presence_penalty: { id: 'pm-presence-penalty', live: 'pres_pen_openai', min: -2, max: 2 },
 };
-function optionalSamplingValue(settings, key) {
-  var value = settings && settings[key];
-  if (value === undefined || value === null || value === '') return null;
-  var number = Number(value),
-    range = OPTIONAL_SAMPLING_PARAMETER_RANGES[key];
-  if (key === 'top_p' && number === 0) return null;
-  return Number.isFinite(number) && range && number >= range[0] && number <= range[1] ? number : null;
+// A card's explicit request overrides can name more keys; those never come from a preset.
+var SAMPLING_PARAMETER_KEYS = Object.keys(PRESET_SAMPLING_FIELDS).concat([
+  'repetition_penalty', 'min_p', 'top_k', 'top_a', 'seed',
+]);
+function retireSettingsSampling(settings) {
+  var changed = false;
+  Object.keys(PRESET_SAMPLING_FIELDS).forEach(function (key) {
+    if (!Object.hasOwn(settings, key)) return;
+    delete settings[key];
+    changed = true;
+  });
+  return changed;
 }
 function clearOptionalSamplingParameters(body) {
-  Object.keys(OPTIONAL_SAMPLING_PARAMETER_RANGES).forEach(function (key) {
+  SAMPLING_PARAMETER_KEYS.forEach(function (key) {
     delete body[key];
   });
-  return body;
-}
-function applyNonThinkingSamplingParameters(body, settings) {
-  clearOptionalSamplingParameters(body);
-  Object.keys(OPTIONAL_SAMPLING_PARAMETER_RANGES).forEach(function (key) {
-    var value = optionalSamplingValue(settings, key);
-    if (value !== null) body[key] = value;
-  });
-  return body;
 }
 // The ways an OpenAI-compatible body turns thinking off, in the order they are tried: the capability a
 // refusal marks, the body field it writes, the value written, and whether a body already sends it.
@@ -687,9 +682,6 @@ function applyProviderCapabilities(body, route) {
     body.response_format.type === 'json_object'
   )
     delete body.response_format;
-  Object.keys(OPTIONAL_SAMPLING_PARAMETER_RANGES).forEach(function (key) {
-    if (caps['sampling.' + key] === false) delete body[key];
-  });
   if (caps.max_tokens === false && Object.prototype.hasOwnProperty.call(body, 'max_tokens')) {
     body.max_completion_tokens = body.max_tokens;
     delete body.max_tokens;
@@ -703,6 +695,75 @@ function applyProviderCapabilities(body, route) {
   });
   if (body && body.__yeyuThinkingMode === 'disabled') applyDisabledThinkingDialect(body, route);
   return body;
+}
+// A relay may attach the request to an unrelated error, or put the upstream diagnosis under
+// error.body. Keep field errors (including errors.body.top_p), never negotiate against echoed input.
+function providerRequestEcho(value) {
+  if (value.error || value.errors || value.detail || value.param || value.message) return false;
+  return (
+    typeof value.stream === 'boolean' ||
+    isObjectRecord(value.generationConfig) ||
+    [value.messages, value.contents].some(function (rows) {
+      return Array.isArray(rows) && rows.some(isObjectRecord);
+    }) ||
+    SAMPLING_PARAMETER_KEYS.some(function (key) { return Number.isFinite(value[key]); })
+  );
+}
+function providerRefusalText(text) {
+  // Keep each field separate: a "supported parameters" sentence must not hide a sibling param or loc.
+  var lines = [],
+    pending = [text];
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      if (/^\s*[{[]/.test(value)) {
+        try {
+          pending.push(JSON.parse(value));
+          continue;
+        } catch {
+          // Plain text can start with a bracket too.
+        }
+      }
+      lines.push(value.replace(/\b(?:request(?:[_ -]?(?:body|payload))?|input|payload)\s*[:=]\s*\{[\s\S]*/i, ''));
+    } else if (Array.isArray(value)) {
+      for (const item of value) pending.push(item);
+    } else if (isObjectRecord(value) && !providerRequestEcho(value)) {
+      for (const key of Object.keys(value)) {
+        if (/^(?:input|request(?:_?body)?|messages|contents|prompt|schema|tools|headers)$/i.test(key)) continue;
+        if (/^(?:supported|allowed|available)[_ -]?(?:parameters|keys|fields)$/i.test(key)) continue;
+        lines.push(key);
+        pending.push(value[key]);
+      }
+    }
+  }
+  return lines.join('\n');
+}
+// Even a strict schema request can lose optional samplers without weakening its format, and a tool the model
+// cannot be made to call is still offered to it. A list of accepted fields or a suggested alternative does not
+// name the rejected parameter.
+function dropRefusedParameters(status, text, body, wire) {
+  if (![400, 404, 422].includes(status) || !text) return false;
+  var message = text
+      .replace(/(?<!not )\b(?:supported|allowed|available|accepted)[ \t]+(?:fields|parameters|keys|options)[ \t]*(?:are\b|includes?\b|:)[^;\n]*/gi, '')
+      .replace(/(?:^|[,.!;:])[ \t]*(?:please )?(?:use|try|send)[ \t]+[^\n;]+?[ \t]+instead\b/gim, ''),
+    sent = (wire && wire.generationConfig) || wire || body,
+    choice = (wire || body).tool_choice;
+  // Also accepts Gemini's topP / frequencyPenalty and the space- and hyphen-separated spellings.
+  function named(key) {
+    return new RegExp('(?:^|[^a-z0-9_])' + key.replace(/_/g, '[_ -]?') + '(?![a-z0-9_])', 'i').test(message);
+  }
+  var removed = false;
+  SAMPLING_PARAMETER_KEYS.forEach(function (key) {
+    if (!Object.hasOwn(body, key)) return;
+    if (!Object.hasOwn(sent, key) && !Object.hasOwn(sent, key.replace(/_(.)/g, (_, c) => c.toUpperCase()))) return;
+    if (!named(key)) return;
+    delete body[key];
+    removed = true;
+  });
+  // Anthropic's own form says auto and none in a type.
+  if (!choice || ['auto', 'none'].includes(choice.type || choice) || !named('tool_choice')) return removed;
+  body.tool_choice = 'auto';
+  return true;
 }
 function rejectedProviderCapability(status, text, body) {
   var code = Number(status),
@@ -747,11 +808,7 @@ function rejectedProviderCapability(status, text, body) {
     return named(dialect.key) ? disableDialect : '';
   }
   var disableDialect = providerThinkingDisableDialect(body),
-    blamed = Object.keys(OPTIONAL_SAMPLING_PARAMETER_RANGES)
-      .filter(named)
-      .map(function (key) {
-        return 'sampling.' + key;
-      });
+    blamed = [];
   if (body && body.stream_options && /stream[_ ]?options|include[_ ]?usage/i.test(message))
     blamed.push('streamOptions');
   // Naming max_tokens alone may only mean its value is out of range; the refusal also names its successor.
@@ -777,14 +834,14 @@ function rejectProviderCapability(route, key) {
 function providerHttpErrorText(status, raw) {
   var code = Number(status) || 0,
     map = {
-      400: '供应商不接受这次请求，请到「设置 → 供应商与连接」核对模型，或到「设置 → 参数」核对参数',
+      400: '供应商不接受这次请求，请到「设置 → 供应商与连接」核对模型，或到「预设 → 管理」核对采样参数',
       401: 'API Key 无效，请到「设置 → 供应商与连接」核对已存密钥',
       402: '账户余额不足，请前往供应商充值',
       403: '当前 API Key 无权使用该模型，请到「设置 → 供应商与连接」更换密钥或模型',
       404: 'API 地址或模型不存在，请到「设置 → 供应商与连接」核对地址，或点「检测模型」重选',
       408: '供应商响应超时，请稍后重试',
       413: '发送内容超过供应商限制，请到「设置 → 参数」调小「上下文上限」，或在「记忆」整理较早对话',
-      422: '供应商不接受这次请求，请到「设置 → 供应商与连接」核对模型，或到「设置 → 参数」核对参数',
+      422: '供应商不接受这次请求，请到「设置 → 供应商与连接」核对模型，或到「预设 → 管理」核对采样参数',
       429: '请求过于频繁，请稍后再试',
       500: '供应商服务器出错，请稍后重试',
       502: '供应商网关错误，请稍后重试',
@@ -923,16 +980,7 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
     return failure;
   }
   options = options || {};
-  if (route.protocol === 'grok-subscription') {
-    var grokResponse = await fetchGrokSubscription('/chat/completions', {
-      body: JSON.stringify(body),
-      signal: signal,
-      convId: options.conversationId,
-    });
-    // Do not attach authorization or request data to error reports.
-    if (!grokResponse.ok) throw await grokSubscriptionFailure(grokResponse);
-    return grokResponse;
-  }
+  if (route.protocol === 'grok-subscription') return fetchGrokCompletion(body, signal, options.conversationId);
   var lastText = '',
     lastStatus = 0,
     promptCache = promptCacheAttempts(route, options.promptCache);
@@ -940,11 +988,16 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
     return providerErrorText(lastText) || 'API 错误 ' + lastStatus;
   }
   // The capability the provider's refusal blames, if retries may drop one.
-  function rejectedCapability(resp) {
+  function rejectedCapability(resp, diagnostic) {
     if (options.retryCapabilities === false) return '';
     return nativeProtocol
-      ? rejectedNativeProviderCapability(resp.status, lastText, body, route)
-      : rejectedProviderCapability(resp.status, lastText, body);
+      ? rejectedNativeProviderCapability(resp.status, diagnostic, body, route)
+      : rejectedProviderCapability(resp.status, diagnostic, body);
+  }
+  function acceptedResponse(resp, wire) {
+    promptCache.accepted();
+    if (options.onAccepted) options.onAccepted(body, wire);
+    return nativeProtocol ? nativeProviderResponse(route, resp, !!body.stream, signal, promptCache.served) : resp;
   }
   for (var attempt = 0; attempt < 16; attempt++) {
     try {
@@ -974,10 +1027,7 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
       }),
       signal
     );
-    if (resp.ok) {
-      promptCache.accepted();
-      return nativeProtocol ? nativeProviderResponse(route, resp, !!body.stream, signal, promptCache.served) : resp;
-    }
+    if (resp.ok) return acceptedResponse(resp, request.body);
     lastStatus = resp.status;
     try {
       lastText = await racePromiseWithSignal(resp.text(), signal);
@@ -998,9 +1048,11 @@ async function fetchCompatibleCompletion(route, body, signal, options) {
       );
       continue;
     }
-    var rejected = rejectedCapability(resp);
     if (attempt < 15) {
-      if (promptCache.dropAfterRefusal(resp.status, lastText, rejected)) continue;
+      var diagnostic = providerRefusalText(lastText);
+      if (dropRefusedParameters(resp.status, diagnostic, body, request.body)) continue;
+      var rejected = rejectedCapability(resp, diagnostic);
+      if (promptCache.dropAfterRefusal(resp.status, diagnostic, rejected)) continue;
       if (rejected && rejectProviderCapability(route, rejected)) continue;
     }
     throw providerFailure(providerMessage());
@@ -1676,6 +1728,7 @@ function defaults() {
     personas: [],
     activePersonaId: null,
     wheelSchemes: [],
+    risuModules: [],
     settings: {
       embeddingEnabled: false,
       vectorChatsEnabled: true,
@@ -1712,10 +1765,6 @@ function defaults() {
       maxTokens: 0,
       styleAuditMaxTokens: TASK_MAX_TOKEN_DEFAULTS.styleAuditMaxTokens,
       wheelSchemeMaxTokens: TASK_MAX_TOKEN_DEFAULTS.wheelSchemeMaxTokens,
-      temperature: null,
-      top_p: null,
-      frequency_penalty: null,
-      presence_penalty: null,
       showThinking: true,
       streamOutput: true,
       replyNotice: true,
@@ -1970,7 +2019,7 @@ async function retryPendingPrimarySave() {
     }
     releasedReadOnly = true;
     _storageHealth.readOnlyFallback = false;
-    ['meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheels'].forEach(function (section) {
+    ALL_SAVE_SECTIONS.forEach(function (section) {
       _pendingPrimarySections.add(section);
     });
     renderStorageHealthStatus();
@@ -2222,7 +2271,7 @@ async function loadDataAsync() {
     });
     if (repositoryError) _storageHealth.readOnlyFallback = true;
     else
-      ['meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheels'].forEach(function (section) {
+      ALL_SAVE_SECTIONS.forEach(function (section) {
         _pendingPrimarySections.add(section);
       });
     return candidate.data;
@@ -2395,12 +2444,12 @@ async function writeSnapshot(take, onFallbackSaved) {
   }
 }
 var _worldBookRevision = 0;
+const ALL_SAVE_SECTIONS = ['meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheels', 'risuModules'];
 function normalizeSaveSections(sections) {
   if (typeof sections === 'string') sections = [sections];
-  if (!Array.isArray(sections) || !sections.length)
-    return ['meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheels'];
+  if (!Array.isArray(sections) || !sections.length) return ALL_SAVE_SECTIONS.slice();
   return sections.filter(function (k) {
-    return ['meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheels'].includes(k);
+    return ALL_SAVE_SECTIONS.includes(k);
   });
 }
 function cancelScheduledSave() {

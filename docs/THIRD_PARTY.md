@@ -35,6 +35,7 @@
 | jQuery UI Touch Punch：`js/vendor/jquery-ui-touch-punch-0.2.3.min.js` | [jquery-ui-touch-punch 0.2.3 npm 包](https://registry.npmjs.org/jquery-ui-touch-punch/-/jquery-ui-touch-punch-0.2.3.tgz)，`jquery.ui.touch-punch.min.js` | `jquery-ui-touch-punch-0.2.3.LICENSE`；该包不随附独立 LICENSE 文件，许可证文本取自压缩前源文件的头部注释 |
 | Showdown（`CARD_FRONTEND_PREDEFINE_RESOURCES`，消息前端与常驻脚本库共用的预定义脚本注入）：`js/vendor/showdown-2.1.0.min.js` | [showdown 2.1.0 npm 包](https://registry.npmjs.org/showdown/-/showdown-2.1.0.tgz)，`dist/showdown.min.js` | `showdown-2.1.0.LICENSE` |
 | PDF.js（附件资料库 PDF 提取，主线程 fake worker）：`js/vendor/pdf-4.7.76.js` 与 `js/vendor/pdf-worker-4.7.76.js` | 固定 SillyTavern 参考的 `public/lib/pdf.min.mjs`、`pdf.worker.min.mjs`，由 `tools/probes/bundle_data_bank_pdf.js` 去掉尾部 ES export 并包成经典脚本 | `pdf-4.7.76.LICENSE`（手动放置） |
+| PDF.js 字符映射（未嵌入字体的中日韩 PDF）：`js/vendor/pdf-cmaps-4.7.76/*.bcmap` | [pdfjs-dist 4.7.76 npm 包](https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-4.7.76.tgz)，`cmaps/` 原字节 | `pdf-cmaps-4.7.76/LICENSE.txt`（BSD-3-Clause） |
 | Readability（附件资料库网页正文提取）：`js/vendor/readability-0.6.0.js` | 固定 SillyTavern 参考 `node_modules/@mozilla/readability` 的 `Readability.js` 与 `Readability-readerable.js`，由 `tools/probes/bundle_data_bank_pdf.js` 原样拼接 | `readability-0.6.0.LICENSE`（脚本从参考目录复制） |
 | EJS（提示词模板）：`js/vendor/ejs-3.1.9.js` | 固定 ST-Prompt-Template 参考的 EJS 3.1.9，只把 CRLF 规范化为 LF；参考与资产 SHA-256 固定在 `tools/fixtures/prompt_template_oracle.json` | `ejs-LICENSE.txt` |
 | faker（提示词模板 `faker` 对象）：`js/vendor/faker-9.7.0.js` | 固定 ST-Prompt-Template `libs` 目录的 `faker.mjs` 全部地区导出与 `buffer.mjs`，由 `tools/probes/bundle_prompt_faker.js` 合并为经典脚本 | `faker-9.7.0.LICENSE` 与 `faker-buffer.LICENSE`（均手动放置） |
@@ -56,4 +57,5 @@
 | 库 | 先改 | 再运行 |
 | --- | --- | --- |
 | PDF.js、Readability | `tools/probes/bundle_data_bank_pdf.js` 的版本断言与输出文件名（`pdf-4.7.76.js`、`pdf-worker-4.7.76.js`、`readability-0.6.0.js`）；版本不符会直接报错 | `node tools/probes/bundle_data_bank_pdf.js <固定参考目录>` |
+| PDF.js 字符映射 | `49-data-bank-import.js` 的 `cMapUrl` 目录名 | 用同版本 `pdfjs-dist` 包的 `cmaps/` 整目录替换 |
 | faker | `tools/probes/bundle_prompt_faker.js` 的输出文件名 `faker-9.7.0.js`；脚本不校验版本，不改会把新版本写进旧文件名 | `node tools/probes/bundle_prompt_faker.js <提示词模板插件的 libs 目录>` |

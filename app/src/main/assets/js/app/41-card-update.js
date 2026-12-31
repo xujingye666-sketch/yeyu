@@ -3,7 +3,7 @@
 // its id, and with it its conversations, bindings and voice; the card's own content is the new card's. What the user
 // did to the character locally is carried over here, for that and for a card script's importRawCharacter; the books are
 // paired by commitPreparedCharacterCards. The card an update replaces goes to the recycle bin.
-var CARD_UPDATE_LOCAL_FIELDS = ['favorite', 'fav', 'scriptsEnabled', 'regexEnabled', 'selectedBackground'];
+var CARD_UPDATE_LOCAL_FIELDS = ['favorite', 'fav', 'scriptsEnabled', 'regexEnabled', 'selectedBackground', 'risuModules'];
 var CARD_UPDATE_LOCAL_YEYU_KEYS = ['componentImportMode', 'expressions', 'risuLorebookState'];
 // A stored image the new card does not supply stays, with the import notes describing where it came from.
 var CARD_UPDATE_MEDIA_META = {

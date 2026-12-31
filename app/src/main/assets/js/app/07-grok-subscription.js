@@ -290,7 +290,7 @@ async function grokSubscriptionFailure(response) {
               : 'Grok 请求失败（HTTP ' +
                 response.status +
                 '）' +
-                (providerErrorText(text) ? '：' + providerErrorText(text) : '，请到「设置 → 供应商与连接」和「设置 → 参数」核对模型与参数后重试。'),
+                (providerErrorText(text) ? '：' + providerErrorText(text) : '，请到「设置 → 供应商与连接」核对模型，或到「预设 → 管理」核对采样参数。'),
     reset =
       response.headers.get('retry-after') ||
       response.headers.get('x-ratelimit-reset') ||
@@ -411,6 +411,19 @@ async function fetchGrokSubscription(path, options) {
     // Keep cancellation and logout active until the SSE/JSON consumer finishes reading.
     if (!reading) release();
   }
+}
+async function fetchGrokCompletion(body, signal, conversationId) {
+  var error;
+  do {
+    var response = await fetchGrokSubscription('/chat/completions', {
+      body: JSON.stringify(body),
+      signal: signal,
+      convId: conversationId,
+    });
+    if (response.ok) return response;
+    error = await grokSubscriptionFailure(response);
+  } while (dropRefusedParameters(error.status, providerRefusalText(error.responseText), body));
+  throw error;
 }
 // xAI reasoning docs (2026-09-25): /developers/model-capabilities/text/reasoning.
 function applyGrokThinking(body, effort, options) {

@@ -443,23 +443,51 @@ function cardHostStateValues() {
     tagMap: () => tagState().tagMap,
   };
 }
-// Function tools are never offered to the model here, which is what isToolCallingSupported answers; SillyTavern lets
-// scripts register them all the same.
-function cardHostToolMembers() {
-  var tools = new Map(),
-    manager = {
-      get tools() {
-        return Array.from(tools.values());
-      },
-      registerFunctionTool: function (tool) {
-        tools.set(String(tool && tool.name), tool);
-      },
-      unregisterFunctionTool: function (name) {
-        tools.delete(String(name));
-      },
-      isToolCallingSupported: () => false,
-      canPerformToolCalls: () => false,
+// ---- tools for the model (71) ----
+// `Failure` is the frame's own Error, which is what its scripts test a failed call against.
+function cardHostToolMembers(currentLive, Failure) {
+  function definition(tool) {
+    return {
+      displayName: tool.displayName,
+      stealth: tool.stealth,
+      toFunctionOpenAI: () => functionToolOpenAI(tool),
+      invoke: (parameters) => tool.action(parameters),
+      formatMessage: (parameters) => functionToolMessage(tool.name, parameters),
+      shouldRegister: async () => (typeof tool.shouldRegister === 'function' ? await tool.shouldRegister() : true),
     };
+  }
+  var manager = {
+    get tools() {
+      return Array.from(_functionTools.values(), definition);
+    },
+    get RECURSE_LIMIT() {
+      return functionToolsRecurseLimit(activeCompletionPresetRaw());
+    },
+    // SillyTavern's first version took the parts one by one.
+    registerFunctionTool: function (tool, description, parameters, action) {
+      if (tool && typeof tool === 'object') functionToolRegister(tool, currentLive());
+      else
+        functionToolRegister(
+          { name: tool, description: description, parameters: parameters, action: action },
+          currentLive()
+        );
+    },
+    unregisterFunctionTool: functionToolUnregister,
+    invokeFunctionTool: async function (name, parameters) {
+      var result = await functionToolInvoke(name, parameters);
+      return result instanceof Error ? Object.assign(new Failure(result.message), { cause: name }) : result;
+    },
+    isStealthTool: functionToolIsStealth,
+    getDisplayName: functionToolDisplayName,
+    formatToolCallMessage: functionToolMessage,
+    registerFunctionToolsOpenAI: async function (data) {
+      var tools = await functionToolDefinitions();
+      if (tools.length) Object.assign(data, { tools: tools, tool_choice: 'auto' });
+    },
+    isToolCallingSupported: (settings, model) => functionToolsSupported(settings || undefined, null, model),
+    canPerformToolCalls: (type, settings, model) =>
+      functionToolsTypeAllowed(type) && functionToolsSupported(settings || undefined, null, model),
+  };
   return {
     ToolManager: manager,
     registerFunctionTool: manager.registerFunctionTool,
@@ -480,7 +508,7 @@ function cardHostExtendContext(context, frame) {
     cardHostSlashMembers(context, currentLive, frame.execute),
     cardHostGenerationMembers(frame.helper),
     cardHostTextMembers(context),
-    cardHostToolMembers(),
+    cardHostToolMembers(currentLive, frame.window.Error),
     {
       event_types: context.eventTypes,
       accountStorage: cardHostAccountStorage(currentLive),

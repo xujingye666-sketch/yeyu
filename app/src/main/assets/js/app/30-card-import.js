@@ -551,23 +551,9 @@ async function readCHARX(file) {
     var decoded = await YeyuRisuModule.decodeRisum(moduleBytes);
     card.extensions.yeyu = card.extensions.yeyu || {};
     card.extensions.yeyu.risuModule = decoded.module;
-    for (var moduleAsset of decoded.assets) {
-      var moduleMime = (moduleAsset.bytes && cardImageContentType(moduleAsset.bytes)) || 'application/octet-stream';
-      upsertCardMediaAsset(card, {
-        id: 'risu_module_' + moduleAsset.index,
-        kind: 'ccv3_asset',
-        assetType: 'x-risu-asset',
-        name: moduleAsset.name,
-        originalUri: moduleAsset.declaredRef,
-        sourceUrl: moduleAsset.declaredRef,
-        status: moduleAsset.bytes ? 'ready' : 'unavailable',
-        blob: moduleAsset.bytes ? new Blob([moduleAsset.bytes], { type: moduleMime }) : undefined,
-        mime: moduleMime,
-        mediaHash: moduleAsset.bytes
-          ? 'risum-crc32:' + YeyuCharx.crc32(moduleAsset.bytes).toString(16) + ':' + moduleAsset.bytes.length
-          : undefined,
-      });
-    }
+    decoded.assets.forEach(function (asset) {
+      upsertCardMediaAsset(card, risuModuleEmbeddedAsset(asset));
+    });
   }
   moduleBytes = null;
   // Like ST, a declared icon that is not in the archive, or holds no image, leaves the default avatar; the

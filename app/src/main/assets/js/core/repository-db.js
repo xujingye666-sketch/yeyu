@@ -43,13 +43,14 @@
  * @property {object[]} stack
  * @property {RepoSnapshotAdapter | undefined} adapter
  */
-/** @typedef {'meta' | 'characters' | 'personas' | 'worldbook' | 'sessions' | 'wheels'} RepoSection */
-// App records the repository stores as given, apart from the media it detaches from characters and personas.
+/** @typedef {'meta' | 'characters' | 'personas' | 'worldbook' | 'sessions' | 'wheels' | 'risuModules'} RepoSection */
+// App records the repository stores as given, apart from the media it detaches from characters, personas and modules.
 /** @typedef {OpenRecord} RepoCharacter */
 /** @typedef {OpenRecord} RepoPersona */
 /** @typedef {OpenRecord} RepoSettings */
 /** @typedef {OpenRecord} RepoWorldBook */
 /** @typedef {OpenRecord} RepoWheelScheme */
+/** @typedef {OpenRecord} RepoRisuModule */
 /**
  * The app_meta 'state' record.
  * @typedef {Object} RepoMeta
@@ -71,6 +72,7 @@
  * @property {string | null} activePersonaId
  * @property {RepoSettings} settings
  * @property {RepoWheelScheme[]} wheelSchemes
+ * @property {RepoRisuModule[]} risuModules
  */
 /**
  * The library split by store.
@@ -81,6 +83,7 @@
  * @property {RepoWorldBook} worldBook
  * @property {RepoChats} chats
  * @property {RepoWheelScheme[]} wheelSchemes
+ * @property {RepoRisuModule[]} risuModules
  */
 /**
  * A stored streaming draft; `draftId` names it.
@@ -138,6 +141,7 @@
     'worldbook',
     'sessions',
     'wheel_schemes',
+    'risu_modules',
     'media',
     'vector_cache',
     'recycle_bin',
@@ -320,6 +324,7 @@
       worldBook: data.worldBook || {},
       chats: chats,
       wheelSchemes: Array.isArray(data.wheelSchemes) ? data.wheelSchemes : [],
+      risuModules: Array.isArray(data.risuModules) ? data.risuModules : [],
     };
   }
   /** @type {RepoDbModule['compose']} */
@@ -334,6 +339,7 @@
       activePersonaId: (parts.meta && parts.meta.activePersonaId) || null,
       settings: (parts.meta && parts.meta.settings) || {},
       wheelSchemes: Array.isArray(parts.wheelSchemes) ? parts.wheelSchemes : [],
+      risuModules: Array.isArray(parts.risuModules) ? parts.risuModules : [],
     };
   }
   /** @type {RepoDbModule['hashValue']} */
@@ -887,7 +893,7 @@
   function normalizeSections(sections) {
     if (!Array.isArray(sections)) return [];
     /** @type {Record<string, number>} */
-    var allowed = { meta: 1, characters: 1, personas: 1, worldbook: 1, sessions: 1, wheels: 1 };
+    var allowed = { meta: 1, characters: 1, personas: 1, worldbook: 1, sessions: 1, wheels: 1, risuModules: 1 };
     // Only section names pass the filter.
     return /** @type {RepoSection[]} */ (
       Array.from(
@@ -926,6 +932,7 @@
         worldbook: parts.worldBook,
         sessions: parts.chats,
         wheels: parts.wheelSchemes,
+        risuModules: parts.risuModules,
       },
       requestedKeys = normalizeSections(requested),
       candidates =

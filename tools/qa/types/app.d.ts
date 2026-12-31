@@ -73,6 +73,7 @@ declare let _storageHealth: {
   lastError: string;
   readOnlyFallback: boolean;
 };
+declare function antiFilterToolName(name: unknown): boolean;
 declare function getActiveSession(charId: string): AppChatSession;
 declare function streamDraftHash(value: unknown): string;
 declare function normalizeApiBase(url: unknown): string;

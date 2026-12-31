@@ -358,7 +358,7 @@ function completionStreamFrame(json) {
   if (json.error) {
     var body = '';
     try {
-      body = JSON.stringify(json.error);
+      body = JSON.stringify(json.param ? { error: json.error, param: json.param } : json.error);
     } catch {
       body = String(json.error || '');
     }
@@ -403,12 +403,14 @@ var completionFromJsonResponse = (function () {
     if (error && !(Array.isArray(json.choices) && json.choices.length)) throw completionErrorDocumentError(json, error);
     var choice = (json && json.choices && json.choices[0]) || {},
       message = choice.message || choice.delta || {},
+      calls = options.calls || null,
       outputToolName = String(options.outputToolName || ''),
       antiFilterToolSet = buildAntiFilterToolNameSet(outputToolName, options.antiFilterToolNames),
       plainContent = completionContentPart(message.content, false) || '',
       toolContent = extractOutputChannelToolContent(message.tool_calls, outputToolName, antiFilterToolSet),
       content = mergeOutputChannelText(plainContent, toolContent),
       reasoning = completionReasoningPart(message);
+    if (calls) calls.push(message);
     return {
       content: sanitizeText(content),
       reasoning: sanitizeText(reasoning),
@@ -505,6 +507,8 @@ var reconcileStreamNode = (function () {
       streamNodeHasClass(current, 'message-image-track') &&
       streamNodeHasClass(next, 'message-image-track');
     Array.from(current.attributes || []).forEach(function (attribute) {
+      // A tool's record the reader has opened stays open.
+      if (attribute.name === 'open' && streamNodeHasClass(current, 'tool-call')) return;
       // How a card's colours were matched to the picture stays until they are read again.
       if (!next.hasAttribute(attribute.name) && !CARD_INK_ATTRIBUTES.includes(attribute.name))
         current.removeAttribute(attribute.name);
@@ -655,6 +659,7 @@ var MESSAGE_ROW_PARTS = [
     'msg-bubble',
     'msg-live-text',
     'stream-reasoning-slot',
+    'mes_swipe_tool_calls',
     'mes_text',
     'mes_media_wrapper',
     'msg-bubble-meta',
@@ -801,6 +806,7 @@ function streamContentSlots(bubble) {
   return {
     live: live,
     reasoning: live.querySelector('.stream-reasoning-slot'),
+    tools: live.querySelector('.mes_swipe_tool_calls'),
     content: live.querySelector('.mes_text'),
     media: live.querySelector('.mes_media_wrapper'),
   };
@@ -937,7 +943,7 @@ function removeStreamRow() {
 // One read is one state record (`run`): the options it was asked with, the target it paints over, what
 // has arrived, and the paint schedule. Every step below takes that record and runs synchronously; awaits
 // happen only in streamResponse and its two read helpers, readResponseText and yieldBetweenReads.
-var streamResponse = (function () {
+var { streamResponse, paintToolRound } = (function () {
   var THINKING_LIMIT_MESSAGE =
     '长度上限被思考用完了，正文还没开始写。到「设置 → 参数」把「回复长度上限」设大一些，或在「设置」里调低「思考强度」再试。';
   // 蹦字上限。两次重绘之间至少隔这么久，渠道再细也只在到点时把攒下的字一次画完；自适应间隔比它
@@ -957,6 +963,10 @@ var streamResponse = (function () {
       outputToolName: outputToolName,
       antiFilterToolNames: antiFilterToolNames,
       antiFilterToolSet: buildAntiFilterToolNameSet(outputToolName, antiFilterToolNames),
+      // The calls of the card's own tools, when the request offered them (71).
+      functionCalls: options.functionTools
+        ? functionToolCallReader(buildAntiFilterToolNameSet(outputToolName, antiFilterToolNames))
+        : null,
       autoContinueBase: String(options.autoContinueBase || ''),
       autoContinueReasoning: String(options.autoContinueReasoning || ''),
       streamSignal:
@@ -1036,14 +1046,24 @@ var streamResponse = (function () {
       frontendStreaming: true,
     };
   }
+  // What the model called and the thinking that has to go back with it, for a result that has any.
+  function functionCallResult(run, result) {
+    var calls = run.functionCalls ? run.functionCalls.calls() : [];
+    if (!calls.length) return result;
+    return Object.assign(result, { toolCalls: calls, thinkingBlocks: run.functionCalls.thinking() });
+  }
+  function hasFunctionCalls(run) {
+    return !!run.functionCalls && run.functionCalls.calls().length > 0;
+  }
   // A body without a readable stream is one JSON document, answered without a stream preview.
   function wholeBodyResult(run, direct) {
     var directRaw = assistantResponseWithPrefix(run.options.responsePrefix, direct.content),
       directVisible = cleanDisplayText(directRaw, 'assistant'),
       directReasoning = joinReasoningText(direct.reasoning, splitAssistantDisplayText(directRaw).reasoning);
     if (isGenerationCancelled()) throw new Error('已取消');
-    if (!directRaw.trim()) throw emptyReplyError(direct.finishReason, direct.sawAntiFilterToolCall);
-    return {
+    if (!directRaw.trim() && !hasFunctionCalls(run))
+      throw emptyReplyError(direct.finishReason, direct.sawAntiFilterToolCall);
+    return functionCallResult(run, {
       content: directRaw,
       providerContent: direct.content,
       display: directVisible,
@@ -1052,15 +1072,31 @@ var streamResponse = (function () {
       usage: direct.usage ? mergeUsageTotals(null, direct.usage) : null,
       finishReason: direct.finishReason,
       streamed: false,
-    };
+    });
   }
 
   // ---- setting up a streamed read
   function beginStreamRead(run, resp) {
-    var target = run.target,
-      sess = run.sess;
+    var target = run.target;
     run.reader = resp.body.getReader();
     run.dec = new TextDecoder('utf-8');
+    run.tokenRelay = run.options.tokenRelay || cardFrontendStreamTokenRelay(100);
+    beginStreamPaint(run);
+    run.lastReadYieldAt = performance.now();
+    // The request has no deadline: a reply that stops arriving (a half-open connection, or a model still
+    // thinking without sending anything) is only reported on the status bar, and the user decides to stop.
+    run.lastDataAt = Date.now();
+    run.stallWatch =
+      typeof setInterval === 'function' && STALL_WATCH_MODES.includes(target.mode)
+        ? setInterval(function () {
+            noteGenerationStall(Date.now() - run.lastDataAt);
+          }, 1000)
+        : 0;
+  }
+  // What a paint of the row needs, whether or not anything is read behind it.
+  function beginStreamPaint(run) {
+    var target = run.target,
+      sess = run.sess;
     Object.assign(run, {
       full: '',
       reasoningFull: '',
@@ -1094,7 +1130,6 @@ var streamResponse = (function () {
       mediaRevisions: Object.create(null),
     };
     run.paintEpoch = ++_streamPaintEpoch;
-    run.tokenRelay = run.options.tokenRelay || cardFrontendStreamTokenRelay(100);
     Object.assign(run, {
       paintPending: false,
       lastPaint: 0,
@@ -1126,16 +1161,6 @@ var streamResponse = (function () {
     // 气泡等到第一次真的有东西可画时才进列表，等待期由底部的「生成中」指示占位。
     run.bubbleArrived = false;
     run.toolCallStreams = Object.create(null);
-    run.lastReadYieldAt = performance.now();
-    // The request has no deadline: a reply that stops arriving (a half-open connection, or a model still
-    // thinking without sending anything) is only reported on the status bar, and the user decides to stop.
-    run.lastDataAt = Date.now();
-    run.stallWatch =
-      typeof setInterval === 'function' && STALL_WATCH_MODES.includes(target.mode)
-        ? setInterval(function () {
-            noteGenerationStall(Date.now() - run.lastDataAt);
-          }, 1000)
-        : 0;
   }
   function publishActiveStream(run) {
     _activeStreamTarget = {
@@ -1165,7 +1190,7 @@ var streamResponse = (function () {
     row.innerHTML =
       `${messageAvatarHtml(avatarHtml)}${immersiveMessageHeadHtml(run.char, 'assistant', avatarHtml)}` +
       '<div class="msg-body mes_block"><div class="msg-bubble stream-active-bubble"><div class="stream-live-text">' +
-      '<div class="stream-reasoning-slot"></div><div class="mes_text"></div><div class="mes_media_wrapper"></div>' +
+      '<div class="stream-reasoning-slot"></div><div class="mes_swipe_tool_calls"></div><div class="mes_text"></div><div class="mes_media_wrapper"></div>' +
       '</div></div><div class="mes_buttons"><div class="msg-more"><div class="msg-more-menu extraMesButtons"></div></div></div></div>';
     return row;
   }
@@ -1270,6 +1295,10 @@ var streamResponse = (function () {
       console.warn('Risu 流式演出挂载失败', error);
     });
   }
+  // The records of the tools this reply has called so far; a continued reply shows the ones it has.
+  function streamToolCalls(run) {
+    return (run.isContinuation ? run.targetMessage.toolCalls : run.target.toolCalls) || [];
+  }
   // A stream over an existing reply keeps the media the chat shows for it: a continuation keeps the
   // message's attachments and its candidate's images; a regeneration or new candidate replaces the
   // candidate, so only the attachments on the whole message stay.
@@ -1358,6 +1387,7 @@ var streamResponse = (function () {
   function streamShowsReply(run, frame, structured) {
     var thinking = joinReasoningText(run.autoContinueReasoning, joinReasoningText(run.reasoningFull, frame.reasoning));
     if (D.settings.showThinking && visibleText(thinking)) return true;
+    if (!run.isContinuation && streamToolCalls(run).length) return true;
     if (!run.isContinuation) return displayHtmlShows(structured);
     var row = targetStreamRow(run),
       shown = row && row.querySelector('.mes_text'),
@@ -1475,7 +1505,7 @@ var streamResponse = (function () {
         joinReasoningText(run.autoContinueReasoning, joinReasoningText(run.reasoningFull, streamedReasoning))
       ),
       previewMessage = run.targetMessage,
-      key = liveReasoning + '\u0000' + combined;
+      key = liveReasoning + '\u0000' + streamToolCalls(run).length + '\u0000' + combined;
     if (key !== state.inputKey) {
       state.inputKey = key;
       state.inputRevision++;
@@ -1530,8 +1560,17 @@ var streamResponse = (function () {
         holdChatReading(paint);
       else paint();
     }
-    if (_streamReply && !_streamReply.saved && !run.targetMessage) _streamReply.message.content = frame.combined;
-    if (_pendingSwipe && _pendingSwipe.message === run.targetMessage) _pendingSwipe.shown.content = frame.combined;
+    var pending =
+      _streamReply && !_streamReply.saved && !run.targetMessage
+        ? _streamReply.message
+        : _pendingSwipe && _pendingSwipe.message === run.targetMessage
+          ? _pendingSwipe.shown
+          : null;
+    if (pending) {
+      pending.content = frame.combined;
+      if (run.target.toolCalls) pending.toolCalls = run.target.toolCalls;
+      else delete pending.toolCalls;
+    }
     run.lastLiveText = frame.key;
     settleViewportAfterMedia(frame.slots ? frame.slots.live : frame.el, run.viewportState);
   }
@@ -1562,6 +1601,7 @@ var streamResponse = (function () {
       paintSlots.reasoning,
       reasoningBlockHtml(frame.liveReasoning, null, run.reasoningTimer.state())
     );
+    reconcileRowContent(paintSlots.tools, functionToolCallsHtml(streamToolCalls(run)));
     reconcileStreamHtml(paintSlots.content, structured);
     reconcileRowContent(paintSlots.media, streamMediaHtml(run));
     syncRisuStreamFrames(run, paintSlots.content, frame.combined);
@@ -1702,6 +1742,7 @@ var streamResponse = (function () {
     var plainCont = frame.content,
       toolCont = consumeOutputChannelToolDeltas(run, frame.delta.tool_calls),
       cont = plainCont && toolCont ? plainCont + toolCont : toolCont || plainCont;
+    if (run.functionCalls) run.functionCalls.push(frame.delta);
     if (reasoning) {
       run.reasoningFull += sanitizeText(reasoning);
       if (!run.isImpersonate) run.reasoningTimer.start();
@@ -1828,6 +1869,7 @@ var streamResponse = (function () {
     var compatible = completionFromJsonResponse(wholeJson, {
       outputToolName: run.outputToolName,
       antiFilterToolNames: run.antiFilterToolNames,
+      calls: run.functionCalls,
     });
     run.full = compatible.content;
     run.reasoningFull = joinReasoningText(run.reasoningFull, compatible.reasoning);
@@ -1874,7 +1916,10 @@ var streamResponse = (function () {
     var partialResult = partialStreamResult(run);
     if (failure.userCancelled) return streamCancelledResult(partialResult);
     if (e && e.interruptionReason === 'provider_error') {
-      e.noRetry = !!(run.full || run.reasoningFull);
+      e.noRetry = !!(
+        run.full || run.reasoningFull || run.streamRefused || run.sawAntiFilterToolCall || run.finishReason ||
+        hasFunctionCalls(run)
+      );
       if (partialResult) e.partialResult = partialResult;
       return e;
     }
@@ -1920,14 +1965,22 @@ var streamResponse = (function () {
     // reply's own final display transform, which the commit is about to ask for on the same worker.
     dropStreamRegexPreviews();
     if (run.risuStream) dropRisuStreamPreviews(run.streamDisplayState);
-    if (!run.full.trim() && !String(run.options.responsePrefix || '').trim())
+    if (!run.full.trim() && !String(run.options.responsePrefix || '').trim() && !hasFunctionCalls(run))
       throw Object.assign(emptyReplyError(run.finishReason, run.sawAntiFilterToolCall), {
         partialResult: partialStreamResult(run),
       });
     return streamTokensDelivered;
   }
 
-  return async function streamResponse(resp, target, options) {
+  // Shows the tools a reply has called before anything of its next part arrives: the words so far with the records.
+  // The next read takes the row over.
+  function paintToolRound(target, text, reasoning) {
+    var run = createStreamRun({ autoContinueBase: text, autoContinueReasoning: reasoning });
+    bindStreamTarget(run, target);
+    beginStreamPaint(run);
+    paintStreamNow(run, false);
+  }
+  async function streamResponse(resp, target, options) {
     options = options || {};
     if (options.deferCommit !== true) throw new Error('streamResponse 只交回结果：须传 deferCommit，由调用方提交');
     var run = createStreamRun(options);
@@ -1938,6 +1991,7 @@ var streamResponse = (function () {
       var direct = completionFromJsonResponse(JSON.parse(await readResponseText(run, resp)), {
         outputToolName: run.outputToolName,
         antiFilterToolNames: run.antiFilterToolNames,
+        calls: run.functionCalls,
       });
       return wholeBodyResult(run, direct);
     }
@@ -1966,6 +2020,7 @@ var streamResponse = (function () {
     }
     var streamTokensDelivered = completeStreamRead(run);
     if (run.activeDraft) await flushActiveStreamDraft('streaming');
-    return Object.assign(streamedResult(run), { streamTokensDelivered: streamTokensDelivered });
-  };
+    return Object.assign(functionCallResult(run, streamedResult(run)), { streamTokensDelivered: streamTokensDelivered });
+  }
+  return { streamResponse, paintToolRound };
 })();

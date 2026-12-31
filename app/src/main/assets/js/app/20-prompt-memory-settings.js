@@ -885,10 +885,6 @@ var SETTINGS_PAGE_FIELDS = [
   { id: 's-max-context', key: 'maxContextTokens', kind: 'contextTokens', parameter: true },
   { id: 's-max-tokens', key: 'maxTokens', kind: 'replyTokens', parameter: true },
   { id: 's-style-audit-max-tokens', key: 'styleAuditMaxTokens', kind: 'taskTokens', parameter: true },
-  { id: 's-temperature', key: 'temperature', kind: 'sampling', parameter: true },
-  { id: 's-top-p', key: 'top_p', kind: 'sampling', parameter: true },
-  { id: 's-frequency-penalty', key: 'frequency_penalty', kind: 'sampling', parameter: true },
-  { id: 's-presence-penalty', key: 'presence_penalty', kind: 'sampling', parameter: true },
   { id: 's-show-thinking', key: 'showThinking', kind: 'flag' },
   { id: 's-stream-output', key: 'streamOutput', kind: 'switch' },
   { id: 's-reply-notice', key: 'replyNotice', kind: 'replyNotice' },
@@ -1003,26 +999,6 @@ var SETTINGS_FIELD_KINDS = {
     },
     read: function (input, fallback) {
       return normalizeTaskMaxTokens(input.value, fallback);
-    },
-  },
-  // Blank is not sent; top_p 0 is stored as typed but shows blank, since it is not sent either.
-  sampling: {
-    invalid: '采样参数超出允许范围，请检查后再保存',
-    range: function (row) {
-      return OPTIONAL_SAMPLING_PARAMETER_RANGES[row.key];
-    },
-    show: function (value, fallback, row) {
-      var settings = {};
-      settings[row.key] = value;
-      var number = optionalSamplingValue(settings, row.key);
-      return number === null ? '' : number;
-    },
-    read: function (input, fallback, row) {
-      var text = String(input.value || '').trim(),
-        value = Number(text),
-        range = OPTIONAL_SAMPLING_PARAMETER_RANGES[row.key];
-      if (!text) return fallback;
-      return Number.isFinite(value) && value >= range[0] && value <= range[1] ? value : undefined;
     },
   },
   choice: {

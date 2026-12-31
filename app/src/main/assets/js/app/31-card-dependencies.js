@@ -879,8 +879,8 @@
     }
     embedded(
       'second-model',
-      /second[_.\- ]?(?:api|model)|\bsubmodel\b|\botherax\b|\baxllm\b/i,
-      /(?:\bsecond[_.]?(?:Api|API|Model)\b|\bsubmodel\b|\botherax\b|\baxllm\b)/,
+      /second[_.\- ]?(?:api|model)/i,
+      /\bsecond[_.]?(?:Api|API|Model)\b/,
       '夜欲暂不支持卡片自带的第二模型接口'
     );
     Object.keys(rawExt).forEach(function (key) {

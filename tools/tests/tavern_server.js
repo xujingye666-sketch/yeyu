@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 
-const STORES = ['app_meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheel_schemes', 'media', 'vector_cache', 'recycle_bin'];
+const STORES = ['app_meta', 'characters', 'personas', 'worldbook', 'sessions', 'wheel_schemes', 'risu_modules', 'media', 'vector_cache', 'recycle_bin'];
 
 class TavernError extends Error {
   constructor(status, kind, message) {

@@ -1190,7 +1190,11 @@ async function commitHiddenSwipeCandidate(target, full, meta) {
       message,
       text,
       streamDraftSourceMeta(cardReplyPendingMeta(char, meta.generationMeta, 'swipe'), meta.streamDraftId),
-      joinReasoningText(meta.reasoning || '', splitAssistantDisplayText(text, generationMetaIncomplete(meta)).reasoning)
+      joinReasoningText(
+        meta.reasoning || '',
+        splitAssistantDisplayText(text, generationMetaIncomplete(meta)).reasoning
+      ),
+      meta.toolCalls && meta.toolCalls.length ? meta.toolCalls : null
     );
     mutation.seal();
     await saveStreamDraftHandoff(meta.streamDraftId, { content: text, seq: message.seq }, 'sessions');
@@ -1221,6 +1225,21 @@ function recordProviderFinishReason(reply, finishReason) {
 function replyCutOffByProvider(reply) {
   var meta = reply.generationMeta || {};
   return !!(meta.outputLimitReached || meta.providerStopReason);
+}
+// The tools the reply called (71); a continued reply keeps the ones it has.
+// Where a regenerated reply goes: over a candidate that reads the same, unless either of them called tools, whose
+// records tell the two apart; otherwise after the last.
+function regeneratedSwipeIndex(target, message, text, meta) {
+  var called = message.swipeToolCalls || [],
+    same =
+      target.mode === 'swipe' || (meta.toolCalls && meta.toolCalls.length)
+        ? -1
+        : message.swipes.findIndex((swipe, index) => swipe === text && !called[index]);
+  return same < 0 ? message.swipes.length : same;
+}
+function recordReplyToolCalls(reply, toolCalls) {
+  if (toolCalls && toolCalls.length) reply.toolCalls = toolCalls;
+  else delete reply.toolCalls;
 }
 // The saved reply goes on the page where its chat is open, in its own row or, to `redraw`, with the whole chat.
 function paintSavedReply(target, char, sess, reply, redraw) {
@@ -1381,10 +1400,8 @@ async function commitGeneratedResponse(target, full, meta) {
       }
       messageSwipeStashActive(targetMessage);
       targetMessage.content = full;
-      if (target.mode === 'swipe') targetMessage.swipes.push(full);
-      else if (targetMessage.swipes.indexOf(full) < 0) targetMessage.swipes.push(full);
-      if (target.mode === 'swipe') targetMessage.swipeId = targetMessage.swipes.length - 1;
-      else targetMessage.swipeId = Math.max(0, targetMessage.swipes.indexOf(full));
+      targetMessage.swipeId = regeneratedSwipeIndex(target, targetMessage, full, meta);
+      if (targetMessage.swipeId === targetMessage.swipes.length) targetMessage.swipes.push(full);
       messageSwipeRestoreActive(targetMessage);
       // 旧候选的生成元数据已随它换出；这次提交的候选只带本次提交记下的元数据。
       delete targetMessage.generationMeta;
@@ -1415,6 +1432,7 @@ async function commitGeneratedResponse(target, full, meta) {
       target.messageIndex = idx;
       noteStreamReplySaved(reply);
     }
+    if (target.mode !== 'continue') recordReplyToolCalls(reply, meta.toolCalls);
     if (!streamed && !isRisuCharacter(char)) holdReplyFromPage(target, sess, reply);
     markMessageMacroEffects(char, reply, target.mode === 'continue' ? String(old || '').length : 0);
     // 思考用时与读者当时的折叠选择随消息保存，提交和重载都不会让思考块跳回另一个样子。

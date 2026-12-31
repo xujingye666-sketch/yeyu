@@ -7,7 +7,7 @@ function isRisuCharacter(char) {
       (char.extensions && Object.prototype.hasOwnProperty.call(char.extensions, 'risuai')))
   );
 }
-function risuCardSources(char) {
+function risuOwnCardSources(char) {
   var extensions = (char && char.extensions) || {},
     card = extensions.risuai || {},
     module = (extensions.yeyu && extensions.yeyu.risuModule) || null;
@@ -19,6 +19,63 @@ function risuCardSources(char) {
     triggers: module ? module.trigger || [] : card.triggerscript || [],
     lorebook: module && module.lorebook,
   };
+}
+// The imported modules (38) that count for a card, in the order of the library (upstream getModules).
+function risuEnabledModules(char) {
+  if (!D || !Array.isArray(D.risuModules) || !D.risuModules.length || !isRisuCharacter(char)) return [];
+  return D.risuModules.filter(function (row) {
+    return row.enabled || (char.risuModules || []).includes(row.id);
+  });
+}
+function risuModuleParts(char, field) {
+  return risuEnabledModules(char).flatMap(function (row) {
+    // A file may hold anything; what is no entry at all is passed over here and stays in the stored module.
+    return Array.isArray(row.module[field]) ? row.module[field].filter(objectRecord) : [];
+  });
+}
+function risuModuleAssets(char) {
+  return risuEnabledModules(char).flatMap(function (row) {
+    return row.media_assets;
+  });
+}
+function risuModuleText(char, field) {
+  return risuEnabledModules(char)
+    .map(function (row) {
+      return row.module[field] ? '\n' + row.module[field] + '\n' : '';
+    })
+    .join('');
+}
+// A module's trigger runs with its module's access, under an id of its own beside the card's.
+function risuModuleTriggers(char) {
+  return risuEnabledModules(char).flatMap(function (row) {
+    return (Array.isArray(row.module.trigger) ? row.module.trigger : [])
+      .filter(objectRecord)
+      .map(function (trigger, index) {
+        return Object.assign({}, trigger, {
+          id: row.id + ':' + (trigger.id || index),
+          lowLevelAccess: row.module.lowLevelAccess === true,
+        });
+      });
+  });
+}
+// What a card runs: its own scripts, then those of the modules that count for it.
+function risuCardSources(char) {
+  var own = risuOwnCardSources(char);
+  if (!risuEnabledModules(char).length) return own;
+  return Object.assign(own, {
+    regex: own.regex.concat(risuModuleParts(char, 'regex')),
+    triggers: own.triggers.concat(risuModuleTriggers(char)),
+  });
+}
+// The triggers with the access each runs with: the card's own go by the card. `own` stands in for the card's list.
+function risuTriggersWithAccess(char, own) {
+  var sources = risuOwnCardSources(char),
+    permission = sources.card.lowLevelAccess === true;
+  return (own || sources.triggers)
+    .map(function (trigger) {
+      return Object.assign({}, trigger, { lowLevelAccess: permission });
+    })
+    .concat(risuModuleTriggers(char));
 }
 // 固定 Risu inlayScreen.ts：inlay 视图屏且 viewScreen 为 imggen 时，出图指令进 postEverything（34 号），回复里的
 // ImgGen 标签以 newGenData.prompt 为模板出图并换成 inlay（33 号 risuGenerateInlayScreen）。不成立时返回 null。
@@ -48,7 +105,7 @@ function risuDefaultVariables(char) {
   return result;
 }
 function risuDependencyReport(char) {
-  var sources = risuCardSources(char),
+  var sources = risuOwnCardSources(char),
     card = sources.card,
     items = [],
     vits = card.vits,
@@ -69,14 +126,7 @@ function risuDependencyReport(char) {
       evidence: [{ source: source, detail: detail }],
     });
   }
-  add(
-    'risu-core',
-    'Risu CBS 核心',
-    true,
-    1,
-    'extensions.risuai',
-    '独立处理角色宏、聊天变量与条件。'
-  );
+  add('risu-core', 'Risu CBS 核心', true, 1, 'extensions.risuai', '独立处理角色宏、聊天变量与条件。');
   add(
     'risu-module',
     'Risu 随卡模块',
@@ -103,7 +153,7 @@ function risuDependencyReport(char) {
   );
   var unfinishedEffects = new Set(),
     deferredEffects = /^(?:checkSimilarity|v2CheckSimilarity|v2Tokenize)$/,
-    deferredLua = /\b(?:similarity|axLLM)\s*\(/,
+    deferredLua = /\bsimilarity\s*\(/,
     imageUses = risuInlayImageGeneration(char) || risuViewScreenImageGeneration(char) ? 1 : 0;
   sources.triggers.forEach(function (trigger) {
     (trigger.effect || []).forEach(function (effect) {
@@ -300,6 +350,23 @@ function risuCBSPosition(char, session, options) {
         : sessionAlternateGreetingIndex(char, session),
   };
 }
+function risuAddCBSLore(context, char, session, lazySnapshot) {
+  // Most display text never reads lore. Resolve on demand from current data, without a stale cache.
+  context.getLorebooks = function () {
+    return risuLorebookInitialGlobal(char).entries.concat(
+      (session && session.risu && session.risu.localLore) || [],
+      risuModuleParts(char, 'lorebook').map(YeyuRisuLorebook.normalizeEntry)
+    );
+  };
+  if (lazySnapshot) {
+    context.loreSource = {
+      entries: risuLorebookStoredGlobal(char) || risuLorebookModuleSource(char),
+      book: char.character_book || null,
+      local: (session && session.risu && session.risu.localLore) || [],
+      modules: risuModuleParts(char, 'lorebook'),
+    };
+  } else if (context.getLorebooks) context.lorebooks = context.getLorebooks();
+}
 function createRisuCBSContext(char, session, options) {
   options = options || {};
   var state =
@@ -349,6 +416,9 @@ function createRisuCBSContext(char, session, options) {
       mode: options.mode,
       triggerId: options.triggerId === undefined ? state.triggerId : options.triggerId,
       model: runtimeModel,
+      get auxModel() {
+        return resolveApiRoute('risuAux').model;
+      },
       jailbreakEnabled: false,
       metadata: {
         // modellist.ts getModelInfo fallback: OpenAICompatible / AsIs / Unknown.
@@ -403,25 +473,20 @@ function createRisuCBSContext(char, session, options) {
   var card = risuCardSources(char).card;
   context.characterDisplayAssets = card.prebuiltAssetCommand
     ? (context.assets || []).filter(function (asset) {
-        return !(card.prebuiltAssetExclude || []).some(function (excluded) {
-          return Array.isArray(asset)
-            ? asset[1] === excluded
-            : [asset.reference, asset.mediaKey, asset.originalUri].includes(excluded);
-        });
+        return (
+          !asset.module &&
+          !(card.prebuiltAssetExclude || []).some(function (excluded) {
+            return Array.isArray(asset)
+              ? asset[1] === excluded
+              : [asset.reference, asset.mediaKey, asset.originalUri].includes(excluded);
+          })
+        );
       })
     : [];
-  context.modules = [];
-  // Most display text never reads lore. Resolve on demand from current data, without a stale cache.
-  context.getLorebooks = function () {
-    return risuLorebookInitialGlobal(char).entries.concat((session && session.risu && session.risu.localLore) || []);
-  };
-  if (options.lazyLoreSnapshot) {
-    context.loreSource = {
-      entries: risuLorebookStoredGlobal(char) || risuLorebookModuleSource(char),
-      book: char.character_book || null,
-      local: (session && session.risu && session.risu.localLore) || [],
-    };
-  } else if (context.getLorebooks) context.lorebooks = context.getLorebooks();
+  context.modules = risuEnabledModules(char).map(function (row) {
+    return { namespace: row.module.namespace, assets: row.module.assets };
+  });
+  risuAddCBSLore(context, char, session, options.lazyLoreSnapshot);
   return context;
 }
 

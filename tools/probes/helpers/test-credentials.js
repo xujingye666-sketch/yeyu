@@ -1,21 +1,22 @@
 'use strict';
 
-// Test-API file shared by the live-model probes: the first three non-empty lines are endpoint, key and
-// model, each optionally prefixed by its field label ("url：", "key:", "模型："). apiUrl is the provider
-// base the app appends "/chat/completions" to.
+// Test-API file shared by the live-model probes: the first non-empty lines are endpoint, key and, unless the
+// probe is given one, model, each optionally prefixed by its field label ("url：", "key:", "模型："). apiUrl is
+// the provider base the app appends "/chat/completions" to.
 const fs = require('fs');
 
-function readTestCredentials(file) {
+function readTestCredentials(file, model) {
+  if ([file, model].some((given) => String(given || '').startsWith('--'))) throw new Error('--credentials 或 --model 后面没有给值');
   const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   // Only a known field label is stripped, so colons inside a bare URL, key or model name ("qwen3:8b") stay.
   const value = (line = '') => line.replace(/^(?:url|api\s*url|endpoint|地址|key|api\s*key|密钥|model|模型名?)\s*[：:]\s*/i, '').trim();
   const credentials = {
     apiUrl: value(lines[0]).replace(/\/+$/, '').replace(/\/chat\/completions$/, ''),
     apiKey: value(lines[1]),
-    model: value(lines[2]),
+    model: model || value(lines[2]),
   };
   if (!/^https?:\/\//.test(credentials.apiUrl) || !credentials.apiKey || !credentials.model)
-    throw new Error('测试 API 文件格式不完整：需要地址、Key、模型名三行');
+    throw new Error('测试 API 不完整：文件里要有地址和 Key 两行，模型名用 --model 给出或写在第三行');
   return credentials;
 }
 

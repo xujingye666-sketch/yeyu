@@ -1066,6 +1066,20 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   position: relative;
   height: 42px;
 }
+.slider,
+.seek-track {
+  touch-action: pan-y;
+}
+.seek-track {
+  display: flex;
+}
+@media (any-pointer: coarse) {
+  .slider > input[type='range'],
+  .seek-track > input[type='range'],
+  .script-settings input[type='range'] {
+    pointer-events: none;
+  }
+}
 .slider-track {
   position: absolute;
   inset: 0;
@@ -1114,7 +1128,6 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
   height: 100%;
   margin: 0;
   opacity: 0;
-  touch-action: pan-y;
 }
 .slider:has(> input:focus-visible) .slider-track {
   box-shadow: 0 0 0 2px var(--focus-ring);
@@ -1230,6 +1243,15 @@ input[type='range']:focus-visible::-webkit-slider-thumb {
 }
 .field-row-body {
   padding-bottom: var(--space-6);
+}
+.secret-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.secret-field > input {
+  flex: 1 1 0;
+  min-width: 0;
 }
 .field-row-body > .hint,
 .field-row-body > .prompt-constraint-warning {

@@ -1,12 +1,17 @@
 // ===== Provider routing and request transport =====
 function applyThinkingForRoute(body, route, options) {
   options = options || {};
-  var s = options.settings || (D && D.settings) || {},
+  var settings = options.settings || (D && D.settings) || {},
     task = (route && route.task) || options.route || 'chat',
     configured = task === 'chat' ? 'inherit' : normalizeRouteReasoningEffort(route && route.reasoningEffort),
-    effort = configured === 'inherit' ? String(s.reasoningEffort || 'auto') : configured;
+    effort = configured === 'inherit' ? String(settings.reasoningEffort || 'auto') : configured,
+    // 表情识别、结构化输出和预设内嵌任务也会借用聊天线路，但不属于聊天或卡片脚本的生成。
+    auxiliary = options.structured || options.disableThinking || options.presetTask,
+    s = !auxiliary && presetTaskRoute(task) ? settings : null;
   if (effort === 'xhigh') effort = 'max';
   if (!['off', 'auto', 'low', 'medium', 'high', 'max'].includes(effort)) effort = 'auto';
+  clearOptionalSamplingParameters(body);
+  if (s) applyPresetSampling(body, s._completionPresetRaw);
   if (route && route.protocol === 'grok-subscription') return applyGrokThinking(body, effort, options);
   var nativeProtocol = route && providerProtocolIsNative(route.protocol);
   if (
@@ -14,7 +19,6 @@ function applyThinkingForRoute(body, route, options) {
     nativeProtocol &&
     nativeProviderMinimumThinking(route.protocol, body.model || route.model)
   ) {
-    clearOptionalSamplingParameters(body);
     clearProviderThinkingParameters(body);
     // Keep internal minimum distinct from explicit off, including after request-local negotiation.
     setProviderThinkingMode(body, 'minimum');
@@ -26,11 +30,9 @@ function applyThinkingForRoute(body, route, options) {
   // Native structured output supports thinking; only explicit off disables it there.
   // Some native models cannot turn thinking off, so the OpenAI JSON workaround must stay protocol-local.
   if ((options.structured && !nativeProtocol) || options.disableThinking === true || effort === 'off') {
-    applyNonThinkingSamplingParameters(body, s);
     setProviderThinkingMode(body, 'disabled');
     return applyDisabledThinkingDialect(body, route);
   }
-  clearOptionalSamplingParameters(body);
   if (nativeProtocol) setProviderThinkingMode(body, effort === 'auto' ? 'auto' : 'enabled');
   if (effort !== 'auto') {
     body.thinking = { type: 'enabled' };
@@ -40,6 +42,12 @@ function applyThinkingForRoute(body, route, options) {
 }
 async function readTransientCompletionResponse(resp, options) {
   options = options || {};
+  // `functionTools`: the request offered the caller's own tools, so the calls are part of the answer.
+  var calls = options.functionTools ? functionToolCallReader(new Set()) : null;
+  function withCalls(result) {
+    var made = calls ? calls.calls() : [];
+    return made.length ? Object.assign(result, { toolCalls: made }) : result;
+  }
   var controller = options.controller || null,
     signal = (controller && controller.signal) || null,
     clean = function (value) {
@@ -79,16 +87,20 @@ async function readTransientCompletionResponse(resp, options) {
     }
     return String(custom || '还没写出正文就到了长度上限。可以在「设置」里调低「思考强度」，或换个模型再试');
   }
+  function wholeAnswer(json) {
+    var whole = withCalls(completionFromJsonResponse(json, { calls: calls }));
+    if (signal && signal.aborted) throw new Error('已取消');
+    reportProgress(whole);
+    if (!whole.content.trim() && !whole.toolCalls && !options.allowEmptyContent)
+      throw new Error(emptyContentMessage(whole));
+    return Object.assign({}, whole, { streamed: false });
+  }
   // Reading incrementally whenever a body stream exists is what guarantees settling: a relay that
   // labels an SSE body as application/json, or that never closes a keep-alive connection after the
   // payload is complete, would park resp.json() forever. The loop below settles on [DONE], on a
   // complete JSON document, and — for requests that asked stream:false — on a final finish_reason.
   if (!resp.body || typeof resp.body.getReader !== 'function') {
-    var direct = completionFromJsonResponse(await resp.json());
-    if (signal && signal.aborted) throw new Error('已取消');
-    reportProgress(direct);
-    if (!direct.content.trim() && !options.allowEmptyContent) throw new Error(emptyContentMessage(direct));
-    return Object.assign({}, direct, { streamed: false });
+    return wholeAnswer(await resp.json());
   }
   var reader = resp.body.getReader(),
     decoder = new TextDecoder('utf-8'),
@@ -156,7 +168,13 @@ async function readTransientCompletionResponse(resp, options) {
       }
       if (!event.data) continue;
       var frame = completionStreamFrame(event.data);
-      if (frame.error) throw frame.error;
+      if (frame.error) {
+        frame.error.noRetry = !!(
+          content || reasoning || reasoningSignature || refused || finishReason || (calls && calls.calls().length)
+        );
+        frame.error.finishReason = completionErrorFinishReason(event.data.error);
+        throw frame.error;
+      }
       if (frame.usage) usage = frame.usage;
       if (frame.refused || String(frame.finishReason || '').toLowerCase() === 'refusal') refused = true;
       if (frame.finishReason) finishReason = frame.finishReason;
@@ -164,6 +182,7 @@ async function readTransientCompletionResponse(resp, options) {
       content += clean(frame.content);
       reasoning += clean(frame.reasoning);
       reasoningSignature += completionReasoningSignature(frame.delta);
+      if (calls) calls.push(frame.delta);
     }
     reportProgress({ content: content, reasoning: reasoning, usage: usage, finishReason: finishReason });
   }
@@ -206,13 +225,7 @@ async function readTransientCompletionResponse(resp, options) {
     throw error;
   }
   if (ended) cancelReader();
-  if (completeJson && !content.trim()) {
-    var whole = completionFromJsonResponse(completeJson);
-    if (signal && signal.aborted) throw new Error('已取消');
-    reportProgress(whole);
-    if (!whole.content.trim() && !options.allowEmptyContent) throw new Error(emptyContentMessage(whole));
-    return Object.assign({}, whole, { streamed: false });
-  }
+  if (completeJson && !content.trim()) return wholeAnswer(completeJson);
   if (!content.trim() && raw.trim()) {
     var wholeJson = null;
     try {
@@ -221,7 +234,7 @@ async function readTransientCompletionResponse(resp, options) {
       // Not JSON: keep the fallback value.
     }
     if (wholeJson) {
-      var fallback = completionFromJsonResponse(wholeJson);
+      var fallback = completionFromJsonResponse(wholeJson, { calls: calls });
       content = fallback.content;
       reasoning = reasoning || fallback.reasoning;
       reasoningSignature = reasoningSignature || fallback.reasoning_signature;
@@ -231,15 +244,15 @@ async function readTransientCompletionResponse(resp, options) {
     }
   }
   if (signal && signal.aborted) throw new Error('已取消');
-  var result = {
+  var result = withCalls({
     content: content,
     reasoning: reasoning,
     reasoning_signature: reasoningSignature,
     usage: usage,
     finishReason: finishReason,
     streamed: sawEvents,
-  };
-  if (!content.trim() && !options.allowEmptyContent) throw new Error(emptyContentMessage(result));
+  });
+  if (!content.trim() && !result.toolCalls && !options.allowEmptyContent) throw new Error(emptyContentMessage(result));
   return result;
 }
 function structuredOutputResultValid(result, output) {
@@ -322,12 +335,18 @@ function promptPostProcessingNames(target) {
     },
   };
 }
+// Calls and their results are never joined with other messages, as in SillyTavern's "with tools" variants of the
+// prompt post-processing modes.
+function promptMessageStandsAlone(message) {
+  return message.role === 'tool' || Array.isArray(message.tool_calls);
+}
+function promptMessagesJoin(previous, message) {
+  if (!previous || previous.role !== message.role || !message.content) return false;
+  return !promptMessageStandsAlone(message) && !promptMessageStandsAlone(previous);
+}
 function postProcessPromptMessages(messages, type, names) {
   type = normalizePromptPostProcessing(type);
   if (type === 'none' || !['merge', 'semi', 'strict', 'single'].includes(type)) return messages;
-  messages = messages.filter(function (message) {
-    return message.role !== 'tool';
-  });
   names = names || {};
   var rows = copyJsonData(messages),
     options = {
@@ -353,7 +372,7 @@ function postProcessPromptMessages(messages, type, names) {
         })
         .join('\n');
     source.forEach(function (message) {
-      if (!message.content) message.content = '';
+      if (!message.content && !promptMessageStandsAlone(message)) message.content = '';
       if (Array.isArray(message.content)) {
         message.content = message.content
           .map(function (content) {
@@ -401,7 +420,7 @@ function postProcessPromptMessages(messages, type, names) {
     });
     source.forEach(function (message) {
       var previous = merged[merged.length - 1];
-      if (previous && previous.role === message.role && message.content) previous.content += '\n\n' + message.content;
+      if (promptMessagesJoin(previous, message)) previous.content += '\n\n' + message.content;
       else merged.push(message);
     });
     if (!merged.length) merged.unshift({ role: 'user', content: placeholder });
@@ -457,7 +476,13 @@ var ANTI_FILTER_OUTPUT_TOOL_DESC = '提交本轮完整的最终回复正文。';
 var ANTI_FILTER_OUTPUT_CONTENT_DESC = '要呈现给用户的完整最终回复正文。';
 var ANTI_FILTER_OUTPUT_INSTRUCTION =
   '请调用 deliver_reply 工具提交本轮回复，把完整正文写入 content 参数；不要在工具参数外重复输出正文。';
+// 请求里还有卡片登记的工具时接在上面那句后面，免得模型以为只准用 deliver_reply。
+var ANTI_FILTER_OUTPUT_WITH_TOOLS = '需要用到其他工具时先调用它们，拿到结果后再提交。';
 var ANTI_FILTER_OPENAI_MAX_TOOL_DESC_CHARS = 2400;
+// The tools the app itself adds to a request; everything else in it is one the card registered.
+function antiFilterToolName(name) {
+  return name === ANTI_FILTER_OUTPUT_TOOL_NAME || /^(?:wave_)?context_reference(?:_\d+)?$/.test(String(name || ''));
+}
 
 function antiFilterAllowedForRequest(route, target, options, mainChatRequest) {
   options = options || {};
@@ -559,6 +584,9 @@ function countSubstringOccurrences(text, needle) {
 }
 function antiFilterContextEntry(message) {
   var entry = { role: String(message.role || 'user'), content: antiFilterMessageText(message) };
+  (Array.isArray(message.tool_calls) ? message.tool_calls : []).forEach(function (call) {
+    entry.content += (entry.content ? '\n' : '') + '[' + call.function.name + '] ' + call.function.arguments;
+  });
   if (message.name) entry.name = String(message.name);
   return entry;
 }
@@ -852,20 +880,31 @@ function applyAntiFilterTransport(messages, route, prompt, target) {
   } else {
     working = stripWaveContextMarkersFromMessages(messages);
   }
+  var functionTools = prompt.functionTools;
   if (enabled && route && route.toolOutputChannel === true) {
     outputToolName = ANTI_FILTER_OUTPUT_TOOL_NAME;
     tools.push(buildAntiFilterOutputTool());
     toolChoice = 'auto';
-    working = working.concat([{ role: 'system', content: ANTI_FILTER_OUTPUT_INSTRUCTION }]);
+    // The reply itself comes through a tool here, so calls cannot be ruled out: a reply that may call no more is
+    // simply not offered the card's tools.
+    if (functionTools && functionTools.choice === 'none') functionTools = null;
+    working = working.concat([
+      { role: 'system', content: ANTI_FILTER_OUTPUT_INSTRUCTION + (functionTools ? ANTI_FILTER_OUTPUT_WITH_TOOLS : '') },
+    ]);
+  }
+  var antiFilterToolNames = tools.map(function (tool) {
+    return tool.function.name;
+  });
+  if (functionTools) {
+    tools = tools.concat(functionTools.tools);
+    toolChoice = toolChoice || functionTools.choice;
   }
   return {
-    messages: completionRequestMessages(working, route, names),
+    messages: functionToolsFinishMessages(completionRequestMessages(working, route, names), route),
     tools: tools.length ? tools : null,
     toolChoice: toolChoice,
     outputToolName: outputToolName,
-    antiFilterToolNames: tools.map(function (tool) {
-      return tool.function.name;
-    }),
+    antiFilterToolNames: antiFilterToolNames,
   };
 }
 function prepareCompletionPrompt(messages, target, options, route, s) {
@@ -910,7 +949,12 @@ function prepareCompletionPrompt(messages, target, options, route, s) {
 
   var names = promptPostProcessingNames(target);
   return {
-    messages: requestMessages,
+    messages: functionToolMessages(requestMessages, {
+      rounds: options.toolRounds,
+      route: route,
+      raw: s && s._completionPresetRaw,
+    }),
+    functionTools: options.functionTools || null,
     assistantPrefill: assistantPrefill,
     mainChatRequest: mainChatRequest,
     antiFilterEnabled: antiFilterEnabled,
@@ -923,7 +967,7 @@ function promptCacheRequest(target, options, mainChatRequest) {
   var kinds = { new: 'turn', regenerate: 'retake', swipe: 'retake' };
   return {
     conversation: String(target.sessionId),
-    kind: (!options.autoContinueBase && kinds[target.mode || 'new']) || 'other',
+    kind: (!options.autoContinueBase && !options.toolRounds && kinds[target.mode || 'new']) || 'other',
   };
 }
 function completionRequestMessages(messages, route, names) {
@@ -959,8 +1003,8 @@ function completionWirePreview(messages, target, route, settings, options) {
   return wire.tools?.length ? rows.concat({ role: 'tools', content: JSON.stringify(wire.tools) }) : rows;
 }
 
-// A request that must go out as asked (a card's own JSON schema, a style check) takes no part in capability
-// negotiation. Renaming the output limit changes nothing it asked for, so that one refusal is still answered.
+// Never downgrade a card's own JSON schema or a style check. Dropping refused optional samplers or
+// renaming the output limit does not relax the requested format.
 async function sendCompletionRequest(route, body, signal, options) {
   try {
     return await fetchCompatibleCompletion(route, body, signal, options);
@@ -969,11 +1013,87 @@ async function sendCompletionRequest(route, body, signal, options) {
       options.retryCapabilities !== false ||
       !error ||
       !error.status ||
-      rejectedProviderCapability(error.status, error.responseText, body) !== 'max_tokens' ||
+      rejectedProviderCapability(error.status, providerRefusalText(error.responseText), body) !== 'max_tokens' ||
       !rejectProviderCapability(route, 'max_tokens')
     )
       throw error;
     return await fetchCompatibleCompletion(route, body, signal, options);
+  }
+}
+// Some relays accept the HTTP request but put a parameter error in the JSON body or first SSE
+// frame. A retry must remove a field actually sent, and must never replay a partial generation.
+function dropRefusedAfterReadError(error, body, wire) {
+  if (
+    !error || error.interruptionReason !== 'provider_error' || error.noRetry || error.partialResult ||
+    providerInterceptedFinishReason(error.finishReason)
+  ) return false;
+  var text = providerRefusalText(error.responseText),
+    status = error.status;
+  if (!status && /unsupported|not supported|unknown[_ -](?:field|parameter)|invalid[_ -](?:value|parameter)|不支持|不接受/i.test(text))
+    status = 400;
+  return dropRefusedParameters(status, text, body, wire);
+}
+// The samplers a provider refused before answering without them, kept while the app is open. Only a request
+// with the same address, model, thinking and sampler values skips them; anything else is tried in full again.
+var _refusedSampling = new Map();
+// Takes the samplers known to be refused out of the body, and returns what notes down the ones an answered request lost.
+function skipRefusedSampling(route, body) {
+  var asked = SAMPLING_PARAMETER_KEYS.filter(function (key) { return Object.hasOwn(body, key); }),
+    conditions = JSON.stringify([
+      route.protocol, route.apiUrl, body.model,
+      body.__yeyuThinkingMode, body.thinking, body.reasoning_effort, body.enable_thinking, body.reasoning,
+      SAMPLING_PARAMETER_KEYS.map(function (key) { return body[key]; }),
+    ]);
+  (_refusedSampling.get(conditions) || []).forEach(function (key) { delete body[key]; });
+  return function (answered, error) {
+    // A read that broke off counts once text had arrived.
+    if (error && !error.partialResult) return;
+    var refused = asked.filter(function (key) { return !Object.hasOwn(answered, key); });
+    if (refused.length) _refusedSampling.set(conditions, refused);
+  };
+}
+async function requestAndReadCompletion(route, body, signal, options, read) {
+  var wire = body,
+    noteAnswered = skipRefusedSampling(route, body);
+  // A native request may omit samplers; a Gemini continuation can also replace the logical body.
+  options.onAccepted = function (accepted, sent) {
+    body = accepted;
+    wire = sent;
+  };
+  while (true) {
+    var requestSentAt = Date.now(), resp;
+    try {
+      resp = await sendCompletionRequest(route, body, signal, options);
+    } catch (e) {
+      if (e && e.thinkingLocked) throw e;
+      if (e && (e.name === 'AbortError' || signal.aborted)) throw new Error('已取消');
+      if (e && e.status) {
+        // A Grok subscription's own notice already says whether to sign in again, wait or change the model.
+        var providerError = new Error(
+          route.protocol === 'grok-subscription' ? e.message : providerHttpErrorText(e.status, e.message)
+        );
+        markGenerationInterruption(providerError, 'provider_error');
+        providerError.status = e.status;
+        providerError.responseText = e.responseText || '';
+        throw providerError;
+      }
+      var networkError = new Error(
+        navigator.onLine === false ? '网络连接已断开' : '网络请求失败：' + ((e && e.message) || '连接异常')
+      );
+      markGenerationInterruption(
+        networkError,
+        navigator.onLine === false ? 'network_offline' : 'network_interrupted'
+      );
+      throw networkError;
+    }
+    try {
+      var result = await read(resp, requestSentAt);
+      noteAnswered(body);
+      return result;
+    } catch (error) {
+      noteAnswered(body, error);
+      if (signal.aborted || !dropRefusedAfterReadError(error, body, wire)) throw error;
+    }
   }
 }
 // A transient request returns its result to the caller. Every other request is a main-chat reply read by
@@ -1053,12 +1173,8 @@ async function callDeepSeek(messages, target, options) {
     !(transient && options.structured) &&
     !(mainChatRequest && D.settings && D.settings.streamOutput === false);
   var releaseTransientController = null;
-  var requestSentAt = 0;
-  var resp = null,
-    attemptMessages = requestMessages,
+  var attemptMessages = requestMessages,
     result = null,
-    outputToolName = '',
-    antiFilterToolNames = [],
     formatAttempts = options.structured && output ? 2 : 1;
   try {
     // globalStop:false 的临时请求由调用方自己的停止入口取消，不占用输入区的停止键。
@@ -1074,8 +1190,6 @@ async function callDeepSeek(messages, target, options) {
         body = stream
           ? { model: route.model, messages: finalMessages, stream: true, stream_options: { include_usage: true } }
           : { model: route.model, messages: finalMessages, stream: false };
-      outputToolName = transport.outputToolName || '';
-      antiFilterToolNames = Array.isArray(transport.antiFilterToolNames) ? transport.antiFilterToolNames : [];
       if (transport.tools) body.tools = transport.tools;
       if (transport.toolChoice) body.tool_choice = transport.toolChoice;
       if (configuredStops.length) body.stop = configuredStops.slice();
@@ -1109,46 +1223,30 @@ async function callDeepSeek(messages, target, options) {
         delete body[String(key)];
       });
       if (typeof options.beforeRequest === 'function') await options.beforeRequest(body);
-      // 非流式回复没有推理流可计时，等待时长就是它的「思考用时」。
-      requestSentAt = Date.now();
-      try {
-        resp = await sendCompletionRequest(route, body, requestController.signal, {
+      result = await requestAndReadCompletion(
+        route, body, requestController.signal,
+        {
           retryCapabilities: options.noRetry !== true,
           conversationId: conversationId,
           promptCache: promptCacheRequest(target, options, mainChatRequest),
-        });
-      } catch (e) {
-        if (e && e.thinkingLocked) throw e;
-        if (e && (e.name === 'AbortError' || requestController.signal.aborted)) throw new Error('已取消');
-        if (e && e.status) {
-          // A Grok subscription's own notice already says whether to sign in again, wait or change the model.
-          var providerError = new Error(
-            route.protocol === 'grok-subscription' ? e.message : providerHttpErrorText(e.status, e.message)
-          );
-          markGenerationInterruption(providerError, 'provider_error');
-          providerError.status = e.status;
-          providerError.responseText = e.responseText || '';
-          throw providerError;
+        },
+        function (resp, requestSentAt) {
+          var readOptions = Object.assign({}, options, { controller: requestController });
+          if (transient) {
+            if (options.structured) readOptions.allowEmptyContent = true;
+            return readTransientCompletionResponse(resp, readOptions);
+          }
+          setGenerationState('streaming');
+          return streamResponse(resp, target || generationTarget, Object.assign(readOptions, {
+            responsePrefix: assistantPrefill,
+            requestSentAt: requestSentAt,
+            functionTools: !!transport.tools && !!preparedPrompt.functionTools,
+            outputToolName: transport.outputToolName || '',
+            antiFilterToolNames: Array.isArray(transport.antiFilterToolNames) ? transport.antiFilterToolNames : [],
+          }));
         }
-        var networkError = new Error(
-          navigator.onLine === false ? '网络连接已断开' : '网络请求失败：' + ((e && e.message) || '连接异常')
-        );
-        markGenerationInterruption(
-          networkError,
-          navigator.onLine === false ? 'network_offline' : 'network_interrupted'
-        );
-        throw networkError;
-      }
-      if (!transient) break;
-      result = await readTransientCompletionResponse(
-        resp,
-        Object.assign(
-          {},
-          options,
-          { controller: requestController },
-          options.structured ? { allowEmptyContent: true } : {}
-        )
       );
+      if (!transient) return result;
       if (options.structured || options.jsonSchema) {
         if (structuredOutputTruncated(result)) throw structuredOutputTruncatedError(options.route, maxTokens);
         var intercepted = providerInterceptedFinishReason(result.finishReason);
@@ -1161,19 +1259,7 @@ async function callDeepSeek(messages, target, options) {
       }
       throw new Error('模型返回的内容格式不对，自动修复也没成功。可以再试一次，或换个模型。');
     }
-    if (transient) return result;
-    setGenerationState('streaming');
-    return await streamResponse(
-      resp,
-      target || generationTarget,
-      Object.assign({}, options, {
-        controller: requestController,
-        responsePrefix: assistantPrefill,
-        requestSentAt: requestSentAt,
-        outputToolName: outputToolName,
-        antiFilterToolNames: antiFilterToolNames,
-      })
-    );
+    return result;
   } finally {
     if (releaseTransientController) releaseTransientController();
   }

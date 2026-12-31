@@ -32,7 +32,7 @@ let browser, server;
   const url = `http://127.0.0.1:${server.address().port}/`;
   await page.goto(url); await waitForAppReady(page);
   assert.ok(!loads.some(url => /pdf-4|pdf-worker|readability-0/.test(url)), 'extractors load only on use');
-  const result = await page.evaluate(async ({ pdf, epub, epubBoundaries, article }) => {
+  const result = await page.evaluate(async ({ pdf, cjkPdfs, epub, epubBoundaries, article }) => {
     const check = (value, label) => { if (!value) throw new Error(label); };
     const rejects = async (action, label) => { let failed = false; try { await action(); } catch { failed = true; } check(failed, label); };
     const script = async text => (await executeStscript(text, { handleParserErrors: false, handleExecutionErrors: false })).pipe;
@@ -226,10 +226,12 @@ let browser, server;
     check(readable.includes('第 0 段') && !readable.includes('导航条'), 'Readability article extraction');
     check(readable.split('\n').filter(line => /^第 \d 段/.test(line)).length === 8, 'Readability article keeps paragraph boundaries');
     check(await dataBankExtractFile(new File([new Uint8Array(pdf)], 'sample.pdf')) === 'PDF attachment text', 'PDF.js real text extraction');
+    for (const [text, bytes] of cjkPdfs)
+      check(await dataBankExtractFile(new File([new Uint8Array(bytes)], 'cjk.pdf')) === text, 'CJK font that is not embedded: ' + text);
     check(await dataBankExtractFile(new File([new Uint8Array(epub)], 'sample.epub')) === '第一章\n文本 B\n第二章\n文本 A', 'EPUB spine order text');
     window.fetch = originalFetch;
     return { aliases: 34, owners: 3, cache: true, rollback: true, promptInjection: true, formats: ['plain', 'markdown', 'html', 'pdf', 'epub'] };
-  }, { pdf: [...fixture.pdf], epub: [...fixture.epub], epubBoundaries: [...epubBoundaries], article: fixture.article });
+  }, { pdf: [...fixture.pdf], cjkPdfs: fixture.cjkPdfs.map(([text, bytes]) => [text, [...bytes]]), epub: [...fixture.epub], epubBoundaries: [...epubBoundaries], article: fixture.article });
   // Reload uses persisted media references and preserves attachment bytes.
   await page.reload(); await waitForAppReady(page);
   await page.evaluate(async () => {

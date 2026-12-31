@@ -819,19 +819,41 @@ function setMessageCandidateImages(message, swipe, list) {
   swipeSlotsFill(message.swipeImages, swipe);
   message.swipeImages[swipe] = list.length ? list : null;
 }
-// 改变活动候选前后的统一入口：候选级生成元数据、思考和图片一起换出、换入。
+// 候选级工具调用记录（形状见 71-function-tools.js）：活动候选的在 message.toolCalls，其余候选各自的在
+// swipeToolCalls[候选号]，存放规则与图片相同；消息调用过工具才带上这个数组。
+function messageSwipeStashToolCalls(message) {
+  if (message.toolCalls || Array.isArray(message.swipeToolCalls)) {
+    if (!Array.isArray(message.swipeToolCalls)) message.swipeToolCalls = [];
+    var active = messageActiveSwipeIndex(message);
+    swipeSlotsFill(message.swipeToolCalls, active);
+    message.swipeToolCalls[active] = message.toolCalls || null;
+  }
+  delete message.toolCalls;
+}
+function messageSwipeRestoreToolCalls(message) {
+  var slots = message.swipeToolCalls;
+  if (!Array.isArray(slots)) return;
+  var active = messageActiveSwipeIndex(message);
+  swipeSlotsFill(slots, messageSwipeCount(message));
+  if (slots[active]) message.toolCalls = slots[active];
+  else delete message.toolCalls;
+  slots[active] = null;
+}
+// 改变活动候选前后的统一入口：候选级生成元数据、思考、图片和工具调用记录一起换出、换入。
 function messageSwipeStashActive(message) {
   messageSwipeStashGenerationMeta(message);
   messageSwipeStashReasoning(message);
   messageSwipeStashImages(message);
+  messageSwipeStashToolCalls(message);
 }
 function messageSwipeRestoreActive(message) {
   messageSwipeRestoreGenerationMeta(message);
   messageSwipeRestoreReasoning(message);
   messageSwipeRestoreImages(message);
+  messageSwipeRestoreToolCalls(message);
 }
-// 把正文存成回复的新候选但不切过去：显示内容、活动候选及其元数据都不动，generationMeta 和思考只记在新候选上。
-function messageSwipeAppendHidden(message, text, generationMeta, reasoning) {
+// 把正文存成回复的新候选但不切过去：显示内容、活动候选及其元数据都不动，generationMeta、思考和工具调用只记在新候选上。
+function messageSwipeAppendHidden(message, text, generationMeta, reasoning, toolCalls) {
   var index = messageSwipeNormalize(message).swipes.length,
     reasoningSlots = messageSwipeAdoptReasoning(message),
     metaSlots = messageSwipeAdoptGenerationMeta(message);
@@ -841,6 +863,10 @@ function messageSwipeAppendHidden(message, text, generationMeta, reasoning) {
   swipeSlotsFill(metaSlots, index)[index] = generationMeta || null;
   swipeSlotsFill(reasoningSlots, index)[index] = reasoning ? { reasoning: String(reasoning) } : null;
   if (Array.isArray(message.swipeImages)) swipeSlotsFill(message.swipeImages, index)[index] = null;
+  if (toolCalls || Array.isArray(message.swipeToolCalls)) {
+    if (!Array.isArray(message.swipeToolCalls)) message.swipeToolCalls = [];
+    swipeSlotsFill(message.swipeToolCalls, index)[index] = toolCalls || null;
+  }
   return index;
 }
 function messageSwipeSetActive(message, index) {
@@ -967,6 +993,7 @@ async function addMessageSwipeCandidate(text, options) {
     newIndex = model.swipes.length;
   messageSwipeAdoptReasoning(message).push(null);
   if (Array.isArray(message.swipeImages)) message.swipeImages[newIndex] = null;
+  if (Array.isArray(message.swipeToolCalls)) message.swipeToolCalls[newIndex] = null;
   message.swipes.push(value);
   if (Array.isArray(message.tavernHelperSwipeInfo))
     message.tavernHelperSwipeInfo.push(hostWriteMessageExtra(message, { api: 'manual', model: 'slash command' }));
@@ -1013,6 +1040,7 @@ async function deleteMessageSwipeCandidate(swipeIndex, options) {
     if (Array.isArray(message.swipeGenerationMeta)) message.swipeGenerationMeta.splice(remove, 1);
     message.swipeReasoning.splice(remove, 1);
     if (Array.isArray(message.swipeImages)) message.swipeImages.splice(remove, 1);
+    if (Array.isArray(message.swipeToolCalls)) message.swipeToolCalls.splice(remove, 1);
     return newActive;
   }
   messageRevertTranslation(message);

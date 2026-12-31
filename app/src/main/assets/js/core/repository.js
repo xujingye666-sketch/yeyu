@@ -236,6 +236,7 @@
     if (!values[2] || typeof values[2] !== 'object' || Array.isArray(values[2])) invalid.push('世界书');
     if (!chats.validIndex(values[3])) invalid.push('对话');
     if (!Array.isArray(values[4])) invalid.push('转盘方案');
+    if (!Array.isArray(values[5])) invalid.push('Risu 模块');
     if (invalid.length)
       throw new Error('本地' + invalid.join('、') + '数据不完整或已损坏，请保留应用数据并重新尝试读取');
   }
@@ -305,6 +306,7 @@
       'worldbook',
       'sessions',
       'wheel_schemes',
+      'risu_modules',
       'media',
       bin.STORE,
     ]);
@@ -315,20 +317,21 @@
         tx.objectStore('worldbook').get('state'),
         chats.readIndex(tx),
         tx.objectStore('wheel_schemes').get('all'),
+        tx.objectStore('risu_modules').get('all'),
         tx.objectStore('media').getAllKeys(),
         tx.objectStore('sessions').count(),
         bin.readItems(tx),
       ]),
       /** @type {RepoMeta | undefined} */
       meta = all[0],
-      values = all.slice(1, 6);
+      values = all.slice(1, 7);
     if (!meta) {
       if (
         values.some(function (value) {
           return value !== undefined;
         }) ||
-        all[6].length ||
-        all[7]
+        all[7].length ||
+        all[8]
       )
         throw new Error(
           '本地数据的存储索引缺失，但角色、对话或其他内容仍然存在。为避免覆盖原数据，请保留应用数据并重新尝试读取'
@@ -336,6 +339,7 @@
       return null;
     }
     if (values[4] === undefined) values[4] = [];
+    if (values[5] === undefined) values[5] = [];
     if (meta.schemaVersion !== SCHEMA || metaCommitIncomplete(meta))
       throw new Error('本地数据上次保存未完整完成，请保留应用数据并重新尝试读取');
     assertStructuredParts(values);
@@ -367,8 +371,8 @@
       index: index,
       chatResult: chatResult,
       currentId: currentId,
-      mediaKeys: all[6],
-      recycled: all[8],
+      mediaKeys: all[7],
+      recycled: all[9],
       data: compose({
         meta: meta,
         characters: values[0],
@@ -376,6 +380,7 @@
         worldBook: values[2],
         chats: loadedChats,
         wheelSchemes: values[4],
+        risuModules: values[5],
       }),
       updatedAt: Math.max(0, Number(meta.updatedAt) || 0),
     };
@@ -400,6 +405,7 @@
           meta: structured.meta,
           characters: structured.data.characters,
           personas: structured.data.personas,
+          risuModules: structured.data.risuModules,
           chatIndex: structured.index,
           recycled: structured.recycled,
         });
@@ -412,6 +418,7 @@
           personas: createValueSnapshot(loadedParts.personas, media.sectionSnapshotAdapter('personas')),
           worldbook: createValueSnapshot(loadedParts.worldBook),
           wheels: createValueSnapshot(loadedParts.wheelSchemes),
+          risuModules: createValueSnapshot(loadedParts.risuModules, media.sectionSnapshotAdapter('risuModules')),
         };
         state.lastMetaMediaRefs = metaMediaRefs(structured.meta);
         state.repositoryInitialized = true;
@@ -575,6 +582,10 @@
       pendingSnapshots.wheels = createValueSnapshot(parts.wheelSchemes);
       tx.objectStore('wheel_schemes').put(parts.wheelSchemes, 'all');
     }
+    if (dirty.includes('risuModules')) {
+      pendingSnapshots.risuModules = createValueSnapshot(detached.risuModules);
+      tx.objectStore('risu_modules').put(detached.risuModules, 'all');
+    }
     return pendingSnapshots;
   }
   // An index that cannot be read stops only a save that writes conversations.
@@ -598,6 +609,7 @@
         chatMediaChanged ||
         dirty.includes('characters') ||
         dirty.includes('personas') ||
+        dirty.includes('risuModules') ||
         metaRefs !== state.lastMetaMediaRefs;
     state.lastMetaMediaRefs = metaRefs;
     var cleanup = needsCleanup ? await cleanupMediaBestEffort() : { removed: 0, cleanupError: '' };
@@ -655,7 +667,7 @@
                 return x !== 'meta';
               })
               .map(function (x) {
-                return x === 'wheels' ? 'wheel_schemes' : x;
+                return { wheels: 'wheel_schemes', risuModules: 'risu_modules' }[/** @type {string} */ (x)] || x;
               })
           );
         if (mediaKeys.length) stores.push('media');

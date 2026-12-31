@@ -14,12 +14,13 @@ const {importCardFile}=require('../tests/helpers/app-session');
 const {readTestCredentials,keepKeyOutOfPage,pageHoldsKey}=require('./helpers/test-credentials');
 
 function parseArguments(argv) {
-  const options = { toggles: {}, switches: {}, offline: false, credentials: '', card: '', greeting: 0 };
+  const options = { toggles: {}, switches: {}, offline: false, credentials: '', model: '', card: '', greeting: 0 };
   for (let i = 0; i < argv.length; i++) {
     const value = argv[i];
     if (value === '--offline') options.offline = true;
     else if (value === '--card') options.card = argv[++i];
     else if (value === '--credentials') options.credentials = argv[++i];
+    else if (value === '--model') options.model = argv[++i];
     else if (value === '--greeting') options.greeting = Number(argv[++i]) || 0;
     else if (value === '--toggle' || value === '--switch') {
       const pair = String(argv[++i] || '').split('=');
@@ -28,7 +29,7 @@ function parseArguments(argv) {
     } else if (!options.card) options.card = value;
   }
   if (!options.card || (!options.offline && !options.credentials))
-    throw new Error('用法：node tools/probes/risu_conditional_translation.js --card <原卡路径> (--credentials <测试 API 文件> | --offline)');
+    throw new Error('用法：node tools/probes/risu_conditional_translation.js --card <原卡路径> (--credentials <测试 API 文件> [--model <模型名>] | --offline)');
   return options;
 }
 
@@ -36,7 +37,7 @@ let server, browser;
 (async()=>{
   const options=parseArguments(process.argv.slice(2));
   const sourceHash=createHash('sha256').update(fs.readFileSync(options.card)).digest('hex');
-  const credentials=options.offline?null:readTestCredentials(options.credentials);
+  const credentials=options.offline?null:readTestCredentials(options.credentials,options.model);
   server=createAssetServer(path.resolve(__dirname,'../../app/src/main/assets'));
   await listenOnBrowserSafePort(server);
   browser=await loadPlaywright().chromium.launch({allowExternalNetwork:!options.offline});

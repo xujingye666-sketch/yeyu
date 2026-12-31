@@ -4,8 +4,8 @@
  * @typedef {OpenRecord & {id: string, deletedAt: number, media: RepoMediaRefs}} RepoBinItem
  */
 /**
- * The deleted content itself. Characters and conversations are stored as the live library stores them.
- * @typedef {OpenRecord & {characters?: RepoCharacter[], chats?: RepoChats}} RepoBinContent
+ * The deleted content itself. Characters, modules and conversations are stored as the live library stores them.
+ * @typedef {OpenRecord & {characters?: RepoCharacter[], risuModules?: RepoRisuModule[], chats?: RepoChats}} RepoBinContent
  */
 /** @typedef {{item: OpenRecord & {id: string, deletedAt: number}, content: RepoBinContent}} RepoBinPut */
 /**
@@ -63,10 +63,14 @@
         writes.push({ charId: charId, session: session });
       });
     });
-    var detached = media.detachMedia(db.split({ characters: content.characters }), ['characters'], writes),
+    var detached = media.detachMedia(
+        db.split({ characters: content.characters, risuModules: content.risuModules }),
+        ['characters', 'risuModules'],
+        writes
+      ),
       cursor = 0;
-    detached.characters.forEach(function (char) {
-      media.eachOwnerMedia(char, function (key, hash) {
+    [detached.characters, detached.risuModules].flat().forEach(function (owner) {
+      media.eachOwnerMedia(owner, function (key, hash) {
         refs[key] = hash;
       });
     });
@@ -74,6 +78,7 @@
       Object.assign(refs, media.sessionMediaRefs(session));
     });
     if (content.characters) content.characters = detached.characters;
+    if (content.risuModules) content.risuModules = detached.risuModules;
     if (content.chats) {
       /** @type {RepoChats} */
       var chats = {};

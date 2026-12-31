@@ -35,6 +35,8 @@ function generationPromptNetworkKey(char, session, rows, target, options) {
     var raw =
       options.completionPresetRaw === undefined ? activeCompletionPresetRaw(settings) : options.completionPresetRaw;
     settings.chatCompletionPresetInUse = raw;
+    // The manager materializes an empty layer even before the default has ever been edited.
+    settings.chatCompletionPresetDefaultSampling = presetSamplingLayer(settings.chatCompletionPresetDefaultSampling);
     // These missing values have the same meaning in 66-stscript-prompts, 57's draft and 58's author-note pass.
     settings.activeSystemPromptProfileId = settings.activeSystemPromptProfileId || '';
     settings.authorNotePosition = settings.authorNotePosition || 'chat';
@@ -248,6 +250,7 @@ async function assembleGenerationPrompt(char, session, rows, target, options) {
             signal: controller.signal,
             previewNotes: previewNotes,
             risuOptions: risuOptions,
+            worldBookEvents: options.interactive === true ? dispatch || { signal: controller.signal, session: session } : null,
           })
         );
         if (dispatch) result.messages = await generationPromptScriptEvents(result.messages, dispatch);
@@ -389,6 +392,7 @@ async function generationPromptBuild(char, sess, sourceRows, requestTarget, opti
       dataBankMessages: rows,
       dataBankCharacter: options.sourceCharacter || char,
       retrievalSession: options.retrievalSession || options.sourceSession || sess,
+      worldBookEvents: options.worldBookEvents,
       risuSystemPrompts: target.risuStartResult && target.risuStartResult.additionalSystemPrompt,
     },
     baseText = '';
@@ -477,7 +481,7 @@ async function generationPromptPrepareBuild(char, rows, sess, buildOptions, roun
 // The final build reads send regex results and world book regex keys from caches only. A dry build reports what it
 // found missing: world book texts the send regex scripts have not transformed and regex keys the Worker has not
 // answered. Each answer can activate more entries, so dry builds repeat until one asks for nothing, and the final
-// build is that dry build committed.
+// build is that dry build committed. Scripts hear of the world book scan only in the final one.
 async function generationPromptWarm(char, rows, sess, buildOptions, round) {
   var signal = buildOptions.signal;
   var textMisses = regexScriptDrainSendMisses,
@@ -489,7 +493,7 @@ async function generationPromptWarm(char, rows, sess, buildOptions, round) {
       char,
       rows,
       sess,
-      Object.assign(generationPromptBuildOptions(buildOptions, round), { commit: false })
+      Object.assign(generationPromptBuildOptions(buildOptions, round), { commit: false, worldBookEvents: null })
     );
     var texts = textMisses(),
       keys = keyMisses();

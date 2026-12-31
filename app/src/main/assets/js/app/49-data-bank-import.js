@@ -83,8 +83,13 @@ async function dataBankExtractFile(file) {
   if (ext === 'pdf' || file.type === 'application/pdf') {
     await dataBankLoadLibrary('js/vendor/pdf-4.7.76.js');
     await dataBankLoadLibrary('js/vendor/pdf-worker-4.7.76.js');
-    var pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false })
-        .promise,
+    // Chinese, Japanese and Korean fonts that are not embedded are read through the character maps.
+    var pdf = await pdfjsLib.getDocument({
+        data: new Uint8Array(await file.arrayBuffer()),
+        isEvalSupported: false,
+        cMapUrl: 'js/vendor/pdf-cmaps-4.7.76/',
+        cMapPacked: true,
+      }).promise,
       pages = [];
     try {
       for (var index = 1; index <= pdf.numPages; index++) {

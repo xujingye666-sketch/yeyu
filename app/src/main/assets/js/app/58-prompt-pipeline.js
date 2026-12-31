@@ -72,6 +72,7 @@ var PROMPT_SECTIONS = [
 var PROMPT_CONVERSATION = Symbol('conversation');
 function copyConversationNumber(row, source) {
   if (source[PROMPT_CONVERSATION]) row[PROMPT_CONVERSATION] = source[PROMPT_CONVERSATION];
+  if (source[PROMPT_TOOL_CALLS]) row[PROMPT_TOOL_CALLS] = source[PROMPT_TOOL_CALLS];
   return row;
 }
 // Card scripts and Risu may hand back rows of their own making. Take the numbers before they run and give them back
@@ -83,7 +84,12 @@ function takeConversationNumbers(messages) {
       return row && row[PROMPT_CONVERSATION];
     })
     .map(function (row) {
-      return { number: row[PROMPT_CONVERSATION], role: row.role, text: antiFilterMessageText(row) };
+      return {
+        number: row[PROMPT_CONVERSATION],
+        tools: row[PROMPT_TOOL_CALLS],
+        role: row.role,
+        text: antiFilterMessageText(row),
+      };
     });
 }
 function giveConversationNumbers(messages, taken) {
@@ -112,7 +118,9 @@ function giveConversationNumbers(messages, taken) {
         (anyText || antiFilterMessageText(row) === given.text)
       );
     });
-    if (at >= 0) messages[at] = Object.assign({}, messages[at], { [PROMPT_CONVERSATION]: given.number });
+    if (at < 0) return;
+    messages[at] = Object.assign({}, messages[at], { [PROMPT_CONVERSATION]: given.number });
+    if (given.tools) messages[at][PROMPT_TOOL_CALLS] = given.tools;
   }
   lost.forEach((given) => place(given, false));
   [input, last].forEach(function (given) {
@@ -128,7 +136,11 @@ function promptHistoryMessageName(message, userName, charName) {
   return '';
 }
 function buildMessages(char, allMsgs, sessionOverride, buildOptions) {
-  var stages = buildMessageStages(char, allMsgs, sessionOverride, buildOptions);
+  return runStages(buildMessageStages(char, allMsgs, sessionOverride, buildOptions));
+}
+// Runs a generator that yields what it has to wait for. Its result comes back at once when nothing it yielded was a
+// promise, and as a promise otherwise.
+function runStages(stages) {
   function resume(value, failed) {
     var step = stages[failed ? 'throw' : 'next'](value);
     while (!step.done) {
@@ -147,7 +159,8 @@ function buildMessages(char, allMsgs, sessionOverride, buildOptions) {
   }
   return resume();
 }
-// ST host APIs retain their synchronous contract; Risu computation suspends only at Worker calls.
+// ST host APIs retain their synchronous contract; the build suspends only at Risu's Worker calls and where a card
+// script listens to the world book scan.
 function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
   buildOptions = buildOptions || {};
   // The Prompt Manager previews its unsaved draft by passing the whole settings candidate that saving would store.
@@ -572,10 +585,13 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
     conversationRequestText.set(m, prepared);
     return prepared;
   }
+  // Records of tools the model called go along while the preset lets it call any, as in SillyTavern.
+  var sendsToolCalls = functionToolsSupported(completionPresetForBuild);
   function historyMessageTokens(m) {
-    if (buildOptions.mainChat !== true) return estTokens(m.content || '') + 10;
+    var calls = sendsToolCalls ? functionToolCallsTokens(m.toolCalls) : 0;
+    if (buildOptions.mainChat !== true) return estTokens(m.content || '') + 10 + calls;
     var prepared = requestTextForMessage(m);
-    return prepared.omitted ? 0 : estTokens(prepared.text) + 10;
+    return prepared.omitted ? 0 : estTokens(prepared.text) + 10 + calls;
   }
   const maxTokens = buildOptions.ignoreContextLimit ? 0 : parseInt(generationSettings.maxContextTokens) || 0;
   // estTokens is fitted to DeepSeek's tokenizer and other tokenizers count CJK text higher, so the
@@ -674,6 +690,7 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
     worldBookResolveOptions = {
       messages: rawConversationMsgs,
       commitRuntime: buildOptions.commit === true,
+      events: buildOptions.worldBookEvents,
       vectorHitKeys: vectorState && vectorState.worldBookHitKeys,
       maxContextReached: maxContextReached,
       contextBaseTokens: fixedContextEstimate + historyContextEstimate,
@@ -710,7 +727,7 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
           signal: buildOptions.signal,
           random: buildOptions.worldBookRandom || buildOptions.random || Math.random,
         })
-      : resolveWorldBook(recentMessages, char.id, sessForBuild, worldBookResolveOptions);
+      : yield resolveWorldBook(recentMessages, char.id, sessForBuild, worldBookResolveOptions);
   var wbMetrics = {
     matched: Number(wb.matchedCount) || 0,
     activated: Number(wb.activatedCount) || 0,
@@ -930,6 +947,10 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
       estTokens(depthPromptText) +
       estTokens(plannedAuthorNoteText) +
       (storyDirectionMessage ? estTokens(storyDirectionMessage.content) + 4 : 0) +
+      functionToolsTokens(
+        completionPresetForBuild,
+        buildOptions.generationTarget && buildOptions.generationTarget.mode
+      ) +
       (continuationHistoryMessage ? estTokens(continuationHistoryMessage.content) + 10 : 0);
   }
   if (!maxTokens || maxTokens <= 0) {
@@ -1050,6 +1071,10 @@ function* buildMessageStages(char, allMsgs, sessionOverride, buildOptions) {
     var apiMessage = { role: m.role, content: c, _yeyuConversation: true };
     if (m === continuationHistoryMessage) apiMessage.identifier = 'continueTarget';
     if (m._yeyuGenerationImageKey) apiMessage._yeyuGenerationImageKey = String(m._yeyuGenerationImageKey);
+    if (sendsToolCalls && m.toolCalls) {
+      var silent = !String(c || '').trim();
+      functionToolCallsAttach(silent ? sections.chatHistory.at(-1) : apiMessage, m.toolCalls, silent);
+    }
     target.push(apiMessage);
     conversationPromptMessages.add(apiMessage);
   }

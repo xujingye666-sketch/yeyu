@@ -660,6 +660,24 @@ a.wheel-library-source {
 :is(.msg-bubble, .wheel-game-biography) .think-body {
   margin-top: var(--space-2);
 }
+/* A tool the model used, on the reasoning card's look: what it was given and what came back. */
+.msg-bubble .tool-call .tool-call-label {
+  margin-top: var(--space-2);
+  color: var(--t);
+  font-weight: 600;
+}
+.msg-bubble .tool-call .tool-call-value {
+  max-height: 16em;
+  margin: var(--space-1) 0 0;
+  overflow: auto;
+  color: inherit;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.msg-bubble .tool-call[data-error] .think-icon {
+  color: var(--danger);
+}
 :is(.msg-bubble, .wheel-game-biography) .think-dots {
   display: inline-flex;
   gap: 2px;
@@ -715,6 +733,10 @@ a.wheel-library-source {
 .msg-bubble .tone-narration {
   color: var(--tone-narration);
   font-style: normal;
+}
+.msg-bubble .tone-slant {
+  color: inherit;
+  font-style: italic;
 }
 .msg-bubble :where(b) {
   font-weight: var(--weight-chat-strong);

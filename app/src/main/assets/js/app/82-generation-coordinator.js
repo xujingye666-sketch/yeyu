@@ -494,7 +494,7 @@ var finishGeneration = (function () {
     hostPromptFinish(finishSession);
     var releaseFinishEvent = beginGenerationFinishEvent(target, finishSession),
       live = chatViewportTargetVisible(target),
-      refreshDraftRecovery = !!(_activeStreamDraft && _activeStreamDraft.text);
+      refreshDraftRecovery = streamDraftHolds(_activeStreamDraft);
     if (generationTarget === target) generationTarget = null;
     ++_streamPaintEpoch;
     var o = _activeStreamTarget || target;
@@ -660,6 +660,10 @@ var doAPICall = (function () {
       display: cleanDisplayText(mergedContent, 'assistant'),
       reasoning: joinReasoningText(first.reasoning, second.reasoning),
       reasoningMs: (Number(first.reasoningMs) || 0) + (Number(second.reasoningMs) || 0),
+      providerContent: mergeContinuationContent(
+        String(first.providerContent || ''),
+        String(second.providerContent || '')
+      ),
       reasoningCollapsed:
         second.reasoningCollapsed !== undefined ? second.reasoningCollapsed : first.reasoningCollapsed,
       usage: mergeUsageTotals(first.usage || null, second.usage || null),
@@ -676,6 +680,12 @@ var doAPICall = (function () {
       target: target,
       externalController: null,
       tokenRelay: null,
+      // What the reply had said when it last called tools; the part being requested now follows it.
+      said: null,
+      // A part of the reply together with what came before its latest calls.
+      whole: function (part) {
+        return call.said && part ? mergeAutoContinuationResult(call.said, part) : part;
+      },
       controller: function () {
         return call.externalController || (abortController && abortController.signal ? abortController : null);
       },
@@ -693,7 +703,7 @@ var doAPICall = (function () {
       // draft this generation owns is saved as an interrupted reply; an impersonation goes to the composer.
       saveInterruption: async function (error, reply) {
         if (!error || typeof error !== 'object') error = new Error(String(error || '生成中断'));
-        reply = reply || error.partialResult;
+        reply = call.whole(reply || error.partialResult) || call.said;
         if (target.mode === 'impersonate' && reply && reply.display) offerImpersonation(target, reply.display);
         if (_activeStreamDraft && streamDraftOwnedByGeneration(_activeStreamDraft, target)) {
           var saved = await autoSaveInterruptedStreamDraft(target, error, reply, call.finishTokens());
@@ -730,9 +740,103 @@ var doAPICall = (function () {
       String(error.partialResult.content || '').trim()
     );
   }
-  // The provider's reply. One cut off by length, or by an interruption auto-continuation covers, is
+  // The provider's reply, with the tools it calls run in between (71) until it has nothing more to call.
+  async function requestApiGenerationReply(call, options) {
+    var target = call.target,
+      raw = activeCompletionPresetRaw(),
+      part = await requestReplyPart(call);
+    while (part.toolCalls && target.toolCallRounds < functionToolsRecurseLimit(raw) && !isGenerationCancelled()) {
+      target.toolCallRounds++;
+      if (await runReplyToolCalls(call, part)) {
+        part = null;
+        break;
+      }
+      call.promptBuild = await buildApiGenerationPrompt(call, options);
+      call.checkCancelled();
+      await prepareReplyPart(call, raw);
+      part = await requestReplyPart(call);
+    }
+    var result = part ? call.whole(part) : call.said;
+    // Calls that were not followed up do not cut the reply short.
+    if (/^(?:tool_calls|function_call)$/.test(result.finishReason)) result.finishReason = 'stop';
+    if (target.toolCalls.length) result.streamed = true;
+    return result;
+  }
+  // The tools and earlier calls the next request of this reply takes along.
+  async function prepareReplyPart(call, raw) {
+    var target = call.target,
+      rounds = target.toolCalls.length ? target.toolCalls : null;
+    call.requestOptions.functionTools = await functionToolsForRequest(
+      target.mode,
+      raw,
+      functionToolsRoute(),
+      call.controller()?.signal
+    );
+    call.checkCancelled();
+    if (!rounds) return;
+    Object.assign(call.requestOptions, {
+      toolRounds: rounds,
+      skipPrefill: true,
+      autoContinueBase: call.said.content,
+      autoContinueReasoning: call.said.reasoning || '',
+    });
+    call.tokenRelay.continueFrom(call.said.providerContent, mergeContinuationContent);
+    setGenerationStatusLabel('正在生成回复');
+    noteGenerationWait('');
+  }
+  // Runs what the model called and keeps the record with the reply, on the page and in its draft, before going on.
+  // True when a stealth tool ended the reply there, as in SillyTavern.
+  async function runReplyToolCalls(call, part) {
+    var target = call.target,
+      signal = call.controller().signal,
+      route = functionToolsRoute();
+    setGenerationState('preparing');
+    var outcome = await functionToolsRun(part.toolCalls, {
+      signal: signal,
+      reasoning: part.reasoning,
+      onStart: noteGenerationWait,
+    });
+    noteGenerationWait('');
+    if (outcome.invocations.length)
+      target.toolCalls.push(functionToolRecord(part.content, outcome.invocations, route, part.thinkingBlocks));
+    call.said = Object.assign({}, call.whole(part));
+    delete call.said.toolCalls;
+    delete call.said.thinkingBlocks;
+    var draft = checkpointStreamDraft(target, call.sess, call.said.content, {
+      state: outcome.stopped ? 'cancelled' : 'streaming',
+      stopReason: outcome.stopped ? 'user_cancelled' : '',
+      force: true,
+    });
+    // A reply that said nothing yet has its first draft here; the commit takes it along.
+    if (draft) call.said.streamDraftId = draft.draftId;
+    if (outcome.stopped) await call.saveInterruption(cardFrontendGenerationAbortError('已取消'), null);
+    if (outcome.invocations.length) await announceReplyToolCalls(call, outcome.invocations, signal);
+    call.checkCancelled();
+    if (!outcome.stealthCalls.length) return false;
+    if (outcome.errors.length)
+      toast(
+        '工具执行失败：' + functionToolDisplayName(outcome.errors[0].cause) + '，' + outcome.errors[0].message,
+        'err'
+      );
+    return true;
+  }
+  async function announceReplyToolCalls(call, invocations, signal) {
+    var options = { signal: signal, session: call.sess };
+    await cardFrontendAwaitBroadcastEvent(
+      CARD_FRONTEND_TAVERN_EVENT_VALUES.TOOL_CALLS_PERFORMED,
+      [invocations],
+      options
+    );
+    paintToolRound(call.target, call.said.content, call.said.reasoning);
+    await cardFrontendAwaitBroadcastEvent(
+      CARD_FRONTEND_TAVERN_EVENT_VALUES.TOOL_CALLS_RENDERED,
+      [invocations],
+      options
+    );
+  }
+  // One request of the reply. One cut off by length, or by an interruption auto-continuation covers, is
   // continued once and merged.
-  async function requestApiGenerationReply(call) {
+  async function requestReplyPart(call) {
     var target = call.target,
       result,
       interruptedError = null;
@@ -746,6 +850,7 @@ var doAPICall = (function () {
     if (
       result &&
       !isGenerationCancelled() &&
+      !result.toolCalls &&
       canAutoContinueTruncation(target) &&
       String(result.content || '').trim() &&
       (interruptedError || isTruncatedFinishReason(result.finishReason))
@@ -757,12 +862,14 @@ var doAPICall = (function () {
     var target = call.target;
     target.autoContinuationUsed = true;
     toast('回复异常中断，正在自动补写一次…', 'info');
-    call.tokenRelay.continueFrom(result.providerContent, mergeContinuationContent);
+    var whole = call.whole(result);
+    call.tokenRelay.continueFrom(whole.providerContent, mergeContinuationContent);
     var continuationMessages = buildAutoContinueMessages(call.promptBuild, result.content),
       continuationOptions = Object.assign({}, call.requestOptions, {
         skipPrefill: true,
-        autoContinueBase: result.content,
-        autoContinueReasoning: result.reasoning || '',
+        functionTools: null,
+        autoContinueBase: whole.content,
+        autoContinueReasoning: whole.reasoning || '',
       });
     try {
       var continuedResult = await requestGenerationWithRetry(continuationMessages, target, continuationOptions);
@@ -799,7 +906,7 @@ var doAPICall = (function () {
       draft = streamDraftOwnedByGeneration(_activeStreamDraft, target) ? _activeStreamDraft : null;
     if (failure.refused) {
       call.tokenRelay.discardSegment();
-      if (draft) checkpointStreamDraft(target, call.sess, result.content, { draft: draft, force: true });
+      if (draft) checkpointStreamDraft(target, call.sess, call.whole(result).content, { draft: draft, force: true });
     } else if (failure.partial) {
       result = mergeAutoContinuationResult(
         result,
@@ -809,7 +916,7 @@ var doAPICall = (function () {
     if (failure.cancelled || failure.interruption) {
       var stopReason = failure.cancelled ? 'user_cancelled' : failure.interruption.kind;
       if (!draft || !failure.cancelled)
-        draft = checkpointStreamDraft(target, call.sess, result.content, {
+        draft = checkpointStreamDraft(target, call.sess, call.whole(result).content, {
           draft: draft,
           state: streamDraftStateForReason(stopReason),
           stopReason: stopReason,
@@ -823,7 +930,7 @@ var doAPICall = (function () {
     return result;
   }
   // Settles the character, chat and reply the generation aims at, once earlier post-commit work and the
-  // card round-start events are through; returns the history the prompt is built from.
+  // card round-start events are through.
   async function aimApiGeneration(call, options) {
     var target = call.target;
     call.externalController = options.controller && options.controller.signal ? options.controller : null;
@@ -852,11 +959,21 @@ var doAPICall = (function () {
       },
       check: call.checkCancelled,
     });
-    // The events and the Risu start trigger above may have moved the reply this generation is aimed at.
-    if (targetsExistingReply) resolveGenerationTargetMessage(target, sess);
-    return target.mode === 'regenerate' || target.mode === 'swipe'
-      ? sess.msgs.slice(0, target.messageIndex)
-      : options.history || sess.msgs;
+  }
+  // The prompt over the conversation as it is now: scripts and tools may have changed it since the last one, and moved
+  // the reply this generation is aimed at.
+  function buildApiGenerationPrompt(call, options) {
+    var target = call.target,
+      sess = call.sess,
+      signal = (call.controller() || new AbortController()).signal,
+      history = options.history || sess.msgs;
+    if (['continue', 'regenerate', 'swipe'].includes(target.mode)) resolveGenerationTargetMessage(target, sess);
+    if (target.mode === 'regenerate' || target.mode === 'swipe') history = sess.msgs.slice(0, target.messageIndex);
+    return assembleGenerationPrompt(call.char, sess, history, target, {
+      signal: signal,
+      interactive: options.interactive === true,
+      history: options.history,
+    });
   }
   function apiGenerationRequestOptions(call, interactive, promptSignal) {
     var requestOptions = {
@@ -893,6 +1010,13 @@ var doAPICall = (function () {
     scheduleTokensBar(call.char);
     return text;
   }
+  // A stealth tool was all there was: nothing is said, and a reply that was to be rewritten stays as it is.
+  function endWithoutReply(target, result) {
+    target.replyOutcome = 'none';
+    if (target.mode !== 'new') restoreTargetBubble(target);
+    publishUsage(result.usage || null, target);
+    return '';
+  }
   async function doAPICall(options) {
     setGenerationStatusLabel('正在生成');
     options = options || {};
@@ -902,25 +1026,24 @@ var doAPICall = (function () {
     bindGenerationTargetOwnership(target, ownedSession);
     // A card may send again within the same generation; the last request decides how it ended.
     delete target.replyOutcome;
+    target.toolCalls = [];
+    target.toolCallRounds = 0;
     var releaseApiOperation = beginGenerationSessionOperation(target, ownedSession),
       call = apiGenerationCall(target);
     try {
       await completionPresetAwaitRuntime();
       _qrWiQueue = [];
-      var allMsgs = await aimApiGeneration(call, options),
-        promptController = call.controller() || { signal: new AbortController().signal };
-      call.promptBuild = await assembleGenerationPrompt(call.char, call.sess, allMsgs, target, {
-        signal: promptController.signal,
-        interactive: options.interactive === true,
-        history: options.history,
-      });
+      await aimApiGeneration(call, options);
+      var promptController = call.controller() || { signal: new AbortController().signal };
+      call.promptBuild = await buildApiGenerationPrompt(call, options);
       call.checkCancelled();
       target.wbMetrics = call.promptBuild.built.worldBookMetrics;
       var baseText = call.promptBuild.baseText,
         manualContinuation = target.mode === 'continue';
       call.tokenRelay = cardFrontendStreamTokenRelay(100);
       call.requestOptions = apiGenerationRequestOptions(call, options.interactive === true, promptController.signal);
-      var result = await requestApiGenerationReply(call);
+      await prepareReplyPart(call, activeCompletionPresetRaw());
+      var result = await requestApiGenerationReply(call, options);
       if (isGenerationCancelled() || call.controller()?.signal.aborted) {
         if (target.mode !== 'impersonate' && result.content)
           checkpointStreamDraft(target, call.sess, result.content, {
@@ -934,12 +1057,14 @@ var doAPICall = (function () {
         call.finishTokens();
         return await finishImpersonation(call, result, promptController.signal);
       }
+      if (!String(result.content || '').trim() && !target.toolCalls.length) return endWithoutReply(target, result);
       // 手动续写的回复接在原文后面，对外交回的是合并后的整段正文。
       var committed = await commitGeneratedResponse(
         target,
         result.content,
         Object.assign({}, result, {
           continuedBase: manualContinuation ? baseText : undefined,
+          toolCalls: target.toolCalls,
           streamTokensDelivered: call.finishTokens(),
         })
       );
@@ -1036,6 +1161,7 @@ function cardFrontendGenerationAbortError(message) {
 // TavernHelper generate / generateRaw: option checks, prompt build, request and the runs card frames can stop.
 var {
   cardFrontendGenerationWithPromptBuild,
+  cardFrontendGenerationOutsidePromptBuild,
   cardFrontendGenerationConfig,
   cardFrontendGenerationHistory,
   cardFrontendGenerationImages,
@@ -1066,6 +1192,25 @@ var {
         return await build();
       } finally {
         release();
+      }
+    },
+    // Lets builds asked for while `work` runs go ahead of the build that is waiting for it, and gives that build its
+    // send-scope state back.
+    cardFrontendGenerationOutsidePromptBuild = async function (work) {
+      var held = _cardFrontendPromptBuildTail,
+        state = generationPromptPreviewState(),
+        random = _regexScriptRoundRandom,
+        nested = (_cardFrontendPromptBuildTail = Promise.resolve());
+      try {
+        return await work();
+      } finally {
+        while (nested !== _cardFrontendPromptBuildTail) {
+          nested = _cardFrontendPromptBuildTail;
+          await nested.catch(function () {});
+        }
+        _cardFrontendPromptBuildTail = held;
+        _regexScriptRoundRandom = random;
+        generationPromptRestorePreviewState(state);
       }
     },
     cardFrontendGenerationController = function (parentSignal) {
@@ -1143,10 +1288,10 @@ var {
         'max_chat_history',
         'custom_api',
         'json_schema',
+        'tools',
+        'tool_choice',
       ];
     if (raw) keys.push('ordered_prompts');
-    // An empty list asks for no tools: MVU's extra model sends one with every request.
-    if (Array.isArray(config.tools) && !config.tools.length) keys.push('tools');
     cardFrontendGenerationRejectUnknownKeys(config, keys, raw ? 'generateRaw' : 'generate');
     if (raw && Object.prototype.hasOwnProperty.call(config, 'preset_name'))
       throw new Error(
@@ -1170,7 +1315,35 @@ var {
     )
       throw new Error("max_chat_history 只能是非负数字或 'all'");
     if (config.json_schema != null) cardFrontendGenerationCheckJsonSchema(config.json_schema);
+    cardFrontendGenerationCheckTools(config);
     return config;
+  }
+  function cardFrontendGenerationCheckTools(config) {
+    cardFrontendGenerationCheckTypes(config, '', { tools: 'array' });
+    (config.tools || []).forEach(function (tool, index) {
+      var fn = objectRecord(tool) && tool.type === 'function' && objectRecord(tool.function);
+      if (!fn || typeof fn.name !== 'string' || !fn.name)
+        throw new Error('tools[' + index + "] 必须是 { type: 'function', function: { name, … } }");
+    });
+    var choice = config.tool_choice;
+    if (choice == null || ['auto', 'none', 'required'].includes(choice)) return;
+    if (!cardFrontendGenerationForcedTool(choice))
+      throw new Error("tool_choice 只能是 'auto'、'none'、'required' 或 { type: 'function', function: { name } }");
+  }
+  function cardFrontendGenerationForcedTool(choice) {
+    var fn = objectRecord(choice) && choice.type === 'function' && objectRecord(choice.function);
+    return (fn && typeof fn.name === 'string' && fn.name) || '';
+  }
+  // The tools a script offers in its own request; what the model calls comes back to the script, nothing is run here.
+  // As in TavernHelper, Claude and Gemini get a single tool to call by being offered no other.
+  function cardFrontendGenerationTools(config, route) {
+    var tools = cloneData(config.tools || []),
+      choice = config.tool_choice == null ? 'auto' : cloneData(config.tool_choice),
+      forced = cardFrontendGenerationForcedTool(choice),
+      only = tools.filter((tool) => tool.function.name === forced);
+    if (!tools.length) return null;
+    if (only.length && providerProtocolIsNative(route.protocol)) tools = only;
+    return { tools: tools, choice: choice };
   }
   function cardFrontendGenerationCheckOverrides(overrides) {
     cardFrontendGenerationRejectUnknownKeys(overrides, Object.keys(CARD_FRONTEND_GENERATION_MARKER_IDS), 'overrides');
@@ -1455,6 +1628,7 @@ var {
         routeOverride: requestOptions && requestOptions.routeOverride,
         generationOverrides: overrides,
         worldBookScanPrompts: injects.scan,
+        worldBookEvents: { signal: controller.signal },
         skipDataBank: true,
         promptTemplateRun: promptTemplateRun,
       };
@@ -1479,6 +1653,7 @@ var {
     var messages = (built.messages || []).map(function (row) {
       var copy = { role: row.role, content: row.content, name: row.name };
       if (row._yeyuGenerationImageKey) copy._yeyuGenerationImageKey = String(row._yeyuGenerationImageKey);
+      if (row[PROMPT_TOOL_CALLS]) copy[PROMPT_TOOL_CALLS] = row[PROMPT_TOOL_CALLS];
       return copy;
     });
     if (input.inputAfterPrompt)
@@ -1542,6 +1717,7 @@ var {
       requestBodyPatch: body.patch,
       requestBodyExclude: Array.from(new Set(body.exclude)),
       jsonSchema: config.json_schema,
+      functionTools: cardFrontendGenerationTools(config, route),
       noRetry: schemaRequested,
       onProgress: config.should_stream === true ? cardFrontendGenerationStreamProgress(run) : null,
     };
@@ -1589,21 +1765,23 @@ var {
   }
   // The sampler overrides and raw body/header additions of a custom_api request.
   function cardFrontendGenerationCustomBody(custom) {
-    var body = { patch: {}, exclude: [], headers: {} };
+    var body = { patch: {}, exclude: [], headers: {} },
+      include = custom.custom_include_body;
+    if (include != null && !objectRecord(include)) throw new Error('custom_include_body 必须是对象');
     CARD_FRONTEND_GENERATION_SAMPLER_KEYS.forEach(function (key) {
       var value = custom[key];
-      if (value === undefined || value === 'same_as_preset') return;
+      if (value == null || value === 'same_as_preset') return;
       if (value === 'unset') {
         body.exclude.push(key);
         return;
       }
       var number = Number(value);
       if (!Number.isFinite(number)) throw new Error('custom_api.' + key + ' 必须是数字、same_as_preset 或 unset');
-      body.patch[key] = number;
+      if ((typeof value === 'string' && !value.trim()) || number === default_preset.settings[key]) {
+        if (!Object.hasOwn(include || {}, key)) body.exclude.push(key);
+      } else body.patch[key] = number;
     });
-    if (custom.custom_include_body != null && !objectRecord(custom.custom_include_body))
-      throw new Error('custom_include_body 必须是对象');
-    Object.assign(body.patch, cloneData(custom.custom_include_body) || {});
+    Object.assign(body.patch, cloneData(include) || {});
     if (custom.custom_exclude_body != null && !Array.isArray(custom.custom_exclude_body))
       throw new Error('custom_exclude_body 必须是字符串数组');
     body.exclude.push.apply(body.exclude, (custom.custom_exclude_body || []).map(String));
@@ -1761,10 +1939,16 @@ var {
       run.id,
       result.reasoning || undefined,
     ]);
-    if (!config.should_return_reasoning) return response;
+    if (!config.should_return_reasoning && !result.toolCalls) return response;
     var detailed = { content: response };
     if (result.reasoning) detailed.reasoning = result.reasoning;
     if (result.reasoning_signature) detailed.reasoning_signature = result.reasoning_signature;
+    if (result.toolCalls)
+      detailed.tool_calls = result.toolCalls.map(function (call) {
+        var row = { id: call.id, type: 'function', function: call.function };
+        if (call.signature) row.thought_signature = call.signature;
+        return row;
+      });
     return detailed;
   }
   async function executeCardFrontendGeneration(value, live, raw) {
@@ -1847,6 +2031,7 @@ var {
   }
   return {
     cardFrontendGenerationWithPromptBuild,
+    cardFrontendGenerationOutsidePromptBuild,
     cardFrontendGenerationConfig,
     cardFrontendGenerationHistory,
     cardFrontendGenerationImages,
@@ -1927,6 +2112,7 @@ var generateQuietForCharacter = (function () {
       controller: controller,
       maxTokens: Math.max(0, Math.floor(Number(options.maxTokens) || 0)),
     };
+    if (options.abortController?.presetTask) requestOptions.presetTask = true;
     // A length asked for this one request wins over the reply limit in settings.
     if (requestOptions.maxTokens > 0) requestOptions.ignoreUserMaxTokens = true;
     if (options.routeOverride) requestOptions.routeOverride = Object.assign({}, options.routeOverride);

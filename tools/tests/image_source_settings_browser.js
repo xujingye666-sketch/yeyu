@@ -106,6 +106,54 @@ async function saveAndReload(page) {
     return {format: row.format, apiUrl: row.apiUrl, aspectRatio: row.aspectRatio, model: row.model, n: row.n};
   }), {format: 'gemini', apiUrl: 'https://uuapi.cc/v1beta', aspectRatio: '16:9', model: 'gemini-3.1-flash-image-preview', n: 3});
 
+  // Key 平时是圆点，点眼睛才显示；收起这行或离开页面就变回圆点，行上始终只写「已填写」。
+  await openImageTab(page);
+  const key = page.locator('#image-source-key'), eye = page.getByRole('button', {name: '显示 API Key'}).locator('visible=true');
+  const keyRow = page.locator('details', {has: key});
+  await showSetting(page, 'image-source-key');
+  assert.deepStrictEqual([await key.getAttribute('type'), await key.inputValue()], ['password', 'synthetic-image-key']);
+  await eye.click();
+  assert.deepStrictEqual([await key.getAttribute('type'), await keyRow.locator('.field-row-value').textContent()], ['text', '已填写']);
+  await eye.click();
+  assert.strictEqual(await key.getAttribute('type'), 'password');
+  const hidden = () => page.waitForFunction(() => document.getElementById('image-source-key').type === 'password');
+  await eye.click();
+  await keyRow.locator('summary').click();
+  await hidden();
+  await showSetting(page, 'image-source-key');
+  await eye.click();
+  assert.strictEqual(await key.getAttribute('type'), 'text');
+  await page.evaluate(() => closeSettingsSection());
+  await hidden();
+  // 切到别的应用、换成另一把 Key、取消修改后，也都变回圆点；自己正在输入时保持显示。
+  await openImageTab(page);
+  await showSetting(page, 'image-source-key');
+  await eye.click();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  assert.strictEqual(await key.getAttribute('type'), 'password');
+  await eye.click();
+  await key.fill('typed-key');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.deepStrictEqual([await key.getAttribute('type'), await key.inputValue()], ['text', 'typed-key']);
+  await saveBar(page).locator('.text').click();
+  await hidden();
+  assert.strictEqual(await key.inputValue(), 'synthetic-image-key');
+  await page.evaluate(async () => {
+    Object.assign(D.settings.providers[0], {apiKey: 'chat-key-a', activeApiKeyId: 'a',
+      apiKeys: [{id: 'a', label: '甲', value: 'chat-key-a'}, {id: 'b', label: '乙', value: 'chat-key-b'}]});
+    await saveData('meta');
+  });
+  await page.reload({waitUntil: 'load'});
+  await waitForAppReady(page);
+  await openSettings(page, await page.evaluate(() => document.getElementById('s-api-key').closest('.settings-sub').id.slice(3)));
+  await showSetting(page, 's-api-key');
+  await eye.click();
+  assert.strictEqual(await page.locator('#s-api-key').getAttribute('type'), 'text');
+  await page.evaluate(() => { const list = document.getElementById('s-api-key-select'); list.value = 'b'; list.dispatchEvent(new Event('change', {bubbles: true})); });
+  await page.waitForFunction(() => document.getElementById('s-api-key').value === 'chat-key-b');
+  await page.waitForFunction(() => document.getElementById('s-api-key').type === 'password');
+  assert.strictEqual(await page.evaluate(() => D.settings.imageSources[0].apiKey), 'synthetic-image-key');
+
   // 恢复默认后保存，回到默认文本。
   await openImageTab(page);
   assert.strictEqual(await page.locator('#image-source-model').inputValue(), 'gemini-3.1-flash-image-preview', '取消后重新进入按已保存设置载入');

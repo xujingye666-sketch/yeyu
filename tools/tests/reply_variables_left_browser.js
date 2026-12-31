@@ -98,7 +98,7 @@ const scenariosOf = ({app, until, values, worked, ready, go, send, writing, fini
   },
 });
 // What scripts and the reader may do while the variables are being worked out.
-const crossingScenariosOf = ({app, until, worked, ready, go, send, writing, finish, away, times, updates}) => ({
+const crossingScenariosOf = ({app, until, worked, ready, go, send, writing, finish, away, times, startCatchUp, updates}) => ({
   async 前面的监听器很慢() {
     await times({slow: 1300});
     await ready('a');
@@ -117,9 +117,7 @@ const crossingScenariosOf = ({app, until, worked, ready, go, send, writing, fini
   },
   async 补算要很久() {
     await away();
-    await times({gap: 9000});
-    await go('a');
-    await until(() => window.mvuLog.includes('read'), '开始补算');
+    await startCatchUp(9000);
     await send(false);
     await app.waitForTimeout(8600);
     assert.equal(await app.evaluate(() => getActiveSession('c1').msgs.length), 3, '下一条还在等');
@@ -158,10 +156,7 @@ const crossingScenariosOf = ({app, until, worked, ready, go, send, writing, fini
     await writing();
     await go('b');
     await finish();
-    await times({gap: 900});
-    await app.evaluate(() => { window.mvuLog = []; });
-    await go('a');
-    await until(() => window.mvuLog.includes('read'), '开始补算');
+    await startCatchUp(900);
     await app.evaluate(() => { getActiveSession('c1').msgs[2].yeyuMvu.candidates[0].state.天气 = '记号'; return switchMessageSwipe(2, -1); });
     assert.deepEqual(await app.evaluate(() => { const row = getActiveSession('c1').msgs[2]; return [row.swipeId, row.yeyuMvu.candidates.map(item => item.state.天气)]; }),
       [0, ['记号', '大风']], '写进正在算的那个候选，再换过去');
@@ -174,10 +169,7 @@ const crossingScenariosOf = ({app, until, worked, ready, go, send, writing, fini
     await writing();
     await go('b');
     await finish();
-    await times({gap: 900});
-    await app.evaluate(() => { window.mvuLog = []; });
-    await go('a');
-    await until(() => window.mvuLog.includes('read'), '开始补算');
+    await startCatchUp(900);
     await app.evaluate(() => { getActiveSession('c1').msgs[2].yeyuMvu.candidates[0].state.天气 = '记号'; return deleteMessageSwipeCandidate(1, {messageIndex: 2}); });
     await app.waitForTimeout(1300);
     assert.deepEqual(await app.evaluate(() => getActiveSession('c1').msgs[2].yeyuMvu.candidates.map(item => item.state.天气)), ['记号'], '剩下的候选不变');
@@ -190,9 +182,15 @@ const crossingScenariosOf = ({app, until, worked, ready, go, send, writing, fini
     await writing();
     await go('b');
     await finish();
+    // Start the gap before returning: a pending announcement may already be delivering the event.
+    await ready('b');
+    await app.evaluate(() => { window.mvuLog.length = 0; _cardScriptLibraryLive.receivedAt = Date.now(); });
     await go('a');
-    await until(() => _cardScriptLibraryLive.settledOwner === _cardScriptLibraryLive.owner && _cardRepliesHeard.has(getActiveSession('c1').msgs[2]), '在等间隔');
-    await app.evaluate(() => { _cardScriptLibraryLive.receivedAt = Date.now(); window.mvuLog = []; return switchMessageSwipe(2, -1); });
+    await until(() => {
+      const heard = _cardRepliesHeard.get(getActiveSession('c1').msgs[2]);
+      return _cardScriptLibraryLive.settledOwner === _cardScriptLibraryLive.owner && heard && !heard.telling;
+    }, '在等间隔');
+    await app.evaluate(() => switchMessageSwipe(2, -1));
     await app.waitForTimeout(3600);
     assert.equal(await updates(), 0, '旧候选不再算');
     await app.evaluate(() => switchMessageSwipe(2, 1));
@@ -289,8 +287,15 @@ async function run(names) {
   const away = async (to = () => go('b')) => { await ready('a'); await send(true); await writing(); await to(); await finish(); };
 
   const times = change => app.evaluate(change => { Object.assign(window.mvuTimes, change); }, change);
+  const startCatchUp = async gap => {
+    // Let b finish its greeting first: that read is not the reply in a. A reused script keeps the original array.
+    await ready('b');
+    await app.evaluate(gap => { window.mvuTimes.gap = gap; window.mvuLog.length = 0; }, gap);
+    await go('a');
+    await until(() => window.mvuLog.includes('read') && _cardRepliesHeard.get(getActiveSession('c1').msgs[2])?.telling, '开始补算');
+  };
   const updates = () => app.evaluate(() => window.mvuLog.filter(row => row === 'written').length);
-  const tools = {app, until, values, worked, ready, go, send, writing, finish, reload, away, times, updates}, scenarios = {...scenariosOf(tools), ...crossingScenariosOf(tools)};
+  const tools = {app, until, values, worked, ready, go, send, writing, finish, reload, away, times, startCatchUp, updates}, scenarios = {...scenariosOf(tools), ...crossingScenariosOf(tools)};
   try {
     for (const name of names || Object.keys(scenarios)) {
       await install();

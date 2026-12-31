@@ -41,6 +41,8 @@ var CARD_FRONTEND_MARK_OPEN = 'FRONT',
     MESSAGE_DELETED: 'message_deleted',
     MESSAGE_UPDATED: 'message_updated',
     MESSAGE_FILE_EMBEDDED: 'message_file_embedded',
+    TOOL_CALLS_PERFORMED: 'tool_calls_performed',
+    TOOL_CALLS_RENDERED: 'tool_calls_rendered',
     MESSAGE_REASONING_EDITED: 'message_reasoning_edited',
     MESSAGE_REASONING_DELETED: 'message_reasoning_deleted',
     MESSAGE_SWIPE_DELETED: 'message_swipe_deleted',
@@ -1536,6 +1538,8 @@ var CARD_FRONTEND_ST_MESSAGE_KEYS = {
   swipeReasoning: 1,
   images: 1,
   swipeImages: 1,
+  toolCalls: 1,
+  swipeToolCalls: 1,
   yeyuMvu: 1,
   kind: 1,
   branchReturnSummary: 1,
@@ -1586,7 +1590,11 @@ function cardFrontendSillyTavernMessage(char, message, shared) {
   row.swipes = Array.isArray(message && message.swipes) ? message.swipes.map(String) : [row.mes];
   row.__yeyu_seq = cardFrontendWholeNumber(message && message.seq);
   if (message) {
-    var extra = hostWriteImageExtraView(message, row.swipe_id, Object.assign({}, objectRecord(row.extra)));
+    var extra = functionToolExtraView(
+      message,
+      row.swipe_id,
+      hostWriteImageExtraView(message, row.swipe_id, Object.assign({}, objectRecord(row.extra)))
+    );
     if (Object.keys(extra).length) row.extra = extra;
   }
   row.variables = row.swipes.map(function (_, index) {
@@ -3454,6 +3462,7 @@ function cardFrontendDispose(key, keepFrame) {
   cardFrontendClearToasts(live);
   cardHostPopupDropFor(live);
   cardHostCommandDropFor(live);
+  functionToolsDropFor(live);
   stopCardFrontendGenerationsForLive(live, false);
   cardFrontendClearOwnerRegistrations(live);
   cardFrontendFlushHeightWaiters(live);
@@ -3482,6 +3491,7 @@ function cardScriptLibraryDispose() {
   cardFrontendClearToasts(live);
   cardHostPopupDropFor(live);
   cardHostCommandDropFor(live);
+  functionToolsDropFor(live);
   cardFrontendFlushExtensionSettings(live).catch(cardFrontendSettingsSaveFailed);
   stopCardFrontendGenerationsForLive(live, false);
   cardFrontendClearOwnerRegistrations(live);
@@ -6206,6 +6216,11 @@ function cardFrontendStreamTokenRelay(intervalMs) {
       clearTimer();
     },
   };
+}
+function cardFrontendEventListened(name) {
+  return _cardFrontendEventListeners.some(function (row) {
+    return row.name === name;
+  });
 }
 function cardFrontendAwaitBroadcastEvent(name, args, options) {
   return cardFrontendDispatchEvent(name, args, options);

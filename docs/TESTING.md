@@ -113,12 +113,12 @@ node tools/tests/run_all.js --gate Fast --changed app/src/main/assets/js/app/50-
 
 **`stream_display_backpressure_real_model.js`** — 真实卡与模型的流式压力
 
-- `--credentials <文件>` 前三个非空行依次为地址、Key、模型名；页面只拿到占位 Key，真实 Key 由探针进程附加。
+- `--credentials <文件>` 前两个非空行依次为地址、Key，模型名用 `--model` 给出或写在第三行；页面只拿到占位 Key，真实 Key 由探针进程附加。
 - `--fake` 仅用本地 SSE，`--preload` 使用合成历史；合成与本地结果不当成真实模型效果。
 
 **`risu_conditional_translation.js`** — 开场白条件翻译、选项切换、保存回读与恢复原文
 
-- `--card <原卡>` 选样本；`--credentials` 同上，页面直连模型，供应商须允许跨域。
+- `--card <原卡>` 选样本；`--credentials`、`--model` 同上，页面直连模型，供应商须允许跨域。
 - `--offline` 用固定响应并阻断外网，依赖外部资源的卡可能导入超时。
 - 报告条件块数、标记计数与未改写区间比对，不输出卡片、回复或凭据；无条件块的样本不算条件翻译验证。
 

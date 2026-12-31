@@ -144,7 +144,7 @@ function fieldControlText(control) {
     var option = control.selectedOptions[0];
     return option ? option.textContent.replace('（默认）', '') : '请选择';
   }
-  if (control.type === 'password') return value ? '已填写' : '未填写';
+  if (control.dataset.control === 'secret') return value ? '已填写' : '未填写';
   var shipped = control.tagName === 'TEXTAREA' ? promptFieldDefault(control.id) : null;
   if (shipped != null) return value.trim() === shipped.trim() ? '默认' : value.trim() ? '已修改' : '已清空';
   return value.trim() || control.dataset.empty || '未填写';

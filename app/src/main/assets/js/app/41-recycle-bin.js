@@ -1,5 +1,5 @@
 // ===== Recycle bin =====
-// What the user deletes by hand is kept for a while: characters, conversations, world books and presets. The delete
+// What the user deletes by hand is kept for a while: characters, conversations, world books, presets and Risu modules. The delete
 // functions work out what goes in with the collectors here and hand it to saveData, which stores it in the same
 // transaction that takes it out of the library. Nothing in the bin is in D, so chats, retrieval and card scripts do not
 // see it. An item says what the list shows; its content is read only to restore it (DATA_MODEL §3.1).
@@ -144,6 +144,11 @@ function recyclePreset(row) {
   return recycleBinPut('preset', row.name, {}, { preset: row });
 }
 
+// Cards keep naming the module they use, so one that comes back is theirs again.
+function recycleRisuModule(row) {
+  return recycleBinPut('module', risuModuleName(row), {}, { risuModules: [row] });
+}
+
 // ----- What comes back -----
 function recycledFreeName(name, taken) {
   var wanted = name;
@@ -156,6 +161,7 @@ function recycledData(content) {
     mergeLoadedData({
       characters: content.characters || [],
       chats: content.chats || {},
+      risuModules: content.risuModules || [],
       worldBook: { categories: content.books || (content.book ? [content.book] : []) },
       settings: {
         regexScripts: content.regexScripts || [],
@@ -380,6 +386,19 @@ function restoreRecycledPreset(item, content) {
     return row.name === previous ? '预设「' + previous + '」已恢复' : '已有同名预设，恢复为「' + row.name + '」';
   });
 }
+async function restoreRecycledRisuModule(item, content) {
+  // Modules apply in the order they were imported, so this one takes its old place among them.
+  var row = recycledData(content).risuModules[0],
+    later = D.risuModules.findIndex(function (other) {
+      return other.importedAt > row.importedAt;
+    }),
+    journal = createMutationJournal();
+  journal.splice(D.risuModules, later < 0 ? D.risuModules.length : later, 0, [row]);
+  journal.seal();
+  await saveRestored('risuModules', item, journal);
+  risuShowModuleChange();
+  return '模块「' + item.name + '」已恢复';
+}
 async function saveRestored(sections, item, journal) {
   try {
     await saveData(sections, { urgent: true, recycle: { remove: [item.id] } });
@@ -430,6 +449,9 @@ function recycleBinItemText(item) {
     preset: function () {
       return ['预设'];
     },
+    module: function () {
+      return ['Risu 模块'];
+    },
   }[item.type]();
   return parts.concat(['还剩 ' + recycleBinDaysLeft(item) + ' 天']).join(' · ');
 }
@@ -462,7 +484,7 @@ async function renderRecycleBin() {
         })
         .join('') +
       '</div>'
-    : '<p class="ui-empty">删除的角色、对话、世界书和预设会在这里保留 ' + RECYCLE_BIN_DAYS + ' 天。</p>';
+    : '<p class="ui-empty">删除的角色、对话、世界书、预设和 Risu 模块会在这里保留 ' + RECYCLE_BIN_DAYS + ' 天。</p>';
 }
 async function restoreRecycled(id) {
   if (_recycleBinRestoring || blockDuringGeneration('恢复')) return;
@@ -477,6 +499,7 @@ async function restoreRecycled(id) {
         chat: restoreRecycledChat,
         worldbook: restoreRecycledWorldBook,
         preset: restoreRecycledPreset,
+        module: restoreRecycledRisuModule,
       };
     if (item) {
       var done = await restore[item.type](item, await readRecycled(item), items);

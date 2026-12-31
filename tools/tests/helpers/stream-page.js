@@ -64,6 +64,7 @@ const streamHarness = `
     _streamDraftStopFailure = '';
     abortController = null;
     _transientRequestControllers.clear();
+    _refusedSampling.clear();
     setOnline(true);
     // Scenarios read streams without the coordinator, whose finish takes the reply's row away.
     removeStreamRow();

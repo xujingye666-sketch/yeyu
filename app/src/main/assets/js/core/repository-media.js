@@ -25,6 +25,7 @@
  * @property {RepoMeta} [meta]
  * @property {RepoCharacter[]} [characters]
  * @property {RepoPersona[]} [personas]
+ * @property {RepoRisuModule[]} [risuModules]
  * @property {RepoChats} [chats]
  * @property {RepoChatIndex | null} [chatIndex]
  * @property {RepoBinItem[]} [recycled]
@@ -90,6 +91,7 @@
  * @property {(RepoStoredSession | null | undefined)[]} sessions  The sessions of the writes given, detached, in order.
  * @property {RepoCharacter[]} characters
  * @property {RepoPersona[]} personas
+ * @property {RepoRisuModule[]} risuModules
  * @property {Record<string, Blob>} media  Media records to put, by key.
  * @property {Record<string, string>} hashes
  * @property {RepoMediaUpdate[]} updates
@@ -433,6 +435,7 @@
     var parts = db.split(data);
     parts.characters = parts.characters.map(lean);
     parts.personas = parts.personas.map(lean);
+    parts.risuModules = parts.risuModules.map(lean);
     return db.compose(parts);
   }
   /**
@@ -481,6 +484,53 @@
       updates = [],
       touchCharacters = !dirty || dirty.includes('characters'),
       touchPersonas = !dirty || dirty.includes('personas');
+    /**
+     * @param {RepoMediaHolder} x  The copy of a character or module that goes to storage.
+     * @param {string} type
+     * @param {boolean} touch
+     */
+    function detachAssets(x, type, touch) {
+      if (!Array.isArray(x.media_assets)) return;
+      x.media_assets = x.media_assets.map(function (asset, index) {
+        var a = Object.assign({}, asset || {}),
+          data = a.data_url || a.dataUrl,
+          bytes = a.bytes instanceof Uint8Array ? a.bytes : null,
+          blob = a.blob instanceof Blob ? a.blob : null,
+          activeBlob = isPersistedAssetBlob(blob, a.mediaKey, a.mediaHash) ? null : blob;
+        if (touch && (bytes || activeBlob || isDataMedia(data))) {
+          var sig = assetMediaSignature(a, data, bytes, activeBlob),
+            fallback = mediaKey(type, x.id, 'asset_' + String(a.id || index) + '_' + index),
+            sharedField = Object.keys(x._mediaHash || {}).find(function (field) {
+              return x._mediaHash[field] === sig;
+            }),
+            k = sharedField ? x._media[sharedField] : knownMediaKey(a.mediaKey, sig, fallback),
+            b =
+              activeBlob ||
+              (bytes ? new Blob([bytes], { type: a.mime || 'application/octet-stream' }) : null) ||
+              dataUrlToBlob(data);
+          if (state.persistedMediaHashes.get(k) !== sig && b && !media[k]) media[k] = b;
+          hashes[k] = sig;
+          updates.push({
+            target: asset,
+            asset: true,
+            data: data,
+            bytes: bytes,
+            sourceBlob: activeBlob,
+            key: k,
+            hash: sig,
+            blob: b,
+          });
+          a.mediaKey = k;
+          a.mediaHash = sig;
+        }
+        delete a.data_url;
+        delete a.dataUrl;
+        delete a.bytes;
+        delete a.blob;
+        dropAssetObjectUrl(a);
+        return a;
+      });
+    }
     var chars = (parts.characters || []).map(function (src) {
       var x = withoutPortraitCaches(src);
       if (touchCharacters)
@@ -510,47 +560,12 @@
           updates.push({ target: src, field: f, data: data, key: k, hash: sig });
           x[f] = '';
         });
-      if (Array.isArray(x.media_assets)) {
-        x.media_assets = x.media_assets.map(function (asset, index) {
-          var a = Object.assign({}, asset || {}),
-            data = a.data_url || a.dataUrl,
-            bytes = a.bytes instanceof Uint8Array ? a.bytes : null,
-            blob = a.blob instanceof Blob ? a.blob : null,
-            activeBlob = isPersistedAssetBlob(blob, a.mediaKey, a.mediaHash) ? null : blob;
-          if (touchCharacters && (bytes || activeBlob || isDataMedia(data))) {
-            var sig = assetMediaSignature(a, data, bytes, activeBlob),
-              fallback = mediaKey('character', x.id, 'asset_' + String(a.id || index) + '_' + index),
-              sharedField = Object.keys(x._mediaHash || {}).find(function (field) {
-                return x._mediaHash[field] === sig;
-              }),
-              k = sharedField ? x._media[sharedField] : knownMediaKey(a.mediaKey, sig, fallback),
-              b =
-                activeBlob ||
-                (bytes ? new Blob([bytes], { type: a.mime || 'application/octet-stream' }) : null) ||
-                dataUrlToBlob(data);
-            if (state.persistedMediaHashes.get(k) !== sig && b && !media[k]) media[k] = b;
-            hashes[k] = sig;
-            updates.push({
-              target: asset,
-              asset: true,
-              data: data,
-              bytes: bytes,
-              sourceBlob: activeBlob,
-              key: k,
-              hash: sig,
-              blob: b,
-            });
-            a.mediaKey = k;
-            a.mediaHash = sig;
-          }
-          delete a.data_url;
-          delete a.dataUrl;
-          delete a.bytes;
-          delete a.blob;
-          dropAssetObjectUrl(a);
-          return a;
-        });
-      }
+      detachAssets(x, 'character', touchCharacters);
+      return x;
+    });
+    var risuModules = (parts.risuModules || []).map(function (src) {
+      var x = Object.assign({}, src);
+      detachAssets(x, 'risu-module', !dirty || dirty.includes('risuModules'));
       return x;
     });
     var personas = (parts.personas || []).map(function (src) {
@@ -636,6 +651,7 @@
       sessions: sessions,
       characters: chars,
       personas: personas,
+      risuModules: risuModules,
       media: media,
       hashes: hashes,
       updates: updates,
@@ -675,7 +691,7 @@
       }
     });
   }
-  // The media a character or persona names: portraits, assets and attachments.
+  // The media a character, persona or Risu module names: portraits, assets and attachments.
   /** @type {RepoMediaModule['eachOwnerMedia']} */
   function eachOwnerMedia(owner, callback) {
     if (!owner) return;
@@ -695,7 +711,7 @@
    * @param {(key: string, hash: string) => void} callback
    */
   function eachReferencedMedia(parts, callback) {
-    (parts.characters || []).concat(parts.personas || []).forEach(function (owner) {
+    [parts.characters || [], parts.personas || [], parts.risuModules || []].flat().forEach(function (owner) {
       eachOwnerMedia(owner, callback);
     });
     eachDataBankAttachment(parts, function (row) {
@@ -732,7 +748,7 @@
   async function cleanupMedia() {
     // Goes by the owners as stored: an unsaved in-memory change (including a different partition's pending
     // edit) cannot retire a Blob. Saves and cleanups run one at a time, so nothing is stored in between.
-    var tx = db.transaction(['app_meta', 'characters', 'personas', 'sessions', 'recycle_bin', 'media']),
+    var tx = db.transaction(['app_meta', 'characters', 'personas', 'risu_modules', 'sessions', 'recycle_bin', 'media']),
       store = tx.objectStore('media');
     var values = await Promise.all([
         tx.objectStore('app_meta').get('state'),
@@ -741,6 +757,7 @@
         modules.chats.readIndex(tx),
         store.getAllKeys(),
         modules.bin.readItems(tx),
+        tx.objectStore('risu_modules').get('all'),
       ]),
       keys = values[4],
       /** @type {string[]} */
@@ -751,13 +768,15 @@
       !Array.isArray(values[2]) ||
       !values[3] ||
       typeof values[3] !== 'object' ||
-      Array.isArray(values[3])
+      Array.isArray(values[3]) ||
+      (values[6] !== undefined && !Array.isArray(values[6]))
     )
       throw new Error('媒体引用数据不完整，暂未清理');
     var refs = referencedMedia({
       meta: values[0],
       characters: values[1],
       personas: values[2],
+      risuModules: values[6],
       chatIndex: values[3],
       recycled: values[5],
     });
@@ -785,14 +804,15 @@
     }
   }
   /**
-   * Persistence-view snapshot adapter matching what detachMedia stores for characters and personas:
+   * Persistence-view snapshot adapter matching what detachMedia stores for characters, personas and modules:
    * runtime display caches (_mediaBlobs, _mediaDisplay, asset objectUrl* and already-stored blobs)
    * are ignored, and already-stored portrait data URLs compare equal to the '' the library stores.
    * @type {RepoMediaModule['sectionSnapshotAdapter']}
    */
   function sectionSnapshotAdapter(section) {
-    if (section !== 'characters' && section !== 'personas') return undefined;
-    var isCharacter = section === 'characters';
+    if (section !== 'characters' && section !== 'personas' && section !== 'risuModules') return undefined;
+    // A module holds its assets the way a character does.
+    var isCharacter = section !== 'personas';
     return {
       childKind: function (parentKind, key) {
         if (parentKind === 'root') return isCharacter ? 'character' : 'persona';

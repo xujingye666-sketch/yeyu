@@ -1175,6 +1175,7 @@ async function stscriptWithRequestController(args, work, controller) {
 }
 function stscriptCompletion(args, messages, options) {
   options = options || {};
+  if (args._abortController?.presetTask) options.presetTask = true;
   return stscriptWithRequestController(
     args,
     function (controller) {

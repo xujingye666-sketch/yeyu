@@ -110,7 +110,33 @@ const {openStreamPage} = require('./helpers/stream-page');
     await page.reload({waitUntil: 'load'});
     await page.waitForFunction(() => presetTaskRuntime && getActiveSession('c1').tavernHelperMetadata.initRuns === 2);
     assert.strictEqual(await page.evaluate(() => getActiveSession('c1').stscriptVars.initOwner), 'c1', '应用启动恢复当前角色也应触发载入任务');
-    console.log('preset character-init: default disabled, identity, deduplication, cancellation, late reply, reload: ok');
+    await opened.scenario('后台预设任务借用聊天线路时不带采样，卡片脚本仍可用', `
+      disposePresetTaskRuntime();
+      const {char} = await reset({visible: true});
+      setGenerationState('idle');
+      D.currentCharId = '';
+      const values = {temperature: 1.6, top_p: 0.7, presence_penalty: -0.2, frequency_penalty: 0.25};
+      const raw = {...presetRawDefault(), ...values};
+      raw.prompt_order.push({character_id: 100000, xiaobai_ext: {scheduledTasks: [
+        {id: 'a', name: '启动', triggerTiming: 'plugin_init', interval: 1, commands: ['/xbgenraw nonstream=true 测试']},
+        {id: 'b', name: '后台', triggerTiming: 'plugin_init', interval: 0, commands: ['/genraw 测试', '/gen 测试']},
+      ]}});
+      Object.assign(D.settings, values, {chatCompletionPresetInUse: raw, presetEmbeddedTasksEnabled: true, reasoningEffort: 'off'});
+      const sent = [];
+      window.fetch = async (_url, options) => {
+        const wire = JSON.parse(options.body);
+        sent.push(Object.fromEntries(Object.keys(values).filter(k => k in wire).map(k => [k, wire[k]])));
+        return Response.json({choices: [{message: {content: '完成'}, finish_reason: 'stop'}]});
+      };
+      initPresetTaskRuntime();
+      for (let i = 0; i < 100 && !sent.length; i++) await wait(10);
+      assert.deepStrictEqual(sent, [{}], '启动时尚无会话也不应带采样');
+      D.currentCharId = char.id;
+      await presetTaskRuntime.run('后台');
+      await executeStscript('/genraw 来自卡片');
+      assert.deepStrictEqual(sent, [{}, {}, {}, values]);
+    `);
+    console.log('preset tasks: identity, deduplication, cancellation, late reply, reload and sampling isolation: ok');
   } finally {
     await opened.close();
   }

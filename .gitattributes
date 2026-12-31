@@ -16,6 +16,7 @@
 *.gif binary
 *.jar binary
 *.woff2 binary
+*.bcmap binary
 
 # Private-only files stay out of the public source export (git archive).
 /AGENTS.md export-ignore

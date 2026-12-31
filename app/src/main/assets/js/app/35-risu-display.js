@@ -62,7 +62,9 @@ async function risuAssetUrl(asset, owner) {
 async function risuDisplayAssetContext(char) {
   if (!char)
     return { assets: [], emotions: [], emotionEntries: [], assetMap: {}, emotionMap: {}, sourceMap: {}, inlayMap: {} };
-  var rows = Array.isArray(char.media_assets) ? char.media_assets : [],
+  var moduleAssets = new Set(risuModuleAssets(char)),
+    // A name both hold means the card's own asset.
+    rows = (Array.isArray(char.media_assets) ? char.media_assets : []).concat(Array.from(moduleAssets)),
     displayRows = rows.filter(function (asset) {
       return asset && (asset.assetType === 'x-risu-asset' || asset.assetType === 'emotion');
     }),
@@ -131,6 +133,7 @@ async function risuDisplayAssetContext(char) {
         originalUri: String(asset.originalUri || ''),
         sourceUrl: String(asset.sourceUrl || ''),
         mediaKey: String(asset.mediaKey || ''),
+        module: moduleAssets.has(asset),
       },
       target = entry.type === 'emotion' ? emotionEntries : assets,
       map = entry.type === 'emotion' ? emotionMap : assetMap;
@@ -227,6 +230,7 @@ function risuDeferredCBSAssetContext(context) {
         originalUri: entry.originalUri,
         sourceUrl: entry.sourceUrl,
         mediaKey: entry.mediaKey,
+        module: entry.module,
       };
     });
   }
@@ -285,7 +289,9 @@ function risuDisplayObjectUrlsInUse(char) {
   if (!nextOwner) return [];
   var context = risuCachedDisplayAssetContext(nextOwner),
     urls = [];
-  (Array.isArray(nextOwner.media_assets) ? nextOwner.media_assets : []).forEach(function (asset) {
+  (Array.isArray(nextOwner.media_assets) ? nextOwner.media_assets : [])
+    .concat(risuModuleAssets(nextOwner))
+    .forEach(function (asset) {
     var url = asset && asset.objectUrl;
     if (/^blob:/i.test(String(url || '')) && !urls.includes(url)) urls.push(url);
   });
@@ -517,7 +523,11 @@ function risuCardDisplayOptions(char) {
   return {
     viewScreen: /^(?:emotion|imggen)$/.test(String(card.viewScreen || '')) ? String(card.viewScreen) : 'none',
     inlayViewScreen: card.inlayViewScreen === true,
-    hideChatIcon: card.hideChatIcon === true,
+    hideChatIcon:
+      card.hideChatIcon === true ||
+      risuEnabledModules(char).some(function (row) {
+        return row.module.hideIcon === true;
+      }),
     largePortrait: card.largePortrait === true,
     prebuiltAssetStyle: String(card.prebuiltAssetStyle || ''),
   };
@@ -1923,7 +1933,7 @@ async function risuApplyBackground(char, session, current, imageAssets) {
     _risuBackgroundSourceKey = '';
     return '';
   }
-  var source = String((risuCardSources(char).card || {}).backgroundHTML || '');
+  var source = String(risuCardSources(char).card.backgroundHTML || '') + risuModuleText(char, 'backgroundEmbedding');
   if (!source) {
     if (_risuBackgroundFrame) _risuBackgroundFrame.remove();
     _risuBackgroundFrame = null;

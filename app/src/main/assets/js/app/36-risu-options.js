@@ -32,7 +32,9 @@ function risuToggleItems(template) {
 }
 function risuCardToggleItems(char) {
   var card = risuCardSources(char).card;
-  return risuToggleItems(card.toggles || card.customModuleToggle);
+  return risuToggleItems(
+    risuModuleText(char, 'customModuleToggle') + '\n' + (card.toggles || card.customModuleToggle || '')
+  );
 }
 // chatVar.svelte.ts getToggleDefaults: an option the reader never touched reads as off, the first choice or empty
 // text. Names the card does not declare still read 'null'.
@@ -192,6 +194,7 @@ function openRisuOptions() {
       actions.append(button);
     });
   }
-  if (!items.length && !triggers.length) host.append(risuElement('p', 'hint', '这张卡片没有额外选项。'));
+  if (D.risuModules.length) host.append(risuElement('h3', 'ui-group-title', '模块'), risuCardModuleOptions(char));
+  else if (!items.length && !triggers.length) host.append(risuElement('p', 'hint', '这张卡片没有额外选项。'));
   openModal('risu-options-modal');
 }

@@ -163,16 +163,27 @@ runStreamPage(async scenario => {
     assert.strictEqual(result.content, 'ok', 'Impersonation uses chat stops without an assistant prefix');
 
     setMode('single');
+    const samples = {temperature: 1.6, top_p: 0.81, frequency_penalty: 1.2, presence_penalty: 1.2};
+    Object.assign(D.settings, samples);
+    D.settings.chatCompletionPresetInUse = {...completionPresetDefaultRaw(), ...samples};
+    const hasSampling = body => Object.keys(samples).some(key => key in body);
+    for (const route of ['translation', 'greetingOverview', 'wheelScheme', 'imagePrompt', 'styleAudit', 'importLocalization', 'memorySummary', 'chat']) {
+      const options = route === 'chat' ? {disableThinking: true} : modelRouteRequestOptions(route);
+      await send(unchanged, undefined, {route, transient: true, ...options});
+      assert.ok(!hasSampling(take()), route + ' 辅助请求不带采样，包括借用聊天线路的表情识别');
+    }
     queue.push({choices: [{message: {content: '格式错误'}, finish_reason: 'stop'}]}, {choices: [{message: {content: '{"ok":true}'}, finish_reason: 'stop'}]});
     await send([{role: 'system', content: '输出 JSON'}, {role: 'user', content: '任务'}], undefined,
       {transient: true, structured: true, output: {validate: value => value && value.ok === true}});
     const structured = bodies.splice(0);
     assert.strictEqual(structured.length, 2, '结构化请求仍须保留唯一一次格式修复');
+    assert.ok(!structured.some(hasSampling), '首次请求和格式修复都不能带采样');
     assert.ok(structured.every(body => !JSON.stringify(body.messages).includes('固定开头：')), '结构化任务不得继承自然语言回复开头');
     assert.ok(structured.every(body => body.stop === undefined), '结构化任务不得继承主聊天停止字符串');
     assert.ok(structured.every(body => body.messages.length === 1 && body.messages[0].role === 'user'), '每次最终发送前都必须重新执行 Single');
     assert.ok(structured[1].messages[0].content.includes('格式错误'));
     assert.ok(structured[1].messages[0].content.includes('唯一一次格式修复请求'));
+    D.settings.chatCompletionPresetInUse = null;
 
     // Grok 订阅线路照 ST convertXAIMessages：非 user 消息去掉 name，对话示例与助手消息把说话人写进正文；其他线路保留 name。
     const named = [
@@ -199,18 +210,17 @@ runStreamPage(async scenario => {
     ], 'Grok 订阅线路按 xAI 规则去掉非 user 的 name 并把说话人写进正文');
     assert.strictEqual(JSON.stringify(named), namedBytes, 'Grok 转换不得写回来源消息');
 
-    const samplingRoute = {task: 'chat', apiUrl: 'https://example.invalid/v1', model: 'model', capabilities: {}};
     const samplingKeys = ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty'];
-    const samplingFor = (effort, settings) => {
-      Object.assign(D.settings, {reasoningEffort: effort}, settings);
-      return applyThinkingForRoute({temperature: 2, top_p: 1, frequency_penalty: 2, presence_penalty: 2}, samplingRoute, {route: 'chat'});
-    };
-    const nonThinking = samplingFor('off', {temperature: 0, top_p: 0.75, frequency_penalty: -0.5, presence_penalty: 1.25});
-    assert.deepStrictEqual(samplingKeys.map(key => nonThinking[key]), [0, 0.75, -0.5, 1.25], '关闭思考时采样参数取设置值，合法的零值必须保留');
-    const thinking = samplingFor('high', {});
-    assert.deepStrictEqual(samplingKeys.filter(key => key in thinking), [], '思考请求不得携带采样参数');
-    const blank = samplingFor('off', {temperature: null, top_p: null, frequency_penalty: null, presence_penalty: null});
-    assert.deepStrictEqual(samplingKeys.filter(key => key in blank), [], '留空的采样参数不得发送');
+    await send(unchanged, 'new');
+    const noPreset = take();
+    assert.ok(!samplingKeys.some(key => key in noPreset), '空预设不继承旧设置的采样值');
+    D.settings.chatCompletionPresetInUse = {temperature: 0, top_p: 0.75, frequency_penalty: -0.5, presence_penalty: 1.25};
+    for (const effort of ['off', 'auto', 'high']) {
+      D.settings.reasoningEffort = effort;
+      await send(unchanged, 'impersonate', {route: 'impersonate'});
+      const sent = take();
+      assert.deepStrictEqual(samplingKeys.map(key => sent[key]), [0, 0.75, -0.5, 1.25], '代拟跟随预设：' + effort);
+    }
   `);
   console.log(JSON.stringify({modes: ['none', 'merge', 'semi', 'strict', 'single'], officialPlaceholder: true, mediaPreserved: true, perProviderPersistence: true, noneBodyByteIdentity: true, prefillProcessedLast: true, structuredRepairProcessedLast: true}));
 });

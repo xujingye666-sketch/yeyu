@@ -525,7 +525,7 @@ function between(text, from, to) {
   assert.strictEqual(caption.messages[0].content, 'VIEW_INSTRUCTIONS');
   assert.match(caption.messages[1].content, /^Chat:\n[\s\S]*user: VIEW_USER[\s\S]*character: VIEW_REPLY/);
   assert.strictEqual(caption.max_tokens, 300);
-  assert.strictEqual(caption.temperature, 0.2);
+  assert.ok(!('temperature' in caption), '出图提示词不附带采样参数');
   const firstView = await page.evaluate(() => getActiveSession('imggen-char').risu.viewScreenImage);
   assert(firstView && firstView.mediaKey);
   await send(page, 'VIEW_REPLACE');

@@ -1440,7 +1440,12 @@ function installYeyuRisuCBS(g) {
         m.depth
       ),
     emotionlist: (a, x) => listNames(x.context.emotions),
-    assetlist: (a, x) => listNames(x.context.assets),
+    assetlist: (a, x) =>
+      listNames(
+        (x.context.assets || []).filter(function (asset) {
+          return !(asset && /** @type {OpenRecord} */ (asset).module);
+        })
+      ),
     chardisplayasset: (a, x, m) =>
       Array.isArray(x.context.characterDisplayAssets)
         ? listNames(x.context.characterDisplayAssets)

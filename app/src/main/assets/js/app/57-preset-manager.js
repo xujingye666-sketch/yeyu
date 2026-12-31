@@ -63,7 +63,14 @@ var COMPLETION_PRESET_EVENT_SETTINGS_TO_UPDATE = {
   squash_system_messages: ['#NULL_SELECTOR', 'squash_system_messages', true, false],
   continue_prefill: ['#NULL_SELECTOR', 'continue_prefill', true, false],
   extensions: ['#NULL_SELECTOR', 'extensions', false, false],
+  function_calling: ['#pm-function-calling', 'function_calling', true, false],
+  tool_call_recurse_limit: ['#NULL_SELECTOR', 'tool_call_recurse_limit', false, false],
+  tool_reasoning_mode: ['#NULL_SELECTOR', 'tool_reasoning_mode', false, false],
 };
+Object.keys(PRESET_SAMPLING_FIELDS).forEach(function (key) {
+  var field = PRESET_SAMPLING_FIELDS[key];
+  COMPLETION_PRESET_EVENT_SETTINGS_TO_UPDATE[key] = ['#' + field.id, field.live, false, false];
+});
 var _completionPresetRuntimeBarrier = Promise.resolve(true),
   _completionPresetRuntimeTransaction = null;
 function isPresetSystemPrompt(prompt) {
@@ -392,13 +399,54 @@ function completionPresetInUseRaw(settingsOverride) {
     ? s.chatCompletionPresetInUse
     : null;
 }
-// 没有活动 raw 时生效的默认编排：每次由 presetRawDefault() 生成，随版本更新；只有 extensions 换成
-// settings.chatCompletionPresetDefaultExtensions——TavernHelper 预设作用域写入的变量、正则和脚本树（DATA_MODEL §2.1.4）。
+// Only the four sampling fields, the tool switch and helper extensions overlay the versioned default. Never spread a
+// stored object wholesale over the shipped prompts, even if an older library has extra fields in it.
+function presetSamplingLayer(raw) {
+  var layer = {};
+  if (isObjectRecord(raw))
+    Object.keys(PRESET_SAMPLING_FIELDS).forEach(function (key) {
+      var live = PRESET_SAMPLING_FIELDS[key].live;
+      if (Object.hasOwn(raw, key)) layer[key] = raw[key];
+      if (Object.hasOwn(raw, live)) layer[live] = raw[live];
+    });
+  if (isObjectRecord(raw) && Object.hasOwn(raw, 'function_calling')) layer.function_calling = raw.function_calling;
+  return layer;
+}
+function replacePresetSamplingLayer(raw, layer) {
+  Object.keys(presetSamplingLayer(raw)).forEach(function (key) {
+    if (!Object.hasOwn(layer, key)) delete raw[key];
+  });
+  Object.assign(raw, layer);
+}
 function completionPresetDefaultRaw(settings) {
+  settings = settings || presetSettingsStore();
   var raw = presetRawDefault(),
-    extensions = (settings || presetSettingsStore()).chatCompletionPresetDefaultExtensions;
+    extensions = settings.chatCompletionPresetDefaultExtensions;
   if (isObjectRecord(extensions)) raw.extensions = extensions;
-  return raw;
+  return Object.assign(raw, presetSamplingLayer(settings.chatCompletionPresetDefaultSampling));
+}
+function presetContentWithoutExtensions(raw) {
+  var content = Object.assign({}, raw);
+  delete content.extensions;
+  return content;
+}
+// Run after the preset-change event too: scripts can edit the incoming raw. A real prompt edit (or
+// any unknown field) still requires a full copy. Named presets always keep their original raw.
+function storeActivePresetRaw(settings, raw, isDefault) {
+  if (isDefault) {
+    var layer = presetSamplingLayer(raw),
+      content = presetContentWithoutExtensions(raw);
+    Object.keys(layer).forEach(function (key) {
+      delete content[key];
+    });
+    if (completionPresetDraftValueEqual(content, presetRawDefault())) {
+      settings.chatCompletionPresetDefaultSampling = layer;
+      settings.chatCompletionPresetDefaultExtensions = raw.extensions || null;
+      settings.chatCompletionPresetInUse = null;
+      return;
+    }
+  }
+  settings.chatCompletionPresetInUse = raw;
 }
 function activeCompletionPresetRaw(settingsOverride) {
   return completionPresetInUseRaw(settingsOverride) || completionPresetDefaultRaw(settingsOverride);
@@ -470,9 +518,9 @@ function completionPresetSyncDraftRows(name) {
   // Whether the shown preset is about to take in a write: its form is then stale, and what was typed there has to
   // reach the draft before the merge, or the next capture would write the old text over the new.
   function takesWrite() {
-    var base = named(known, active),
-      row = presetNamedRow(active);
-    if (!active || !base || !row || !named(drafts, active) || (name != null && active !== name)) return false;
+    var base = _completionPresetDraftOrigins.get(named(drafts, active)),
+      row = base && presetNamedRow(base.name);
+    if (!active || !row || (name != null && base.name !== name)) return false;
     return !completionPresetDraftValueEqual(base.preset, row.preset);
   }
   // The page keeps its draft while another one is shown, so it is brought up to date either way.
@@ -488,8 +536,10 @@ function completionPresetSyncDraftRows(name) {
   var stale = takesWrite();
   if (stale || (active && named(known, active) && !presetNamedRow(active))) completionPresetCaptureFields();
   presetRows().forEach(function (row) {
-    var draft = named(drafts, row.name),
-      base = named(known, row.name);
+    var base = named(known, row.name),
+      draft = base
+        ? drafts.find(function (item) { return _completionPresetDraftOrigins.get(item) === base; })
+        : named(drafts, row.name);
     if (!base) {
       base = cloneData(row);
       add(known, base);
@@ -524,8 +574,14 @@ function completionPresetSyncDraftRows(name) {
 // The draft takes only what the write changed since the draft last saw the saved preset, so unsaved edits stay.
 function completionPresetMergeIntoDraft(draft, draftKey, base, baseKey, saved) {
   var beforeDraft = draft[draftKey],
-    beforeBase = base[baseKey];
+    beforeBase = base[baseKey],
+    submitted = _completionPresetRuntimeTransaction?.samplingDrafts?.get(base);
   draft[draftKey] = presetMergeChanges(beforeBase, beforeDraft, saved);
+  if (submitted && draft[draftKey] !== beforeDraft) {
+    // A helper can write after the user has already begun the next edit during a pending save.
+    var layer = presetMergeChanges(submitted(beforeBase), presetSamplingLayer(draft[draftKey]), presetSamplingLayer(beforeDraft));
+    replacePresetSamplingLayer(draft[draftKey], layer);
+  }
   base[baseKey] = cloneData(saved);
   var merged = draft[draftKey] === beforeDraft ? null : cloneData(draft[draftKey]);
   return function () {
@@ -616,18 +672,28 @@ function completionPresetCaptureDefaultExtensions(journal) {
 // An open prompt manager keeps its draft of the unnamed default in step with helper writes.
 function completionPresetSyncDefaultDraft() {
   if (!Array.isArray(_completionPresetDraftRows) || !_completionPresetDefaultRaw) return null;
+  // A variable write only touches extensions; don't rebuild the open editor and interrupt typing.
+  var saved = activeCompletionPresetRaw(),
+    fieldsChanged = !completionPresetDraftValueEqual(
+      presetContentWithoutExtensions(_completionPresetDraftBase.unnamed),
+      presetContentWithoutExtensions(saved)
+    );
+  if (fieldsChanged && completionPresetIsDefault()) completionPresetCaptureFields();
   var draft = { preset: _completionPresetDefaultRaw },
     rollback = completionPresetMergeIntoDraft(
       draft,
       'preset',
       _completionPresetDraftBase,
       'unnamed',
-      activeCompletionPresetRaw()
+      saved
     );
   _completionPresetDefaultRaw = draft.preset;
+  if (fieldsChanged && completionPresetIsDefault()) completionPresetRenderFields();
   return function () {
+    if (fieldsChanged && completionPresetIsDefault()) completionPresetCaptureFields();
     rollback();
     _completionPresetDefaultRaw = draft.preset;
+    if (fieldsChanged && completionPresetIsDefault()) completionPresetRenderFields();
   };
 }
 function completionPresetSaveHostWriteDebounced(name) {
@@ -737,8 +803,44 @@ function presetRawNumber(raw, liveKey, storedKey, inUse) {
   var key = inUse && Object.prototype.hasOwnProperty.call(raw || {}, liveKey) ? liveKey : storedKey;
   return Number(raw && raw[key]);
 }
+// A stored preset's canonical field wins over a stale live alias. Preserve strings, aliases and
+// out-of-range imports in the raw until this particular value is edited.
+function presetSamplingNumber(raw, key) {
+  if (!raw) return null;
+  var value = raw[Object.hasOwn(raw, key) ? key : PRESET_SAMPLING_FIELDS[key].live];
+  if (typeof value === 'string' && value.trim()) value = Number(value);
+  return Number.isFinite(value) ? value : null;
+}
+function setPresetSamplingNumber(raw, key, value) {
+  var live = PRESET_SAMPLING_FIELDS[key].live;
+  if (value == null) {
+    delete raw[key];
+    delete raw[live];
+  } else {
+    raw[key] = value;
+    if (Object.hasOwn(raw, live)) raw[live] = value;
+  }
+}
+function applyPresetSampling(body, raw) {
+  if (!raw || anthropicModelFeatures(body.model).noSampling) return;
+  Object.keys(PRESET_SAMPLING_FIELDS).forEach(function (key) {
+    var field = PRESET_SAMPLING_FIELDS[key],
+      value = presetSamplingNumber(raw, key);
+    if (value !== null && value >= field.min && value <= field.max && value !== default_preset.settings[key])
+      body[key] = value;
+  });
+}
+// A legacy definition without an id still needs a stable helper identity between get and replace.
+// Keep that identity off the stored object and out of exports.
+var presetTemporaryPromptIds = new WeakMap();
+function presetHelperPromptId(raw) {
+  if (raw && raw.identifier) return String(raw.identifier);
+  if (!isObjectRecord(raw)) return presetUuid();
+  if (!presetTemporaryPromptIds.has(raw)) presetTemporaryPromptIds.set(raw, presetUuid());
+  return presetTemporaryPromptIds.get(raw);
+}
 function presetRawPromptToHelper(raw, order) {
-  var id = String((raw && raw.identifier) || presetUuid()),
+  var id = presetHelperPromptId(raw),
     system = raw && raw.system_prompt === true && raw.marker !== true,
     placeholder = raw && raw.marker === true,
     normal = !system && !placeholder,
@@ -839,11 +941,11 @@ function presetRawToHelper(raw, options) {
       max_completion_tokens: Number(raw.openai_max_tokens),
       reply_count: Number(raw.n),
       should_stream: Boolean(raw.stream_openai),
-      temperature: presetRawNumber(raw, 'temp_openai', 'temperature', inUse),
-      frequency_penalty: presetRawNumber(raw, 'freq_pen_openai', 'frequency_penalty', inUse),
-      presence_penalty: presetRawNumber(raw, 'pres_pen_openai', 'presence_penalty', inUse),
+      temperature: presetSamplingNumber(raw, 'temperature') ?? default_preset.settings.temperature,
+      frequency_penalty: presetSamplingNumber(raw, 'frequency_penalty') ?? default_preset.settings.frequency_penalty,
+      presence_penalty: presetSamplingNumber(raw, 'presence_penalty') ?? default_preset.settings.presence_penalty,
       repetition_penalty: presetRawNumber(raw, 'repetition_penalty_openai', 'repetition_penalty', inUse),
-      top_p: presetRawNumber(raw, 'top_p_openai', 'top_p', inUse),
+      top_p: presetSamplingNumber(raw, 'top_p') ?? default_preset.settings.top_p,
       min_p: presetRawNumber(raw, 'min_p_openai', 'min_p', inUse),
       top_k: presetRawNumber(raw, 'top_k_openai', 'top_k', inUse),
       top_a: presetRawNumber(raw, 'top_a_openai', 'top_a', inUse),
@@ -1123,29 +1225,33 @@ var presetHelperToRaw = (function () {
       if (JSON.stringify(settings[key]) === JSON.stringify(baseSettings[key])) return;
       var rawKey = SETTING_RAW_KEYS[key],
         value = generated[rawKey];
+      if (Object.hasOwn(PRESET_SAMPLING_FIELDS, key)) return setPresetSamplingNumber(next, key, value);
       if (value === undefined) delete next[rawKey];
       else next[rawKey] = cloneData(value);
     });
   }
-  return function presetHelperToRaw(preset, base) {
-    preset = presetEnsureUniquePrompts(preset);
-    var settings = preset.settings || {},
-      used = preset.prompts || [],
-      unused = preset.prompts_unused || [],
-      extensions = cloneData(preset.extensions || {});
-    if (!base) return presetHelperFreshRaw(preset);
+  return function presetHelperToRaw(preset, base, baseHelper) {
+    if (!base) return presetHelperFreshRaw(presetEnsureUniquePrompts(preset));
     var next = cloneData(base),
-      baseHelper = presetRawToHelper(base);
-    next.prompts = patchDefinitions(base, used.concat(unused));
-    var active = presetOrderRow(next),
-      order = rebuildOrder(base, used);
-    if (active) active.order = order;
-    else {
-      if (!Array.isArray(next.prompt_order)) next.prompt_order = [];
-      next.prompt_order.push({ character_id: 100001, order: order });
+      extensions = preset.extensions || {};
+    // Compare against the exact view the updater read: legacy prompts can have temporary ids and
+    // in-use settings can come from different aliases. A sampler edit must not bake either into raw.
+    if (
+      !completionPresetDraftValueEqual(preset.prompts || [], baseHelper.prompts) ||
+      !completionPresetDraftValueEqual(preset.prompts_unused || [], baseHelper.prompts_unused)
+    ) {
+      preset = presetEnsureUniquePrompts(preset);
+      next.prompts = patchDefinitions(base, preset.prompts.concat(preset.prompts_unused));
+      var active = presetOrderRow(next),
+        order = rebuildOrder(base, preset.prompts);
+      if (active) active.order = order;
+      else {
+        if (!Array.isArray(next.prompt_order)) next.prompt_order = [];
+        next.prompt_order.push({ character_id: 100001, order: order });
+      }
     }
-    patchExtensions(next, base, extensions);
-    patchSettings(next, settings, baseHelper.settings, presetHelperFreshRaw(preset));
+    if (!completionPresetDraftValueEqual(extensions, baseHelper.extensions)) patchExtensions(next, base, extensions);
+    patchSettings(next, preset.settings || {}, baseHelper.settings, presetHelperFreshRaw(preset));
     return next;
   };
 })();
@@ -1359,6 +1465,8 @@ function completionPresetEventRuntimeSettings(raw) {
   Object.keys(COMPLETION_PRESET_EVENT_SETTINGS_TO_UPDATE).forEach(function (presetKey) {
     var settingKey = COMPLETION_PRESET_EVENT_SETTINGS_TO_UPDATE[presetKey][1];
     if (Object.prototype.hasOwnProperty.call(raw, presetKey)) out[settingKey] = cloneData(raw[presetKey]);
+    else if (Object.hasOwn(PRESET_SAMPLING_FIELDS, presetKey) && Object.hasOwn(raw, settingKey))
+      out[settingKey] = cloneData(raw[settingKey]);
   });
   return out;
 }
@@ -1368,7 +1476,10 @@ function completionPresetEventRawFromSettings(settings, base) {
   var raw = base && typeof base === 'object' && !Array.isArray(base) ? cloneData(base) : {};
   Object.keys(COMPLETION_PRESET_EVENT_SETTINGS_TO_UPDATE).forEach(function (presetKey) {
     var settingKey = COMPLETION_PRESET_EVENT_SETTINGS_TO_UPDATE[presetKey][1];
-    if (Object.prototype.hasOwnProperty.call(settings, settingKey)) raw[presetKey] = cloneData(settings[settingKey]);
+    if (!Object.hasOwn(settings, settingKey)) return;
+    if (Object.hasOwn(PRESET_SAMPLING_FIELDS, presetKey))
+      setPresetSamplingNumber(raw, presetKey, settings[settingKey]);
+    else raw[presetKey] = cloneData(settings[settingKey]);
   });
   if (!Array.isArray(raw.prompts) || !Array.isArray(raw.prompt_order))
     throw new Error('保存聊天补全预设失败：settings 缺少 prompts 或 prompt_order');
@@ -1450,9 +1561,32 @@ var completionPresetApplySettingsInQueue = (function () {
     };
     return run;
   }
+  // The manager, loadPreset and active imports all announce the incoming raw. Fold the event's
+  // sampler edits over any helper write to that row, without persisting unrelated temporary prompts.
+  function mergeIncomingSampling(patch, pending, name) {
+    var rows = patch.chatCompletionPresets || presetRows(),
+      row = name && rows.find(function (item) { return item.name === name; }),
+      raw = row ? row.preset : patch.chatCompletionPresetDefaultSampling;
+    if (!raw) return;
+    var saved = presetSamplingLayer(raw),
+      incoming = presetSamplingLayer(pending),
+      layer = presetMergeChanges(presetSamplingLayer(patch.chatCompletionPresetInUse), saved, incoming);
+    replacePresetSamplingLayer(pending, layer);
+    if (!row || completionPresetDraftValueEqual(layer, saved)) return;
+    if (!patch.chatCompletionPresets) {
+      patch.chatCompletionPresets = rows.slice();
+      var copy = Object.assign({}, row, { preset: Object.assign({}, row.preset) });
+      patch.chatCompletionPresets[rows.indexOf(row)] = copy;
+      row = copy;
+    }
+    replacePresetSamplingLayer(row.preset, layer);
+  }
   // Writes the patch's changed keys into the live settings under the journal.
   function applyPatch(run, settingsRef, patch, mutation) {
-    patch.chatCompletionPresetInUse = cloneData(run.eventData.preset);
+    var active = patch.activeChatCompletionPresetName ?? settingsRef.activeChatCompletionPresetName,
+      pending = cloneData(run.eventData.preset);
+    mergeIncomingSampling(patch, pending, active);
+    storeActivePresetRaw(patch, pending, !active);
     var keys = Object.keys(patch);
     mutation.capture(settingsRef, keys, true);
     keys.forEach(function (key) {
@@ -1471,6 +1605,7 @@ var completionPresetApplySettingsInQueue = (function () {
         await cardScriptLibrarySillyTavernEmitAsync('oai_preset_changed_before', [run.eventData], run.oldLive);
       else if (typeof cardScriptLibrarySillyTavernEmit === 'function')
         cardScriptLibrarySillyTavernEmit('oai_preset_changed_before', [run.eventData]);
+      if (options.beforeApply) options.beforeApply();
       var recycled = options.recycle ? options.recycle() : [];
       applyPatch(run, settingsRef, patch, mutation);
       if (typeof saveData === 'function') {
@@ -1501,6 +1636,7 @@ var completionPresetApplySettingsInQueue = (function () {
       patch = buildPatch(settingsRef),
       run = openTransaction(settingsRef, patch, name);
     try {
+      run.transaction.samplingDrafts = options?.samplingDrafts;
       if (!(await commitPatch(run, settingsRef, patch, options || {}))) return false;
       // The preset is saved and in use from here on, whatever its scripts do while they restart.
       try {
@@ -1527,6 +1663,7 @@ async function loadPreset(name) {
     await completionPresetApplySettings(function () {
       return { activeChatCompletionPresetName: String(row.name), chatCompletionPresetInUse: cloneData(row.preset) };
     }, row.name);
+    completionPresetSyncDraftRows(row.name);
     return true;
   } catch (error) {
     if (typeof toast === 'function') toast('预设切换保存失败，原预设已恢复：' + error.message, 'err');
@@ -1555,6 +1692,9 @@ async function createPreset(name, preset) {
 // running (not only from its events or the preset scripts it starts) writes the preset in use at that moment, as in
 // SillyTavern. The named copy of the preset in use and an open manager's draft follow the write (DATA_MODEL §2.1.4).
 async function createOrReplacePreset(name, preset) {
+  return writeHelperPreset(name, preset);
+}
+async function writeHelperPreset(name, preset, previous) {
   name = String(name);
   preset = preset === undefined ? default_preset : preset;
   var write = async function () {
@@ -1564,16 +1704,15 @@ async function createOrReplacePreset(name, preset) {
       activeRow = presetNamedRow(String(settings.activeChatCompletionPresetName || '')),
       existing = getPresetNames().includes(name),
       base = inUse ? activeCompletionPresetRaw() : row && row.preset,
-      raw = presetHelperToRaw(preset, base),
+      raw = presetHelperToRaw(preset, base, previous || (base && presetRawToHelper(base, { inUse: inUse }))),
       journal = createMutationJournal(),
       rollbackDraft = null;
-    journal.capture(settings, ['chatCompletionPresetInUse', 'chatCompletionPresetDefaultExtensions'], true);
+    journal.capture(settings, [
+      'chatCompletionPresetInUse', 'chatCompletionPresetDefaultExtensions', 'chatCompletionPresetDefaultSampling',
+    ], true);
     if (activeRow) journal.capture(activeRow, ['preset'], true);
     if (row) journal.capture(row, ['preset'], true);
-    // The default keeps following version updates while a write changes only its variables, regex and script tree.
-    if (inUse && !completionPresetInUseRaw() && presetDiffersOnlyInExtensions(raw, base))
-      settings.chatCompletionPresetDefaultExtensions = cloneData(raw.extensions || {});
-    else if (inUse) settings.chatCompletionPresetInUse = raw;
+    if (inUse) storeActivePresetRaw(settings, raw, !settings.activeChatCompletionPresetName);
     else if (row) row.preset = raw;
     else journal.splice(presetRows(), presetRows().length, 0, [{ name: name, preset: raw }]);
     // The sync writes the named copy and the in-use raw inside the journal, so a failed save undoes it as well.
@@ -1595,13 +1734,6 @@ async function createOrReplacePreset(name, preset) {
     return !existing;
   };
   return _completionPresetRuntimeTransaction ? write() : completionPresetQueueRuntime(write);
-}
-function presetDiffersOnlyInExtensions(raw, base) {
-  var left = Object.assign({}, raw),
-    right = Object.assign({}, base);
-  delete left.extensions;
-  delete right.extensions;
-  return completionPresetDraftValueEqual(left, right);
 }
 async function deletePreset(name) {
   name = String(name);
@@ -1660,10 +1792,11 @@ async function replacePreset(name, preset, options) {
   if (!getPresetNames().includes(String(name))) throw new Error("预设 '" + name + "' 不存在");
   await createOrReplacePreset(name, preset, options);
 }
-async function updatePresetWith(name, updater, options) {
+async function updatePresetWith(name, updater) {
+  var previous = getPreset(name),
+    updated = await updater(cloneData(previous));
   if (!getPresetNames().includes(String(name))) throw new Error("预设 '" + name + "' 不存在");
-  var updated = await updater(getPreset(name));
-  await replacePreset(name, updated, options);
+  await writeHelperPreset(name, updated, previous);
   return updated;
 }
 function presetDefaultsDeep(target, source) {
@@ -1706,12 +1839,16 @@ async function setPreset(name, partial, options) {
   );
 }
 
+// The model routes whose requests take the active preset's samplers.
+function presetTaskRoute(task) {
+  return task === 'chat' || task === 'impersonate' || task === 'risuAux';
+}
 function presetRequestSettings(route, rawOverride) {
   var source = (D && D.settings) || {},
     task = typeof route === 'string' ? route : String((route && route.task) || 'chat'),
-    // 代拟与主对话挂载同一份活动预设，只在模型路由上分开。
+    // 代拟、Risu 辅助模型与主对话挂载同一份活动预设，只在模型路由上分开。
     raw =
-      task === 'chat' || task === 'impersonate'
+      presetTaskRoute(task)
         ? arguments.length > 1
           ? rawOverride
           : activeCompletionPresetRaw()
@@ -2276,16 +2413,13 @@ function completionPresetSyncSystemPromptDraft() {
 function completionPresetDraftProjection(settings) {
   var source = settings && typeof settings === 'object' ? settings : {},
     active = String(source.activeChatCompletionPresetName || ''),
-    inUse =
-      source.chatCompletionPresetInUse &&
-      typeof source.chatCompletionPresetInUse === 'object' &&
-      !Array.isArray(source.chatCompletionPresetInUse)
-        ? source.chatCompletionPresetInUse
-        : null;
+    inUse = objectRecord(source.chatCompletionPresetInUse);
   return {
     chatCompletionPresets: cloneData(Array.isArray(source.chatCompletionPresets) ? source.chatCompletionPresets : []),
     activeChatCompletionPresetName: active,
     chatCompletionPresetInUse: cloneData(!active && !inUse ? completionPresetDefaultRaw(source) : inUse),
+    // The default may have been edited before switching back to a named preset in this same draft.
+    chatCompletionPresetDefaultSampling: active ? presetSamplingLayer(source.chatCompletionPresetDefaultSampling) : null,
     presetEmbeddedTasksEnabled: source.presetEmbeddedTasksEnabled === true,
     authorsNote: String(source.authorsNote ?? DEFAULT_AUTHORS_NOTE),
     anDepth: Math.max(0, Math.floor(Number(source.anDepth) || 0)),
@@ -2360,6 +2494,14 @@ function completionPresetBindDraftChanges() {
   var modal = $('prompt-manager-modal');
   if (!modal || _completionPresetDraftChangeBound) return;
   _completionPresetDraftChangeBound = true;
+  Object.values(PRESET_SAMPLING_FIELDS).forEach(function (field) {
+    var input = $(field.id);
+    input.min = String(field.min);
+    input.max = String(field.max);
+    input.addEventListener('change', function () {
+      input.value = numberFieldValue(input) ?? '';
+    });
+  });
   var inputTimer = 0,
     changed = function () {
       clearTimeout(inputTimer);
@@ -2453,11 +2595,26 @@ function completionPresetCaptureFields() {
   var row = completionPresetDraftRow(),
     raw = row && row.preset;
   if (!raw) return;
+  Object.keys(PRESET_SAMPLING_FIELDS).forEach(function (key) {
+    var input = $(PRESET_SAMPLING_FIELDS[key].id),
+      value = input.value === '' ? null : input.valueAsNumber;
+    if (!input.validity.badInput && value !== presetSamplingNumber(raw, key))
+      setPresetSamplingNumber(raw, key, numberFieldValue(input));
+  });
   Object.keys(COMPLETION_PRESET_TEXT_FIELDS).forEach(function (key) {
     var node = $(COMPLETION_PRESET_TEXT_FIELDS[key]),
       value = node && node.value;
     if (node && completionPresetFormValueChanged(raw[key], value)) raw[key] = value;
   });
+  var tools = $('pm-function-calling').checked;
+  if (tools !== (raw.function_calling === true)) raw.function_calling = tools;
+}
+// What keeps the connection in use from offering tools, said under the switch while it is on.
+function completionPresetRenderFunctionCalling() {
+  var note = $('pm-function-calling-obstacle'),
+    obstacle = $('pm-function-calling').checked ? functionToolsObstacle(functionToolsRoute()) : '';
+  note.textContent = obstacle;
+  note.hidden = !obstacle;
 }
 function completionPresetRenderSelect() {
   var select = $('pm-preset-select');
@@ -2495,7 +2652,7 @@ function completionPresetRenderCompatibility(raw) {
   var box = $('pm-compatibility-status');
   if (!box) return;
   var unsupported = presetUnsupportedFeatures(raw),
-    items = ['不支持群聊。', '预设里的采样参数和思考强度不会生效，请在「设置」里调整。'];
+    items = ['不支持群聊。', '思考强度、上下文上限、回复长度和流式输出以「设置」为准。'];
   if (unsupported.length)
     items.push('以下占位暂时无法填充，会保留在预设和导出文件里，但不参与生成：' + unsupported.join('、') + '。');
   box.innerHTML = items
@@ -2635,6 +2792,12 @@ function completionPresetRenderFields() {
   completionPresetRenderSelect();
   completionPresetRenderCompatibility(raw);
   renderAuthorNoteFields();
+  Object.keys(PRESET_SAMPLING_FIELDS).forEach(function (key) {
+    $(PRESET_SAMPLING_FIELDS[key].id).value = presetSamplingNumber(raw, key) ?? '';
+  });
+  $('pm-function-calling').checked = !!raw && raw.function_calling === true;
+  completionPresetRenderFunctionCalling();
+  syncVisualControls(editor);
   Object.keys(COMPLETION_PRESET_TEXT_FIELDS).forEach(function (key) {
     var node = $(COMPLETION_PRESET_TEXT_FIELDS[key]);
     if (node) node.value = String((raw && raw[key]) ?? '');
@@ -3236,6 +3399,7 @@ function applyPromptManagerForm(targetSettings) {
   var s = targetSettings || presetSettingsStore();
   s.chatCompletionPresets = cloneData(_completionPresetDraftRows || []);
   s.activeChatCompletionPresetName = _completionPresetDraftActive;
+  s.chatCompletionPresetDefaultSampling = presetSamplingLayer(_completionPresetDefaultRaw);
   var row = s.chatCompletionPresets.find(function (item) {
     return item.name === _completionPresetDraftActive;
   });
@@ -3313,20 +3477,78 @@ function preserveUnrepresentedPresets() {
     _completionPresetDraftOrigins.set(draft, base);
   });
 }
+// The manager submits the entire list before the outgoing scripts run. A helper write during that
+// event advances the saved draft base. Carry only those sampler changes into the submission, not
+// unrelated edits made on screen while waiting. Follow the draft's origin even across a rename.
+function completionPresetManagerSampling(patch, samplingDrafts) {
+  var expected = presetSamplingLayer(patch.chatCompletionPresetInUse),
+    updates = [];
+  function watch(base, key, destination, field, active) {
+    if (!base) return;
+    var before = presetSamplingLayer(base[key]),
+      submitted = presetSamplingLayer(destination[field]);
+    function expectedDraft(saved) {
+      return presetMergeChanges(before, submitted, presetSamplingLayer(saved));
+    }
+    samplingDrafts.set(base, expectedDraft);
+    updates.push(function () {
+      var saved = presetSamplingLayer(base[key]),
+        raw = destination[field];
+      if (completionPresetDraftValueEqual(before, saved)) return;
+      replacePresetSamplingLayer(raw, presetMergeChanges(before, presetSamplingLayer(raw), saved));
+      if (active) expected = expectedDraft(base[key]);
+    });
+  }
+  watch(_completionPresetDraftBase, 'unnamed', patch, 'chatCompletionPresetDefaultSampling', !patch.activeChatCompletionPresetName);
+  patch.chatCompletionPresets.forEach(function (row, index) {
+    var base = _completionPresetDraftOrigins.get(_completionPresetDraftRows[index]);
+    watch(base, 'preset', row, 'preset', row.name === patch.activeChatCompletionPresetName);
+  });
+  return function mergeSampling() {
+    updates.forEach(function (update) {
+      update();
+    });
+    return expected;
+  };
+}
+// The saved value may have been adjusted by the event. Keep only later edits on top of it.
+function completionPresetFinishManagerSave(name, expected) {
+  completionPresetCaptureFields();
+  var draft = name ? _completionPresetDraftRows.find(function (row) { return row.name === name; }) : null,
+    raw = name ? draft && draft.preset : _completionPresetDefaultRaw,
+    edited = presetSamplingLayer(raw);
+  completionPresetSyncDraftRows();
+  if (raw) {
+    var current = name ? draft.preset : _completionPresetDefaultRaw,
+      layer = presetMergeChanges(expected, presetSamplingLayer(activeCompletionPresetRaw()), edited);
+    if (!completionPresetDraftValueEqual(presetSamplingLayer(current), layer)) {
+      replacePresetSamplingLayer(current, layer);
+      if (_completionPresetDraftActive === name) completionPresetRenderFields();
+    }
+  }
+  completionPresetMarkDraftBase();
+}
 async function savePromptManager() {
   if (blockDuringGeneration('保存提示词预设')) return;
   var name = _completionPresetDraftActive || YEYU_DEFAULT_PRESET_NAME,
-    patch;
+    samplingDrafts = new Map(),
+    patch, mergeSampling, expected;
   lockSaveBar('prompt-manager-modal', true);
   try {
     await completionPresetApplySettings(
       function () {
         completionPresetSyncDraftRows();
         preserveUnrepresentedPresets();
-        return (patch = applyPromptManagerForm({}));
+        patch = applyPromptManagerForm({});
+        mergeSampling = completionPresetManagerSampling(patch, samplingDrafts);
+        return patch;
       },
       name,
       {
+        samplingDrafts: samplingDrafts,
+        beforeApply: function () {
+          expected = mergeSampling();
+        },
         recycle: function () {
           return _completionPresetDraftBase.rows
             .filter(function (row) {
@@ -3348,8 +3570,7 @@ async function savePromptManager() {
     lockSaveBar('prompt-manager-modal', false);
   }
   // A script may have saved presets of its own while this save announced the change.
-  completionPresetSyncDraftRows();
-  completionPresetMarkDraftBase();
+  completionPresetFinishManagerSave(patch.activeChatCompletionPresetName, expected);
   if (patch.styleAuditEnabled !== true && typeof clearStyleAuditStates === 'function') clearStyleAuditStates();
   completionPresetRenderTasks();
   completionPresetNotifyDraftChanged();

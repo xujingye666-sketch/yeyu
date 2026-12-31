@@ -3,7 +3,7 @@
 // chat provider with reasoning on, reporting worker pressure, main-thread long tasks and the time from
 // the last fragment to idle. Credentials are read from the local file only and never printed; the page
 // holds only a placeholder key. No reply text, prompt content or card content leaves this probe.
-// node tools/probes/stream_display_backpressure_real_model.js --card <png> --credentials <file> [--cpu-throttle <rate>]
+// node tools/probes/stream_display_backpressure_real_model.js --card <png> --credentials <file> [--model <id>] [--cpu-throttle <rate>]
 //   [--prompt <text>] [--fake] [--preload <n>] [--preload-timeout <ms>]
 
 const assert = require('assert');
@@ -28,11 +28,11 @@ const credentialFile = argument('--credentials', '');
 const preload = Number(argument('--preload', '0')) || 0;
 const preloadTimeout = Number(argument('--preload-timeout', '180000')) || 180000;
 assert(Number.isInteger(preload) && preload >= 0, '--preload 必须是非负整数');
-assert(cardPath && credentialFile, '用法：--card <角色卡.png> --credentials <测试 API 文件>');
+assert(cardPath && credentialFile, '用法：--card <角色卡.png> --credentials <测试 API 文件> [--model <模型名>]');
 
 (async () => {
   assert(fs.existsSync(cardPath), `找不到角色卡：${cardPath}`);
-  const credentials = readTestCredentials(credentialFile);
+  const credentials = readTestCredentials(credentialFile, argument('--model', ''));
   const server = createAssetServer(path.join(root, 'app/src/main/assets'));
   await listenOnBrowserSafePort(server);
   const browser = await loadPlaywright().chromium.launch({

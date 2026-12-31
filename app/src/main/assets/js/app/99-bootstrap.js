@@ -547,8 +547,10 @@ window.addEventListener('tavern-seat-taken', function () {
 loadDataAsync()
   .then(function (value) {
     D = sanitizeLoadedData(value || defaults());
-    var wheelHuesAdded = ensureWheelSchemeAutoHues();
+    var wheelHuesAdded = ensureWheelSchemeAutoHues(),
+      retiredSampling = retireSettingsSampling(D.settings);
     init();
+    if (retiredSampling && !_storageHealth.readOnlyFallback) saveData('meta').catch(function () {});
     if (wheelHuesAdded) saveData('wheels').catch(function () {});
     if (typeof initPresetTaskRuntime === 'function') initPresetTaskRuntime();
     startAppUpdateChecks();

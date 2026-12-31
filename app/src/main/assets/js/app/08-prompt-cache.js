@@ -154,7 +154,13 @@ var AnthropicPromptCache = (function () {
         add(turn.role + (pictures ? '+' : ''), part);
       });
     });
-    return { blocks: blocks, hashes: hashes, inside: inside, lead: lead, longest: longest };
+    return {
+      blocks: blocks,
+      hashes: hashes,
+      inside: inside,
+      lead: lead,
+      longest: longest,
+    };
   }
   // A short cache can expire, or acquire a new cut, without affecting a longer entry written
   // earlier. Remember each entry's own layout, so we can reproduce the longest match exactly.
@@ -278,6 +284,11 @@ var AnthropicPromptCache = (function () {
     };
   }
 
+  /** @param {NativeMessagePart} part */
+  function markable(part) {
+    if (part.type === 'thinking' || part.type === 'redacted_thinking') return false;
+    return part.type !== 'text' || !!String(part.text).trim();
+  }
   /**
    * Marks the request in place; null when it goes out unmarked.
    * @param {AppProviderRoute} route
@@ -289,7 +300,15 @@ var AnthropicPromptCache = (function () {
     if (refused.has(refusalKey(route))) return null;
     // The model and its thinking settings are part of what the provider stores.
     var key = streamDraftHash(
-        JSON.stringify([request.conversation, route.apiUrl, wire.model, wire.thinking, wire.output_config])
+        JSON.stringify(
+          /** @type {unknown[]} */ ([
+            request.conversation,
+            route.apiUrl,
+            wire.model,
+            wire.thinking,
+            wire.output_config,
+          ]).concat(wire.tools || [])
+        )
       ),
       now = Date.now(),
       known = readRecords()[key],
@@ -312,7 +331,11 @@ var AnthropicPromptCache = (function () {
       moves = record.moves;
     if (request.kind !== 'other' && record.last.length)
       moves = moves
-        .concat({ kept: kept, size: record.last.length, again: request.kind === 'retake' || repeated })
+        .concat({
+          kept: kept,
+          size: record.last.length,
+          again: request.kind === 'retake' || repeated,
+        })
         .slice(-MOVES_KEPT);
     var stored = 0;
     hashes.forEach(function (hash, index) {
@@ -332,8 +355,8 @@ var AnthropicPromptCache = (function () {
     if (!stored && record.unread && now - record.usedAt >= STORED_MS) lengths = [];
     var /** @type {Set<number>} */ marked = new Set();
     lengths.forEach(function (length) {
-      // An empty block cannot carry a mark.
-      while (length > 0 && blocks[length - 1].type === 'text' && !String(blocks[length - 1].text).trim()) length--;
+      // An empty block cannot carry a mark, nor can thinking.
+      while (length > 0 && !markable(blocks[length - 1])) length--;
       // Do not cut up a longer prefix we can already read.
       if (read.inside.has(length - 1)) {
         if (length < stored && !cuts.has(length - 1)) return;

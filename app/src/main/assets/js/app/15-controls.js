@@ -183,6 +183,12 @@ function openAppSelect(source, edge) {
 function setupAppSelects() {
   if (_appSelectReady) return;
   _appSelectReady = true;
+  document.querySelectorAll('.card-bgm-progress').forEach(function (input) {
+    bindRangeGesture(input.parentElement, input);
+  });
+  document.querySelectorAll('.script-settings').forEach(function (panel) {
+    bindRangeGesture(panel);
+  });
   var panel = document.createElement('div');
   panel.id = 'app-select-list';
   panel.className = 'app-select-list';
@@ -453,6 +459,65 @@ function createOptionList(source) {
   }
   return paint;
 }
+// Chromium edits a range on touchstart, before pan-y can take the gesture. On touch screens the
+// surrounding track handles the pointer; the native range still owns keys, accessibility and stepping.
+function bindRangeGesture(track, fixedInput) {
+  var hold;
+  // A card may add or replace its own ranges at any time. Hit-test in the containing block instead
+  // of wrapping the input: scripts depend on its siblings, labels and event listeners.
+  function scriptRangeAt(event) {
+    return Array.from(event.target.querySelectorAll('input[type="range"]')).find(function (range) {
+      var rect = range.getBoundingClientRect();
+      return event.clientX >= rect.left && event.clientX < rect.right &&
+        event.clientY >= rect.top && event.clientY < rect.bottom && getComputedStyle(range).visibility === 'visible';
+    });
+  }
+  track.addEventListener('pointerdown', function (event) {
+    if (!event.isPrimary || event.button !== 0 || event.target.matches('input[type="range"]')) return;
+    var input = fixedInput || scriptRangeAt(event);
+    if (!input || input.disabled) return;
+    if (!fixedInput) event.stopPropagation(); // The settings page must not start a swipe to another tab.
+    hold = { input: input, id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false, changed: false };
+    track.setPointerCapture(event.pointerId);
+  });
+  function move(event) {
+    if (!hold || event.pointerId !== hold.id) return;
+    var input = hold.input;
+    if (input.disabled || !input.isConnected) return;
+    if (!hold.dragging) {
+      var dx = Math.abs(event.clientX - hold.x),
+        dy = Math.abs(event.clientY - hold.y);
+      if (Math.max(dx, dy) < PAGE_DECK_SLOP_PX) {
+        if (event.type !== 'pointerup') return;
+      } else if (dy >= dx) {
+        hold = null;
+        return;
+      }
+      hold.dragging = true;
+      input.focus({ preventScroll: true });
+    }
+    var rect = input.getBoundingClientRect(),
+      fraction = (event.clientX - rect.left) / rect.width,
+      min = Number(input.min || 0),
+      previous = input.value;
+    input.valueAsNumber = min + fraction * (Number(input.max || 100) - min);
+    if (input.value !== previous || track.classList.contains('is-unset')) {
+      hold.changed = true;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+  track.addEventListener('pointermove', move);
+  track.addEventListener('pointerup', function (event) {
+    move(event);
+    if (!hold || event.pointerId !== hold.id) return;
+    var input = hold.input;
+    if (hold.changed && !input.disabled && input.isConnected) input.dispatchEvent(new Event('change', { bubbles: true }));
+    hold = null;
+  });
+  track.addEventListener('lostpointercapture', function (event) {
+    if (hold && event.pointerId === hold.id) hold = null;
+  });
+}
 // data-stops lists fixed values, 0 last for "no limit"; otherwise data-step walks the field's own range.
 // data-max caps the walk of a field without a limit of its own.
 // data-rest is where the slider stands while the field is blank; data-center fills outward from the middle.
@@ -466,6 +531,7 @@ function createSlider(node, source) {
   input.type = 'range';
   input.setAttribute('aria-label', (source.getAttribute('aria-label') || '') + '滑条');
   node.append(track, input);
+  bindRangeGesture(node, input);
   function position(value) {
     if (!stops) return source.value === '' ? Number(node.dataset.rest) : value;
     var index = stops.findIndex(function (stop) {
@@ -492,6 +558,7 @@ function createSlider(node, source) {
       zero = centered ? 50 : 0;
     input.min = String(min);
     input.max = String(max);
+    input.disabled = source.disabled;
     input.step = stops ? '1' : node.dataset.step;
     input.value = String(at);
     input.setAttribute('aria-valuetext', source.value || source.placeholder);
@@ -503,10 +570,49 @@ function createSlider(node, source) {
   source.addEventListener('input', paint);
   return paint;
 }
+// A key stays dots until its eye is pressed, and is dots again once the field is out of sight (its row folded, its page
+// or the app left, scrolled away) or holds a key the user did not type there, such as another saved one.
+function createSecretField(input) {
+  var field = document.createElement('div'),
+    button = document.createElement('button'),
+    known = input.value;
+  function hide() {
+    show(false);
+  }
+  function show(shown) {
+    input.type = shown ? 'text' : 'password';
+    button.setAttribute('aria-pressed', String(shown));
+    button.innerHTML = uiIcon(shown ? 'eye-off' : 'eye');
+    document[shown ? 'addEventListener' : 'removeEventListener']('visibilitychange', hide);
+  }
+  field.className = 'secret-field';
+  button.type = 'button';
+  button.className = 'btn icon text';
+  button.setAttribute('aria-label', '显示 ' + input.getAttribute('aria-label'));
+  input.spellcheck = false;
+  input.autocapitalize = 'none';
+  input.before(field);
+  field.append(input, button);
+  hide();
+  button.addEventListener('click', function () {
+    show(input.type === 'password');
+  });
+  input.addEventListener('input', function () {
+    known = input.value;
+  });
+  new IntersectionObserver(function (entries) {
+    if (!entries[entries.length - 1].isIntersecting) hide();
+  }).observe(input);
+  return function () {
+    if (input.value === known) return;
+    known = input.value;
+    hide();
+  };
+}
 function syncVisualControls(root) {
   root = root || document;
   root
-    .querySelectorAll('select[data-control=segment],select[data-control=options],[data-slider-for]')
+    .querySelectorAll('select[data-control=segment],select[data-control=options],input[data-control=secret],[data-slider-for]')
     .forEach(function (node) {
       if (!_visualControls.has(node)) {
         var kind = node.dataset.control;
@@ -516,7 +622,9 @@ function syncVisualControls(root) {
             ? createSegment(node)
             : kind === 'options'
               ? createOptionList(node)
-              : createSlider(node, $(node.dataset.sliderFor))
+              : kind === 'secret'
+                ? createSecretField(node)
+                : createSlider(node, $(node.dataset.sliderFor))
         );
       }
       _visualControls.get(node)();
